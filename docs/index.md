@@ -78,6 +78,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100024](records/DEC/DEC-100024.md) Prometheus собирает метрики с `host.docker.internal:8081` раз в 5 с; в compose имя сопостав… · docs · accepted
 - [DEC-100025](records/DEC/DEC-100025.md) Частота, длительность и бюджеты обоих профилей записаны в `load/healthz.budg… · docs · accepted
 - [DEC-100026](records/DEC/DEC-100026.md) Образы: postgres:19.0, apache/kafka:4.4.0, redis:8.12.2, quay.io/keycloak/keycloak:26.8.2, otel/opentelemetry-collector… · docs · accepted
+- [DEC-100027](records/DEC/DEC-100027.md) После `terraform apply` и проверки `bin/kind get clusters` цель `infra-up` спрашивает сам уз… · docs · accepted
 
 ## Specs
 
