@@ -98,6 +98,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100044](records/DEC/DEC-100044.md) 1. Суммы, коэффициенты, лимиты — `string` с десятичной записью; `float` и `double… · docs · accepted
 - [DEC-100045](records/DEC/DEC-100045.md) AC-01. Тест Go `proto/contracts_test.go` обходит сгенерированные дескрипторы и свер… · docs · accepted
 - [DEC-100046](records/DEC/DEC-100046.md) Оставить двенадцать файлов · docs · accepted
+- [DEC-100047](records/DEC/DEC-100047.md) Поле пустое · docs · accepted
 
 ## Specs
 
