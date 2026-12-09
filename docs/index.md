@@ -116,6 +116,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100060](records/DEC/DEC-100060.md) Пароля в коде нет: строка подключения обязательна · docs · accepted
 - [DEC-100061](records/DEC/DEC-100061.md) Не сейчас: у прохода сверки есть срок · docs · accepted
 - [DEC-100062](records/DEC/DEC-100062.md) Вторая метрика: время последней успешной сверки · docs · accepted
+- [DEC-100063](records/DEC/DEC-100063.md) У сервиса одна роль PostgreSQL. Она владеет схемой сервиса и имеет в ней п… · docs · accepted
 
 ## Specs
 
