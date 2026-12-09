@@ -3,9 +3,300 @@
 A bet acceptance and settlement core in Go. The project rests on one rule: money and
 events are neither lost nor duplicated, whatever fails.
 
-**Status: planning.** No service runs yet. The repository holds the specification and an
-eleven-stage plan; each stage lands as one pull request with its acceptance criteria
-checked in CI.
+**Status: stage 1 of 11, the skeleton.** There is no business logic yet. What works:
+
+- a local stand in one command: PostgreSQL, Kafka, Redis, Keycloak and the observability
+  stack;
+- an empty `wallet` service with `/healthz`, `/metrics`, a trace for every request and
+  JSON logs that carry the trace identifiers;
+- a smoke and a soak load profile; the soak run writes a report and fails when a recorded
+  budget is exceeded;
+- a kind cluster created through Terraform, the first layer of the full stand;
+- CI that runs all of the above on every pull request.
+
+## What you need
+
+- Go 1.27.5. Any Go from 1.21 on works too: it downloads the toolchain `go.mod` names.
+- Docker Engine 25 or newer with the Compose plugin (Docker Desktop or OrbStack on macOS).
+- `make`, `curl`, `unzip` and `git`.
+
+Nothing else is installed by hand. The linters, buf, goose, k6, kind, tflint and Terraform
+are pinned in the `Makefile`; `make` puts them into `./bin` the first time a command needs
+them and calls them only from there. The first run of a command is therefore slow: the
+tools are built from source and the images are pulled (about 4 GB for the stand, 1 GB for
+the kind node).
+
+## Quick start
+
+```bash
+make up                                  # the stand; creates .env from .env.example
+go run ./cmd/wallet                      # the service, on 127.0.0.1:8081
+curl -i http://127.0.0.1:8081/healthz    # in another terminal
+# Stop the service with Ctrl+C before the next command.
+make load                                # smoke profile, half a minute
+make down                                # removes the stand with its data
+```
+
+`make load` starts its own instance of the service on port 8081 and refuses to run while
+something already answers there, so a service started by hand has to be stopped first.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `make up` | Starts the local stand and returns 0 only when all nine containers are ready. |
+| `make down` | Removes the containers of the stand, their data and its network. |
+| `make test` | `go test -race ./...` |
+| `make lint` | golangci-lint with the import boundaries, and a proof that a fixture breaking a boundary is rejected; then `terraform fmt -check`, `terraform validate` and tflint for `infra/`. |
+| `make proto` | With no contracts it says so and returns 0. With contracts: `buf lint`, `buf breaking` against `main`, code generation. Contracts arrive in stage 2. |
+| `make migrate` | Applies the migrations of every `migrations/<schema>/` with goose. With no migrations it says so and returns 0 without connecting to the database. |
+| `make load` | Smoke profile: `GET /healthz` at 20 requests/s for 30 s; the only budget is zero errors. Needs `make up`. |
+| `make load PROFILE=soak` | Soak run: 100 requests/s for 5 minutes, a report in `load/reports/`, a non-zero exit code when a budget is exceeded. Needs `make up`. |
+| `make infra-up` | Creates the kind cluster `pocketbook` through Terraform and returns 0 only when its node is Ready. |
+| `make infra-down` | Removes the cluster. |
+
+`make up`, `make infra-up` and `make infra-down` can be run again at any time: the second
+call changes nothing and returns 0. These three and `make down` first check that the
+Docker daemon answers and say so when it does not.
+
+## Two stands
+
+### docker-compose: the infrastructure for the fast loop
+
+`make up` starts what a service under development needs around it: PostgreSQL, Kafka (one
+KRaft node), Redis, Keycloak in development mode, the OpenTelemetry Collector, Prometheus,
+Grafana, Loki and Tempo. The services themselves are not in the stand: they run on the
+host with `go run` and reach it through ports published on `127.0.0.1`.
+
+The stand keeps nothing between runs. There are no named volumes, and `make down` removes
+the containers together with their data.
+
+Loki is up and connected to Grafana but empty: the services log to stdout and nothing
+ships the lines there yet.
+
+### kind through Terraform: the full stand
+
+The full stand will run everything, the services included, in a local Kubernetes cluster
+built by Terraform in three layers. Stage 1 has the beginning of the first layer:
+
+| Path | What |
+| --- | --- |
+| `infra/modules/cluster/` | One resource: a kind cluster of one node, with the node image pinned by tag and digest. |
+| `infra/envs/local/01-platform/` | The layer `make infra-up` applies: it calls the module and pins Terraform and the provider. |
+
+The operators, Kafka, PostgreSQL, the observability stack and the services join in
+stage 11.
+
+```bash
+make infra-up
+KUBECONFIG=infra/envs/local/01-platform/kubeconfig kubectl get nodes
+make infra-down
+```
+
+- The kubeconfig of the cluster is written to `infra/envs/local/01-platform/kubeconfig`.
+  `~/.kube/config` is not touched. `kubectl` is not installed by the project; it is only
+  needed to look into the cluster.
+- The Terraform state is a local file in the layer directory. The state, `.terraform/` and
+  the kubeconfig are not tracked by git; `.terraform.lock.hcl` is, with the provider
+  checksums for macOS and Linux.
+- If the cluster was removed behind Terraform's back (a Docker reset, for one),
+  `make infra-up` fails while reading it. `make infra-down` clears the state, after which
+  `make infra-up` works again.
+- If the state was lost while the cluster is alive, both commands fail and
+  `make infra-down` prints the kind command that removes the cluster.
+- kind keeps its Docker network, `kind`, after the cluster is gone: all kind clusters on
+  the machine share it.
+
+## Configuration and ports
+
+Local values live in `.env`, which `make` creates from `.env.example` and git does not
+track. Nothing in it is a secret: the accounts are those of a stand that listens on
+`127.0.0.1` only. The service reads plain environment variables and falls back to the
+same defaults, so `go run ./cmd/wallet` works without `.env`.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WALLET_HTTP_ADDR` | `127.0.0.1:8081` | Address that serves `/healthz` and `/metrics`. |
+| `WALLET_SHUTDOWN_TIMEOUT` | `10s` | Time the service has to finish requests and export the queued spans. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | `http://localhost:4318/v1/traces` | Collector endpoint the service sends every span to. |
+| `POSTGRES_DSN` | `postgres://pocketbook:pocketbook@127.0.0.1:5432/pocketbook?sslmode=disable` | Connection string `make migrate` gives to goose. |
+| `TRACE_SAMPLING_DECISION_WAIT` | `30s` | How long the Collector waits before it decides whether to keep a trace. |
+| `TRACE_SAMPLING_SLOW_THRESHOLD_MS` | `500` | Traces slower than this are always kept. |
+| `TRACE_SAMPLING_REST_PERCENT` | `10` | Share of the remaining traces that is kept. Traces with an error are always kept. |
+
+| Port | Who listens | Variable |
+| --- | --- | --- |
+| 8081 | `wallet` service, on the host | `WALLET_HTTP_ADDR`; fixed under `make load` |
+| 5432 | PostgreSQL | `POSTGRES_PORT` |
+| 9092 | Kafka | `KAFKA_PORT` |
+| 6379 | Redis | `REDIS_PORT` |
+| 8080 | Keycloak | `KEYCLOAK_PORT` |
+| 4318 | Collector, OTLP over HTTP | `OTELCOL_OTLP_HTTP_PORT` |
+| 13133 | Collector, health | `OTELCOL_HEALTH_PORT` |
+| 9090 | Prometheus | `PROMETHEUS_PORT` |
+| 3000 | Grafana | `GRAFANA_PORT` |
+| 3100 | Loki | `LOKI_PORT` |
+| 3200 | Tempo | `TEMPO_PORT` |
+
+When another program already holds a port of the stand, change it in `.env`. The accounts
+of the stand (`POSTGRES_USER`, `KEYCLOAK_ADMIN_USER`, `GRAFANA_ADMIN_USER` and their
+passwords) are in `.env.example` as well.
+
+Port 8081 is not changed there. The service does not read `.env`: started by hand, it
+listens where `WALLET_HTTP_ADDR` in its own environment says. `make load` always starts
+the service on `0.0.0.0:8081`, whatever `.env` and the environment say, so that
+Prometheus inside the stand can scrape it at `host.docker.internal:8081`. A load run
+therefore needs port 8081 free.
+
+## Pinned versions
+
+| What | Version | Where it is pinned |
+| --- | --- | --- |
+| Go | 1.27.5 | `go.mod` |
+| golangci-lint | v2.15.0 | `Makefile` |
+| buf | v1.76.0 | `Makefile` |
+| goose | v3.30.2 | `Makefile` |
+| k6 | v2.4.0 | `Makefile` |
+| kind | v0.33.0 | `Makefile` |
+| tflint | v0.66.0 | `Makefile` |
+| Terraform | 1.17.3 | `Makefile`, with the SHA-256 of the archive for macOS and Linux, arm64 and amd64 |
+| Terraform provider `tehcyx/kind` | 0.13.0 | `infra/envs/local/01-platform/versions.tf` and `.terraform.lock.hcl` |
+| kind node image | `kindest/node:v1.37.0`, by digest | `infra/envs/local/01-platform/variables.tf` |
+| PostgreSQL | 19.0 | `deploy/compose/compose.yaml` |
+| Kafka | 4.4.0 | `deploy/compose/compose.yaml` |
+| Redis | 8.12.2 | `deploy/compose/compose.yaml` |
+| Keycloak | 26.8.2 | `deploy/compose/compose.yaml` |
+| OpenTelemetry Collector (contrib) | 0.166.0 | `deploy/compose/compose.yaml` |
+| Prometheus | v3.16.0 | `deploy/compose/compose.yaml` |
+| Grafana | 13.4.0 | `deploy/compose/compose.yaml` |
+| Loki | 3.7.11 | `deploy/compose/compose.yaml` |
+| Tempo | 3.1.1 | `deploy/compose/compose.yaml` |
+| GitHub Actions and the runner image | by commit; `ubuntu-26.04` | `.github/workflows/ci.yml` |
+
+All tools but Terraform are built with `go install <package>@<version>`. Terraform cannot
+be built that way, so `make` downloads the official archive from
+`releases.hashicorp.com` and installs it only when its SHA-256 equals the one recorded in
+the `Makefile`.
+
+To move to another version:
+
+- A tool: change its version in the `Makefile`. For Terraform also replace the four
+  checksums with the lines of `terraform_<version>_SHA256SUMS` and set the same version in
+  `versions.tf`.
+- The provider: change the version in `versions.tf`, then record the checksums for all
+  four platforms:
+
+  ```bash
+  bin/terraform -chdir=infra/envs/local/01-platform init -upgrade
+  bin/terraform -chdir=infra/envs/local/01-platform providers lock \
+    -platform=darwin_arm64 -platform=darwin_amd64 \
+    -platform=linux_arm64 -platform=linux_amd64
+  ```
+
+  The provider has kind built in and kind supports only the node images of its own
+  release, so take the tag and the digest of the node image from the release notes of
+  that kind version.
+
+## Migrations
+
+Stage 1 has no migrations: `make migrate` says so and returns 0. The rules are fixed
+already and apply from the first migration, in stage 3:
+
+- The tool is goose. A migration is one `.sql` file with plain SQL after a `-- +goose Up`
+  line.
+- One directory per schema, `migrations/<schema>/`, and one version table per schema.
+- A version is a UTC timestamp. A migration with an earlier timestamp that is merged later
+  is still applied on the next run (`-allow-missing`); files are not renamed.
+- A migration merged into `main` is never edited. A fix is a new migration.
+- A service does not migrate when it starts.
+
+## Seeing a trace by hand
+
+The check that a request to the service ends up as a trace in Tempo is manual. Do it on a
+fresh stand and before any `make load`: a load run leaves its own traces in Tempo, some
+three thousand after a soak run, and the log lines they match are in `load/reports/`, not
+in your terminal.
+
+1. Start a clean stand: `make down`, then `make up`.
+2. Start the service and keep its output: `go run ./cmd/wallet`.
+3. In another terminal send 50 requests:
+
+   ```bash
+   for i in $(seq 1 50); do curl -s -o /dev/null http://127.0.0.1:8081/healthz; done
+   ```
+
+4. Wait 40 seconds. The Collector decides 30 seconds after a trace began, and of fast
+   successful traces it keeps one in ten; the chance that none of 50 is kept is below 1%.
+5. Open Grafana at `http://127.0.0.1:3000` (`admin` / `admin`), go to Explore, choose the
+   Tempo data source and search for the service name `wallet`. If the search finds
+   nothing, wait another 10 to 20 seconds and search again: in the runs measured the
+   traces appeared between 31 and 40 seconds after the last request, so 40 seconds leave
+   little margin.
+6. Open any trace found. It has one span, `GET /healthz`. Its Trace ID is the `trace_id`
+   of one of the lines the service printed in step 2. The identifier may be shown without
+   its leading zeros, so compare without them: what Tempo gives is then the end of the
+   `trace_id` in the log. The search API of Tempo, for one, returns
+   `8347075eeb66e07a1a62539b9355a36` for the trace the log calls
+   `08347075eeb66e07a1a62539b9355a36`.
+
+## Soak numbers
+
+Two soak runs of the empty service on the same build: `GET /healthz` at 100 requests/s for
+5 minutes, on darwin/arm64 with 14 CPUs. Both passed.
+
+| Measure | Run of 2026-12-09 06:03 UTC | Run of 2026-12-09 06:25 UTC | Budget |
+| --- | --- | --- | --- |
+| Requests | 30001 | 30001 | |
+| Rate, % of the target | 100.003 | 100.003 | at least 95 |
+| Errors | 0 | 0 | 0 |
+| Hangs, no reply within 5 s | 0 | 0 | 0 |
+| Latency p50, ms | 0.486 | 0.484 | at most 5 |
+| Latency p95, ms | 0.644 | 0.608 | at most 20 |
+| Latency p99, ms | 0.933 | 0.837 | at most 50 |
+| Latency worst, ms | 10.047 | 8.292 | at most 1000 |
+| RSS slope, MiB/min | 0.275 | 0.317 | at most 1 |
+| RSS peak, MiB | 33.547 | 32.797 | at most 200 |
+| Goroutines slope, per minute | 0 | 0 | at most 1 |
+| Goroutines peak | 62 | 62 | at most 300 |
+
+A slope is the median of the slopes between all pairs of samples (Theil-Sen) over the last
+two thirds of the run; the samples are taken every 5 seconds. The budgets are in
+`load/healthz.budgets.json`. Reports go to `load/reports/`, which git does not track; CI
+attaches them to the run as the artifact `load-reports`.
+
+## CI
+
+`.github/workflows/ci.yml` runs on every pull request and on every push to `main`. It
+calls the same `make` targets and installs nothing itself except Go.
+
+- `checks`: `make lint`, `make test`, `make proto`.
+- `stand`: `make up`, `make migrate`, `make load`, the soak run with its report attached,
+  `make down`, then `make infra-up` and `make infra-down` twice each, and a last step that
+  fails when the commands left a file behind in the working tree.
+
+## Good to know
+
+- `/metrics` and the 404 and 405 answers are not traced, counted or logged per request:
+  only the routes of the service are.
+- `go run ./cmd/wallet` exits with 1 after Ctrl+C. That is `go run` reporting the signal;
+  the built binary stops cleanly and exits with 0.
+- The data of the stand does not survive `make down`.
+
+## Where things are
+
+| Path | What |
+| --- | --- |
+| `cmd/wallet/`, `internal/wallet/` | The `wallet` service: so far an HTTP server with `/healthz` and `/metrics`. |
+| `pkg/obs/` | Logs, metrics and traces shared by all services. |
+| `deploy/compose/` | The local stand and the configuration of its containers. |
+| `infra/` | Terraform: the full stand in kind. |
+| `load/` | The k6 scenario, the budgets and the harness that judges a run. |
+| `.github/workflows/ci.yml` | CI. |
+| `docs/spec/` | How the system works: domains and mechanisms (in Russian). |
+| `docs/features/` | The plan: stages `RM-0001` to `RM-0011` with acceptance criteria (in Russian). |
+| `docs/adr/` | Architecture decision records. |
+| `docs/index.md` | Generated index of the documentation. |
+| `specengine.toml` | Schema of the documentation, checked by `spec check`. |
 
 ## What it will be
 
@@ -17,18 +308,6 @@ reached from outside only through the BFF.
 The guarantees come from six mechanisms that work only together: a double-entry ledger, a
 transactional outbox, idempotency keys with a consumer inbox, bet status as a projection
 of latches, Kafka as the log, and observability with PII isolation.
-
-## Where things are
-
-| Path | What |
-| --- | --- |
-| `docs/spec/` | How the system works: domains and mechanisms (in Russian) |
-| `docs/features/` | The plan: stages `RM-0001` to `RM-0011` with acceptance criteria (in Russian) |
-| `docs/adr/` | Architecture decision records |
-| `docs/index.md` | Generated index of the documentation |
-| `specengine.toml` | Schema of the documentation, checked by `spec check` |
-
-## Plan
 
 | Stage | Result |
 | --- | --- |
