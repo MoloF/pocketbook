@@ -30,15 +30,30 @@ const (
 	idleTimeout = time.Minute
 )
 
-// Config is the configuration of wallet-service.
+// Config is the configuration of wallet-service. cmd/wallet fills it from the
+// environment by the tags: env names the variable of a field and envDefault
+// the value the field gets when the variable is unset or empty. The defaults
+// are the values of .env.example, so the service starts next to the local
+// stand with no environment at all.
 type Config struct {
 	// HTTPAddr is the address /healthz and /metrics are served on.
-	HTTPAddr string
+	HTTPAddr string `env:"WALLET_HTTP_ADDR" envDefault:"127.0.0.1:8081"`
 	// TracesEndpoint is the URL of the Collector's OTLP/HTTP traces receiver.
-	TracesEndpoint string
+	TracesEndpoint string `env:"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" envDefault:"http://localhost:4318/v1/traces"`
 	// ShutdownTimeout is the time the service has to stop: to finish the
 	// requests in flight and to export the spans still queued.
-	ShutdownTimeout time.Duration
+	ShutdownTimeout time.Duration `env:"WALLET_SHUTDOWN_TIMEOUT" envDefault:"10s"`
+}
+
+// Validate checks the rules a value has to hold beyond having the type of its
+// field. A broken rule is reported under the name of the environment variable.
+func (c Config) Validate() error {
+	// With no time to stop, every request in flight would be cut off and
+	// every queued span lost the moment the service is asked to stop.
+	if c.ShutdownTimeout <= 0 {
+		return errors.New("WALLET_SHUTDOWN_TIMEOUT: must be positive")
+	}
+	return nil
 }
 
 // Run serves until ctx is cancelled, then stops within cfg.ShutdownTimeout.

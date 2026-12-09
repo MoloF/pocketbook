@@ -3,15 +3,13 @@ package main
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/MoloF/pocketbook/internal/wallet/app"
+	"github.com/caarlos0/env/v11"
 )
 
 func main() {
@@ -24,7 +22,7 @@ func main() {
 }
 
 func run() error {
-	cfg, err := configFromEnv(os.Getenv)
+	cfg, err := configFromEnv(os.Environ())
 	if err != nil {
 		return err
 	}
@@ -35,33 +33,22 @@ func run() error {
 	return app.Run(ctx, cfg)
 }
 
-// configFromEnv reads the configuration from environment variables. A
-// variable that is unset or empty keeps its default; the defaults are the
-// values of .env.example, so the service starts next to the local stand with
-// no environment at all.
-func configFromEnv(getenv func(string) string) (app.Config, error) {
-	cfg := app.Config{
-		HTTPAddr:        "127.0.0.1:8081",
-		TracesEndpoint:  "http://localhost:4318/v1/traces",
-		ShutdownTimeout: 10 * time.Second,
-	}
+// configFromEnv reads the configuration from environ, a list of KEY=value
+// strings as os.Environ returns it, and checks its rules. The variables and
+// their defaults are the tags of app.Config. Nothing but environ is read: the
+// environment of the process counts only when it is what the caller passes.
+func configFromEnv(environ []string) (app.Config, error) {
+	// The library reads the environment of the process when Environment is
+	// nil. env.ToMap never returns nil, not even for an empty environ, so the
+	// map below always replaces that environment.
+	options := env.Options{Environment: env.ToMap(environ)}
 
-	if value := getenv("WALLET_HTTP_ADDR"); value != "" {
-		cfg.HTTPAddr = value
+	var cfg app.Config
+	if err := env.ParseWithOptions(&cfg, options); err != nil {
+		return app.Config{}, err
 	}
-	if value := getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"); value != "" {
-		cfg.TracesEndpoint = value
+	if err := cfg.Validate(); err != nil {
+		return app.Config{}, err
 	}
-	if value := getenv("WALLET_SHUTDOWN_TIMEOUT"); value != "" {
-		timeout, err := time.ParseDuration(value)
-		if err != nil {
-			return app.Config{}, fmt.Errorf("WALLET_SHUTDOWN_TIMEOUT: %w", err)
-		}
-		if timeout <= 0 {
-			return app.Config{}, errors.New("WALLET_SHUTDOWN_TIMEOUT: must be positive")
-		}
-		cfg.ShutdownTimeout = timeout
-	}
-
 	return cfg, nil
 }
