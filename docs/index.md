@@ -67,6 +67,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100013](records/DEC/DEC-100013.md) Назвать исключения в правиле · docs · accepted
 - [DEC-100014](records/DEC/DEC-100014.md) Уточнить фразу канона · docs · accepted
 - [DEC-100015](records/DEC/DEC-100015.md) Оставить номера хаба · docs · accepted
+- [DEC-100016](records/DEC/DEC-100016.md) Готовый выпуск в папку проекта, линтер сразу · docs · accepted
 
 ## Specs
 
