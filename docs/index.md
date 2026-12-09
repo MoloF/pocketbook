@@ -128,6 +128,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100072](records/DEC/DEC-100072.md) 1) Знаки считаются как записаны, с ведущими и хвостовыми нулями: «0999999… · docs · accepted
 - [DEC-100073](records/DEC/DEC-100073.md) Тот же прогон, плюс операции с деньгами напрямую по базе · docs · accepted
 - [DEC-100074](records/DEC/DEC-100074.md) Сверено 2026-12-10 по proxy.golang.org (@latest) и страницам релизов. В go.mod: github.com/jackc/p… · docs · accepted
+- [DEC-100075](records/DEC/DEC-100075.md) 1) Один контейнер PostgreSQL на тестовый пакет, поднимается в TestMain; тег обр… · docs · accepted
 
 ## Specs
 
