@@ -75,6 +75,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100021](records/DEC/DEC-100021.md) Три переменные: `WALLET_HTTP_ADDR` (по умолчанию `127.0.0.1:8081`, там /healthz и /metrics), `OTE… · docs · accepted
 - [DEC-100022](records/DEC/DEC-100022.md) `make migrate` обходит `migrations/<schema>/` и для каждого каталога вызывает `goose -dir m… · docs · accepted
 - [DEC-100023](records/DEC/DEC-100023.md) Стенд одноразовый: именованных томов нет, `make down` выполняет `docker compose d… · docs · accepted
+- [DEC-100024](records/DEC/DEC-100024.md) Prometheus собирает метрики с `host.docker.internal:8081` раз в 5 с; в compose имя сопостав… · docs · accepted
 
 ## Specs
 
