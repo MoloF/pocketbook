@@ -1,0 +1,26 @@
+# Tempo of the local stand: one process, traces on the local disk of the
+# container.
+
+server:
+  http_listen_port: 3200
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          # Without an address the receiver listens on localhost only and the
+          # Collector cannot reach it.
+          endpoint: 0.0.0.0:4317
+
+storage:
+  trace:
+    backend: local
+    wal:
+      path: /var/tempo/wal
+    local:
+      path: /var/tempo/blocks
+
+# No usage statistics are sent to the vendor.
+usage_report:
+  reporting_enabled: false

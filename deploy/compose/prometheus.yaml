@@ -1,0 +1,12 @@
+# Prometheus of the local stand.
+
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  # The services under development run on the host, not in the stand.
+  # host.docker.internal is the host as a container sees it; compose.yaml maps
+  # the name for Linux, where Docker does not provide it.
+  - job_name: wallet
+    static_configs:
+      - targets: ["host.docker.internal:8081"]
