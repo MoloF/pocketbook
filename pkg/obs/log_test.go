@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
+	"net/http"
 	"testing"
 
 	"go.opentelemetry.io/otel/trace"
@@ -92,6 +94,65 @@ func TestLoggerAddsTraceIdentifiers(t *testing.T) {
 			checkLogField(t, line, "span_id", tt.wantSpanID)
 		})
 	}
+}
+
+// BenchmarkLogger measures one log line with the identifiers of a trace. A
+// logger without a group is what every request goes through; a logger with a
+// group builds a handler for each line.
+func BenchmarkLogger(b *testing.B) {
+	ctx := contextWithSpan(b)
+
+	benchmarks := []struct {
+		name   string
+		narrow func(*slog.Logger) *slog.Logger
+	}{
+		{
+			name:   "no group",
+			narrow: func(l *slog.Logger) *slog.Logger { return l },
+		},
+		{
+			name:   "one group",
+			narrow: func(l *slog.Logger) *slog.Logger { return l.WithGroup("request") },
+		},
+	}
+
+	for _, bm := range benchmarks {
+		b.Run(bm.name, func(b *testing.B) {
+			logger := bm.narrow(newLogger(io.Discard))
+			b.ReportAllocs()
+			for b.Loop() {
+				// The fields of the line Middleware writes.
+				logger.InfoContext(ctx, "http request",
+					"route", "GET /healthz",
+					"status", http.StatusOK,
+					"duration_ms", 0.5,
+				)
+			}
+		})
+	}
+}
+
+const (
+	testTraceID = "0af7651916cd43dd8448eb211c80319c"
+	testSpanID  = "b7ad6b7169203331"
+)
+
+// contextWithSpan returns a context that carries a span with the identifiers
+// above.
+func contextWithSpan(tb testing.TB) context.Context {
+	tb.Helper()
+	traceID, err := trace.TraceIDFromHex(testTraceID)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	spanID, err := trace.SpanIDFromHex(testSpanID)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: traceID,
+		SpanID:  spanID,
+	}))
 }
 
 // decodeLogLine fails the test unless out is exactly one JSON object on one
