@@ -2,7 +2,8 @@
 id: RM-0002
 rev: 2
 class: spec
-status: draft
+status: shipped
+shipped: "2026-12-09"
 title: "Этап 2. Контракты"
 parent: MEC-CONTRACTS
 scope: [events]
