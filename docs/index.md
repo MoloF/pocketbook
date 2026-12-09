@@ -106,6 +106,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100051](records/DEC/DEC-100051.md) Одна запись генерации на все команды · docs · accepted
 - [DEC-100052](records/DEC/DEC-100052.md) Тесты дополнены, продуктовые файлы не тронуты. AC-01: 1) конверт — ровно… · docs · accepted
 - [DEC-100053](records/DEC/DEC-100053.md) 1. Версии начинаются с 1. Ноль в `entity_version` конверта значит «версия не з… · docs · accepted
+- [DEC-100054](records/DEC/DEC-100054.md) Ветка раннего выхода и её сообщение убраны из рецепта `proto`. Без контр… · docs · accepted
 
 ## Specs
 
