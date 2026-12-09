@@ -125,6 +125,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100069](records/DEC/DEC-100069.md) Проигрыш, выигрыш и перерасчёт делят один ключ: 'settle:<bet_id>:<версия рез… · docs · accepted
 - [DEC-100070](records/DEC/DEC-100070.md) Не хранить, генерировать тем же шагом, что и контракты · docs · accepted
 - [DEC-100071](records/DEC/DEC-100071.md) Рядом с настройкой sqlc сервиса лежит файл SQL в одну строку — CREATE SCHEMA wal… · docs · accepted
+- [DEC-100072](records/DEC/DEC-100072.md) 1) Знаки считаются как записаны, с ведущими и хвостовыми нулями: «0999999… · docs · accepted
 
 ## Specs
 
