@@ -124,6 +124,35 @@ same defaults, so `go run ./cmd/wallet` works without `.env`.
 | `TRACE_SAMPLING_SLOW_THRESHOLD_MS` | `500` | Traces slower than this are always kept. |
 | `TRACE_SAMPLING_REST_PERCENT` | `10` | Share of the remaining traces that is kept. Traces with an error are always kept. |
 
+The first three are the configuration of the service. It is one struct, `Config` in
+`internal/wallet/app/app.go`: the tag `env` of a field names its variable and the tag
+`envDefault` its default. The service fills the struct from its environment once, when it
+starts, with [caarlos0/env](https://github.com/caarlos0/env). The rules the configuration
+checks beyond the type of a field are in the method `Validate()` of the struct; so far
+there is one, a shutdown timeout above zero.
+
+- A variable that is set but empty gives the default, like a variable that is not set.
+- A value the service cannot use stops it at start: it exits with code 1 and prints one
+  JSON line that says why.
+
+`WALLET_SHUTDOWN_TIMEOUT='ten seconds' go run ./cmd/wallet` prints this line on stdout
+(`go run` adds an `exit status 1` of its own on stderr):
+
+```json
+{"time":"2026-12-09T17:14:03.297463Z","level":"ERROR","msg":"wallet-service failed","error":"env: parse error on field \"ShutdownTimeout\" of type \"time.Duration\": unable to parse duration: time: invalid duration \"ten seconds\""}
+```
+
+A value that cannot be read is reported by the library: the line names the field of the
+struct, `ShutdownTimeout` here, not the variable, and quotes the value. A broken rule is
+reported under the name of the variable: `WALLET_SHUTDOWN_TIMEOUT: must be positive`.
+Both stop the service before it listens.
+
+The address and the traces endpoint are plain strings to the configuration, which takes
+any value. One the service cannot use is reported by the code that uses it, and the line
+names neither the field nor the variable: its `error` starts with `listen on` for the
+address and with `set up telemetry` for the endpoint. The endpoint is checked after the
+service has taken its port.
+
 | Port | Who listens | Variable |
 | --- | --- | --- |
 | 8081 | `wallet` service, on the host | `WALLET_HTTP_ADDR`; fixed under `make load` |
