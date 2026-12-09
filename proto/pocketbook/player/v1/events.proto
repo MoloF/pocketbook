@@ -1,0 +1,26 @@
+syntax = "proto3";
+
+package pocketbook.player.v1;
+
+import "pocketbook/common/v1/envelope.proto";
+import "pocketbook/player/v1/player.proto";
+
+// PlayerUpdated is the whole state of a player that other services may
+// know, not a change of it. It has no personal data.
+//
+// Topic player.events, key player_id. The topic is compacted, so it always
+// holds the last state of every player. Written by player-service; read by
+// wallet-service, which keeps the status and the limits to check a bet
+// against.
+message PlayerUpdated {
+  // entity_version is the version of the player. A consumer applies a state
+  // only when its version is greater than the one it has.
+  pocketbook.common.v1.Envelope envelope = 1;
+  string player_id = 2;
+  PlayerStatus status = 3;
+  string currency = 4;
+  Limits limits = 5;
+  // The player is erased. A consumer keeps the record as a tombstone with
+  // this version: without it a late older event would bring the player back.
+  bool deleted = 6;
+}

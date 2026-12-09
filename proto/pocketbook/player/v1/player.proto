@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+package pocketbook.player.v1;
+
+enum PlayerStatus {
+  PLAYER_STATUS_UNSPECIFIED = 0;
+  PLAYER_STATUS_ACTIVE = 1;
+  // Bets of a blocked player are refused.
+  PLAYER_STATUS_BLOCKED = 2;
+}
+
+// Limits of a player. An amount is a decimal string such as "500.00" in the
+// currency of the player. An empty string means that the limit is not set;
+// a limit of zero is written "0".
+message Limits {
+  // The most the player may stake in a day.
+  string daily_stake = 1;
+}
+
+// KYC is a stub in this project: the two values are all it needs.
+enum KycStatus {
+  KYC_STATUS_UNSPECIFIED = 0;
+  KYC_STATUS_NOT_SUBMITTED = 1;
+  KYC_STATUS_SUBMITTED = 2;
+}
+
+// Profile is a player as player-service keeps them. It carries personal
+// data, so it travels only in the gRPC answers to the BFF: no event, log
+// line or span may contain it.
+message Profile {
+  // A random UUID: the only thing the other services know a player by.
+  string player_id = 1;
+  // Personal data.
+  string full_name = 2;
+  // Personal data.
+  string email = 3;
+  PlayerStatus status = 4;
+  // One per player, set at registration.
+  string currency = 5;
+  Limits limits = 6;
+  KycStatus kyc_status = 7;
+}

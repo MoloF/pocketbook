@@ -1,0 +1,36 @@
+syntax = "proto3";
+
+package pocketbook.line.v1;
+
+import "pocketbook/common/v1/envelope.proto";
+
+enum MarketStatus {
+  MARKET_STATUS_UNSPECIFIED = 0;
+  MARKET_STATUS_OPEN = 1;
+  // Bets on a suspended or closed market are refused.
+  MARKET_STATUS_SUSPENDED = 2;
+  MARKET_STATUS_CLOSED = 3;
+}
+
+// LineUpdated is the whole state of one selection of the line, not a change
+// of it: a consumer takes the fields it needs and can rebuild its copy by
+// reading the topic from the start.
+//
+// Topic line.odds, key selection_id. The topic is compacted, so it always
+// holds the last state of every selection. Written by line-service; read by
+// every instance of wallet-service and of realtime-service with a consumer
+// group of its own, to keep the line in memory.
+message LineUpdated {
+  // entity_version is the version of the selection in the line. A consumer
+  // applies a state only when its version is greater than the one it has; a
+  // bet keeps the version of its odds as odds_version.
+  pocketbook.common.v1.Envelope envelope = 1;
+  string selection_id = 2;
+  // The match. NOT the identifier of the message, which is
+  // envelope.event_id: a consumer does not look for a repeat by this field.
+  string event_id = 3;
+  string market_id = 4;
+  // The odds with the margin, a decimal string such as "1.85".
+  string odds = 5;
+  MarketStatus market_status = 6;
+}

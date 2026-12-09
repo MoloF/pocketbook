@@ -13,6 +13,13 @@ KIND_VERSION          := v0.33.0
 TFLINT_VERSION        := v0.66.0
 TERRAFORM_VERSION     := 1.17.3
 
+# The two plugins buf generates the Go code with. protoc-gen-go is released
+# together with the library google.golang.org/protobuf: its version here is
+# the version of that library in go.mod, so the generated code and the
+# library it calls come from one release.
+PROTOC_GEN_GO_VERSION      := v1.36.12
+PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
+
 # `go install` refuses Terraform: its go.mod has replace directives. make
 # downloads the official archive instead and compares its SHA-256 with the
 # value recorded here, so a changed archive is not installed. The values are
@@ -42,6 +49,10 @@ K6_STAMP            := $(BIN)/.k6-$(K6_VERSION)
 KIND_STAMP          := $(BIN)/.kind-$(KIND_VERSION)
 TFLINT_STAMP        := $(BIN)/.tflint-$(TFLINT_VERSION)
 TERRAFORM_STAMP     := $(BIN)/.terraform-$(TERRAFORM_VERSION)
+
+# make never calls the plugins itself: buf does, by the paths in buf.gen.yaml.
+PROTOC_GEN_GO_STAMP      := $(BIN)/.protoc-gen-go-$(PROTOC_GEN_GO_VERSION)
+PROTOC_GEN_GO_GRPC_STAMP := $(BIN)/.protoc-gen-go-grpc-$(PROTOC_GEN_GO_GRPC_VERSION)
 
 # Local values of the stand: ports, accounts, sampling. .env is not tracked.
 # When it is missing, make builds it with the rule below before it runs any
@@ -74,13 +85,34 @@ KIND_CLUSTER := pocketbook
 # answer in the home directory. The version is pinned here, so it does not.
 export CHECKPOINT_DISABLE := 1
 
-.PHONY: test lint proto migrate up down load infra-up infra-down docker-ready
+.PHONY: test lint proto migrate up down load infra-up infra-down docker-ready gen-ready
 
 # ---------------------------------------------------------------- checks ---
 
-test:
+# gen/, the Go code of the contracts, is not in the repository: it is written
+# again before anything compiles it. buf.gen.yaml empties gen/ first, so the
+# code there is always what the contracts in proto/ say now.
+#
+# The generation is written here and nowhere else: `make test`, `make lint`
+# and `make proto` all start with this step, so the tests that read the
+# generated code prove it for all three. The step itself checks nothing and
+# needs no branch main.
+#
+# `make load` builds the service without this step: no service imports a
+# generated package yet. The stage that makes one use the contracts adds the
+# step there.
+gen-ready: $(BUF_STAMP) $(PROTOC_GEN_GO_STAMP) $(PROTOC_GEN_GO_GRPC_STAMP)
+	$(BUF) generate
+
+# The tests in proto/ read the generated code and run buf themselves, to
+# prove that it rejects a breaking change of a contract.
+test: gen-ready $(BUF_STAMP)
 	go test -race ./...
 
+# The generated code comes first: the linter loads every package, the tests
+# in proto/ among them, and they import it. The linter itself leaves gen/
+# alone, because every file there starts with the "Code generated" line.
+#
 # The second step proves that the import boundaries are guarded: the fixture
 # in testdata/boundaries breaks one, and a linter that accepts it guards
 # nothing. Exit code 1 of golangci-lint means "issues found"; any other code
@@ -89,7 +121,7 @@ test:
 # The last four steps check the Terraform code: its format, the layer as a
 # whole (`validate` needs the provider, so `init` downloads it first) and the
 # tflint rules in every directory under infra/.
-lint: $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP)
+lint: gen-ready $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP)
 	$(GOLANGCI_LINT) run ./...
 	@out=$$($(GOLANGCI_LINT) run --enable-only depguard ./testdata/boundaries/... 2>&1); code=$$?; \
 	if [ $$code -ne 1 ] || ! printf '%s\n' "$$out" | grep -q '(depguard)'; then \
@@ -104,25 +136,42 @@ lint: $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP)
 	$(TERRAFORM) -chdir=$(INFRA_LAYER) validate
 	cd infra && "$(CURDIR)/$(TFLINT)" --recursive
 
-# With no contracts the command says so and succeeds. With contracts it lints
-# them, checks them against main for breaking changes (once main has
-# contracts too) and generates the Go types; buf.gen.yaml arrives with the
-# first contract in RM-0002.
-proto: $(BUF_STAMP)
-	@if [ -z "$$(find proto -name '*.proto' 2>/dev/null | head -n 1)" ]; then \
-		echo "proto: no contracts yet (RM-0002)"; \
-		exit 0; \
-	fi; \
-	set -e; \
+# Generates the Go code first, with the same step as `make test` and
+# `make lint`, then lints the contracts in proto/ and checks them against the
+# local branch main for breaking changes. A contract that does not compile
+# stops the generation, and gen/ stays as it was.
+#
+# The branch is named in full, refs/heads/main, to git and to buf alike. By
+# the short name both take a tag called main before the branch: buf fetches
+# what it compares with, and `git fetch` resolves a short name the way the
+# other git commands do.
+#
+# The files of main are listed into a variable before the list is searched.
+# Listed inside the condition, a git that fails would read as a main without
+# contracts, and the check would be skipped with exit code 0.
+#
+# A local main without contracts leaves nothing to check against, and the
+# command says that it skips the check. Once the contracts are merged, that
+# can only be a local main that is behind origin/main, so the message names
+# the command that brings it up to date.
+proto: gen-ready $(BUF_STAMP)
+	@set -e; \
 	$(BUF) lint; \
-	if ! git rev-parse --verify --quiet main >/dev/null; then \
+	if ! git rev-parse --verify --quiet refs/heads/main >/dev/null; then \
 		echo "proto: no local branch main to check the contracts against"; \
+		echo "Create it with: git fetch origin main:main"; \
 		exit 1; \
 	fi; \
-	if git ls-tree -r --name-only main -- proto | grep -q '\.proto$$'; then \
-		$(BUF) breaking --against '.git#branch=main'; \
+	if ! files=$$(git ls-tree -r --name-only refs/heads/main -- proto); then \
+		echo "proto: git could not list the files of the local branch main, the contracts were not checked for breaking changes"; \
+		exit 1; \
 	fi; \
-	$(BUF) generate
+	if printf '%s\n' "$$files" | grep -q '\.proto$$'; then \
+		$(BUF) breaking --against '.git#ref=refs/heads/main'; \
+	else \
+		echo "proto: the local branch main has no contracts, the check for breaking changes is skipped"; \
+		echo "If the local branch is behind origin/main, bring it up to date with: git fetch origin main:main"; \
+	fi
 
 # One directory per service: internal/<service>/migrations/. A service that
 # owns several schemas still keeps their migrations together and applies them
@@ -244,6 +293,18 @@ $(GOLANGCI_LINT_STAMP):
 $(BUF_STAMP):
 	GOBIN="$(CURDIR)/$(BIN)" go install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
 	@rm -f $(BIN)/.buf-*
+	@touch $@
+
+# The stamps of protoc-gen-go are removed by `-v*`: a plain `-*` would match
+# the stamp of protoc-gen-go-grpc as well.
+$(PROTOC_GEN_GO_STAMP):
+	GOBIN="$(CURDIR)/$(BIN)" go install google.golang.org/protobuf/cmd/protoc-gen-go@$(PROTOC_GEN_GO_VERSION)
+	@rm -f $(BIN)/.protoc-gen-go-v*
+	@touch $@
+
+$(PROTOC_GEN_GO_GRPC_STAMP):
+	GOBIN="$(CURDIR)/$(BIN)" go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(PROTOC_GEN_GO_GRPC_VERSION)
+	@rm -f $(BIN)/.protoc-gen-go-grpc-*
 	@touch $@
 
 $(GOOSE_STAMP):

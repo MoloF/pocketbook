@@ -1,0 +1,29 @@
+# How buf turns the contracts in proto/ into Go code in gen/. `make proto`,
+# `make test` and `make lint` all run it; gen/ is not in the repository.
+version: v2
+
+# gen/ is emptied before every run: a file whose contract is gone does not
+# stay behind, and nothing written by hand can live there.
+clean: true
+
+# The contracts carry no Go option. The import path of a generated package is
+# this prefix and the directory of its .proto file: pocketbook/wallet/v1
+# becomes github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1.
+managed:
+  enabled: true
+  override:
+    - file_option: go_package_prefix
+      value: github.com/MoloF/pocketbook/gen
+
+# The plugins are the binaries make installed into ./bin, in the versions the
+# Makefile pins. buf looks for these paths from the directory it is started
+# in, which under make is the root of the repository.
+plugins:
+  # Messages and enums: <file>.pb.go.
+  - local: bin/protoc-gen-go
+    out: gen
+    opt: paths=source_relative
+  # gRPC clients and server interfaces: <file>_grpc.pb.go.
+  - local: bin/protoc-gen-go-grpc
+    out: gen
+    opt: paths=source_relative

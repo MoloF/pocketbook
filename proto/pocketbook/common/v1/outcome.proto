@@ -1,0 +1,12 @@
+syntax = "proto3";
+
+package pocketbook.common.v1;
+
+// Outcome is the result of a selection as the feed reports it, and the
+// result of a bet once settlement has applied it.
+enum Outcome {
+  OUTCOME_UNSPECIFIED = 0;
+  OUTCOME_WIN = 1;
+  OUTCOME_LOSE = 2;
+  OUTCOME_VOID = 3;
+}

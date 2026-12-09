@@ -1,0 +1,35 @@
+syntax = "proto3";
+
+package pocketbook.wallet.v1;
+
+import "pocketbook/common/v1/envelope.proto";
+
+// BalanceChangeReason is the kind of ledger operation that changed a balance.
+enum BalanceChangeReason {
+  BALANCE_CHANGE_REASON_UNSPECIFIED = 0;
+  BALANCE_CHANGE_REASON_DEPOSIT = 1;
+  BALANCE_CHANGE_REASON_BET_ACCEPTED = 2;
+  BALANCE_CHANGE_REASON_BET_SETTLED = 3;
+  BALANCE_CHANGE_REASON_BET_VOIDED = 4;
+}
+
+// BalanceChanged is the balance of a player after a ledger operation.
+//
+// Topic wallet.events, key player_id. Written by wallet-service, read by
+// realtime-service, which shows the new balance to the player.
+//
+// A balance has no version of its own yet. The stage that writes the event
+// (RM-0005) defines the entity_version of its envelope, and no consumer
+// relies on it before.
+message BalanceChanged {
+  pocketbook.common.v1.Envelope envelope = 1;
+  string player_id = 2;
+  string currency = 3;
+  // Decimal strings such as "12.50": what the player can stake and what
+  // accepted bets hold until they are settled.
+  string available = 4;
+  string held = 5;
+  // The ledger operation that changed the balance.
+  string ledger_tx_id = 6;
+  BalanceChangeReason reason = 7;
+}

@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+package pocketbook.feed.v1;
+
+import "pocketbook/common/v1/envelope.proto";
+import "pocketbook/common/v1/outcome.proto";
+
+// OddsReceived is the raw odds of one selection as the feed gives them.
+//
+// Topic feed.odds, key event_id. Written by feed-simulator, read by
+// line-service.
+message OddsReceived {
+  // entity_version is the version the feed numbers its updates with:
+  // line-service applies an update only when it is greater than the one it
+  // has.
+  pocketbook.common.v1.Envelope envelope = 1;
+  // The match. NOT the identifier of the message, which is
+  // envelope.event_id: a consumer does not look for a repeat by this field.
+  string event_id = 2;
+  string market_id = 3;
+  string selection_id = 4;
+  // The odds before the margin, a decimal string such as "1.85".
+  string raw_odds = 5;
+}
+
+// ResultReported is the result of a market: the outcome of its selections.
+//
+// Topic feed.results, key event_id. Written by feed-simulator, read by
+// settlement-service.
+message ResultReported {
+  message SelectionResult {
+    string selection_id = 1;
+    pocketbook.common.v1.Outcome outcome = 2;
+  }
+
+  // entity_version is the version of the result, the result_version of the
+  // bet and settlement events. A later version of a result settles its bets
+  // again.
+  pocketbook.common.v1.Envelope envelope = 1;
+  // The match. NOT the identifier of the message, which is
+  // envelope.event_id: a consumer does not look for a repeat by this field.
+  string event_id = 2;
+  string market_id = 3;
+  repeated SelectionResult results = 4;
+}

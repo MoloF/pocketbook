@@ -5,6 +5,10 @@
 *.out
 coverage.*
 
+# Go code generated from the contracts in proto/. `make proto`, `make test`
+# and `make lint` write it again every time
+/gen/
+
 # Local configuration and secrets: only .env.example is tracked
 .env
 .env.*
