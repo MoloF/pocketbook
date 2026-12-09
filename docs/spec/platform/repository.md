@@ -1,5 +1,6 @@
 ---
 id: MEC-REPOSITORY
+rev: 2
 class: canon
 tier: 2
 title: "Репозиторий"
@@ -19,16 +20,18 @@ pocketbook/
   cmd/{bff,feed-simulator,line,wallet,settlement,player}/   # core
   cmd/realtime/                                             # outer contour: WebSocket push, subscription commands only
   internal/<service>/{domain,app,adapters}/   # projections live here, per service
+  internal/<service>/migrations/              # SQL migrations of the service: one directory and one goose history per service
   internal/wallet/{betting,ledger}/           # two modules, one transaction; ledger never imports betting
   pkg/{money,outbox,inbox,idem,latch,kafkax,obs,pii}/
   proto/                 # gRPC and Kafka event contracts, buf lint + buf breaking
   gen/                   # generated Go types
-  migrations/<schema>/   # wallet-service owns bet and wallet; one schema each for the others
   deploy/{compose,helm}/
   infra/                 # Terraform
   load/                  # k6 scenarios
   docs/{spec,features,adr,records,runbooks}/   # the spec is Russian, ADRs and runbooks English
 ```
+
+Миграции лежат в каталоге сервиса-владельца; каталога `migrations/` верхнего уровня нет. У wallet-service две схемы, `wallet` и `bet`: их миграции лежат в одной папке и применяются одной историей. У остальных сервисов с базой по одной схеме.
 
 Доменный пакет сервиса не импортирует пакеты других сервисов, и линтер проверяет это в CI. Версия Go — последняя стабильная на момент старта проекта.
 
