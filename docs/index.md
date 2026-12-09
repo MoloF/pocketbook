@@ -91,7 +91,6 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 
 ## Specs
 
-- [docs/features/stage-01-skeleton.md](features/stage-01-skeleton.md) Этап 1. Каркас и наблюдаемость · platform · draft
 - [docs/features/stage-02-contracts.md](features/stage-02-contracts.md) Этап 2. Контракты · events · draft
 - [docs/features/stage-03-ledger.md](features/stage-03-ledger.md) Этап 3. Ledger · money · draft
 - [docs/features/stage-04-shared-packages.md](features/stage-04-shared-packages.md) Этап 4. Общие пакеты · events · draft
@@ -102,3 +101,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [docs/features/stage-09-settlement.md](features/stage-09-settlement.md) Этап 9. Расчёт · betting · draft
 - [docs/features/stage-10-player-and-pii.md](features/stage-10-player-and-pii.md) Этап 10. Игрок и PII · player · draft
 - [docs/features/stage-11-stand-and-proof.md](features/stage-11-stand-and-proof.md) Этап 11. Стенд и доказательства · platform · draft
+
+## Archive — Tier 3, by id only
+
+- [docs/features/stage-01-skeleton.md](features/stage-01-skeleton.md) shipped

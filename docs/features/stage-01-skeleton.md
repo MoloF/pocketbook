@@ -2,7 +2,8 @@
 id: RM-0001
 rev: 2
 class: spec
-status: draft
+status: shipped
+shipped: "2026-12-09"
 title: "Этап 1. Каркас и наблюдаемость"
 parent: DOM-PLATFORM
 scope: [platform]
