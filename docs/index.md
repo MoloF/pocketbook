@@ -81,6 +81,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100027](records/DEC/DEC-100027.md) После `terraform apply` и проверки `bin/kind get clusters` цель `infra-up` спрашивает сам уз… · docs · accepted
 - [DEC-100028](records/DEC/DEC-100028.md) `make infra-down` вызывает `terraform destroy -refresh=false`: состояние не перечитывается,… · docs · accepted
 - [DEC-100029](records/DEC/DEC-100029.md) `runs-on: ubuntu-26.04` в обоих заданиях. На этом образе Docker 29.4 и Compose 5.1, те же ве… · docs · accepted
+- [DEC-100030](records/DEC/DEC-100030.md) В задании `checks` на событии pull request шаг `git fetch --no-tags --depth=1 origin main:main` созд… · docs · accepted
 
 ## Specs
 
