@@ -1,0 +1,49 @@
+# OpenTelemetry Collector of the local stand. The services send every span
+# here; the Collector decides which traces to keep and passes them to Tempo.
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # The decision is taken after the trace has ended, because whether a request
+  # fails or runs slow is not known when its first span starts. A trace is
+  # kept if at least one policy votes for it. The three values come from .env.
+  tail_sampling:
+    decision_wait: ${env:TRACE_SAMPLING_DECISION_WAIT}
+    policies:
+      - name: errors
+        type: status_code
+        status_code:
+          status_codes: [ERROR]
+      - name: slow
+        type: latency
+        latency:
+          threshold_ms: ${env:TRACE_SAMPLING_SLOW_THRESHOLD_MS}
+      - name: share-of-the-rest
+        type: probabilistic
+        probabilistic:
+          sampling_percentage: ${env:TRACE_SAMPLING_REST_PERCENT}
+
+exporters:
+  otlp_grpc:
+    endpoint: tempo:4317
+    tls:
+      # Plain gRPC inside the network of the stand.
+      insecure: true
+
+extensions:
+  # Readiness of the Collector: the image has no shell to run a check in, so
+  # `make up` asks this endpoint from the host.
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [tail_sampling]
+      exporters: [otlp_grpc]
