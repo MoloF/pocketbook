@@ -72,6 +72,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100018](records/DEC/DEC-100018.md) Middleware `pkg/obs` оборачивает маршрут, а не весь сервер. Спан, счётчик, гист… · docs · accepted
 - [DEC-100019](records/DEC/DEC-100019.md) OTLP по HTTP (protobuf) на приёмник Collector `http://localhost:4318/v1/traces`; адрес задаёт пере… · docs · accepted
 - [DEC-100020](records/DEC/DEC-100020.md) Собственный middleware на API OpenTelemetry (около сорока строк), библиотека otelhttp… · docs · accepted
+- [DEC-100021](records/DEC/DEC-100021.md) Три переменные: `WALLET_HTTP_ADDR` (по умолчанию `127.0.0.1:8081`, там /healthz и /metrics), `OTE… · docs · accepted
 
 ## Specs
 
