@@ -104,6 +104,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100049](records/DEC/DEC-100049.md) Оставить как в коде · docs · accepted
 - [DEC-100050](records/DEC/DEC-100050.md) Оставить как в каноне · docs · accepted
 - [DEC-100051](records/DEC/DEC-100051.md) Одна запись генерации на все команды · docs · accepted
+- [DEC-100052](records/DEC/DEC-100052.md) Тесты дополнены, продуктовые файлы не тронуты. AC-01: 1) конверт — ровно… · docs · accepted
 
 ## Specs
 
