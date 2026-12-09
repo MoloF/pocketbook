@@ -56,6 +56,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100005](records/DEC/DEC-100005.md) `make load` без параметров — профиль smoke: 30 с, 20 запросов/с, бюджет только н… · docs · accepted
 - [DEC-100006](records/DEC/DEC-100006.md) Стенд и выдержка на каждом PR · docs · accepted
 - [DEC-100007](records/DEC/DEC-100007.md) На первом этапе только вывод в консоль · docs · accepted
+- [DEC-100008](records/DEC/DEC-100008.md) Предложениями через хаб · docs · accepted
 
 ## Specs
 
