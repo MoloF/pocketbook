@@ -66,10 +66,13 @@ jobs:
       # The Go build cache, which holds the test results too. A cache is
       # never updated under its key, so the key follows the Go sources: a
       # run on new sources starts from the latest cache and saves its own.
+      # The contracts and buf.gen.yaml are sources too: the Go code in gen/ is
+      # generated from them during the run and does not exist yet when the key
+      # is computed.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/go-build
-          key: checks-go-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', '**/*.go') }}
+          key: checks-go-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', '**/*.go', 'proto/**', 'buf.gen.yaml') }}
           restore-keys: |
             checks-go-${{ runner.os }}-${{ runner.arch }}-
 
