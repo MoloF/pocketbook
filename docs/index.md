@@ -92,6 +92,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100038](records/DEC/DEC-100038.md) Принять как есть · docs · accepted
 - [DEC-100039](records/DEC/DEC-100039.md) 1. Push в main, который меняет только docs/ и CLAUDE.md, прогон не запускает. Влад… · docs · accepted
 - [DEC-100040](records/DEC/DEC-100040.md) Тип в заголовке сообщения · docs · accepted
+- [DEC-100041](records/DEC/DEC-100041.md) Не хранить, генерировать перед сборкой · docs · accepted
 
 ## Specs
 
