@@ -1,0 +1,26 @@
+{
+  "smoke": {
+    "rate": 20,
+    "duration": "30s",
+    "budgets": {
+      "errors": 0
+    }
+  },
+  "soak": {
+    "rate": 100,
+    "duration": "5m",
+    "budgets": {
+      "latency_p50_ms": 5,
+      "latency_p95_ms": 20,
+      "latency_p99_ms": 50,
+      "latency_worst_ms": 1000,
+      "errors": 0,
+      "hangs": 0,
+      "rss_slope_mib_per_min": 1,
+      "rss_peak_mib": 200,
+      "goroutines_slope_per_min": 1,
+      "goroutines_peak": 300,
+      "rate_share": 0.95
+    }
+  }
+}

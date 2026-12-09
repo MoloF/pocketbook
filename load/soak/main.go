@@ -1,0 +1,62 @@
+// Command soak is the harness behind `make load`. It starts wallet-service,
+// drives it with k6 at the rate of the chosen profile, samples the memory and
+// the goroutines of the service while the load runs, judges the run against
+// the budgets written next to the scenario and writes a report.
+//
+// The exit code is 0 when the run held every budget and 1 otherwise: a budget
+// was exceeded, the service crashed or hung, or there was nothing to judge.
+//
+// Whatever happens, the harness stops the processes it started before it
+// exits, on an interrupt too.
+package main
+
+import (
+	"context"
+	"flag"
+	"log"
+	"os"
+	"os/signal"
+	"syscall"
+)
+
+func main() {
+	// os.Exit skips deferred calls, so everything that has to be undone is
+	// undone inside realMain.
+	os.Exit(realMain())
+}
+
+func realMain() int {
+	logger := log.New(os.Stdout, "load: ", 0)
+
+	cfg := config{SampleEvery: sampleEvery}
+	flag.StringVar(&cfg.Profile, "profile", "smoke", "profile of the budgets file to run: smoke or soak")
+	flag.StringVar(&cfg.BudgetsPath, "budgets", "load/healthz.budgets.json", "file with the profiles and their budgets")
+	flag.StringVar(&cfg.ScriptPath, "script", "load/healthz.js", "k6 scenario")
+	flag.StringVar(&cfg.ServicePath, "service", "bin/wallet", "wallet-service binary")
+	// Every interface, not the loopback default of the service: Prometheus of
+	// the stand runs in a container and on Linux reaches the host through
+	// the bridge gateway, where a service bound to 127.0.0.1 does not listen.
+	flag.StringVar(&cfg.ServiceAddr, "service-addr", "0.0.0.0:8081", "address the service is started on")
+	flag.StringVar(&cfg.K6Path, "k6", "bin/k6", "k6 binary")
+	flag.StringVar(&cfg.TracesEndpoint, "traces-endpoint", "http://localhost:4318/v1/traces", "Collector endpoint the service exports spans to")
+	flag.StringVar(&cfg.CollectorHealthURL, "collector-health", "http://127.0.0.1:13133/", "health endpoint of the Collector of the stand")
+	flag.StringVar(&cfg.ReportsDir, "reports", "load/reports", "directory the report and the logs are written to")
+	flag.Parse()
+	if flag.NArg() > 0 {
+		logger.Printf("unexpected argument %q", flag.Arg(0))
+		return 1
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+
+	passed, err := run(ctx, cfg, logger)
+	if err != nil {
+		logger.Print(err)
+		return 1
+	}
+	if !passed {
+		return 1
+	}
+	return 0
+}
