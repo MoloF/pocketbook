@@ -1,6 +1,6 @@
 ---
 id: MEC-REPOSITORY
-rev: 3
+rev: 4
 class: canon
 tier: 2
 title: "Репозиторий"
@@ -20,7 +20,7 @@ pocketbook/
   cmd/{bff,feed-simulator,line,wallet,settlement,player}/   # core
   cmd/realtime/                                             # outer contour: WebSocket push, subscription commands only
   internal/<service>/{domain,app,adapters}/   # projections live here, per service
-  internal/<service>/migrations/              # SQL migrations of the service: one directory and one goose history per service
+  internal/<service>/migrations/              # the service's own SQL migrations: one directory and one goose history; a shared package has a history of its own
   internal/wallet/{betting,ledger}/           # two modules, one transaction; ledger never imports betting
   pkg/{money,outbox,inbox,idem,latch,kafkax,obs,pii}/
   proto/                 # gRPC and Kafka event contracts, buf lint + buf breaking
@@ -31,7 +31,7 @@ pocketbook/
   docs/{spec,features,adr,records,runbooks}/   # the spec is Russian, ADRs and runbooks English
 ```
 
-Миграции лежат в каталоге сервиса-владельца; каталога `migrations/` верхнего уровня нет. У wallet-service две схемы, `wallet` и `bet`: их миграции лежат в одной папке и применяются одной историей. У остальных сервисов с базой по одной схеме.
+Миграции самого сервиса лежат в его каталоге; каталога `migrations/` верхнего уровня нет. У wallet-service две схемы, `wallet` и `bet`: их миграции лежат в одной папке и применяются одной историей. У остальных сервисов с базой по одной схеме. Миграции общего пакета (outbox, inbox) лежат в самом пакете: команда миграций применяет их в схему сервиса отдельной историей, со своей таблицей версий на пакет (MEC-PACKAGES).
 
 Доменный пакет сервиса не импортирует пакеты других сервисов, и линтер проверяет это в CI. Версия Go — последняя стабильная на момент старта проекта.
 
