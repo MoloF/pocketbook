@@ -84,6 +84,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100030](records/DEC/DEC-100030.md) В задании `checks` на событии pull request шаг `git fetch --no-tags --depth=1 origin main:main` созд… · docs · accepted
 - [DEC-100031](records/DEC/DEC-100031.md) Оставить шесть, как в коде · docs · accepted
 - [DEC-100032](records/DEC/DEC-100032.md) Исправить сейчас · docs · accepted
+- [DEC-100033](records/DEC/DEC-100033.md) Всегда в корне строки, исправить сейчас · docs · accepted
 
 ## Specs
 
