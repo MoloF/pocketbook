@@ -111,6 +111,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100055](records/DEC/DEC-100055.md) Все шесть операций сейчас · docs · accepted
 - [DEC-100056](records/DEC/DEC-100056.md) Как в спецификации, плюс два индекса · docs · accepted
 - [DEC-100057](records/DEC/DEC-100057.md) Модуль денег сам добавляет к ключу вид операции · docs · accepted
+- [DEC-100058](records/DEC/DEC-100058.md) Оставить `ref=refs/heads/main`. Рецепт `proto` называет ветку полным именем в `git re… · docs · accepted
 
 ## Specs
 
