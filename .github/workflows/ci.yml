@@ -1,0 +1,126 @@
+# Checks of every pull request and of every push to main.
+#
+# The jobs call the same make targets a developer calls. make installs the
+# pinned tools into ./bin itself, so the workflow installs nothing but Go, in
+# the version go.mod names.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+# The token of a run can only read the repository.
+permissions:
+  contents: read
+
+# The runs of a pull request share a group, and a new push to it cancels the
+# run of the previous push. A push to main gets a group of its own, the run
+# ID, so nothing cancels its run or takes its place while it waits. In a
+# group shared by all of main only the newest waiting run would survive, and
+# commits pushed in a series would be left with a cancelled check.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Linters with the import boundaries and the Terraform checks, tests with
+  # the race detector, buf.
+  checks:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # `make proto` compares the contracts with the branch main, and the
+      # checkout of a pull request has no such branch. On a push to main the
+      # branch is the one checked out.
+      - name: Fetch the branch main
+        if: github.event_name == 'pull_request'
+        run: git fetch --no-tags --depth=1 origin main:main
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # The tools make built and the Go build cache. A change of a pinned
+      # version changes the Makefile, and with it the key.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            bin
+            ~/.cache/go-build
+          key: checks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile') }}
+
+      - run: make lint
+      - run: make test
+      - run: make proto
+
+  # Everything that needs Docker: the local stand, the load profiles with the
+  # soak run, the kind cluster through Terraform.
+  stand:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            bin
+            ~/.cache/go-build
+          key: stand-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile') }}
+
+      - run: make up
+      - run: make migrate
+      - run: make load
+      - run: make load PROFILE=soak
+
+      # Also after a failed load step: a run that broke a budget is the one
+      # whose report is needed. The service logs next to the reports are
+      # large and stay on the runner.
+      - name: Upload the load reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: load-reports
+          path: |
+            load/reports/*.md
+            load/reports/*.json
+
+      - run: make down
+
+      - name: No container of the stand is left
+        run: |
+          left=$(docker ps --all --quiet --filter label=com.docker.compose.project=pocketbook)
+          if [ -n "$left" ]; then
+            echo "containers of the stand after make down:"
+            docker ps --all --filter label=com.docker.compose.project=pocketbook
+            exit 1
+          fi
+
+      # Each command twice: the second call must change nothing and succeed.
+      - run: make infra-up
+      - run: make infra-up
+      - run: make infra-down
+      - run: make infra-down
+
+      - name: The commands left the working tree clean
+        run: |
+          status=$(git status --porcelain)
+          if [ -n "$status" ]; then
+            echo "files the commands created or changed:"
+            echo "$status"
+            exit 1
+          fi
