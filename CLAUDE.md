@@ -67,7 +67,7 @@ make down
 make test        # go test -race ./...
 make lint        # линтер и границы импортов
 make proto       # buf lint, buf breaking, генерация в gen/
-make migrate     # goose по схемам
+make migrate     # goose по сервисам
 make load        # сценарии k6; профиль soak пишет отчёт выдержки
 make infra-up    # полный стенд в kind через Terraform
 make infra-down
