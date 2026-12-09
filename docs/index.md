@@ -51,6 +51,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-0001](records/DEC/DEC-0001.md) Pocketbook ведётся через SpecEngine и его хаб · docs · accepted
 - [DEC-100001](records/DEC/DEC-100001.md) Первый слой Terraform уже сейчас · docs · accepted
 - [DEC-100002](records/DEC/DEC-100002.md) Пустой сервис — `cmd/wallet` (wallet-service): запуск и сборка HTTP-сервера в `internal/wa… · docs · accepted
+- [DEC-100003](records/DEC/DEC-100003.md) На этапе 1 в корне лежит `buf.yaml` (модуль `proto`, правила lint STANDARD и breaking FILE);… · docs · accepted
 
 ## Specs
 
