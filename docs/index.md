@@ -66,6 +66,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100012](records/DEC/DEC-100012.md) `internal/<service>/migrations/*.sql`. Каталог сервиса в этом репозитории — `internal/<servic… · docs · accepted
 - [DEC-100013](records/DEC/DEC-100013.md) Назвать исключения в правиле · docs · accepted
 - [DEC-100014](records/DEC/DEC-100014.md) Уточнить фразу канона · docs · accepted
+- [DEC-100015](records/DEC/DEC-100015.md) Оставить номера хаба · docs · accepted
 
 ## Specs
 
