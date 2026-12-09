@@ -3,12 +3,15 @@
 A bet acceptance and settlement core in Go. The project rests on one rule: money and
 events are neither lost nor duplicated, whatever fails.
 
-**Status: stage 1 of 11, the skeleton.** There is no business logic yet. What works:
+**Status: stage 2 of 11, the contracts.** There is no business logic yet. What works:
 
 - a local stand in one command: PostgreSQL, Kafka, Redis, Keycloak and the observability
   stack;
 - an empty `wallet` service with `/healthz`, `/metrics`, a trace for every request and
   JSON logs that carry the trace identifiers;
+- the contracts the services will talk through, in `proto/`: the gRPC API of
+  `wallet-service` and `player-service` and the nine Kafka events, with the Go code
+  generated from them and a check that rejects a breaking change;
 - a smoke and a soak load profile; the soak run writes a report and fails when a recorded
   budget is exceeded;
 - a kind cluster created through Terraform, the first layer of the full stand;
@@ -20,9 +23,9 @@ events are neither lost nor duplicated, whatever fails.
 - Docker Engine 25 or newer with the Compose plugin (Docker Desktop or OrbStack on macOS).
 - `make`, `curl`, `unzip` and `git`.
 
-Nothing else is installed by hand. The linters, buf, goose, k6, kind, tflint and Terraform
-are pinned in the `Makefile`; `make` puts them into `./bin` the first time a command needs
-them and calls them only from there. The first run of a command is therefore slow: the
+Nothing else is installed by hand. The linters, buf with its two Go plugins, goose, k6,
+kind, tflint and Terraform are pinned in the `Makefile`; `make` puts them into `./bin` the
+first time a command needs them and calls them only from there. The first run of a command is therefore slow: the
 tools are built from source and the images are pulled (about 4 GB for the stand, 1 GB for
 the kind node).
 
@@ -46,9 +49,9 @@ something already answers there, so a service started by hand has to be stopped 
 | --- | --- |
 | `make up` | Starts the local stand and returns 0 only when all nine containers are ready. |
 | `make down` | Removes the containers of the stand, their data and its network. |
-| `make test` | `go test -race ./...` |
-| `make lint` | golangci-lint with the import boundaries, and a proof that a fixture breaking a boundary is rejected; then `terraform fmt -check`, `terraform validate` and tflint for `infra/`. |
-| `make proto` | With no contracts it says so and returns 0. With contracts: `buf lint`, `buf breaking` against `main`, code generation. Contracts arrive in stage 2. |
+| `make test` | Generates the Go code of the contracts into `gen/`, then `go test -race ./...`. |
+| `make lint` | Generates the Go code of the contracts into `gen/`; then golangci-lint with the import boundaries, and a proof that a fixture breaking a boundary is rejected; then `terraform fmt -check`, `terraform validate` and tflint for `infra/`. |
+| `make proto` | Generates the Go code of the contracts into `gen/`, then `buf lint` and `buf breaking` against the local branch `main`. See [Contracts](#contracts). |
 | `make migrate` | Applies the migrations of every `internal/<service>/migrations/` with goose and records them in `<service>.goose_db_version`. With no migrations it says so and returns 0 without connecting to the database. |
 | `make load` | Smoke profile: `GET /healthz` at 20 requests/s for 30 s; the only budget is zero errors. Needs `make up`. |
 | `make load PROFILE=soak` | Soak run: 100 requests/s for 5 minutes, a report in `load/reports/`, a non-zero exit code when a budget is exceeded. Needs `make up`. |
@@ -184,6 +187,8 @@ therefore needs port 8081 free.
 | Go | 1.27.5 | `go.mod` |
 | golangci-lint | v2.15.0 | `Makefile` |
 | buf | v1.76.0 | `Makefile` |
+| protoc-gen-go | v1.36.12 | `Makefile`; the same version as `google.golang.org/protobuf` in `go.mod` |
+| protoc-gen-go-grpc | v1.6.2 | `Makefile` |
 | goose | v3.30.2 | `Makefile` |
 | k6 | v2.4.0 | `Makefile` |
 | kind | v0.33.0 | `Makefile` |
@@ -212,6 +217,8 @@ To move to another version:
 - A tool: change its version in the `Makefile`. For Terraform also replace the four
   checksums with the lines of `terraform_<version>_SHA256SUMS` and set the same version in
   `versions.tf`.
+- protoc-gen-go: it is released together with the library the generated code calls, so
+  change it together with `google.golang.org/protobuf` in `go.mod`.
 - The provider: change the version in `versions.tf`, then record the checksums for all
   four platforms:
 
@@ -225,6 +232,141 @@ To move to another version:
   The provider has kind built in and kind supports only the node images of its own
   release, so take the tag and the digest of the node image from the release notes of
   that kind version.
+
+## Contracts
+
+What the services say to each other is written down as Protobuf files in `proto/` and
+checked by buf: the gRPC API the BFF will call and the events that will travel through
+Kafka. Stage 2 has the contracts only: nothing implements a method or publishes an event
+yet.
+
+| File in `proto/pocketbook/` | What it holds |
+| --- | --- |
+| `wallet/v1/wallet_service.proto` | `WalletService`: `PlaceBet`, `GetBet`, `ListBets`, `VoidBet`, `GetBalance`, `Deposit`. |
+| `player/v1/player_service.proto` | `PlayerService`: `Register`, `GetProfile`, `SetLimits`, `SubmitKyc`, `Erase`. |
+| `events.proto` in `feed/v1/`, `line/v1/`, `player/v1/`, `bet/v1/`, `wallet/v1/` and `settlement/v1/` | The events of the table below: every top-level message of these files is an event. In `line/v1/` and `wallet/v1/` the file also declares the enum its event uses. |
+| `common/v1/envelope.proto` | `Envelope`, the first field of every event. |
+| `common/v1/outcome.proto`, `bet/v1/bet.proto`, `player/v1/player.proto` | What methods and events share: the outcome, the bet, the profile and the limits of a player. |
+
+A proto package is `pocketbook.<domain>.v1` and lives in `proto/pocketbook/<domain>/v1/`.
+Its Go package is `github.com/MoloF/pocketbook/gen/pocketbook/<domain>/v1`.
+
+| Topic | Events | Key |
+| --- | --- | --- |
+| `feed.odds` | `OddsReceived` | `event_id` |
+| `feed.results` | `ResultReported` | `event_id` |
+| `line.odds` | `LineUpdated` | `selection_id` |
+| `player.events` | `PlayerUpdated` | `player_id` |
+| `bet.events` | `BetAccepted`, `BetSettlementApplied`, `BetVoided` | `player_id` |
+| `wallet.events` | `BalanceChanged` | `player_id` |
+| `settlement.events` | `BetSettled` | `player_id` |
+
+The stand does not declare these topics yet: that comes with the first publisher, in
+stage 4.
+
+What every contract follows:
+
+- An event is a message of its own and starts with the `Envelope`: `event_id` (a UUID v7),
+  `entity_version`, `brand_id` and `occurred_at`. The bytes of an event do not say which
+  event they are. The Kafka header `event-type` will: it carries the full name of the
+  message, `pocketbook.bet.v1.BetAccepted` for one. The shared packages of stage 4 set and
+  read the header.
+- `entity_version` is the version of the entity the event is about. `LineUpdated` and
+  `PlayerUpdated` carry the whole state of a selection and of a player, and a consumer
+  applies a state only when its version is greater than the one it has.
+- Amounts, odds and limits are decimal strings such as `"12.50"`. `float` and `double` are
+  forbidden, and a test fails on a field of either type.
+- Identifiers are UUIDs in their text form, times are `google.protobuf.Timestamp`,
+  versions are `int64`.
+- Every gRPC request starts with `brand_id` and `player_id`.
+- `PlaceBet` answers a bet refused by a business rule with a normal response that carries
+  one of six codes, not with a gRPC error.
+- Personal data is in the gRPC API of `player-service` only: `full_name`, `email` and
+  `document_number`. No event has a field with one of these names, and a test checks it.
+- The contracts say nothing about Go: the import path of the generated code is set in
+  `buf.gen.yaml`.
+
+### The generated code is not in the repository
+
+`gen/` is ignored by git. The repository holds the contracts, and the Go code is generated
+from them by buf with the plugins `protoc-gen-go` and `protoc-gen-go-grpc`, which `make`
+installs into `./bin` like every other tool.
+
+- `make test`, `make lint` and `make proto` generate the code first, every time, with one
+  and the same step of the `Makefile`. The generation needs nothing: it works on a fresh
+  clone. It empties `gen/` and writes it again, so the code there is always what the
+  contracts say now. A contract that does not compile stops it with the error of buf, and
+  `gen/` stays as it was.
+- Go and an editor generate nothing. On a fresh clone `go build ./...` and
+  `go run ./cmd/wallet` work, because no service imports the generated code yet. But
+  `go vet ./...`, a plain `go test ./...` and the editor stop at the package `proto`, the
+  tests of the contracts. Go reports `no required module provides package
+  github.com/MoloF/pocketbook/gen/pocketbook/bet/v1` at the import in
+  `proto/contracts_test.go` and advises `go get`. Do not follow the advice: the package
+  is not missing from a module, it has not been generated yet. Run `make proto` once
+  after cloning, and again after a contract changed. It generates the code before it
+  checks anything, so the code is there even when the command then stops because the
+  clone has no local branch `main`.
+- Run `go mod tidy` only while `gen/` is there. `proto/contracts_test.go` imports the
+  generated packages, and without them the command fails. The generated gRPC code is also
+  what makes `google.golang.org/grpc` a direct dependency in `go.mod`: no other file
+  imports it yet. The module was in `go.mod` before the contracts, as an indirect
+  dependency that the OTLP trace exporter requires.
+
+### Changing a contract
+
+1. Edit the `.proto` file. A field, a message, an enum value or a method may be added.
+   Nothing may be removed, renamed, moved to another file or given another type or
+   number.
+2. Run `make proto`. It generates the code, checks the contracts with `buf lint` under the
+   rules `STANDARD` and compares them with the local branch `main` under the rules `FILE`.
+   When all is in order it prints the command of the generation, `bin/buf generate`, and
+   nothing else; while the local `main` has no contracts to compare with, two more lines
+   say so (see below).
+3. Run `make test`. A new method or event has to be added to the tables in
+   `proto/contracts_test.go`: the test fails on a method or event the tables do not name.
+4. Commit the `.proto` files. There is nothing to commit from `gen/`.
+
+A breaking change stops `make proto` with a non-zero exit code and the line buf prints
+about it: the file, the line and the column in it, and what was broken. For the field
+`stake` deleted from `PlaceBetRequest`:
+
+```text
+proto/pocketbook/wallet/v1/wallet_service.proto:<line>:<column>:Previously present field "5" with name "stake" on message "PlaceBetRequest" was deleted.
+```
+
+Moving a message to another file is a breaking change too, so the layout of `proto/` is
+final once it is merged. A contract that has to change incompatibly becomes a new
+package, `v2`, next to the old one.
+
+`make proto` compares with the branch `main` of your clone. It names the branch in full,
+`refs/heads/main`, to git and to buf, so a tag called `main` is never taken for it:
+
+- Without that branch it stops with `proto: no local branch main to check the contracts
+  against` and prints the command that creates it. From any other branch,
+  `git fetch origin main:main` creates the branch or brings it up to date.
+- When git cannot read the branch, it stops after the error of git with `proto: git could
+  not list the files of the local branch main, the contracts were not checked for
+  breaking changes`.
+- A local `main` that is behind hides nothing from CI: for a pull request the workflow
+  fetches `main` anew before `make proto`. That run is the barrier.
+- While the local `main` has no contracts at all, there is nothing to compare with. The
+  step is skipped, and `make proto` says so in two lines: `proto: the local branch main
+  has no contracts, the check for breaking changes is skipped` and `If the local branch
+  is behind origin/main, bring it up to date with: git fetch origin main:main`. Once the
+  contracts are merged, a skip can only mean a local `main` that is behind.
+
+`proto/breaking_test.go`, a part of `make test`, proves that the barrier works. Every case
+changes a copy of the contracts and has buf compare it with an untouched copy under the
+`buf.yaml` of the repository:
+
+- A breaking change has to be rejected with exit code 100 and the name of the rule it
+  broke: a field, a method, a message or an enum value deleted; a field renamed,
+  renumbered, given another type or taken out of its `oneof`; two fields that swap their
+  numbers; a message moved to another file; a file moved to another package.
+- An addition has to be accepted: a new field, method, message, enum value or file.
+- A second test breaks every contract file in turn, so no file can be taken out of the
+  check unnoticed.
 
 ## Migrations
 
@@ -305,16 +447,18 @@ spec lands in `main` as a commit of its own, and it starts no run. A pull reques
 checked whole, whatever it changes. The workflow calls the same `make` targets and
 installs nothing itself except Go.
 
-- `checks`: `make lint`, `make test`, `make proto`.
+- `checks`: `make lint`, `make test`, `make proto`. Each of them generates the Go code of
+  the contracts itself; for a pull request the workflow fetches the branch `main`, which
+  `make proto` compares the contracts with.
 - `stand`: `make up`, `make migrate`, `make load`, the soak run with its report attached,
   `make down`, then `make infra-up` and `make infra-down` twice each, and a last step that
   fails when the commands left a file behind in the working tree.
 
 `checks` keeps the Go build cache, test results included, between runs under a key that
-follows the Go sources. `go test` then prints `(cached)` for a package when neither it nor
-anything it imports changed, instead of running its tests again; tests that read a file of
-the repository still run every time, because Go judges such a file by its modification
-time and a checkout makes it new.
+follows the Go sources, the contracts and `buf.gen.yaml`. `go test` then prints `(cached)`
+for a package when neither it nor anything it imports changed, instead of running its
+tests again; tests that read a file of the repository still run every time, because Go
+judges such a file by its modification time and a checkout makes it new.
 
 ## Good to know
 
@@ -335,6 +479,9 @@ time and a checkout makes it new.
 | --- | --- |
 | `cmd/wallet/`, `internal/wallet/` | The `wallet` service: so far an HTTP server with `/healthz` and `/metrics`. |
 | `pkg/obs/` | Logs, metrics and traces shared by all services. |
+| `proto/` | The contracts, gRPC services and Kafka events, and the tests of the contracts. |
+| `gen/` | The Go code generated from the contracts. Not in the repository: `make proto`, `make test` and `make lint` write it. |
+| `buf.yaml`, `buf.gen.yaml` | The lint and breaking rules buf applies to the contracts, and how the Go code is generated. |
 | `deploy/compose/` | The local stand and the configuration of its containers. |
 | `infra/` | Terraform: the full stand in kind. |
 | `load/` | The k6 scenario, the budgets and the harness that judges a run. |
