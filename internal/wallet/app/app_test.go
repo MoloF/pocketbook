@@ -1,0 +1,587 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	dto "github.com/prometheus/client_model/go"
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
+	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	"go.uber.org/goleak"
+	"google.golang.org/protobuf/proto"
+)
+
+// TestMain fails the package if a test leaves a goroutine running: a service
+// that has returned from Run must have stopped everything it started.
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m, closedConnOnItsWayOut)
+}
+
+// After net/http closes a connection whose request it could not read to the
+// end, the goroutine of that connection sleeps for half a second before it
+// exits, to let the client read the response. It is already cut off, so the
+// leak checks do not count it.
+var closedConnOnItsWayOut = goleak.IgnoreAnyFunction("net/http.(*conn).closeWriteAndWait")
+
+// AC-02: the test starts the service and gets 200 from /healthz and a
+// Prometheus response from /metrics.
+func TestServiceAnswersHealthzAndMetrics(t *testing.T) {
+	collector := newFakeCollector(t)
+	service := startService(t, Config{
+		TracesEndpoint:  collector.endpoint(),
+		ShutdownTimeout: 10 * time.Second,
+	})
+
+	requests := []struct {
+		name       string
+		method     string
+		path       string
+		wantStatus int
+	}{
+		{name: "health check", method: http.MethodGet, path: "/healthz", wantStatus: http.StatusOK},
+		{name: "metrics", method: http.MethodGet, path: "/metrics", wantStatus: http.StatusOK},
+		{name: "unknown path", method: http.MethodGet, path: "/unknown", wantStatus: http.StatusNotFound},
+		{name: "method the route does not take", method: http.MethodPost, path: "/healthz", wantStatus: http.StatusMethodNotAllowed},
+	}
+	for _, tt := range requests {
+		t.Run(tt.name, func(t *testing.T) {
+			status, _ := service.do(t, tt.method, tt.path)
+			if status != tt.wantStatus {
+				t.Errorf("%s %s = %d, want %d", tt.method, tt.path, status, tt.wantStatus)
+			}
+		})
+	}
+
+	t.Run("metrics are in the Prometheus text format", func(t *testing.T) {
+		status, body := service.do(t, http.MethodGet, "/metrics")
+		if status != http.StatusOK {
+			t.Fatalf("GET /metrics = %d, want 200", status)
+		}
+		families := parseMetrics(t, body)
+
+		if families["go_goroutines"] == nil {
+			t.Error("go_goroutines is missing")
+		}
+
+		// One GET /healthz was served above. The scrapes and the requests no
+		// route took are not counted.
+		counter := families["http_requests_total"]
+		if counter == nil {
+			t.Fatal("http_requests_total is missing")
+		}
+		if len(counter.GetMetric()) != 1 {
+			t.Fatalf("http_requests_total has %d series, want 1: %v", len(counter.GetMetric()), counter.GetMetric())
+		}
+		series := counter.GetMetric()[0]
+		labels := map[string]string{}
+		for _, label := range series.GetLabel() {
+			labels[label.GetName()] = label.GetValue()
+		}
+		if labels["route"] != "GET /healthz" || labels["status"] != "200" || len(labels) != 2 {
+			t.Errorf("http_requests_total labels = %v, want route=GET /healthz, status=200", labels)
+		}
+		if got := series.GetCounter().GetValue(); got != 1 {
+			t.Errorf("http_requests_total = %v, want 1", got)
+		}
+	})
+
+	if _, err := service.stop(t); err != nil {
+		t.Errorf("service stopped with %v, want nil", err)
+	}
+
+	t.Run("the trace is exported before the service returns", func(t *testing.T) {
+		spans := collector.spanNames(t)
+		if len(spans) != 1 || spans[0] != "GET /healthz" {
+			t.Errorf("collector received spans %v, want exactly one GET /healthz", spans)
+		}
+	})
+}
+
+// A Collector that is down must not be noticed by clients, nor slow the stop.
+func TestServiceRunsWithCollectorDown(t *testing.T) {
+	const shutdownTimeout = 10 * time.Second
+	service := startService(t, Config{
+		TracesEndpoint:  "http://" + closedAddr(t) + "/v1/traces",
+		ShutdownTimeout: shutdownTimeout,
+	})
+
+	for _, path := range []string{"/healthz", "/metrics"} {
+		if status, _ := service.do(t, http.MethodGet, path); status != http.StatusOK {
+			t.Errorf("GET %s with the Collector down = %d, want 200", path, status)
+		}
+	}
+
+	elapsed, err := service.stop(t)
+	if err != nil {
+		t.Errorf("service stopped with %v, want nil", err)
+	}
+	if elapsed > shutdownTimeout/2 {
+		t.Errorf("stop took %v with the Collector down, want it not to wait for the %v deadline", elapsed, shutdownTimeout)
+	}
+}
+
+func TestShutdownHoldsItsDeadline(t *testing.T) {
+	const (
+		shutdownTimeout = 300 * time.Millisecond
+		// Slack for a loaded machine; the timeouts a broken shutdown would
+		// wait for instead (5 s for a request, 10 s for an export) are well
+		// beyond it.
+		slack = 3 * time.Second
+	)
+
+	tests := []struct {
+		name string
+		// stuckRequest: a client has sent a request without its body and
+		// keeps the connection open.
+		stuckRequest bool
+		// hungCollector: the Collector accepts an export and never answers.
+		hungCollector bool
+		wantErr       error
+	}{
+		{
+			name:         "request still in flight",
+			stuckRequest: true,
+			wantErr:      context.DeadlineExceeded,
+		},
+		{
+			name:          "collector does not answer",
+			hungCollector: true,
+			// Lost spans are reported in the log, not as a failed stop.
+			wantErr: nil,
+		},
+		{
+			name:          "both at once share the one deadline",
+			stuckRequest:  true,
+			hungCollector: true,
+			wantErr:       context.DeadlineExceeded,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tracesEndpoint := "http://" + closedAddr(t) + "/v1/traces"
+			if tt.hungCollector {
+				tracesEndpoint = newHungCollector(t)
+			}
+			// Whatever runs from here on belongs to the service or to its
+			// peers' side of a connection, and must be gone when it returns.
+			startedBefore := goleak.IgnoreCurrent()
+			service := startService(t, Config{
+				TracesEndpoint:  tracesEndpoint,
+				ShutdownTimeout: shutdownTimeout,
+			})
+
+			// One traced request, so that there is a span to export.
+			if status, _ := service.do(t, http.MethodGet, "/healthz"); status != http.StatusOK {
+				t.Fatalf("GET /healthz = %d, want 200", status)
+			}
+			if tt.stuckRequest {
+				openStuckRequest(t, service)
+			}
+
+			elapsed, err := service.stop(t)
+
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("service stopped with %v, want %v", err, tt.wantErr)
+			}
+			if elapsed < shutdownTimeout {
+				t.Errorf("service returned after %v, want it to use its %v to finish the work", elapsed, shutdownTimeout)
+			}
+			if elapsed > shutdownTimeout+slack {
+				t.Errorf("service returned after %v, want it to hold the %v deadline", elapsed, shutdownTimeout)
+			}
+
+			// Nothing may outlive the service: neither the goroutine serving
+			// the stuck request nor the export nobody answers. The hung
+			// Collector is still hung here, so an export left in flight would
+			// show up as a goroutine.
+			goleak.VerifyNone(t, startedBefore, closedConnOnItsWayOut)
+		})
+	}
+}
+
+// A client that stops in the middle of its request must not hold its
+// connection, and the goroutine behind it, for longer than readTimeout.
+func TestSlowClientIsDropped(t *testing.T) {
+	const slack = 3 * time.Second
+
+	tests := []struct {
+		name string
+		sent string
+	}{
+		{name: "headers never finished", sent: "GET /healthz HTTP/1.1\r\nHost: wallet\r\n"},
+		{name: "body never sent", sent: requestWithoutItsBody},
+	}
+
+	service := startService(t, Config{
+		TracesEndpoint:  "http://" + closedAddr(t) + "/v1/traces",
+		ShutdownTimeout: 10 * time.Second,
+	})
+
+	// Every client stalls before the first one is waited for, so the test
+	// takes one readTimeout and not one per row.
+	conns := make([]net.Conn, len(tests))
+	for i, tt := range tests {
+		conns[i] = service.dial(t)
+		if _, err := conns[i].Write([]byte(tt.sent)); err != nil {
+			t.Fatalf("%s: write: %v", tt.name, err)
+		}
+	}
+	stalledAt := time.Now()
+
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := conns[i].SetReadDeadline(stalledAt.Add(readTimeout + slack)); err != nil {
+				t.Fatal(err)
+			}
+			// Reading ends when the server closes the connection; only the
+			// deadline above ends it with a timeout.
+			_, err := io.Copy(io.Discard, conns[i])
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				t.Errorf("the connection is still open %v after the client stalled, want it closed after %v", time.Since(stalledAt), readTimeout)
+			}
+		})
+	}
+}
+
+func TestRun(t *testing.T) {
+	collectorDown := "http://" + closedAddr(t) + "/v1/traces"
+
+	var listenConfig net.ListenConfig
+	busy, err := listenConfig.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = busy.Close() })
+
+	tests := []struct {
+		name    string
+		cfg     Config
+		wantErr bool
+	}{
+		{
+			name: "serves until the context is cancelled",
+			cfg:  Config{HTTPAddr: "127.0.0.1:0", TracesEndpoint: collectorDown, ShutdownTimeout: 10 * time.Second},
+		},
+		{
+			name:    "address in use",
+			cfg:     Config{HTTPAddr: busy.Addr().String(), TracesEndpoint: collectorDown, ShutdownTimeout: 10 * time.Second},
+			wantErr: true,
+		},
+		{
+			name:    "address that cannot be listened on",
+			cfg:     Config{HTTPAddr: "not-an-address", TracesEndpoint: collectorDown, ShutdownTimeout: 10 * time.Second},
+			wantErr: true,
+		},
+		{
+			name:    "traces endpoint that is not a URL",
+			cfg:     Config{HTTPAddr: "127.0.0.1:0", TracesEndpoint: "localhost:4318", ShutdownTimeout: 10 * time.Second},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+
+			err := Run(ctx, tt.cfg)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("Run = %v, want an error: %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// A service that cannot start must not keep the port it was given.
+func TestServeClosesListenerWhenTelemetryFails(t *testing.T) {
+	var listenConfig net.ListenConfig
+	listener, err := listenConfig.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	err = serve(context.Background(), Config{TracesEndpoint: "localhost:4318", ShutdownTimeout: time.Second}, listener)
+	if err == nil {
+		t.Fatal("serve succeeded with an unusable traces endpoint, want an error")
+	}
+	if closeErr := listener.Close(); !errors.Is(closeErr, net.ErrClosed) {
+		t.Errorf("listener.Close() = %v, want it closed by serve already", closeErr)
+	}
+}
+
+// A server that stops accepting connections must end the service with an
+// error instead of leaving a process that looks alive and serves nothing.
+func TestServeReturnsWhenTheServerFails(t *testing.T) {
+	var listenConfig net.ListenConfig
+	listener, err := listenConfig.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	cfg := Config{
+		TracesEndpoint:  "http://" + closedAddr(t) + "/v1/traces",
+		ShutdownTimeout: 10 * time.Second,
+	}
+
+	// The context is never cancelled: serve has to return on its own.
+	returned := make(chan error, 1)
+	go func() { returned <- serve(context.Background(), cfg, listener) }()
+
+	if err := listener.Close(); err != nil {
+		t.Fatalf("close listener: %v", err)
+	}
+	select {
+	case err := <-returned:
+		if err == nil {
+			t.Error("serve returned nil after its listener failed, want an error")
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("serve has not returned a minute after its listener failed")
+	}
+}
+
+// runningService is a wallet-service started by a test on a free port.
+type runningService struct {
+	addr   string
+	client *http.Client
+
+	cancel  context.CancelFunc
+	served  chan error
+	stopped bool
+}
+
+func startService(t *testing.T, cfg Config) *runningService {
+	t.Helper()
+	var listenConfig net.ListenConfig
+	listener, err := listenConfig.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	service := &runningService{
+		addr: listener.Addr().String(),
+		// No keep-alive: an idle connection would hold goroutines on both
+		// sides after the test.
+		client: &http.Client{
+			Transport: &http.Transport{DisableKeepAlives: true},
+			Timeout:   10 * time.Second,
+		},
+		cancel: cancel,
+		served: make(chan error, 1),
+	}
+	go func() { service.served <- serve(ctx, cfg, listener) }()
+
+	t.Cleanup(func() {
+		if !service.stopped {
+			_, _ = service.stop(t)
+		}
+	})
+	return service
+}
+
+// do sends a request to the service and returns the status and the body.
+func (s *runningService) do(t *testing.T, method, path string) (int, []byte) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(context.Background(), method, "http://"+s.addr+path, nil)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	response, err := s.client.Do(request)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("%s %s: read body: %v", method, path, err)
+	}
+	return response.StatusCode, body
+}
+
+// dial opens a raw connection to the service, closed when the test ends.
+func (s *runningService) dial(t *testing.T) net.Conn {
+	t.Helper()
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(context.Background(), "tcp", s.addr)
+	if err != nil {
+		t.Fatalf("dial the service: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
+// healthzServed returns how many GET /healthz requests the service has
+// answered with 200, as its /metrics reports it.
+func (s *runningService) healthzServed(t *testing.T) float64 {
+	t.Helper()
+	status, body := s.do(t, http.MethodGet, "/metrics")
+	if status != http.StatusOK {
+		t.Fatalf("GET /metrics = %d, want 200", status)
+	}
+	for _, series := range parseMetrics(t, body)["http_requests_total"].GetMetric() {
+		labels := map[string]string{}
+		for _, label := range series.GetLabel() {
+			labels[label.GetName()] = label.GetValue()
+		}
+		if labels["route"] == "GET /healthz" && labels["status"] == "200" {
+			return series.GetCounter().GetValue()
+		}
+	}
+	return 0
+}
+
+// parseMetrics fails the test unless body is in the Prometheus text format.
+func parseMetrics(t *testing.T, body []byte) map[string]*dto.MetricFamily {
+	t.Helper()
+	parser := expfmt.NewTextParser(model.UTF8Validation)
+	families, err := parser.TextToMetricFamilies(bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("/metrics is not in the Prometheus text format: %v", err)
+	}
+	return families
+}
+
+// stop cancels the context of the service, as a signal does, and returns how
+// long the service took to return and what it returned.
+func (s *runningService) stop(t *testing.T) (time.Duration, error) {
+	t.Helper()
+	s.stopped = true
+	start := time.Now()
+	s.cancel()
+	select {
+	case err := <-s.served:
+		return time.Since(start), err
+	case <-time.After(time.Minute):
+		t.Fatal("the service has not returned a minute after its context was cancelled")
+		return 0, nil
+	}
+}
+
+// fakeCollector stands in for the OpenTelemetry Collector: it records the
+// names of the spans posted to it.
+type fakeCollector struct {
+	server *httptest.Server
+
+	mu       sync.Mutex
+	names    []string
+	problems []string
+}
+
+func newFakeCollector(t *testing.T) *fakeCollector {
+	t.Helper()
+	c := &fakeCollector{}
+	c.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+
+		c.mu.Lock()
+		defer c.mu.Unlock()
+
+		var request coltracepb.ExportTraceServiceRequest
+		if err == nil {
+			err = proto.Unmarshal(body, &request)
+		}
+		if err != nil || r.URL.Path != "/v1/traces" {
+			c.problems = append(c.problems, "unusable export request to "+r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		for _, resourceSpans := range request.GetResourceSpans() {
+			for _, scopeSpans := range resourceSpans.GetScopeSpans() {
+				for _, span := range scopeSpans.GetSpans() {
+					c.names = append(c.names, span.GetName())
+				}
+			}
+		}
+	}))
+	t.Cleanup(c.server.Close)
+	return c
+}
+
+func (c *fakeCollector) endpoint() string {
+	return c.server.URL + "/v1/traces"
+}
+
+// spanNames returns the names of the spans received so far.
+func (c *fakeCollector) spanNames(t *testing.T) []string {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, problem := range c.problems {
+		t.Errorf("collector: %s", problem)
+	}
+	return append([]string(nil), c.names...)
+}
+
+// newHungCollector starts a Collector that accepts an export and never
+// answers it, and returns its endpoint.
+func newHungCollector(t *testing.T) string {
+	t.Helper()
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		// The server notices a dropped connection only after the request
+		// body has been read.
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+	return server.URL + "/v1/traces"
+}
+
+// A request that announces a body and never sends it. The server runs the
+// handler and then waits for the body before it answers.
+const requestWithoutItsBody = "GET /healthz HTTP/1.1\r\nHost: wallet\r\nContent-Length: 1\r\n\r\n"
+
+// openStuckRequest leaves a request in flight until the test ends: the server
+// waits for its body for readTimeout, far longer than the shutdown deadline
+// of the test.
+//
+// It returns once the service has counted the request, which it does when
+// the handler returns. Cancelling the service any earlier could race with
+// the server accepting the connection, and there would be nothing in flight.
+func openStuckRequest(t *testing.T, service *runningService) {
+	t.Helper()
+	before := service.healthzServed(t)
+
+	conn := service.dial(t)
+	if _, err := conn.Write([]byte(requestWithoutItsBody)); err != nil {
+		t.Fatalf("write the request: %v", err)
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	for service.healthzServed(t) == before {
+		if time.Now().After(deadline) {
+			t.Fatal("the service has not taken the request in 10 s")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// closedAddr returns a local address nothing listens on.
+func closedAddr(t *testing.T) string {
+	t.Helper()
+	var listenConfig net.ListenConfig
+	listener, err := listenConfig.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatalf("close listener: %v", err)
+	}
+	return addr
+}
