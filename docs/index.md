@@ -127,6 +127,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100071](records/DEC/DEC-100071.md) Рядом с настройкой sqlc сервиса лежит файл SQL в одну строку — CREATE SCHEMA wal… · docs · accepted
 - [DEC-100072](records/DEC/DEC-100072.md) 1) Знаки считаются как записаны, с ведущими и хвостовыми нулями: «0999999… · docs · accepted
 - [DEC-100073](records/DEC/DEC-100073.md) Тот же прогон, плюс операции с деньгами напрямую по базе · docs · accepted
+- [DEC-100074](records/DEC/DEC-100074.md) Сверено 2026-12-10 по proxy.golang.org (@latest) и страницам релизов. В go.mod: github.com/jackc/p… · docs · accepted
 
 ## Specs
 
