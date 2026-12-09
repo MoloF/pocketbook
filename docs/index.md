@@ -122,6 +122,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100066](records/DEC/DEC-100066.md) Перерасчёт вниз не отказывает никогда. Под блокировкой строки cash иг… · docs · accepted
 - [DEC-100067](records/DEC/DEC-100067.md) В первую миграцию добавлены два индекса. · docs · accepted
 - [DEC-100068](records/DEC/DEC-100068.md) 1) Найти или создать счета. 2) Заблокировать строки счетов игрока, кот… · docs · accepted
+- [DEC-100069](records/DEC/DEC-100069.md) Проигрыш, выигрыш и перерасчёт делят один ключ: 'settle:<bet_id>:<версия рез… · docs · accepted
 
 ## Specs
 
