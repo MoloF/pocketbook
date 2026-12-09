@@ -299,13 +299,22 @@ attaches them to the run as the artifact `load-reports`.
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every pull request and on every push to `main`. It
-calls the same `make` targets and installs nothing itself except Go.
+`.github/workflows/ci.yml` runs on every pull request and on every push to `main`, except
+a push that changes nothing outside `docs/**` and `CLAUDE.md`: every confirmation of the
+spec lands in `main` as a commit of its own, and it starts no run. A pull request is
+checked whole, whatever it changes. The workflow calls the same `make` targets and
+installs nothing itself except Go.
 
 - `checks`: `make lint`, `make test`, `make proto`.
 - `stand`: `make up`, `make migrate`, `make load`, the soak run with its report attached,
   `make down`, then `make infra-up` and `make infra-down` twice each, and a last step that
   fails when the commands left a file behind in the working tree.
+
+`checks` keeps the Go build cache, test results included, between runs under a key that
+follows the Go sources. `go test` then prints `(cached)` for a package when neither it nor
+anything it imports changed, instead of running its tests again; tests that read a file of
+the repository still run every time, because Go judges such a file by its modification
+time and a checkout makes it new.
 
 ## Good to know
 
