@@ -1,6 +1,6 @@
 ---
 id: MEC-REPOSITORY
-rev: 2
+rev: 3
 class: canon
 tier: 2
 title: "Репозиторий"
@@ -45,6 +45,7 @@ pocketbook/
 | Деньги | shopspring/decimal поверх `numeric(36,18)` |
 | Вход и роли | Keycloak; в BFF проверка JWT через go-oidc |
 | Миграции | goose |
+| Конфигурация из окружения | caarlos0/env: структура с тегами, правила на значения в методе `Validate()` |
 | Тесты | testcontainers-go, встроенный фаззинг, `-race` |
 | Логи и телеметрия | slog, OpenTelemetry |
 | WebSocket | coder/websocket |
