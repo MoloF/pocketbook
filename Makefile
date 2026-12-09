@@ -124,22 +124,28 @@ proto: $(BUF_STAMP)
 	fi; \
 	$(BUF) generate
 
-# One directory per schema: migrations/<schema>/. Each schema keeps its own
-# version table, so the history of one never mixes with another's. With no
-# schema directory the command says so and succeeds without connecting to the
-# database: goose itself fails on a missing directory.
+# One directory per service: internal/<service>/migrations/. A service that
+# owns several schemas still keeps their migrations together and applies them
+# as one history. goose records that history in <service>.goose_db_version, a
+# table in the schema named after the service, so the history of one service
+# never mixes with another's. goose creates the table before it applies
+# anything, so the schema must exist by then: schemas are created by the
+# stand, not by a migration.
+#
+# With no such directory the command says so and succeeds without connecting
+# to the database: goose itself fails on a missing directory.
 migrate: $(GOOSE_STAMP)
 	@found=0; \
-	for dir in migrations/*/; do \
+	for dir in internal/*/migrations; do \
 		[ -d "$$dir" ] || continue; \
 		found=1; \
 		if [ -z "$(POSTGRES_DSN)" ]; then \
 			echo "migrate: POSTGRES_DSN is not set"; \
 			exit 1; \
 		fi; \
-		schema=$$(basename "$$dir"); \
-		echo "migrate: schema $$schema"; \
-		$(GOOSE) -dir "$$dir" -table "$$schema.goose_db_version" -allow-missing postgres "$(POSTGRES_DSN)" up || exit 1; \
+		service=$$(basename "$$(dirname "$$dir")"); \
+		echo "migrate: service $$service"; \
+		$(GOOSE) -dir "$$dir" -table "$$service.goose_db_version" -allow-missing postgres "$(POSTGRES_DSN)" up || exit 1; \
 	done; \
 	if [ $$found -eq 0 ]; then \
 		echo "migrate: no migrations yet (RM-0003)"; \
