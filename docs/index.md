@@ -55,6 +55,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100004](records/DEC/DEC-100004.md) Go 1.27.5 — последняя стабильная версия на go.dev на 2026-12-09 (выпущена 2026-12-04):… · docs · accepted
 - [DEC-100005](records/DEC/DEC-100005.md) `make load` без параметров — профиль smoke: 30 с, 20 запросов/с, бюджет только н… · docs · accepted
 - [DEC-100006](records/DEC/DEC-100006.md) Стенд и выдержка на каждом PR · docs · accepted
+- [DEC-100007](records/DEC/DEC-100007.md) На первом этапе только вывод в консоль · docs · accepted
 
 ## Specs
 
