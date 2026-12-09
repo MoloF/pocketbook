@@ -1,0 +1,134 @@
+# golangci-lint v2. `make lint` runs it, and CI calls the same target.
+version: "2"
+
+linters:
+  # errcheck, govet, ineffassign, staticcheck, unused.
+  default: standard
+  enable:
+    - depguard # the import boundaries below
+    - bodyclose # an unclosed response body leaks a connection
+    - errorlint # an error compared with == stops matching once it is wrapped
+    - misspell
+    - noctx # a request sent without a context drops out of its trace
+    - nolintlint
+    - unconvert
+  settings:
+    nolintlint:
+      # A suppressed finding names its linter and says why.
+      require-specific: true
+      require-explanation: true
+
+    # Import boundaries (PRA-ENG-BOUNDARIES). The file globs are matched
+    # against absolute paths and are not anchored to the repository root on
+    # purpose: the fixture in testdata/boundaries is caught by the same glob
+    # as the real code, which is how `make lint` proves a rule works.
+    depguard:
+      rules:
+        # 1. pkg/ does not import internal/: shared packages know nothing
+        #    about the domains.
+        pkg-no-internal:
+          files:
+            - "**/pkg/**"
+          deny:
+            - pkg: github.com/MoloF/pocketbook/internal/
+              desc: pkg/ must not import internal/
+
+        # 2. A service does not import the internal/ of another service.
+        #    One rule per service: everything under internal/ is denied
+        #    except the service's own tree, and in the lax mode the longer
+        #    allow entry wins over the shorter deny entry.
+        bff-own-internal-only:
+          list-mode: lax
+          files:
+            - "**/cmd/bff/**"
+            - "**/internal/bff/**"
+          deny:
+            - pkg: github.com/MoloF/pocketbook/internal/
+              desc: a service must not import the internal/ of another service
+          allow:
+            - github.com/MoloF/pocketbook/internal/bff/
+        wallet-own-internal-only:
+          list-mode: lax
+          files:
+            - "**/cmd/wallet/**"
+            - "**/internal/wallet/**"
+          deny:
+            - pkg: github.com/MoloF/pocketbook/internal/
+              desc: a service must not import the internal/ of another service
+          allow:
+            - github.com/MoloF/pocketbook/internal/wallet/
+        settlement-own-internal-only:
+          list-mode: lax
+          files:
+            - "**/cmd/settlement/**"
+            - "**/internal/settlement/**"
+          deny:
+            - pkg: github.com/MoloF/pocketbook/internal/
+              desc: a service must not import the internal/ of another service
+          allow:
+            - github.com/MoloF/pocketbook/internal/settlement/
+        line-own-internal-only:
+          list-mode: lax
+          files:
+            - "**/cmd/line/**"
+            - "**/internal/line/**"
+          deny:
+            - pkg: github.com/MoloF/pocketbook/internal/
+              desc: a service must not import the internal/ of another service
+          allow:
+            - github.com/MoloF/pocketbook/internal/line/
+        player-own-internal-only:
+          list-mode: lax
+          files:
+            - "**/cmd/player/**"
+            - "**/internal/player/**"
+          deny:
+            - pkg: github.com/MoloF/pocketbook/internal/
+              desc: a service must not import the internal/ of another service
+          allow:
+            - github.com/MoloF/pocketbook/internal/player/
+        feed-simulator-own-internal-only:
+          list-mode: lax
+          files:
+            - "**/cmd/feed-simulator/**"
+            - "**/internal/feed-simulator/**"
+          deny:
+            - pkg: github.com/MoloF/pocketbook/internal/
+              desc: a service must not import the internal/ of another service
+          allow:
+            - github.com/MoloF/pocketbook/internal/feed-simulator/
+        realtime-own-internal-only:
+          list-mode: lax
+          files:
+            - "**/cmd/realtime/**"
+            - "**/internal/realtime/**"
+          deny:
+            - pkg: github.com/MoloF/pocketbook/internal/
+              desc: a service must not import the internal/ of another service
+          allow:
+            - github.com/MoloF/pocketbook/internal/realtime/
+
+        # 3. ledger does not import betting: money does not depend on bets.
+        ledger-no-betting:
+          files:
+            - "**/internal/wallet/ledger/**"
+          deny:
+            - pkg: github.com/MoloF/pocketbook/internal/wallet/betting
+              desc: ledger must not import betting
+
+        # 4. The BFF has no Kafka client, neither the library nor the
+        #    project's wrapper around it.
+        bff-no-kafka:
+          files:
+            - "**/cmd/bff/**"
+            - "**/internal/bff/**"
+          deny:
+            - pkg: github.com/twmb/franz-go
+              desc: the BFF must not use a Kafka client
+            - pkg: github.com/MoloF/pocketbook/pkg/kafkax
+              desc: the BFF must not use a Kafka client
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
