@@ -88,6 +88,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100034](records/DEC/DEC-100034.md) Строку о панике пишет middleware · docs · accepted
 - [DEC-100035](records/DEC/DEC-100035.md) 1. Middleware перехватывает панику, записывает телеметрию и передаёт пани… · docs · accepted
 - [DEC-100036](records/DEC/DEC-100036.md) Вторая история на пакет · docs · accepted
+- [DEC-100037](records/DEC/DEC-100037.md) Конфиг сервиса — структура Go с тегами `env` и `envDefault`; её читает библиот… · docs · accepted
 
 ## Specs
 
