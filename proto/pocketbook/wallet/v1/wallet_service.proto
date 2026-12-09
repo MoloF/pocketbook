@@ -1,0 +1,154 @@
+syntax = "proto3";
+
+package pocketbook.wallet.v1;
+
+import "pocketbook/bet/v1/bet.proto";
+
+// Amounts and odds are decimal strings such as "12.50": the ledger keeps 18
+// fractional digits, and a float cannot carry them. Identifiers are UUIDs in
+// their text form.
+
+// WalletService is the gRPC API of wallet-service. Only the BFF calls it.
+//
+// Every request names the brand and the player it is made for. The BFF takes
+// both from the token; the service filters by them and does not decide who
+// may see what. In GetBet, ListBets and VoidBet player_id is empty when the
+// BFF acts for a member of staff: the service then filters by the brand
+// alone. The trace context travels in the gRPC metadata.
+service WalletService {
+  // REST: POST /bets.
+  //
+  // A bet refused by a business rule is a normal response, not an error: the
+  // refusal is stored under the idempotency key, and a repeat of the request
+  // gets it again. A key that comes with a different request, and a second
+  // request with the same key while the first is still running, are gRPC
+  // status errors; RM-0005 chooses their codes.
+  rpc PlaceBet(PlaceBetRequest) returns (PlaceBetResponse);
+  // REST: GET /bets/{id}.
+  rpc GetBet(GetBetRequest) returns (GetBetResponse);
+  // REST: GET /bets.
+  rpc ListBets(ListBetsRequest) returns (ListBetsResponse);
+  // REST: POST /admin/bets/{id}/void.
+  rpc VoidBet(VoidBetRequest) returns (VoidBetResponse);
+  // REST: GET /balance.
+  rpc GetBalance(GetBalanceRequest) returns (GetBalanceResponse);
+  // REST: POST /deposits, a test top-up of the dev profile.
+  rpc Deposit(DepositRequest) returns (DepositResponse);
+}
+
+// Balance is the money of a player in the one currency the player has.
+message Balance {
+  string currency = 1;
+  // What the player can stake: the cash account.
+  string available = 2;
+  // What accepted bets hold until they are settled: the hold account.
+  string held = 3;
+}
+
+message PlaceBetRequest {
+  string brand_id = 1;
+  string player_id = 2;
+  // The Idempotency-Key header of the REST request; unique together with
+  // player_id and brand_id.
+  string idempotency_key = 3;
+  // Exactly one: only single bets are accepted. A selection carries the odds
+  // and their version as the client saw them.
+  repeated pocketbook.bet.v1.BetSelection selections = 4;
+  string stake = 5;
+}
+
+message PlaceBetResponse {
+  oneof result {
+    PlaceBetAccepted accepted = 1;
+    PlaceBetRejected rejected = 2;
+  }
+}
+
+message PlaceBetAccepted {
+  pocketbook.bet.v1.Bet bet = 1;
+  // The balance after the hold.
+  Balance balance = 2;
+}
+
+message PlaceBetRejected {
+  PlaceBetRejectionCode code = 1;
+  // The current odds of the selection; set only with ODDS_CHANGED.
+  string current_odds = 2;
+}
+
+// PlaceBetRejectionCode names the rule that refused the bet. The REST API
+// returns the same names without the PLACE_BET_REJECTION_CODE_ prefix.
+enum PlaceBetRejectionCode {
+  PLACE_BET_REJECTION_CODE_UNSPECIFIED = 0;
+  // The current odds are lower than the requested ones.
+  PLACE_BET_REJECTION_CODE_ODDS_CHANGED = 1;
+  // The market is suspended or closed.
+  PLACE_BET_REJECTION_CODE_MARKET_SUSPENDED = 2;
+  // The copy of the line the service checks against lags too far behind.
+  PLACE_BET_REJECTION_CODE_LINE_STALE = 3;
+  // Not enough money for the hold.
+  PLACE_BET_REJECTION_CODE_INSUFFICIENT_FUNDS = 4;
+  // The stake is outside the stake limits or over a limit of the player.
+  PLACE_BET_REJECTION_CODE_LIMIT_EXCEEDED = 5;
+  // The player is blocked or deleted.
+  PLACE_BET_REJECTION_CODE_PLAYER_BLOCKED = 6;
+}
+
+message GetBetRequest {
+  string brand_id = 1;
+  string player_id = 2;
+  string bet_id = 3;
+}
+
+message GetBetResponse {
+  pocketbook.bet.v1.Bet bet = 1;
+}
+
+message ListBetsRequest {
+  string brand_id = 1;
+  string player_id = 2;
+  // The largest number of bets to return.
+  int32 page_size = 3;
+  // next_page_token of the previous response; empty for the first page.
+  string page_token = 4;
+}
+
+message ListBetsResponse {
+  repeated pocketbook.bet.v1.Bet bets = 1;
+  // Empty when there are no more bets.
+  string next_page_token = 2;
+}
+
+message VoidBetRequest {
+  string brand_id = 1;
+  string player_id = 2;
+  string bet_id = 3;
+}
+
+message VoidBetResponse {
+  pocketbook.bet.v1.Bet bet = 1;
+}
+
+message GetBalanceRequest {
+  string brand_id = 1;
+  string player_id = 2;
+}
+
+message GetBalanceResponse {
+  Balance balance = 1;
+}
+
+message DepositRequest {
+  string brand_id = 1;
+  string player_id = 2;
+  // A repeat with the same key returns the result of the first request and
+  // moves no money.
+  string idempotency_key = 3;
+  // In the currency of the player.
+  string amount = 4;
+}
+
+message DepositResponse {
+  // The balance after the deposit.
+  Balance balance = 1;
+}

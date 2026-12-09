@@ -1,0 +1,54 @@
+syntax = "proto3";
+
+package pocketbook.bet.v1;
+
+import "google/protobuf/timestamp.proto";
+import "pocketbook/common/v1/outcome.proto";
+
+// Amounts and odds are decimal strings such as "12.50": the ledger keeps 18
+// fractional digits, and a float cannot carry them. Identifiers are UUIDs in
+// their text form.
+
+// BetSelection is one selection of a bet together with its quote.
+message BetSelection {
+  string selection_id = 1;
+  // The odds the client saw. An accepted bet is fixed at them.
+  string odds = 2;
+  // Version of the line these odds were read at.
+  int64 odds_version = 3;
+}
+
+// BetStatus is a projection of the latches of a bet: voided_at wins over
+// settled_at. A bet exists only once it is accepted, so there is no pending
+// status, and a rejected bet is not a bet.
+enum BetStatus {
+  BET_STATUS_UNSPECIFIED = 0;
+  BET_STATUS_ACCEPTED = 1;
+  BET_STATUS_SETTLED = 2;
+  BET_STATUS_VOIDED = 3;
+}
+
+message Bet {
+  string bet_id = 1;
+  string player_id = 2;
+  // Exactly one: only single bets are accepted.
+  repeated BetSelection selections = 3;
+  string stake = 4;
+  // The one currency of the player.
+  string currency = 5;
+  BetStatus status = 6;
+
+  // The next three come from the latest version of the result applied to the
+  // bet and are unset until the bet is settled: OUTCOME_UNSPECIFIED, an empty
+  // payout and result_version 0. The versions of a result start at 1, and a
+  // payout of zero is written "0".
+  pocketbook.common.v1.Outcome outcome = 7;
+  string payout = 8;
+  int64 result_version = 9;
+
+  // The latches. Each is set once and never cleared; accepted_at is always
+  // set.
+  google.protobuf.Timestamp accepted_at = 10;
+  google.protobuf.Timestamp settled_at = 11;
+  google.protobuf.Timestamp voided_at = 12;
+}

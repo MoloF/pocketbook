@@ -1,0 +1,81 @@
+syntax = "proto3";
+
+package pocketbook.player.v1;
+
+import "pocketbook/player/v1/player.proto";
+
+// PlayerService is the gRPC API of player-service. Only the BFF calls it.
+//
+// Every request names the brand and the player it is made for; the BFF takes
+// both from the token. The trace context travels in the gRPC metadata.
+//
+// player-service is the only place that keeps personal data. The fields
+// marked "Personal data" must not reach an event, a log line or a span.
+service PlayerService {
+  // REST: POST /me/profile. The player_id is the one in the token, as in
+  // every other request: the service does not issue its own.
+  rpc Register(RegisterRequest) returns (RegisterResponse);
+  // REST: GET /me.
+  rpc GetProfile(GetProfileRequest) returns (GetProfileResponse);
+  // No REST route calls it yet.
+  rpc SetLimits(SetLimitsRequest) returns (SetLimitsResponse);
+  // REST: POST /me/kyc.
+  rpc SubmitKyc(SubmitKycRequest) returns (SubmitKycResponse);
+  // REST: DELETE /me. Destroys the data key of the player: the personal data
+  // can no longer be read, in the database or in its backups. Bets and
+  // ledger entries stay, they know the player by player_id only.
+  rpc Erase(EraseRequest) returns (EraseResponse);
+}
+
+message RegisterRequest {
+  string brand_id = 1;
+  string player_id = 2;
+  // Personal data.
+  string full_name = 3;
+  // Personal data.
+  string email = 4;
+  // The one currency of the player.
+  string currency = 5;
+}
+
+message RegisterResponse {
+  Profile profile = 1;
+}
+
+message GetProfileRequest {
+  string brand_id = 1;
+  string player_id = 2;
+}
+
+message GetProfileResponse {
+  Profile profile = 1;
+}
+
+message SetLimitsRequest {
+  string brand_id = 1;
+  string player_id = 2;
+  Limits limits = 3;
+}
+
+message SetLimitsResponse {
+  // The limits now in force.
+  Limits limits = 1;
+}
+
+message SubmitKycRequest {
+  string brand_id = 1;
+  string player_id = 2;
+  // Personal data.
+  string document_number = 3;
+}
+
+message SubmitKycResponse {
+  KycStatus kyc_status = 1;
+}
+
+message EraseRequest {
+  string brand_id = 1;
+  string player_id = 2;
+}
+
+message EraseResponse {}

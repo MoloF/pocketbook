@@ -1,0 +1,56 @@
+syntax = "proto3";
+
+package pocketbook.bet.v1;
+
+import "pocketbook/bet/v1/bet.proto";
+import "pocketbook/common/v1/envelope.proto";
+import "pocketbook/common/v1/outcome.proto";
+
+// The three events of the topic bet.events, key player_id: the events of one
+// player arrive in the order they were written. Written by wallet-service;
+// read by settlement-service, which keeps the accepted bets to settle, and
+// by realtime-service, which shows the status of a bet to its player.
+//
+// A bet has no version of its own yet. The stages that write these events
+// (RM-0005, RM-0009) define the entity_version of their envelope, and no
+// consumer relies on it before.
+//
+// Amounts and odds are decimal strings such as "12.50".
+
+// BetAccepted: the bet exists, its stake is held.
+message BetAccepted {
+  pocketbook.common.v1.Envelope envelope = 1;
+  string bet_id = 2;
+  string player_id = 3;
+  // Exactly one: only single bets are accepted.
+  repeated BetSelection selections = 4;
+  string stake = 5;
+  string currency = 6;
+}
+
+// BetSettlementApplied: wallet-service has applied a BetSettled of
+// settlement-service to the bet and moved the money.
+message BetSettlementApplied {
+  pocketbook.common.v1.Envelope envelope = 1;
+  string bet_id = 2;
+  string player_id = 3;
+  pocketbook.common.v1.Outcome outcome = 4;
+  // The meaning of payout is defined by the stage that writes the event
+  // (RM-0009); no consumer relies on it before.
+  string payout = 5;
+  // Version of the result that was applied.
+  int64 result_version = 6;
+}
+
+// BetVoided: the bet was returned with VoidBet.
+message BetVoided {
+  pocketbook.common.v1.Envelope envelope = 1;
+  string bet_id = 2;
+  string player_id = 3;
+  // The next three. The stage that writes the event (RM-0009) defines the
+  // meaning of payout, and what outcome and result_version carry for a bet
+  // returned before it was settled; no consumer relies on them before.
+  pocketbook.common.v1.Outcome outcome = 4;
+  string payout = 5;
+  int64 result_version = 6;
+}

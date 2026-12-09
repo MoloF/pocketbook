@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package pocketbook.settlement.v1;
+
+import "pocketbook/common/v1/envelope.proto";
+import "pocketbook/common/v1/outcome.proto";
+
+// BetSettled is the result of one bet as settlement-service has computed it
+// from a version of a result. A new version of the result gives a new
+// BetSettled for the same bet; there is no event that cancels a settlement.
+//
+// Topic settlement.events, key player_id. Written by settlement-service;
+// read by wallet-service, which sets the latch settled_at and moves the
+// money in one transaction.
+//
+// A bet has no version of its own yet. The stage that writes the event
+// (RM-0009) defines the entity_version of its envelope, and no consumer
+// relies on it before.
+message BetSettled {
+  pocketbook.common.v1.Envelope envelope = 1;
+  string bet_id = 2;
+  string player_id = 3;
+  pocketbook.common.v1.Outcome outcome = 4;
+  // What the bet has to have paid in total under this result, a decimal
+  // string such as "25.00". wallet-service moves only the difference between
+  // it and what it has already moved for the bet.
+  string target_payout = 5;
+  // Version of the result the bet was settled by.
+  int64 result_version = 6;
+}
