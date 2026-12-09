@@ -101,6 +101,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100047](records/DEC/DEC-100047.md) Поле пустое · docs · accepted
 - [DEC-100048](records/DEC/DEC-100048.md) Метод остаётся, маршрут позже · docs · accepted
 - [DEC-100049](records/DEC/DEC-100049.md) Оставить как в коде · docs · accepted
+- [DEC-100050](records/DEC/DEC-100050.md) Оставить как в каноне · docs · accepted
 
 ## Specs
 
