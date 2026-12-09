@@ -1,6 +1,6 @@
 ---
 id: MEC-REPOSITORY
-rev: 5
+rev: 6
 class: canon
 tier: 2
 title: "Репозиторий"
@@ -24,7 +24,7 @@ pocketbook/
   internal/wallet/{betting,ledger}/           # two modules, one transaction; ledger never imports betting
   pkg/{money,outbox,inbox,idem,latch,kafkax,obs,pii}/
   proto/                 # gRPC and Kafka event contracts, buf lint + buf breaking
-  gen/                   # generated Go types
+  gen/                   # generated Go types; not in git: generated from proto/ before a build
   deploy/{compose,helm}/
   infra/                 # Terraform
   load/                  # k6 scenarios
