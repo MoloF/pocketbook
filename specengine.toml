@@ -134,11 +134,12 @@ code  = ["cmd/**", "internal/**", "pkg/**", "proto/**", "gen/**", "migrations/**
          "buf.yaml", "buf.gen.yaml", ".golangci.yml", "README.md", ".env.example",
          "testdata/**", ".gitignore"]
 canon = ["docs/spec/**", "docs/records/**", "docs/adr/**", "docs/features/**", "CLAUDE.md"]
-# Нормы отделов авторежим не применяет: их подтверждает владелец.
+# Auto mode does not apply department practices: the owner confirms them.
 practices = ["docs/spec/practices/**"]
 
-# Авторежим: одна клавиша владельца (`spec auto start`) запускает пачку задач,
-# дальше задачи одобряет и сливает в ветку `auto` правило. Пуш остаётся владельцу.
+# Auto mode: one key press of the owner (`spec auto start`) starts a pack of tasks;
+# from there the rule approves the tasks and lands them in the branch `auto`.
+# Pushing stays with the owner.
 [auto]
 mode          = "local"
 zones         = ["code", "canon"]
