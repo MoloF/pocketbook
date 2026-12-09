@@ -90,6 +90,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100036](records/DEC/DEC-100036.md) Вторая история на пакет · docs · accepted
 - [DEC-100037](records/DEC/DEC-100037.md) Конфиг сервиса — структура Go с тегами `env` и `envDefault`; её читает библиот… · docs · accepted
 - [DEC-100038](records/DEC/DEC-100038.md) Принять как есть · docs · accepted
+- [DEC-100039](records/DEC/DEC-100039.md) 1. Push в main, который меняет только docs/ и CLAUDE.md, прогон не запускает. Влад… · docs · accepted
 
 ## Specs
 
