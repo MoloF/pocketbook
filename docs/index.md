@@ -69,6 +69,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100015](records/DEC/DEC-100015.md) Оставить номера хаба · docs · accepted
 - [DEC-100016](records/DEC/DEC-100016.md) Готовый выпуск в папку проекта, линтер сразу · docs · accepted
 - [DEC-100017](records/DEC/DEC-100017.md) Слой `infra/envs/local/01-platform` вызывает модуль `infra/modules/cluster`; других слоёв и м… · docs · accepted
+- [DEC-100018](records/DEC/DEC-100018.md) Middleware `pkg/obs` оборачивает маршрут, а не весь сервер. Спан, счётчик, гист… · docs · accepted
 
 ## Specs
 
