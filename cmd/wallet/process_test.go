@@ -240,6 +240,7 @@ func TestProcessFailsToStart(t *testing.T) {
 	}{
 		{name: "address in use", env: map[string]string{"WALLET_HTTP_ADDR": busy.Addr().String()}},
 		{name: "shutdown timeout that is not a duration", env: map[string]string{"WALLET_SHUTDOWN_TIMEOUT": "ten seconds"}},
+		{name: "shutdown timeout that is not positive", env: map[string]string{"WALLET_SHUTDOWN_TIMEOUT": "0s"}},
 		{name: "traces endpoint that is not a URL", env: map[string]string{"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "localhost:4318"}},
 	}
 
@@ -483,17 +484,20 @@ func TestDefaultsMatchEnvExample(t *testing.T) {
 		t.Fatalf("read .env.example: %v", err)
 	}
 	example := map[string]string{}
+	// exampleEnviron is the file as an environment: its KEY=value lines.
+	var exampleEnviron []string
 	for _, line := range strings.Split(string(data), "\n") {
 		if key, value, found := strings.Cut(line, "="); found && !strings.HasPrefix(line, "#") {
 			example[key] = value
+			exampleEnviron = append(exampleEnviron, line)
 		}
 	}
 
-	defaults, err := configFromEnv(func(string) string { return "" })
+	defaults, err := configFromEnv(nil)
 	if err != nil {
 		t.Fatalf("configFromEnv: %v", err)
 	}
-	fromExample, err := configFromEnv(func(key string) string { return example[key] })
+	fromExample, err := configFromEnv(exampleEnviron)
 	if err != nil {
 		t.Fatalf("configFromEnv with .env.example: %v", err)
 	}

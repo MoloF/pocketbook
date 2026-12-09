@@ -350,6 +350,36 @@ func TestServeReturnsWhenTheServerFails(t *testing.T) {
 	}
 }
 
+// A broken rule is reported under the name of the environment variable: that
+// is the name the value was set by.
+func TestConfigValidate(t *testing.T) {
+	tests := []struct {
+		name            string
+		shutdownTimeout time.Duration
+		// wantErr is the text of the error; empty when the configuration is
+		// valid.
+		wantErr string
+	}{
+		{name: "positive timeout", shutdownTimeout: 10 * time.Second},
+		{name: "zero timeout", shutdownTimeout: 0, wantErr: "WALLET_SHUTDOWN_TIMEOUT: must be positive"},
+		{name: "negative timeout", shutdownTimeout: -time.Second, wantErr: "WALLET_SHUTDOWN_TIMEOUT: must be positive"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Config{ShutdownTimeout: tt.shutdownTimeout}
+
+			got := ""
+			if err := cfg.Validate(); err != nil {
+				got = err.Error()
+			}
+			if got != tt.wantErr {
+				t.Errorf("Validate error = %q, want %q", got, tt.wantErr)
+			}
+		})
+	}
+}
+
 // runningService is a wallet-service started by a test on a free port.
 type runningService struct {
 	addr   string
