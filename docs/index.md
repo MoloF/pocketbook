@@ -62,6 +62,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100010](records/DEC/DEC-100010.md) Выборка остаётся канонической: все трейсы с ошибкой, все медленнее 50… · docs · accepted
 - [DEC-100011](records/DEC/DEC-100011.md) Пометить закрытым, документ не сокращать · docs · accepted
 - [DEC-100012](records/DEC/DEC-100012.md) `internal/<service>/migrations/*.sql`. Каталог сервиса в этом репозитории — `internal/<servic… · docs · accepted
+- [DEC-100013](records/DEC/DEC-100013.md) Назвать исключения в правиле · docs · accepted
 
 ## Specs
 
