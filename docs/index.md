@@ -57,6 +57,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100006](records/DEC/DEC-100006.md) Стенд и выдержка на каждом PR · docs · accepted
 - [DEC-100007](records/DEC/DEC-100007.md) На первом этапе только вывод в консоль · docs · accepted
 - [DEC-100008](records/DEC/DEC-100008.md) Предложениями через хаб · docs · accepted
+- [DEC-100009](records/DEC/DEC-100009.md) 1. Инструмент — goose. Миграция — один файл .sql с обычным SQL и строкой-ком… · docs · accepted
 
 ## Specs
 
