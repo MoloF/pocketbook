@@ -51,7 +51,6 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [ADR-100001](adr/ADR-100001-shared-code-one-go-module.md) Shared code: one Go module per repository, mechanisms in pkg/, import boundaries held by the linter · platform · accepted
 - [ADR-100002](adr/ADR-100002-language-english-in-code.md) Language: English in code, commit messages, ADRs, runbooks and README; Russian in the spec · docs · accepted
 - [ADR-100003](adr/ADR-100003-observability-first-collector-sampling.md) Observability from day one: logs, metrics and traces in the first service, trace sampling in the Collector · platform · accepted
-- [ADR-100004](adr/ADR-100004-typed-contracts-protobuf-buf.md) Typed contracts: Protobuf and buf, fields are only added · events · accepted
 - [ADR-100005](adr/ADR-100005-typed-contracts-protobuf-buf.md) Typed contracts: Protobuf and buf, fields are only added · events · accepted
 - [DEC-0001](records/DEC/DEC-0001.md) Pocketbook ведётся через SpecEngine и его хаб · docs · accepted
 - [DEC-100001](records/DEC/DEC-100001.md) Первый слой Terraform уже сейчас · docs · accepted
@@ -146,4 +145,5 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 
 ## Archive — Tier 3, by id only
 
+- [ADR-100004](adr/ADR-100004-typed-contracts-protobuf-buf.md) superseded-by ADR-100005
 - [docs/features/stage-01-skeleton.md](features/stage-01-skeleton.md) shipped

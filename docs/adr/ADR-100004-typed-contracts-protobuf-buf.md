@@ -2,7 +2,7 @@
 class: decision
 id: ADR-100004
 title: "Typed contracts: Protobuf and buf, fields are only added"
-status: accepted
+status: superseded-by ADR-100005
 date: "2026-12-10"
 scope: [events]
 canon: MEC-CONTRACTS
