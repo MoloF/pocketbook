@@ -131,8 +131,22 @@ kinds = ["decision"]
 [zones]
 code  = ["cmd/**", "internal/**", "pkg/**", "proto/**", "gen/**", "migrations/**", "deploy/**",
          "infra/**", "load/**", "tools/**", ".github/**", "Makefile", "go.mod", "go.sum",
-         "buf.yaml", "buf.gen.yaml", ".golangci.yml", "README.md", ".env.example"]
+         "buf.yaml", "buf.gen.yaml", ".golangci.yml", "README.md", ".env.example",
+         "testdata/**", ".gitignore"]
 canon = ["docs/spec/**", "docs/records/**", "docs/adr/**", "docs/features/**", "CLAUDE.md"]
+# Нормы отделов авторежим не применяет: их подтверждает владелец.
+practices = ["docs/spec/practices/**"]
+
+# Авторежим: одна клавиша владельца (`spec auto start`) запускает пачку задач,
+# дальше задачи одобряет и сливает в ветку `auto` правило. Пуш остаётся владельцу.
+[auto]
+mode          = "local"
+zones         = ["code", "canon"]
+exclude_zones = ["practices"]
+exclude_kinds = ["practice"]
+branch        = "auto"
+max_tasks     = 10
+max_applies   = 20
 
 [gate]
 mode  = "observe"
