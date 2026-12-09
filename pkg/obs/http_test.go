@@ -3,6 +3,7 @@ package obs
 import (
 	"bytes"
 	"context"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -35,10 +36,16 @@ func TestMiddleware(t *testing.T) {
 		handler     http.HandlerFunc
 		traceparent string
 
+		// wantStatus is the status in the span, the metrics and the log line.
 		wantStatus     int
 		wantSpanStatus codes.Code
 		wantLevel      string
 		wantCallerSpan bool
+		// wantBody is the body the client was sent.
+		wantBody string
+		// wantPanic is the text of the panic the handler ends with, as the
+		// log line gives it. Empty: the handler returns.
+		wantPanic string
 	}{
 		{
 			name:           "handler writes 200",
@@ -62,6 +69,7 @@ func TestMiddleware(t *testing.T) {
 			wantStatus:     http.StatusOK,
 			wantSpanStatus: codes.Unset,
 			wantLevel:      "INFO",
+			wantBody:       "body",
 		},
 		{
 			name:           "client error is not a failure of the service",
@@ -95,6 +103,42 @@ func TestMiddleware(t *testing.T) {
 			wantLevel:      "INFO",
 			wantCallerSpan: true,
 		},
+		{
+			name: "handler panics before it answers",
+			handler: func(http.ResponseWriter, *http.Request) {
+				panicWith("handler failed")
+			},
+			wantStatus:     http.StatusInternalServerError,
+			wantSpanStatus: codes.Error,
+			wantLevel:      "ERROR",
+			wantPanic:      "handler failed",
+		},
+		{
+			// The client may have seen the 200; the telemetry says 500.
+			name: "handler panics after it sent 200 and a body",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("partial body"))
+				panicWith("handler failed")
+			},
+			wantStatus:     http.StatusInternalServerError,
+			wantSpanStatus: codes.Error,
+			wantLevel:      "ERROR",
+			wantBody:       "partial body",
+			wantPanic:      "handler failed",
+		},
+		{
+			// The value net/http stays silent for is a cut-off response like
+			// any other panic when it comes from the handler.
+			name: "handler panics with http.ErrAbortHandler",
+			handler: func(http.ResponseWriter, *http.Request) {
+				panicWith(http.ErrAbortHandler)
+			},
+			wantStatus:     http.StatusInternalServerError,
+			wantSpanStatus: codes.Error,
+			wantLevel:      "ERROR",
+			wantPanic:      http.ErrAbortHandler.Error(),
+		},
 	}
 
 	for _, tt := range tests {
@@ -117,10 +161,26 @@ func TestMiddleware(t *testing.T) {
 				request.Header.Set("traceparent", tt.traceparent)
 			}
 			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
+			passedOn := serveAndRecover(handler, response, request)
 
-			if response.Code != tt.wantStatus {
-				t.Errorf("response status = %d, want %d", response.Code, tt.wantStatus)
+			// After a panic the middleware answers nothing itself and ends
+			// with the panic net/http stays silent for. The client is left
+			// with what the handler had sent; the recorder reports 200 also
+			// when that is nothing.
+			var wantPassedOn any
+			wantSent := tt.wantStatus
+			if tt.wantPanic != "" {
+				wantPassedOn = http.ErrAbortHandler
+				wantSent = http.StatusOK
+			}
+			if passedOn != wantPassedOn {
+				t.Errorf("middleware ended with panic %v, want %v", passedOn, wantPassedOn)
+			}
+			if response.Code != wantSent {
+				t.Errorf("response status = %d, want %d", response.Code, wantSent)
+			}
+			if got := response.Body.String(); got != tt.wantBody {
+				t.Errorf("response body = %q, want %q", got, tt.wantBody)
 			}
 
 			if err := provider.ForceFlush(context.Background()); err != nil {
@@ -146,6 +206,15 @@ func TestMiddleware(t *testing.T) {
 			if span.Status.Code != tt.wantSpanStatus {
 				t.Errorf("span status = %v, want %v", span.Status.Code, tt.wantSpanStatus)
 			}
+			// The description is the name of the status, never the text of a
+			// panic.
+			wantDescription := ""
+			if tt.wantSpanStatus == codes.Error {
+				wantDescription = http.StatusText(tt.wantStatus)
+			}
+			if span.Status.Description != wantDescription {
+				t.Errorf("span status description = %q, want %q", span.Status.Description, wantDescription)
+			}
 			if !seenByHandler.Equal(span.SpanContext) {
 				t.Errorf("handler saw span %v in its context, exported span is %v", seenByHandler, span.SpanContext)
 			}
@@ -156,6 +225,9 @@ func TestMiddleware(t *testing.T) {
 				span.Attributes[0].Key != "http.response.status_code" ||
 				span.Attributes[0].Value.AsInt64() != int64(tt.wantStatus) {
 				t.Errorf("span attributes = %v, want only http.response.status_code=%d", span.Attributes, tt.wantStatus)
+			}
+			if len(span.Events) != 0 {
+				t.Errorf("span has events %v, want none", span.Events)
 			}
 
 			if tt.wantCallerSpan {
@@ -179,6 +251,14 @@ func TestMiddleware(t *testing.T) {
 				t.Errorf("log status = %v, want %d", got, tt.wantStatus)
 			}
 			wantFields := []string{"duration_ms", "level", "msg", "route", "span_id", "status", "time", "trace_id"}
+			if tt.wantPanic != "" {
+				// The two fields a line has only after a panic.
+				wantFields = []string{"duration_ms", "level", "msg", "panic", "route", "span_id", "stack", "status", "time", "trace_id"}
+				checkLogField(t, line, "panic", tt.wantPanic)
+				if stack, _ := line["stack"].(string); !strings.Contains(stack, "obs.panicWith") {
+					t.Errorf("stack does not lead to the function that panicked: %q", stack)
+				}
+			}
 			if got := sortedKeys(line); strings.Join(got, ",") != strings.Join(wantFields, ",") {
 				t.Errorf("log fields = %v, want exactly %v", got, wantFields)
 			}
@@ -198,6 +278,111 @@ func TestMiddleware(t *testing.T) {
 			if got := histogramCount(t, telemetry, pattern); got != 1 {
 				t.Errorf("http_request_duration_seconds{route=%q} counted %d requests, want 1", pattern, got)
 			}
+		})
+	}
+}
+
+// panicWith panics with value. It is a function of its own so that a test can
+// look for its name in the stack of the log line.
+func panicWith(value any) {
+	panic(value)
+}
+
+// serveAndRecover serves the request and returns the value the handler
+// panicked with, nil when it returned.
+func serveAndRecover(handler http.Handler, w http.ResponseWriter, r *http.Request) (panicValue any) {
+	defer func() { panicValue = recover() }()
+	handler.ServeHTTP(w, r)
+	return nil
+}
+
+// net/http writes a line of its own about a panic it recovers, with the
+// address of the client in it and no trace_id. The middleware ends with the
+// one panic value for which the server writes nothing, so the only line about
+// the panic is the middleware's. The server has a path of its own for each
+// protocol, hence both.
+func TestPanicLeavesNoLineInTheServerLog(t *testing.T) {
+	const pattern = "GET /things"
+
+	tests := []struct {
+		name      string
+		http2     bool
+		wantProto int
+	}{
+		{name: "HTTP/1.1", wantProto: 1},
+		{name: "HTTP/2", http2: true, wantProto: 2},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs, serverLog bytes.Buffer
+			exporter := tracetest.NewInMemoryExporter()
+			provider := newTracerProvider(exporter, "test")
+			telemetry := newTelemetry(newLogger(&logs), newMetrics(), provider)
+
+			// Written by the handler; read after the server is closed.
+			var servedProto int
+			mux := http.NewServeMux()
+			mux.Handle(pattern, telemetry.Middleware(pattern, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				servedProto = r.ProtoMajor
+				panicWith("handler failed")
+			})))
+
+			server := httptest.NewUnstartedServer(mux)
+			server.Config.ErrorLog = log.New(&serverLog, "", 0)
+			if tt.http2 {
+				server.EnableHTTP2 = true
+				server.StartTLS()
+			} else {
+				server.Start()
+			}
+			// Closing a closed server is allowed: this call is for a test
+			// that fails before it closes the server itself.
+			defer server.Close()
+
+			request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL+"/things", nil)
+			if err != nil {
+				t.Fatalf("build the request: %v", err)
+			}
+			response, err := server.Client().Do(request)
+			if err == nil {
+				_ = response.Body.Close()
+				t.Errorf("client got response %d, want the connection or the stream cut off", response.StatusCode)
+			}
+
+			// Close waits for the goroutine of each connection. In
+			// HTTP/1.1 the handler runs on it, so nothing is written
+			// after Close. In HTTP/2 the handler has a goroutine of its
+			// own that Close does not wait for, and after a panic the
+			// server queues RST_STREAM before it writes its line. What
+			// the handler and the middleware write comes before that
+			// reset, so both rows are deterministic while the server
+			// stays silent. If its line came back, the HTTP/2 row could
+			// read serverLog too early: only the HTTP/1.1 row is sure
+			// to fail.
+			server.Close()
+			if err := provider.ForceFlush(context.Background()); err != nil {
+				t.Fatalf("flush spans: %v", err)
+			}
+			exported := exporter.GetSpans()
+			if err := provider.Shutdown(context.Background()); err != nil {
+				t.Fatalf("shut the provider down: %v", err)
+			}
+
+			if servedProto != tt.wantProto {
+				t.Errorf("request served over HTTP/%d, want HTTP/%d", servedProto, tt.wantProto)
+			}
+			if serverLog.Len() != 0 {
+				t.Errorf("server log is not empty: %s", serverLog.String())
+			}
+			if len(exported) != 1 {
+				t.Fatalf("exported %d spans, want exactly 1", len(exported))
+			}
+
+			line := decodeLogLine(t, logs.Bytes())
+			checkLogField(t, line, "level", "ERROR")
+			checkLogField(t, line, "panic", "handler failed")
+			checkLogField(t, line, "trace_id", exported[0].SpanContext.TraceID().String())
 		})
 	}
 }
