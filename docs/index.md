@@ -129,6 +129,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100073](records/DEC/DEC-100073.md) Тот же прогон, плюс операции с деньгами напрямую по базе · docs · accepted
 - [DEC-100074](records/DEC/DEC-100074.md) Сверено 2026-12-10 по proxy.golang.org (@latest) и страницам релизов. В go.mod: github.com/jackc/p… · docs · accepted
 - [DEC-100075](records/DEC/DEC-100075.md) 1) Один контейнер PostgreSQL на тестовый пакет, поднимается в TestMain; тег обр… · docs · accepted
+- [DEC-100076](records/DEC/DEC-100076.md) 1) make up после готовности стенда вызывает make migrate. 2) Рецепт migrate получае… · docs · accepted
 
 ## Specs
 
