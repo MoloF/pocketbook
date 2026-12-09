@@ -80,6 +80,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100026](records/DEC/DEC-100026.md) Образы: postgres:19.0, apache/kafka:4.4.0, redis:8.12.2, quay.io/keycloak/keycloak:26.8.2, otel/opentelemetry-collector… · docs · accepted
 - [DEC-100027](records/DEC/DEC-100027.md) После `terraform apply` и проверки `bin/kind get clusters` цель `infra-up` спрашивает сам уз… · docs · accepted
 - [DEC-100028](records/DEC/DEC-100028.md) `make infra-down` вызывает `terraform destroy -refresh=false`: состояние не перечитывается,… · docs · accepted
+- [DEC-100029](records/DEC/DEC-100029.md) `runs-on: ubuntu-26.04` в обоих заданиях. На этом образе Docker 29.4 и Compose 5.1, те же ве… · docs · accepted
 
 ## Specs
 
