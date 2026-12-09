@@ -49,7 +49,7 @@ something already answers there, so a service started by hand has to be stopped 
 | `make test` | `go test -race ./...` |
 | `make lint` | golangci-lint with the import boundaries, and a proof that a fixture breaking a boundary is rejected; then `terraform fmt -check`, `terraform validate` and tflint for `infra/`. |
 | `make proto` | With no contracts it says so and returns 0. With contracts: `buf lint`, `buf breaking` against `main`, code generation. Contracts arrive in stage 2. |
-| `make migrate` | Applies the migrations of every `migrations/<schema>/` with goose. With no migrations it says so and returns 0 without connecting to the database. |
+| `make migrate` | Applies the migrations of every `internal/<service>/migrations/` with goose and records them in `<service>.goose_db_version`. With no migrations it says so and returns 0 without connecting to the database. |
 | `make load` | Smoke profile: `GET /healthz` at 20 requests/s for 30 s; the only budget is zero errors. Needs `make up`. |
 | `make load PROFILE=soak` | Soak run: 100 requests/s for 5 minutes, a report in `load/reports/`, a non-zero exit code when a budget is exceeded. Needs `make up`. |
 | `make infra-up` | Creates the kind cluster `pocketbook` through Terraform and returns 0 only when its node is Ready. |
@@ -204,7 +204,11 @@ already and apply from the first migration, in stage 3:
 
 - The tool is goose. A migration is one `.sql` file with plain SQL after a `-- +goose Up`
   line.
-- One directory per schema, `migrations/<schema>/`, and one version table per schema.
+- One directory per service, `internal/<service>/migrations/`, next to the code that uses
+  the tables. There is no top-level `migrations/` directory.
+- The migrations in that directory are one history, also when the service owns several
+  schemas: they are applied in one order and recorded in `<service>.goose_db_version`, a
+  table in the schema named after the service.
 - A version is a UTC timestamp. A migration with an earlier timestamp that is merged later
   is still applied on the next run (`-allow-missing`); files are not renamed.
 - A migration merged into `main` is never edited. A fix is a new migration.
@@ -278,6 +282,11 @@ calls the same `make` targets and installs nothing itself except Go.
 
 - `/metrics` and the 404 and 405 answers are not traced, counted or logged per request:
   only the routes of the service are.
+- A request whose handler panics is traced, counted and logged like any other, with
+  status 500 whatever the handler had already sent: its span is marked as an error and its
+  log line has the level `ERROR`, the `trace_id`, the text of the panic and the stack. The
+  client gets no 500: the connection is closed. net/http writes no line of its own about
+  the panic, so the address of the client does not reach the log.
 - `go run ./cmd/wallet` exits with 1 after Ctrl+C. That is `go run` reporting the signal;
   the built binary stops cleanly and exits with 0.
 - The data of the stand does not survive `make down`.
