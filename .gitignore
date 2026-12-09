@@ -17,6 +17,10 @@ coverage.*
 *.tfvars
 !example.tfvars
 
+# Kubeconfig a Terraform layer writes next to itself (and the lock file kind
+# holds while writing it): it carries the keys of the local cluster
+/infra/envs/*/*/kubeconfig*
+
 # Load and soak reports are evidence attached to a task, not source
 /load/reports/
 
