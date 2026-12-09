@@ -76,6 +76,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100022](records/DEC/DEC-100022.md) `make migrate` обходит `migrations/<schema>/` и для каждого каталога вызывает `goose -dir m… · docs · accepted
 - [DEC-100023](records/DEC/DEC-100023.md) Стенд одноразовый: именованных томов нет, `make down` выполняет `docker compose d… · docs · accepted
 - [DEC-100024](records/DEC/DEC-100024.md) Prometheus собирает метрики с `host.docker.internal:8081` раз в 5 с; в compose имя сопостав… · docs · accepted
+- [DEC-100025](records/DEC/DEC-100025.md) Частота, длительность и бюджеты обоих профилей записаны в `load/healthz.budg… · docs · accepted
 
 ## Specs
 
