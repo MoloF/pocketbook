@@ -48,6 +48,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 ## Decisions
 
 - [ADR-001](adr/ADR-001-stability-soak-policy.md) Stability policy: soak runs, a robust memory slope and loop watchdogs · platform · accepted
+- [ADR-100001](adr/ADR-100001-shared-code-one-go-module.md) Shared code: one Go module per repository, mechanisms in pkg/, import boundaries held by the linter · platform · accepted
 - [DEC-0001](records/DEC/DEC-0001.md) Pocketbook ведётся через SpecEngine и его хаб · docs · accepted
 - [DEC-100001](records/DEC/DEC-100001.md) Первый слой Terraform уже сейчас · docs · accepted
 - [DEC-100002](records/DEC/DEC-100002.md) Пустой сервис — `cmd/wallet` (wallet-service): запуск и сборка HTTP-сервера в `internal/wa… · docs · accepted
