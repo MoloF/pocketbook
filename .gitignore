@@ -1,0 +1,31 @@
+# Build output and local tools
+/bin/
+/dist/
+*.test
+*.out
+coverage.*
+
+# Local configuration and secrets: only .env.example is tracked
+.env
+.env.*
+!.env.example
+
+# Terraform local state
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!example.tfvars
+
+# Load and soak reports are evidence attached to a task, not source
+/load/reports/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Agent worktrees and local agent settings
+.claude/worktrees/
+.claude/settings.local.json

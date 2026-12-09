@@ -1,0 +1,65 @@
+---
+class: generated
+generator: spec export index
+source: front-matter of the repository's documents
+---
+
+# Documentation index
+
+<!-- Built by `spec export index`. Manual edits are overwritten on rebuild, and `spec check` rejects them. -->
+
+Reading protocol (§9): this index, then at most three documents. Needing a third step means the index is wrong: fix it rather than reading further.
+
+## Canon
+
+- [CLAUDE.md](../CLAUDE.md) Pocketbook — ядро приёма и расчёта ставок ·  · tier 0
+- [docs/spec/architecture/README.md](spec/architecture/README.md) Архитектура ·  · tier 1
+- [docs/spec/architecture/contours.md](spec/architecture/contours.md) Ядро и внешний контур ·  · tier 2
+- [docs/spec/architecture/projections.md](spec/architecture/projections.md) Проекции ·  · tier 2
+- [docs/spec/architecture/rules.md](spec/architecture/rules.md) Архитектурные правила ·  · tier 2
+- [docs/spec/architecture/scaling.md](spec/architecture/scaling.md) Параллелизм и горизонтальное масштабирование ·  · tier 2
+- [docs/spec/architecture/services.md](spec/architecture/services.md) Сервисы и границы данных ·  · tier 2
+- [docs/spec/betting/README.md](spec/betting/README.md) Ставка ·  · tier 1
+- [docs/spec/betting/line.md](spec/betting/line.md) Фид и линия ·  · tier 2
+- [docs/spec/betting/placement.md](spec/betting/placement.md) Приём ставки ·  · tier 2
+- [docs/spec/betting/settlement.md](spec/betting/settlement.md) Расчёт и перерасчёт ·  · tier 2
+- [docs/spec/betting/status.md](spec/betting/status.md) Статус как проекция защёлок ·  · tier 2
+- [docs/spec/edge/README.md](spec/edge/README.md) Вход и доставка ·  · tier 1
+- [docs/spec/edge/bff.md](spec/edge/bff.md) BFF и доступ ·  · tier 2
+- [docs/spec/edge/realtime.md](spec/edge/realtime.md) realtime-service ·  · tier 2
+- [docs/spec/events/README.md](spec/events/README.md) События ·  · tier 1
+- [docs/spec/events/contracts.md](spec/events/contracts.md) Контракты ·  · tier 2
+- [docs/spec/events/kafka.md](spec/events/kafka.md) Kafka ·  · tier 2
+- [docs/spec/events/outbox.md](spec/events/outbox.md) Outbox и inbox ·  · tier 2
+- [docs/spec/money/README.md](spec/money/README.md) Деньги ·  · tier 1
+- [docs/spec/money/idempotency.md](spec/money/idempotency.md) Идемпотентность ·  · tier 2
+- [docs/spec/money/ledger.md](spec/money/ledger.md) Ledger ·  · tier 2
+- [docs/spec/platform/README.md](spec/platform/README.md) Платформа ·  · tier 1
+- [docs/spec/platform/infrastructure.md](spec/platform/infrastructure.md) Стенды: docker-compose и Terraform ·  · tier 2
+- [docs/spec/platform/observability.md](spec/platform/observability.md) Observability ·  · tier 2
+- [docs/spec/platform/packages.md](spec/platform/packages.md) Общие пакеты ·  · tier 2
+- [docs/spec/platform/repository.md](spec/platform/repository.md) Репозиторий ·  · tier 2
+- [docs/spec/player/README.md](spec/player/README.md) Игрок ·  · tier 1
+- [docs/spec/player/pii.md](spec/player/pii.md) PII ·  · tier 2
+- [docs/spec/pocketbook.md](spec/pocketbook.md) Pocketbook ·  · tier 2
+- [docs/spec/practices/engineering/stability.md](spec/practices/engineering/stability.md) Разработка: стабильность и выдержка · practices · tier 2
+- [docs/spec/practices/engineering/workflow.md](spec/practices/engineering/workflow.md) Разработка: правила работы · practices · tier 2
+
+## Decisions
+
+- [ADR-001](adr/ADR-001-stability-soak-policy.md) Stability policy: soak runs, a robust memory slope and loop watchdogs · platform · accepted
+- [DEC-0001](records/DEC/DEC-0001.md) Pocketbook ведётся через SpecEngine и его хаб · docs · accepted
+
+## Specs
+
+- [docs/features/stage-01-skeleton.md](features/stage-01-skeleton.md) Этап 1. Каркас и наблюдаемость · platform · draft
+- [docs/features/stage-02-contracts.md](features/stage-02-contracts.md) Этап 2. Контракты · events · draft
+- [docs/features/stage-03-ledger.md](features/stage-03-ledger.md) Этап 3. Ledger · money · draft
+- [docs/features/stage-04-shared-packages.md](features/stage-04-shared-packages.md) Этап 4. Общие пакеты · events · draft
+- [docs/features/stage-05-bet-placement.md](features/stage-05-bet-placement.md) Этап 5. Приём ставки · betting · draft
+- [docs/features/stage-06-feed-and-line.md](features/stage-06-feed-and-line.md) Этап 6. Фид и линия · betting · draft
+- [docs/features/stage-07-bff.md](features/stage-07-bff.md) Этап 7. BFF · edge · draft
+- [docs/features/stage-08-realtime.md](features/stage-08-realtime.md) Этап 8. realtime · edge · draft
+- [docs/features/stage-09-settlement.md](features/stage-09-settlement.md) Этап 9. Расчёт · betting · draft
+- [docs/features/stage-10-player-and-pii.md](features/stage-10-player-and-pii.md) Этап 10. Игрок и PII · player · draft
+- [docs/features/stage-11-stand-and-proof.md](features/stage-11-stand-and-proof.md) Этап 11. Стенд и доказательства · platform · draft
