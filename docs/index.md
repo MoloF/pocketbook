@@ -95,6 +95,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100041](records/DEC/DEC-100041.md) Не хранить, генерировать перед сборкой · docs · accepted
 - [DEC-100042](records/DEC/DEC-100042.md) Оставить до первого отправителя · docs · accepted
 - [DEC-100043](records/DEC/DEC-100043.md) 1. События: все девять из MEC-CONTRACTS, включая `OddsReceived` и `ResultReported` (верен AC-01). · docs · accepted
+- [DEC-100044](records/DEC/DEC-100044.md) 1. Суммы, коэффициенты, лимиты — `string` с десятичной записью; `float` и `double… · docs · accepted
 
 ## Specs
 
