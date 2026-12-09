@@ -120,6 +120,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100064](records/DEC/DEC-100064.md) Счёт создаётся при первой операции; у дома одна ненулевая константа · docs · accepted
 - [DEC-100065](records/DEC/DEC-100065.md) У счетов дома (house_deposits, house_bets) кэш баланса не ведётся: проводки пишут… · docs · accepted
 - [DEC-100066](records/DEC/DEC-100066.md) Перерасчёт вниз не отказывает никогда. Под блокировкой строки cash иг… · docs · accepted
+- [DEC-100067](records/DEC/DEC-100067.md) В первую миграцию добавлены два индекса. · docs · accepted
 
 ## Specs
 
