@@ -86,6 +86,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100032](records/DEC/DEC-100032.md) Исправить сейчас · docs · accepted
 - [DEC-100033](records/DEC/DEC-100033.md) Всегда в корне строки, исправить сейчас · docs · accepted
 - [DEC-100034](records/DEC/DEC-100034.md) Строку о панике пишет middleware · docs · accepted
+- [DEC-100035](records/DEC/DEC-100035.md) 1. Middleware перехватывает панику, записывает телеметрию и передаёт пани… · docs · accepted
 
 ## Specs
 
