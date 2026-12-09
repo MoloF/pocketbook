@@ -110,6 +110,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100054](records/DEC/DEC-100054.md) Ветка раннего выхода и её сообщение убраны из рецепта `proto`. Без контр… · docs · accepted
 - [DEC-100055](records/DEC/DEC-100055.md) Все шесть операций сейчас · docs · accepted
 - [DEC-100056](records/DEC/DEC-100056.md) Как в спецификации, плюс два индекса · docs · accepted
+- [DEC-100057](records/DEC/DEC-100057.md) Модуль денег сам добавляет к ключу вид операции · docs · accepted
 
 ## Specs
 
