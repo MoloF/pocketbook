@@ -235,12 +235,13 @@ proto: gen-ready $(BUF_STAMP)
 # connects under the role of the service, and the stand has set the search
 # path of that role to its schema (deploy/compose/postgres/init.sh).
 #
-# goose connects as the service does: with the role of the service, which
-# owns its schema, and by the connection string of the service. The `case`
-# below names, for every service that has migrations, the variable of that
-# string and the packages the service uses; a service that gets its first
-# migration gets a line there, and an `export` line like the one above the
-# target.
+# goose connects with the role of the service, which owns its schema, and
+# by the connection string of its migrations: to PostgreSQL directly, not
+# through PgBouncer, where the service goes. The role is the same, and so is
+# the password; the string is another. The `case` below names, for every
+# service that has migrations, the variable of that string and the packages
+# the service uses; a service that gets its first migration gets a line
+# there, and an `export` line like the one above the target.
 #
 # The string holds a password, so it stays out of every command line, where
 # `ps` would show it for as long as a migration runs. make puts it into the
@@ -260,7 +261,7 @@ proto: gen-ready $(BUF_STAMP)
 # itself fails on a missing directory.
 MIGRATIONS_ROOT ?= .
 
-migrate: export WALLET_POSTGRES_DSN := $(WALLET_POSTGRES_DSN)
+migrate: export WALLET_POSTGRES_MIGRATE_DSN := $(WALLET_POSTGRES_MIGRATE_DSN)
 migrate: $(GOOSE_STAMP)
 	@found=0; \
 	for dir in "$(MIGRATIONS_ROOT)"/internal/*/migrations; do \
@@ -269,7 +270,7 @@ migrate: $(GOOSE_STAMP)
 		service=$$(basename "$$(dirname "$$dir")"); \
 		packages=""; \
 		case "$$service" in \
-			wallet) variable=WALLET_POSTGRES_DSN; packages="inbox outbox" ;; \
+			wallet) variable=WALLET_POSTGRES_MIGRATE_DSN; packages="inbox outbox" ;; \
 			*) echo "migrate: the Makefile names no connection string for the service $$service"; exit 1 ;; \
 		esac; \
 		dsn=$$(printenv "$$variable"); \
@@ -303,8 +304,8 @@ docker-ready:
 		exit 1; \
 	}
 
-# Returns 0 only when all nine containers are ready, the topics are declared
-# and the migrations are applied. Eight containers have a healthcheck and
+# Returns 0 only when all ten containers are ready, the topics are declared
+# and the migrations are applied. Nine containers have a healthcheck and
 # compose waits for them; the Collector is asked from the host, because its
 # image has no shell to run a check in.
 #
@@ -350,10 +351,14 @@ down: docker-ready
 # The service and the harness both import the generated code of the ledger
 # and of the shared packages, so the command starts with the generation.
 #
-# The connection string reaches the harness through its environment, and the
-# service through the harness: a value on the command line would be printed
-# by make with the recipe.
+# Three connection strings reach the harness through its environment: the
+# one of the service, which the harness hands to the service it starts; its
+# own, to the alias of PgBouncer kept for the load; and the one of the
+# console of statistics of PgBouncer, where it reads the waits of the pools.
+# A value on the command line would be printed by make with the recipe.
 load: export WALLET_POSTGRES_DSN := $(WALLET_POSTGRES_DSN)
+load: export WALLET_LOAD_POSTGRES_DSN := $(WALLET_LOAD_POSTGRES_DSN)
+load: export PGBOUNCER_STATS_DSN := $(PGBOUNCER_STATS_DSN)
 load: gen-ready $(K6_STAMP)
 	go build -o $(BIN)/wallet ./cmd/wallet
 	go build -o $(BIN)/soak ./load/soak
