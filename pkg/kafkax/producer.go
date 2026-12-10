@@ -199,8 +199,8 @@ func producerOptions() []kgo.Opt {
 // have confirmed them or ctx is done; ctx is the deadline of the send.
 //
 // Send is back by that deadline, not some time after it. It stops sending a
-// little before: a second, or half of the time it was given when that is
-// less, is kept for taking out of the client what was not confirmed.
+// little before: a tenth of the time it was given, and a second at the most,
+// is kept for taking out of the client what was not confirmed.
 //
 // It returns how many of the first messages are confirmed. When that is
 // fewer than all of them, err says what stopped the first one that is not.
@@ -246,20 +246,30 @@ func (p *Producer) Close() {
 	p.client.Close()
 }
 
-// abortReserve is the part of the time of a send that is kept for taking the
+// abortReserve is the most of the time of a send that is kept for taking the
 // unconfirmed records out of the client. The client is told to send until
-// that much is left of the deadline of the caller; the rest is for the
+// the reserve is left of the deadline of the caller; the rest is for the
 // client to let go of what it still holds, so that the send is over by its
-// deadline. It is never more than half of the time the caller gave: a short
-// deadline is not all reserve.
+// deadline.
 //
 // It is also the time the client gets to let go when a send is cancelled
 // that has no deadline.
-//
-// In the tests of this package the client lets go of a batch on its way to
-// a silent broker in a tenth of a second. When the time kept is not enough,
-// the records are taken from the client by force: see takeOut.
 const abortReserve = time.Second
+
+// reserveOf is the reserve of a send that has left that much time: a tenth
+// of it, and abortReserve at the most.
+//
+// The reserve is the small part. A client lets go of a batch on its way to a
+// silent broker in a tenth of a second, in the tests of this package, so a
+// send of a second or more keeps enough for that. A shorter send keeps too
+// little and does not get more: half of a short send, which is what this
+// was, cut off writes that needed the other half, and every write that is
+// cut off with its request on the way is a copy in the topic. When the
+// reserve is not enough the records are taken from the client by force: see
+// takeOut.
+func reserveOf(left time.Duration) time.Duration {
+	return max(0, min(abortReserve, left/10))
+}
 
 // produce hands the records to the client in the order given, tells it to
 // send them and waits until every one of them is confirmed or failed. It
@@ -270,12 +280,12 @@ const abortReserve = time.Second
 // producerOptions): the caller must not run two calls on one client at once.
 //
 // ctx is the deadline, and produce is back by it. The records travel under a
-// context that ends abortReserve earlier. When that one is done, the records
-// that are not confirmed are failed and taken out of the client in the time
-// kept for it, a batch on its way to a silent broker included, which is
-// what AllowIdempotentProduceCancellation is for: a record left behind would
-// be written by the flush of a later call, behind records that call sent
-// after it.
+// context that ends earlier, by the reserve. When that one is done, the
+// records that are not confirmed are failed and taken out of the client in
+// the time kept for it, a batch on its way to a silent broker included,
+// which is what AllowIdempotentProduceCancellation is for: a record left
+// behind would be written by the flush of a later call, behind records that
+// call sent after it.
 func produce(ctx context.Context, client *kgo.Client, records []*kgo.Record) (int, error) {
 	if err := ctx.Err(); err != nil {
 		// Nothing is handed to the client.
@@ -284,7 +294,7 @@ func produce(ctx context.Context, client *kgo.Client, records []*kgo.Record) (in
 	reserve := abortReserve
 	sendCtx := ctx
 	if deadline, has := ctx.Deadline(); has {
-		reserve = max(0, min(reserve, time.Until(deadline)/2))
+		reserve = reserveOf(time.Until(deadline))
 		var cancel context.CancelFunc
 		sendCtx, cancel = context.WithDeadline(ctx, deadline.Add(-reserve))
 		defer cancel()

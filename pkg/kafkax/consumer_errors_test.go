@@ -274,6 +274,42 @@ func TestHandlerErrors(t *testing.T) {
 	})
 }
 
+// A write to a dead-letter topic has a time of its own, not the time of a
+// handler. A handler here has a millisecond, which no write to Kafka fits
+// into: under that deadline every write would be cut off with its request on
+// the way and tried again, and the topic would fill with copies of a message
+// that is never reported as written. With its own time the message lands
+// there once, at the first attempt.
+func TestDeadLetterWriteHasATimeOfItsOwn(t *testing.T) {
+	ctx := testContext(t)
+	topic := theStand.NewTopic(ctx, t, 1)
+	theStand.CreateTopic(ctx, t, topic+DLQSuffix, 1)
+	cfg := testConfig(t, topic)
+	cfg.HandlerTimeout = time.Millisecond
+
+	broken := item{"broken", 1}
+	newWriter(t).write(ctx, t, eventRecord(t, topic, 0, broken))
+
+	outcomes := make(chan handled, 4)
+	consumer := prepare(t, cfg, func(context.Context, *wrapperspb.StringValue) error {
+		return Permanent(errors.New("stake is negative"))
+	})
+	reportDeadLetters(consumer, outcomes)
+	consumer.run(t)
+
+	if outcome := receive(t, outcomes, "the message to be written to the dead-letter topic"); !outcome.deadLettered {
+		t.Errorf("the outcome is %+v, want the write to the dead-letter topic", outcome)
+	}
+	consumer.stop(t)
+
+	if got := recordsIn(ctx, t, topic+DLQSuffix); got != 1 {
+		t.Errorf("the dead-letter topic holds %d messages, want 1", got)
+	}
+	if log := consumer.log.String(); strings.Contains(log, "write to "+topic+DLQSuffix) {
+		t.Errorf("the log tells of a write to the dead-letter topic that failed:\n%s", log)
+	}
+}
+
 // A message that could not be written to the dead-letter topic is not
 // dropped: the write is tried again, the handler is not called again, and
 // the next message of the key waits.
