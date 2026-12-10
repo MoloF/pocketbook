@@ -500,9 +500,11 @@ func TestMarkdownReport(t *testing.T) {
 // DEC-100073 and DEC-100081 the ledger operations of the soak and its nine
 // new ones, DEC-100082 the median of an operation at 20 ms, DEC-100094 and
 // DEC-100097 the pipeline and its rates; the eleven budgets of the pipeline
-// came with it. A budget made looser turns a soak that should fail into one
-// that passes, so a change of the shipped file has to be repeated here,
-// where a review sees it.
+// came with it, and five of them were set anew from the numbers of a laptop
+// and of a CI runner: the worst of the two machines times two to three. A
+// budget made looser turns a soak that should fail into one that passes, so
+// a change of the shipped file has to be repeated here, where a review sees
+// it.
 func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 	tests := []struct {
 		profile      string
@@ -567,12 +569,12 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"pipeline_duplicates":              0,
 				"pipeline_order_violations":        0,
 				"watchdog_stalls":                  0,
-				"outbox_age_worst_s":               5,
-				"consumer_lag_worst":               500,
-				"pipeline_latency_p50_ms":          250,
-				"pipeline_latency_p99_ms":          1000,
+				"outbox_age_worst_s":               1,
+				"consumer_lag_worst":               100,
+				"pipeline_latency_p50_ms":          150,
+				"pipeline_latency_p99_ms":          500,
 				"pipeline_rate_share":              0.95,
-				"harness_rss_slope_mib_per_min":    1,
+				"harness_rss_slope_mib_per_min":    2,
 				"harness_goroutines_slope_per_min": 1,
 			},
 		},
