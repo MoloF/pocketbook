@@ -189,10 +189,12 @@ func standInK6(args []string) int {
 	if code, err := strconv.Atoi(os.Getenv(k6ExitCodeEnv)); err == nil {
 		return code
 	}
-	// k6 has no use for the connection string of the service: a harness
-	// that hands it over fails its run here.
-	if os.Getenv(dsnVariable) != "" {
-		return k6SawTheConnectionString
+	// k6 has no use for a connection string: a harness that hands one over
+	// fails its run here.
+	for _, variable := range []string{serviceDSNVariable, loadDSNVariable, statsDSNVariable} {
+		if os.Getenv(variable) != "" {
+			return k6SawTheConnectionString
+		}
 	}
 
 	env := map[string]string{}
@@ -453,11 +455,11 @@ func TestRunJudgesTheLoad(t *testing.T) {
 				t.Setenv(key, value)
 			}
 			if tt.database != nil {
-				h.cfg.PostgresDSN = tt.database(t)
+				h.cfg.LoadDSN = tt.database(t)
 				// As under `make load`: the connection string is in the
 				// environment of the harness, and so within reach of
 				// everything it starts.
-				t.Setenv(dsnVariable, h.cfg.PostgresDSN)
+				t.Setenv(loadDSNVariable, h.cfg.LoadDSN)
 			}
 			wantPassed := tt.wantFailure == "" && tt.wantExceeded == ""
 
@@ -543,7 +545,7 @@ func TestRunJudgesWhatTheLastOperationsLeft(t *testing.T) {
 	h := newHarness(t, "smoke", `{"smoke": {"rate": 10, "ledger_rate": 50, "duration": "1s", "budgets": {
 		"errors": 0, "ledger_errors": 0, "ledger_invariant_violations": 0}}}`)
 	h.cfg.ReconcileEvery = reconcileEvery
-	h.cfg.PostgresDSN = newDatabase(t)
+	h.cfg.LoadDSN = newDatabase(t)
 	t.Setenv(k6SummaryEnv, cleanSummary)
 	t.Setenv(serviceViolationsEnv, "2")
 	t.Setenv(serviceViolationsAfterEnv, violationsAfter.String())
@@ -635,15 +637,17 @@ func TestLastSample(t *testing.T) {
 }
 
 // The environment k6 is started with is that of the harness less the
-// connection string, wherever in it the string is and however often.
-func TestK6EnvLeavesTheConnectionStringOut(t *testing.T) {
+// connection strings, wherever in it a string is and however often.
+func TestK6EnvLeavesTheConnectionStringsOut(t *testing.T) {
 	tests := []struct {
 		name    string
 		environ []string
 		want    []string
 	}{
 		{name: "nothing to leave out", environ: []string{"PATH=/bin", "HOME=/home"}, want: []string{"PATH=/bin", "HOME=/home"}},
-		{name: "the connection string", environ: []string{"PATH=/bin", "WALLET_POSTGRES_DSN=postgres://wallet:secret@db/pocketbook", "HOME=/home"}, want: []string{"PATH=/bin", "HOME=/home"}},
+		{name: "the connection string of the service", environ: []string{"PATH=/bin", "WALLET_POSTGRES_DSN=postgres://wallet:secret@db/pocketbook", "HOME=/home"}, want: []string{"PATH=/bin", "HOME=/home"}},
+		{name: "the connection string of the load", environ: []string{"PATH=/bin", "WALLET_LOAD_POSTGRES_DSN=postgres://wallet:secret@db/wallet_load"}, want: []string{"PATH=/bin"}},
+		{name: "the connection string of the console", environ: []string{"PGBOUNCER_STATS_DSN=postgres://pgbouncer_stats:secret@db/pgbouncer", "HOME=/home"}, want: []string{"HOME=/home"}},
 		{name: "set twice", environ: []string{"WALLET_POSTGRES_DSN=a", "PATH=/bin", "WALLET_POSTGRES_DSN=b"}, want: []string{"PATH=/bin"}},
 		{name: "set and empty", environ: []string{"WALLET_POSTGRES_DSN=", "PATH=/bin"}, want: []string{"PATH=/bin"}},
 		// Other variables stay, the ones that only start alike too.
@@ -790,7 +794,7 @@ func TestRunRefuses(t *testing.T) {
 				h.cfg.BudgetsPath = writeBudgets(t, withLedger)
 				h.cfg.ServicePath = filepath.Join(t.TempDir(), "absent")
 			},
-			wantErr: "WALLET_POSTGRES_DSN is not set",
+			wantErr: "WALLET_LOAD_POSTGRES_DSN is not set",
 		},
 		{
 			name:    "ledger operations with a connection string that is not one",
@@ -798,9 +802,9 @@ func TestRunRefuses(t *testing.T) {
 			change: func(t *testing.T, h *harness) {
 				t.Setenv(k6SummaryEnv, cleanSummary)
 				h.cfg.BudgetsPath = writeBudgets(t, withLedger)
-				h.cfg.PostgresDSN = "user=wallet password = " + passwordOfTheTest + " host"
+				h.cfg.LoadDSN = "user=wallet password = " + passwordOfTheTest + " host"
 			},
-			wantErr: "WALLET_POSTGRES_DSN is not a connection string of PostgreSQL",
+			wantErr: "WALLET_LOAD_POSTGRES_DSN is not a connection string of PostgreSQL",
 		},
 		{
 			name:    "ledger operations on a database that is down",
@@ -808,7 +812,7 @@ func TestRunRefuses(t *testing.T) {
 			change: func(t *testing.T, h *harness) {
 				t.Setenv(k6SummaryEnv, cleanSummary)
 				h.cfg.BudgetsPath = writeBudgets(t, withLedger)
-				h.cfg.PostgresDSN = "postgres://wallet:" + passwordOfTheTest + "@" + freeAddr(t) + "/pocketbook?sslmode=disable"
+				h.cfg.LoadDSN = "postgres://wallet:" + passwordOfTheTest + "@" + freeAddr(t) + "/pocketbook?sslmode=disable"
 			},
 			wantErr: "the database of the stand does not answer",
 		},

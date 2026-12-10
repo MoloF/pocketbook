@@ -12,7 +12,8 @@
       "pipeline_lost": 0,
       "pipeline_duplicates": 0,
       "pipeline_order_violations": 0,
-      "watchdog_stalls": 0
+      "watchdog_stalls": 0,
+      "pgbouncer_wait_worst_ms": 100
     }
   },
   "soak": {
@@ -51,7 +52,8 @@
       "pipeline_latency_p99_ms": 500,
       "pipeline_rate_share": 0.95,
       "harness_rss_slope_mib_per_min": 2,
-      "harness_goroutines_slope_per_min": 1
+      "harness_goroutines_slope_per_min": 1,
+      "pgbouncer_wait_worst_ms": 100
     }
   }
 }

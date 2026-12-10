@@ -12,9 +12,10 @@ import (
 // soakReport is the report of a healthy five-minute soak: memory that grows
 // by half a MiB a minute from 100 MiB, 60 goroutines, the ledger operations
 // of healthyLedger and the pipeline of healthyPipeline, in a harness whose
-// memory grows by a quarter of a MiB a minute from 40 MiB. One event of the
-// pipeline had its effect taken on the word of the inbox, as after a commit
-// whose answer was lost: the report has a number to show for it.
+// memory grows by a quarter of a MiB a minute from 40 MiB, and the pools of
+// PgBouncer of fiveMinutesOfPgBouncerSamples. One event of the pipeline had
+// its effect taken on the word of the inbox, as after a commit whose answer
+// was lost: the report has a number to show for it.
 func soakReport(t *testing.T) report {
 	t.Helper()
 	p := soakOfFiveMinutes()
@@ -31,21 +32,26 @@ func soakReport(t *testing.T) report {
 		t.Fatalf("measurePipeline: %v", err)
 	}
 	measured.Pipeline = &pipelineMeasured
+	pgbouncerSamples := fiveMinutesOfPgBouncerSamples()
+	if measured.PgBouncer, err = measurePgBouncer(pgbouncerSamples); err != nil {
+		t.Fatalf("measurePgBouncer: %v", err)
+	}
 	checks := judge(p.Budgets, measured)
 	return report{
-		Profile:         p.Name,
-		StartedAt:       time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC),
-		Duration:        p.Duration,
-		Rate:            p.Rate,
-		LedgerRate:      p.LedgerRate,
-		PipelineRate:    p.PipelineRate,
-		Host:            thisHost(),
-		Passed:          allPass(checks),
-		Failures:        []string{},
-		Checks:          checks,
-		Outcome:         &measured,
-		Samples:         samples,
-		PipelineSamples: pipelineSamples,
+		Profile:          p.Name,
+		StartedAt:        time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC),
+		Duration:         p.Duration,
+		Rate:             p.Rate,
+		LedgerRate:       p.LedgerRate,
+		PipelineRate:     p.PipelineRate,
+		Host:             thisHost(),
+		Passed:           allPass(checks),
+		Failures:         []string{},
+		Checks:           checks,
+		Outcome:          &measured,
+		Samples:          samples,
+		PipelineSamples:  pipelineSamples,
+		PgBouncerSamples: pgbouncerSamples,
 	}
 }
 
@@ -178,11 +184,11 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 		}
 	})
 
-	t.Run("one check for each budget", func(t *testing.T) {
+	t.Run("one check for each budget, the one of PgBouncer for each pool", func(t *testing.T) {
 		checks, _ := document["checks"].([]any)
-		if len(checks) != len(soakOfFiveMinutes().Budgets.named()) {
-			t.Fatalf("the report has %d checks, want one for each of the %d budgets",
-				len(checks), len(soakOfFiveMinutes().Budgets.named()))
+		if want := len(soakOfFiveMinutes().Budgets.named()) - 1 + 2; len(checks) != want {
+			t.Fatalf("the report has %d checks, want %d: one for each budget but the waits in PgBouncer, and one for each of the 2 pools",
+				len(checks), want)
 		}
 		for _, entry := range checks {
 			c, _ := entry.(map[string]any)
@@ -211,6 +217,49 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 		for key, value := range want {
 			if last[key] != value {
 				t.Errorf("last sample: %s = %v, want %v", key, last[key], value)
+			}
+		}
+	})
+
+	t.Run("the pools of PgBouncer", func(t *testing.T) {
+		pools, _ := field(document, "outcome.pgbouncer")
+		list, _ := pools.([]any)
+		want := []map[string]any{
+			{"database": "wallet", "user": "wallet", "wait_worst_ms": 0.5, "waiting_peak": 1.0, "transactions": 720.0},
+			{"database": "wallet_load", "user": "wallet", "wait_worst_ms": 12.25, "waiting_peak": 3.0, "transactions": 9000.0, "wait_total_ms": 45.0},
+		}
+		if len(list) != len(want) {
+			t.Fatalf("outcome.pgbouncer = %v, want %v", pools, want)
+		}
+		for i, pool := range list {
+			got, _ := pool.(map[string]any)
+			for key, value := range want[i] {
+				if got[key] != value {
+					t.Errorf("outcome.pgbouncer[%d].%s = %v, want %v", i, key, got[key], value)
+				}
+			}
+		}
+
+		samples, _ := document["pgbouncer_samples"].([]any)
+		if len(samples) != 61 {
+			t.Fatalf("the report has %d samples of PgBouncer, want the 61 of the run", len(samples))
+		}
+		last, _ := samples[len(samples)-1].(map[string]any)
+		lastPools, _ := last["pools"].([]any)
+		if last["at_seconds"] != 300.0 || len(lastPools) != 2 {
+			t.Fatalf("last sample of PgBouncer = %v, want the two pools at 300 s", last)
+		}
+		first, _ := lastPools[0].(map[string]any)
+		wantFirst := map[string]any{
+			"database": "wallet", "user": "wallet", "cl_waiting": 0.0, "maxwait_ms": 0.0,
+			"total_wait_ms": 2.72, "total_xact_count": 820.0,
+		}
+		if len(first) != len(wantFirst) {
+			t.Errorf("a pool of a sample = %v, want exactly the fields of %v", first, wantFirst)
+		}
+		for key, value := range wantFirst {
+			if first[key] != value {
+				t.Errorf("a pool of the last sample: %s = %v, want %v", key, first[key], value)
 			}
 		}
 	})
@@ -266,6 +315,17 @@ func TestMarkdownReport(t *testing.T) {
 	// A profile that runs no ledger operations.
 	requestsOnly := soakReport(t)
 	requestsOnly.LedgerRate, requestsOnly.Outcome.Ledger = 0, nil
+
+	// The clients of the load waited for half a second in PgBouncer.
+	starved := soakReport(t)
+	starved.Outcome.PgBouncer[1].WaitWorstMs = 480
+	starved.Checks = judge(soakOfFiveMinutes().Budgets, *starved.Outcome)
+	starved.Passed = allPass(starved.Checks)
+
+	// A profile that does not judge the waits in PgBouncer.
+	withoutPgBouncer := soakReport(t)
+	withoutPgBouncer.Outcome.PgBouncer, withoutPgBouncer.PgBouncerSamples = nil, nil
+	withoutPgBouncer.Checks = judge(soakOfFiveMinutes().Budgets, *withoutPgBouncer.Outcome)
 
 	// A profile that runs no pipeline.
 	withoutPipeline := soakReport(t)
@@ -358,6 +418,11 @@ func TestMarkdownReport(t *testing.T) {
 				"| harness RSS slope, MiB/min | 0.25 | <= 1 | ok |",
 				"| harness goroutines slope, per min | 0 | <= 1 | ok |",
 				"| 300 | 2 | 0.06 | 1 | 0 | 41.25 | 100 |",
+				"## PgBouncer",
+				"| wallet/wallet | 0.5 | 1 | 720 | 0.72 | 0.001 |",
+				"| wallet_load/wallet | 12.25 | 3 | 9000 | 45 | 0.005 |",
+				"| PgBouncer wait worst wallet/wallet, ms | 0.5 | <= 100 | ok |",
+				"| PgBouncer wait worst wallet_load/wallet, ms | 12.25 | <= 100 | ok |",
 			},
 			wantAbsent:       []string{"EXCEEDED", "## Failures", "First error", "First failed write"},
 			wantRows:         61,
@@ -376,6 +441,27 @@ func TestMarkdownReport(t *testing.T) {
 				"| order violations, events | 1 | <= 0 | EXCEEDED |",
 				"| duplicate effects, effects | 0 | <= 0 | ok |",
 			},
+			wantRows:         61,
+			wantPipelineRows: 61,
+		},
+		{
+			name:   "a soak whose load waited in PgBouncer",
+			report: starved,
+			want: []string{
+				"# Load report: soak, FAIL",
+				"| wallet_load/wallet | 480 | 3 | 9000 | 45 | 0.005 |",
+				"| PgBouncer wait worst wallet_load/wallet, ms | 480 | <= 100 | EXCEEDED |",
+				// The pool of the service is judged on its own and holds.
+				"| PgBouncer wait worst wallet/wallet, ms | 0.5 | <= 100 | ok |",
+			},
+			wantRows:         61,
+			wantPipelineRows: 61,
+		},
+		{
+			name:             "a run that does not judge the waits in PgBouncer",
+			report:           withoutPgBouncer,
+			want:             []string{"# Load report: soak, PASS"},
+			wantAbsent:       []string{"PgBouncer"},
 			wantRows:         61,
 			wantPipelineRows: 61,
 		},
@@ -501,10 +587,11 @@ func TestMarkdownReport(t *testing.T) {
 // new ones, DEC-100082 the median of an operation at 20 ms, DEC-100094 and
 // DEC-100097 the pipeline and its rates; the eleven budgets of the pipeline
 // came with it, and five of them were set anew from the numbers of a laptop
-// and of a CI runner: the worst of the two machines times two to three. A
-// budget made looser turns a soak that should fail into one that passes, so
-// a change of the shipped file has to be repeated here, where a review sees
-// it.
+// and of a CI runner: the worst of the two machines times two to three.
+// DEC-100107 adds the wait for a server connection in PgBouncer, judged in
+// both profiles. A budget made looser turns a soak that should fail into one
+// that passes, so a change of the shipped file has to be repeated here,
+// where a review sees it.
 func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 	tests := []struct {
 		profile      string
@@ -536,6 +623,7 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"pipeline_duplicates":         0,
 				"pipeline_order_violations":   0,
 				"watchdog_stalls":             0,
+				"pgbouncer_wait_worst_ms":     100,
 			},
 		},
 		{
@@ -576,6 +664,7 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"pipeline_rate_share":              0.95,
 				"harness_rss_slope_mib_per_min":    2,
 				"harness_goroutines_slope_per_min": 1,
+				"pgbouncer_wait_worst_ms":          100,
 			},
 		},
 	}

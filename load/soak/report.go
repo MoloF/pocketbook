@@ -39,6 +39,9 @@ type report struct {
 	// PipelineSamples are the samples of the pipeline and of the harness
 	// that runs it; none when the run has no pipeline.
 	PipelineSamples []pipelineSample `json:"pipeline_samples,omitempty"`
+	// PgBouncerSamples are the samples of the pools of PgBouncer; none when
+	// the run does not judge the waits there.
+	PgBouncerSamples []pgbouncerSample `json:"pgbouncer_samples,omitempty"`
 }
 
 // host is the machine of the run: latency budgets held on one machine say
@@ -93,6 +96,30 @@ func (s pipelineSample) MarshalJSON() ([]byte, error) {
 		ConsumerLag:       s.ConsumerLag,
 		WatchdogStalls:    s.WatchdogStalls,
 	})
+}
+
+func (s pgbouncerSample) MarshalJSON() ([]byte, error) {
+	type pool struct {
+		poolKey
+		Waiting       int64   `json:"cl_waiting"`
+		MaxWaitMillis float64 `json:"maxwait_ms"`
+		// The totals of the alias since PgBouncer started.
+		WaitedMillis float64 `json:"total_wait_ms"`
+		Transactions int64   `json:"total_xact_count"`
+	}
+	pools := make([]pool, len(s.Pools))
+	for i, p := range s.Pools {
+		pools[i] = pool{
+			poolKey: p.poolKey, Waiting: p.Waiting,
+			MaxWaitMillis: rounded(float64(p.MaxWait) / float64(time.Millisecond)),
+			WaitedMillis:  rounded(float64(p.Waited) / float64(time.Millisecond)),
+			Transactions:  p.Transactions,
+		}
+	}
+	return json.Marshal(struct {
+		AtSeconds float64 `json:"at_seconds"`
+		Pools     []pool  `json:"pools"`
+	}{AtSeconds: rounded(s.At.Seconds()), Pools: pools})
 }
 
 // write saves the report as base.json and base.md.
@@ -216,6 +243,21 @@ func (r report) markdown() string {
 			b.WriteString("processed before the harness saw its handler finish: an attempt that\n")
 			b.WriteString("committed and lost the answer of the database, or an inbox that turned a new\n")
 			b.WriteString("event away. It counts as processed; a run that goes well has none.\n")
+		}
+
+		if len(o.PgBouncer) > 0 {
+			b.WriteString("\n## PgBouncer\n\n")
+			b.WriteString("| Pool: alias/user | Longest wait for a server connection, worst sample, ms | Clients waiting, highest in a sample | Transactions | Waited in all, ms | Waited per transaction, ms |\n")
+			b.WriteString("| --- | --- | --- | --- | --- | --- |\n")
+			for _, pool := range o.PgBouncer {
+				fmt.Fprintf(&b, "| %s | %s | %d | %d | %s | %s |\n", pool.String(), number(pool.WaitWorstMs), pool.WaitingPeak,
+					pool.Transactions, number(pool.WaitTotalMs), number(pool.WaitPerTransactionMs))
+			}
+			b.WriteString("\nEvery sample reads SHOW POOLS from the console of PgBouncer: maxwait is how\n")
+			b.WriteString("long the oldest client still waiting for a server connection has waited.\n")
+			b.WriteString("A wait that ended between two samples is not in it, so the last three columns\n")
+			b.WriteString("add up the waits of SHOW STATS from the first sample to the last. The budget\n")
+			b.WriteString("judges the worst sample; the totals are shown, not judged.\n")
 		}
 	}
 

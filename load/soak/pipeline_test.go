@@ -490,10 +490,10 @@ const withPipeline = `{"smoke": {"rate": 10, "pipeline_rate": 300, "duration": "
 // relay is told to send batches twice, and the inbox drops the copies.
 func TestRunCarriesEventsThroughThePipeline(t *testing.T) {
 	h := newHarness(t, "smoke", withPipeline)
-	h.cfg.PostgresDSN = newDatabase(t)
+	h.cfg.LoadDSN = newDatabase(t)
 	// As under `make load`: the connection string is in the environment of
 	// the harness.
-	t.Setenv(dsnVariable, h.cfg.PostgresDSN)
+	t.Setenv(loadDSNVariable, h.cfg.LoadDSN)
 	t.Setenv(k6SummaryEnv, cleanSummary)
 
 	passed, err := h.run(context.Background(), t)
@@ -550,7 +550,7 @@ func TestRunCarriesEventsThroughThePipeline(t *testing.T) {
 	// sent by the relay and went through the inbox, once.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	pool, err := openPool(ctx, h.cfg.PostgresDSN, 2)
+	pool, err := openPool(ctx, h.cfg.LoadDSN, 2)
 	if err != nil {
 		t.Fatalf("openPool: %v", err)
 	}
@@ -591,12 +591,12 @@ func TestRunRefusesAPipelineThatCannotStart(t *testing.T) {
 			change: func(t *testing.T, h *harness) {
 				h.cfg.ServicePath = filepath.Join(t.TempDir(), "absent")
 			},
-			wantErr: "WALLET_POSTGRES_DSN is not set",
+			wantErr: "WALLET_LOAD_POSTGRES_DSN is not set",
 		},
 		{
 			name: "no address of Kafka",
 			change: func(t *testing.T, h *harness) {
-				h.cfg.PostgresDSN = "postgres://wallet:" + passwordOfTheTest + "@" + freeAddr(t) + "/pocketbook?sslmode=disable"
+				h.cfg.LoadDSN = "postgres://wallet:" + passwordOfTheTest + "@" + freeAddr(t) + "/pocketbook?sslmode=disable"
 				h.cfg.KafkaBroker = ""
 				h.cfg.ServicePath = filepath.Join(t.TempDir(), "absent")
 			},
@@ -606,14 +606,14 @@ func TestRunRefusesAPipelineThatCannotStart(t *testing.T) {
 			// As on a stand whose migrations were not applied.
 			name: "a database without the tables of the outbox",
 			change: func(t *testing.T, h *harness) {
-				h.cfg.PostgresDSN = databaseWithoutTables(t)
+				h.cfg.LoadDSN = databaseWithoutTables(t)
 			},
 			wantErr: "outbox: ",
 		},
 		{
 			name: "a Kafka that is away",
 			change: func(t *testing.T, h *harness) {
-				h.cfg.PostgresDSN = newDatabase(t)
+				h.cfg.LoadDSN = newDatabase(t)
 				h.cfg.KafkaBroker = freeAddr(t)
 			},
 			wantErr: "the Kafka of the stand did not create the topic load.soak",
@@ -655,8 +655,8 @@ func TestRunRefusesAPipelineThatCannotStart(t *testing.T) {
 func TestInterruptStopsThePipeline(t *testing.T) {
 	h := newHarness(t, "smoke", `{"smoke": {"rate": 10, "pipeline_rate": 50, "duration": "30s", "budgets": {
 		"errors": 0, "pipeline_lost": 0}}}`)
-	h.cfg.PostgresDSN = newDatabase(t)
-	t.Setenv(dsnVariable, h.cfg.PostgresDSN)
+	h.cfg.LoadDSN = newDatabase(t)
+	t.Setenv(loadDSNVariable, h.cfg.LoadDSN)
 	t.Setenv(k6SummaryEnv, cleanSummary)
 
 	ctx, interrupt := context.WithCancel(context.Background())
