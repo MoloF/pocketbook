@@ -146,6 +146,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100089](records/DEC/DEC-100089.md) Отсекает модуль ставок (этап расчёта) · docs · accepted
 - [DEC-100090](records/DEC/DEC-100090.md) 1. Дельта топика сериализуется один раз; всем подписчикам в очередь и… · docs · accepted
 - [DEC-100091](records/DEC/DEC-100091.md) SQL без схемы, схему задаёт роль сервиса · docs · accepted
+- [DEC-100092](records/DEC/DEC-100092.md) Аренда одной строкой, без блокировок сессии · docs · accepted
 
 ## Specs
 
