@@ -16,12 +16,13 @@ const dsnOfTheTest = "postgres://wallet:secret@db.example:5432/pocketbook"
 // the only variable set: the values of .env.example. The connection string
 // has no default.
 var defaultConfig = app.Config{
-	HTTPAddr:          "127.0.0.1:8081",
-	TracesEndpoint:    "http://localhost:4318/v1/traces",
-	ShutdownTimeout:   10 * time.Second,
-	PostgresDSN:       dsnOfTheTest,
-	ReconcileInterval: time.Minute,
-	ReconcileTimeout:  30 * time.Second,
+	HTTPAddr:             "127.0.0.1:8081",
+	TracesEndpoint:       "http://localhost:4318/v1/traces",
+	ShutdownTimeout:      10 * time.Second,
+	PostgresDSN:          dsnOfTheTest,
+	PostgresPoolMaxConns: 10,
+	ReconcileInterval:    time.Minute,
+	ReconcileTimeout:     30 * time.Second,
 }
 
 func TestConfigFromEnv(t *testing.T) {
@@ -46,6 +47,7 @@ func TestConfigFromEnv(t *testing.T) {
 				"WALLET_HTTP_ADDR=",
 				"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=",
 				"WALLET_SHUTDOWN_TIMEOUT=",
+				"WALLET_POSTGRES_POOL_MAX_CONNS=",
 				"WALLET_RECONCILE_INTERVAL=",
 				"WALLET_RECONCILE_TIMEOUT=",
 			},
@@ -58,16 +60,18 @@ func TestConfigFromEnv(t *testing.T) {
 				"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://collector:4318/v1/traces",
 				"WALLET_SHUTDOWN_TIMEOUT=2s500ms",
 				"WALLET_POSTGRES_DSN=host=db user=wallet password=secret dbname=pocketbook",
+				"WALLET_POSTGRES_POOL_MAX_CONNS=3",
 				"WALLET_RECONCILE_INTERVAL=5s",
 				"WALLET_RECONCILE_TIMEOUT=2s",
 			},
 			want: app.Config{
-				HTTPAddr:          ":9000",
-				TracesEndpoint:    "http://collector:4318/v1/traces",
-				ShutdownTimeout:   2500 * time.Millisecond,
-				PostgresDSN:       "host=db user=wallet password=secret dbname=pocketbook",
-				ReconcileInterval: 5 * time.Second,
-				ReconcileTimeout:  2 * time.Second,
+				HTTPAddr:             ":9000",
+				TracesEndpoint:       "http://collector:4318/v1/traces",
+				ShutdownTimeout:      2500 * time.Millisecond,
+				PostgresDSN:          "host=db user=wallet password=secret dbname=pocketbook",
+				PostgresPoolMaxConns: 3,
+				ReconcileInterval:    5 * time.Second,
+				ReconcileTimeout:     2 * time.Second,
 			},
 		},
 		{
@@ -81,12 +85,13 @@ func TestConfigFromEnv(t *testing.T) {
 				"WALLET_POSTGRES_DSN=postgres://wallet:pa$$=word@$HOST/pocketbook?sslmode=disable",
 			},
 			want: app.Config{
-				HTTPAddr:          "$HOST:9000",
-				TracesEndpoint:    "http://${HOST}:4318/v1/traces?tenant=a=b",
-				ShutdownTimeout:   10 * time.Second,
-				PostgresDSN:       "postgres://wallet:pa$$=word@$HOST/pocketbook?sslmode=disable",
-				ReconcileInterval: time.Minute,
-				ReconcileTimeout:  30 * time.Second,
+				HTTPAddr:             "$HOST:9000",
+				TracesEndpoint:       "http://${HOST}:4318/v1/traces?tenant=a=b",
+				ShutdownTimeout:      10 * time.Second,
+				PostgresDSN:          "postgres://wallet:pa$$=word@$HOST/pocketbook?sslmode=disable",
+				PostgresPoolMaxConns: 10,
+				ReconcileInterval:    time.Minute,
+				ReconcileTimeout:     30 * time.Second,
 			},
 		},
 		{
@@ -151,6 +156,24 @@ func TestConfigFromEnv(t *testing.T) {
 			wantErr:   true,
 			wantInErr: []string{"WALLET_RECONCILE_TIMEOUT: must be positive"},
 		},
+		{
+			name:      "pool size that is not a number",
+			environ:   []string{"WALLET_POSTGRES_DSN=" + dsnOfTheTest, "WALLET_POSTGRES_POOL_MAX_CONNS=ten"},
+			wantErr:   true,
+			wantInErr: []string{"PostgresPoolMaxConns", `"ten"`},
+		},
+		{
+			name:      "zero pool size",
+			environ:   []string{"WALLET_POSTGRES_DSN=" + dsnOfTheTest, "WALLET_POSTGRES_POOL_MAX_CONNS=0"},
+			wantErr:   true,
+			wantInErr: []string{"WALLET_POSTGRES_POOL_MAX_CONNS: must be positive"},
+		},
+		{
+			name:      "negative pool size",
+			environ:   []string{"WALLET_POSTGRES_DSN=" + dsnOfTheTest, "WALLET_POSTGRES_POOL_MAX_CONNS=-1"},
+			wantErr:   true,
+			wantInErr: []string{"WALLET_POSTGRES_POOL_MAX_CONNS: must be positive"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -187,6 +210,7 @@ func TestConfigFromEnvReadsOnlyItsArgument(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://process-environment:4318/v1/traces")
 	t.Setenv("WALLET_SHUTDOWN_TIMEOUT", "42s")
 	t.Setenv("WALLET_POSTGRES_DSN", "postgres://process-environment/pocketbook")
+	t.Setenv("WALLET_POSTGRES_POOL_MAX_CONNS", "42")
 	t.Setenv("WALLET_RECONCILE_INTERVAL", "42m")
 	t.Setenv("WALLET_RECONCILE_TIMEOUT", "42s")
 

@@ -34,8 +34,7 @@ func accountsIn(t *testing.T, p *player) int {
 // gone.
 func cutConnection(t *testing.T, p *player, c *pendingCall) {
 	t.Helper()
-	// The number was set when the connection was made and never changes.
-	pid := c.tx.Conn().PgConn().PID()
+	pid := c.serverPID
 	if _, err := p.pool.Exec(p.ctx, `SELECT pg_terminate_backend($1)`, pid); err != nil {
 		t.Fatalf("cut the connection of the call: %v", err)
 	}

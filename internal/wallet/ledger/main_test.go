@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/MoloF/pocketbook/pkg/standtest"
@@ -45,13 +46,20 @@ func testContext(t *testing.T) context.Context {
 }
 
 // newDatabase gives the test a database of its own and returns a pool of
-// conns connections to it under the role of the service. The pool is closed
-// when the test ends.
+// conns connections to it under the role of the service, through PgBouncer
+// as the service connects. The pool is closed when the test ends.
 //
-// All the connections are open when the function returns. A pool opens a
-// connection only when it has none idle, and that takes longer than a whole
-// operation of the ledger: left to itself, a test that starts many
-// goroutines would run the first of them alone.
+// All the connections are open when the function returns, and so are the
+// server connections PgBouncer lends them. A pool opens a connection only
+// when it has none idle, PgBouncer opens a server connection only when a
+// transaction waits for one, and either takes longer than a whole operation
+// of the ledger: left to itself, a test that starts many goroutines would
+// run the first of them alone.
+//
+// PgBouncer lends a database of the tests standtest.TestDatabaseServerConns
+// server connections at most. A test with more connections than that runs
+// that many transactions at once, and the others wait for a server
+// connection in PgBouncer.
 func newDatabase(ctx context.Context, t *testing.T, conns int32) *pgxpool.Pool {
 	t.Helper()
 
@@ -80,6 +88,23 @@ func newDatabase(ctx context.Context, t *testing.T, conns int32) *pgxpool.Pool {
 			t.Fatalf("connect under the role of the service: %v", err)
 		}
 		held = append(held, conn)
+	}
+
+	// A transaction keeps its server connection to its end, so as many open
+	// transactions at once make PgBouncer open as many server connections.
+	// One more would wait for a server connection that never comes free.
+	open := make([]pgx.Tx, 0, conns)
+	for _, conn := range held[:min(conns, standtest.TestDatabaseServerConns)] {
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatalf("open a server connection in PgBouncer: %v", err)
+		}
+		open = append(open, tx)
+	}
+	for _, tx := range open {
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatalf("give the server connection back to PgBouncer: %v", err)
+		}
 	}
 	return pool
 }

@@ -50,9 +50,13 @@ type Config struct {
 	// requests in flight and to export the spans still queued.
 	ShutdownTimeout time.Duration `env:"WALLET_SHUTDOWN_TIMEOUT" envDefault:"10s"`
 	// PostgresDSN is the connection string of the service: a URL or the
-	// key=value form, under the role that owns the schemas of the service.
-	// The value never reaches a log line, a span or an error.
+	// key=value form, under the role that owns the schemas of the service,
+	// to its alias of PgBouncer. The value never reaches a log line, a span
+	// or an error.
 	PostgresDSN string `env:"WALLET_POSTGRES_DSN,notEmpty"`
+	// PostgresPoolMaxConns is the most connections the pool of the service
+	// opens: its share of the clients PgBouncer lets in under its alias.
+	PostgresPoolMaxConns int32 `env:"WALLET_POSTGRES_POOL_MAX_CONNS" envDefault:"10"`
 	// ReconcileInterval is how often the invariants of the ledger are
 	// checked.
 	ReconcileInterval time.Duration `env:"WALLET_RECONCILE_INTERVAL" envDefault:"1m"`
@@ -76,6 +80,11 @@ func (c Config) Validate() error {
 	}
 	if c.ReconcileTimeout <= 0 {
 		return errors.New("WALLET_RECONCILE_TIMEOUT: must be positive")
+	}
+	// The driver would take a size of zero or less for "not set" and pick
+	// one of its own, unrelated to the limits of PgBouncer.
+	if c.PostgresPoolMaxConns <= 0 {
+		return errors.New("WALLET_POSTGRES_POOL_MAX_CONNS: must be positive")
 	}
 	return nil
 }
@@ -198,7 +207,7 @@ func serve(ctx context.Context, cfg Config, listener net.Listener) error {
 // the ledger that run on it, with their metrics on /metrics and a watchdog
 // over every check. On an error nothing is left open.
 func openLedger(ctx context.Context, cfg Config, telemetry *obs.Telemetry) (*pgxpool.Pool, *reconciler, error) {
-	pool, err := openPool(ctx, cfg.PostgresDSN)
+	pool, err := openPool(ctx, cfg.PostgresDSN, cfg.PostgresPoolMaxConns)
 	if err != nil {
 		return nil, nil, err
 	}

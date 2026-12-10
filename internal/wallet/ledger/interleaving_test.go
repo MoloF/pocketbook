@@ -26,6 +26,8 @@ const lockWaitTimeout = 20 * time.Second
 // goroutine beside the test.
 type pendingCall struct {
 	tx pgx.Tx
+	// serverPID is the session of PostgreSQL the transaction runs in.
+	serverPID uint32
 	// ctx is the context of the call and of its transaction; cancel cuts
 	// the call off.
 	ctx    context.Context
@@ -58,6 +60,15 @@ func startCall(t *testing.T, p *player, makeCall func(p *player) call) *pendingC
 		t.Fatalf("begin: %v", err)
 	}
 	pending := &pendingCall{tx: tx, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	// The session is asked from inside the transaction: through PgBouncer
+	// the process number the driver got when it connected is the key
+	// PgBouncer gives its clients for a cancel request, and the server
+	// connection is the client's only until the transaction ends.
+	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pending.serverPID); err != nil {
+		cancel()
+		_ = tx.Rollback(context.Background())
+		t.Fatalf("the session of the call: %v", err)
+	}
 	c := makeCall(&caller)
 	go func() {
 		defer close(pending.done)

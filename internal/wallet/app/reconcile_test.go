@@ -154,11 +154,14 @@ func TestServiceChecksItsLedger(t *testing.T) {
 	dsn := theStand.NewDatabase(ctx, t)
 	pool := testPool(ctx, t, dsn)
 
+	// A size that is not the default: the pool gets the one it is given.
+	const poolSize = 7
 	service := startService(t, Config{
-		TracesEndpoint:    "http://" + closedAddr(t) + "/v1/traces",
-		ShutdownTimeout:   10 * time.Second,
-		PostgresDSN:       dsn,
-		ReconcileInterval: 20 * time.Millisecond,
+		TracesEndpoint:       "http://" + closedAddr(t) + "/v1/traces",
+		ShutdownTimeout:      10 * time.Second,
+		PostgresDSN:          dsn,
+		PostgresPoolMaxConns: poolSize,
+		ReconcileInterval:    20 * time.Millisecond,
 	})
 
 	const lastSuccess = "ledger_reconcile_last_success_timestamp_seconds"
@@ -180,8 +183,8 @@ func TestServiceChecksItsLedger(t *testing.T) {
 		t.Errorf("watchdog_stalls_total{loop=%q} = %v (served: %v), want 0", watchdogLoop, stalls, found)
 	}
 
-	if size, found := service.gauge(t, "db_pool_max_connections"); !found || size < 1 {
-		t.Errorf("db_pool_max_connections = %v (served: %v), want the size of the pool", size, found)
+	if size, found := service.gauge(t, "db_pool_max_connections"); !found || size != poolSize {
+		t.Errorf("db_pool_max_connections = %v (served: %v), want the size of the pool, %d", size, found, poolSize)
 	}
 	if _, found := service.gauge(t, "db_pool_acquired_connections"); !found {
 		t.Error("db_pool_acquired_connections is not served")

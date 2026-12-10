@@ -372,7 +372,7 @@ func TestServeReturnsWhenTheServerFails(t *testing.T) {
 // A broken rule is reported under the name of the environment variable: that
 // is the name the value was set by.
 func TestConfigValidate(t *testing.T) {
-	valid := Config{ShutdownTimeout: 10 * time.Second, ReconcileInterval: time.Minute, ReconcileTimeout: 30 * time.Second}
+	valid := Config{ShutdownTimeout: 10 * time.Second, ReconcileInterval: time.Minute, ReconcileTimeout: 30 * time.Second, PostgresPoolMaxConns: 10}
 
 	tests := []struct {
 		name string
@@ -392,6 +392,9 @@ func TestConfigValidate(t *testing.T) {
 		{name: "negative reconcile timeout", change: func(cfg *Config) { cfg.ReconcileTimeout = -time.Second }, wantErr: "WALLET_RECONCILE_TIMEOUT: must be positive"},
 		// A check may take longer than the interval: the next one waits.
 		{name: "reconcile timeout above the interval", change: func(cfg *Config) { cfg.ReconcileInterval, cfg.ReconcileTimeout = time.Second, time.Minute }},
+		{name: "zero pool size", change: func(cfg *Config) { cfg.PostgresPoolMaxConns = 0 }, wantErr: "WALLET_POSTGRES_POOL_MAX_CONNS: must be positive"},
+		{name: "negative pool size", change: func(cfg *Config) { cfg.PostgresPoolMaxConns = -1 }, wantErr: "WALLET_POSTGRES_POOL_MAX_CONNS: must be positive"},
+		{name: "pool of one connection", change: func(cfg *Config) { cfg.PostgresPoolMaxConns = 1 }},
 	}
 
 	for _, tt := range tests {
@@ -421,14 +424,17 @@ type runningService struct {
 }
 
 // withDatabase fills in what every test of the service needs and few are
-// about: a database of its own, unless the test names one, and the default
-// pace of the checks of the ledger.
+// about: a database of its own, unless the test names one, the default size
+// of the pool and the default pace of the checks of the ledger.
 func withDatabase(t *testing.T, cfg Config) Config {
 	t.Helper()
 	if cfg.PostgresDSN == "" {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		cfg.PostgresDSN = theStand.NewDatabase(ctx, t)
+	}
+	if cfg.PostgresPoolMaxConns == 0 {
+		cfg.PostgresPoolMaxConns = 10
 	}
 	if cfg.ReconcileInterval == 0 {
 		cfg.ReconcileInterval = time.Minute

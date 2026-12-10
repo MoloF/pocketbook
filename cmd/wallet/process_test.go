@@ -306,6 +306,11 @@ func TestProcessFailsToStart(t *testing.T) {
 			env:         map[string]string{"WALLET_RECONCILE_TIMEOUT": "-1s"},
 			wantInError: "WALLET_RECONCILE_TIMEOUT: must be positive",
 		},
+		{
+			name:        "pool size that is not positive",
+			env:         map[string]string{"WALLET_POSTGRES_POOL_MAX_CONNS": "0"},
+			wantInError: "WALLET_POSTGRES_POOL_MAX_CONNS: must be positive",
+		},
 	}
 
 	for _, tt := range tests {
@@ -631,6 +636,7 @@ func TestDefaultsMatchEnvExample(t *testing.T) {
 		{variable: "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"},
 		{variable: "WALLET_SHUTDOWN_TIMEOUT"},
 		{variable: "WALLET_POSTGRES_DSN"},
+		{variable: "WALLET_POSTGRES_POOL_MAX_CONNS"},
 		{variable: "WALLET_RECONCILE_INTERVAL"},
 		{variable: "WALLET_RECONCILE_TIMEOUT"},
 	}
