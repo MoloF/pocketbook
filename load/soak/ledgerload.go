@@ -143,17 +143,23 @@ type ledgerLoad struct {
 	result  ledgerResult
 }
 
-// openLedgerPool connects the harness to the database of the stand.
+// openLedgerPool connects the ledger load to the database of the stand.
 func openLedgerPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	return openPool(ctx, dsn, ledgerWorkers)
+}
+
+// openPool connects the harness to the database of the stand with a pool of
+// the given size, and returns once the database has answered.
+func openPool(ctx context.Context, dsn string, size int32) (*pgxpool.Pool, error) {
 	config, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		// The error of the driver would quote the connection string.
 		return nil, errors.New("WALLET_POSTGRES_DSN is not a connection string of PostgreSQL")
 	}
-	config.MaxConns = ledgerWorkers
+	config.MaxConns = size
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
-		return nil, fmt.Errorf("create the pool of the ledger load: %w", err)
+		return nil, fmt.Errorf("create a pool of the harness: %w", err)
 	}
 
 	pingCtx, cancel := context.WithTimeout(ctx, hangAfter)

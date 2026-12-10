@@ -75,6 +75,21 @@ func TestParseMetrics(t *testing.T) {
 				PoolAcquired: 1, PoolMax: 10,
 			},
 		},
+		{
+			// A watchdog counts the stalls of every loop apart, and a loop
+			// has no count before its first piece of work: what is there is
+			// added up, and nothing there is no stall.
+			name: "stalls of the watchdog of the service, its loops together",
+			text: metricsText + "# TYPE watchdog_stalls_total counter\n" +
+				"watchdog_stalls_total{loop=\"ledger-reconcile\"} 2\n" +
+				"watchdog_stalls_total{loop=\"outbox-relay\"} 1\n",
+			want: scraped{
+				RSSBytes: 28 * bytesInMiB, Goroutines: 61,
+				Violations: 0, LastReconcile: 1.7965e+09,
+				PoolAcquired: 1, PoolMax: 10,
+				WatchdogStalls: 3,
+			},
+		},
 		{name: "no resident memory", text: without("process_resident_memory_bytes"), wantErr: true},
 		{name: "no goroutines", text: without("go_goroutines"), wantErr: true},
 		{name: "no violations", text: without("ledger_invariant_violations"), wantErr: true},

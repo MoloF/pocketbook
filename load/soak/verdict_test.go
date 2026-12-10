@@ -11,31 +11,43 @@ func value(v float64) *float64 { return &v }
 // soakOfFiveMinutes is the soak profile with the starting budgets.
 func soakOfFiveMinutes() profile {
 	return profile{
-		Name:       soakProfile,
-		Rate:       100,
-		LedgerRate: 50,
-		Duration:   duration(5 * time.Minute),
+		Name:         soakProfile,
+		Rate:         100,
+		LedgerRate:   50,
+		PipelineRate: 100,
+		Duration:     duration(5 * time.Minute),
 		Budgets: budgets{
-			LatencyP50Ms:          value(5),
-			LatencyP95Ms:          value(20),
-			LatencyP99Ms:          value(50),
-			LatencyWorstMs:        value(1000),
-			Errors:                value(0),
-			Hangs:                 value(0),
-			RSSSlopeMiBPerMin:     value(1),
-			RSSPeakMiB:            value(200),
-			GoroutinesSlopePerMin: value(1),
-			GoroutinesPeak:        value(300),
-			RateShare:             value(0.95),
-			LedgerLatencyP50Ms:    value(10),
-			LedgerLatencyP95Ms:    value(50),
-			LedgerLatencyP99Ms:    value(100),
-			LedgerLatencyWorstMs:  value(2000),
-			LedgerErrors:          value(0),
-			LedgerRateShare:       value(0.95),
-			InvariantViolations:   value(0),
-			ReconcileAgeWorstS:    value(15),
-			PoolInUseShare:        value(0.9),
+			LatencyP50Ms:                 value(5),
+			LatencyP95Ms:                 value(20),
+			LatencyP99Ms:                 value(50),
+			LatencyWorstMs:               value(1000),
+			Errors:                       value(0),
+			Hangs:                        value(0),
+			RSSSlopeMiBPerMin:            value(1),
+			RSSPeakMiB:                   value(200),
+			GoroutinesSlopePerMin:        value(1),
+			GoroutinesPeak:               value(300),
+			RateShare:                    value(0.95),
+			LedgerLatencyP50Ms:           value(10),
+			LedgerLatencyP95Ms:           value(50),
+			LedgerLatencyP99Ms:           value(100),
+			LedgerLatencyWorstMs:         value(2000),
+			LedgerErrors:                 value(0),
+			LedgerRateShare:              value(0.95),
+			InvariantViolations:          value(0),
+			ReconcileAgeWorstS:           value(15),
+			PoolInUseShare:               value(0.9),
+			PipelineLost:                 value(0),
+			PipelineDuplicates:           value(0),
+			PipelineOrderViolations:      value(0),
+			WatchdogStalls:               value(0),
+			OutboxAgeWorstS:              value(5),
+			ConsumerLagWorst:             value(500),
+			PipelineLatencyP50Ms:         value(250),
+			PipelineLatencyP99Ms:         value(1000),
+			PipelineRateShare:            value(0.95),
+			HarnessRSSSlopeMiBPerMin:     value(1),
+			HarnessGoroutinesSlopePerMin: value(1),
 		},
 	}
 }
@@ -93,7 +105,7 @@ func failed(checks []check) string {
 	return strings.Join(names, ", ")
 }
 
-// AC-06: the verdict on memory and goroutines over the last two thirds of
+// RM-0001 AC-06: the verdict on memory and goroutines over the last two thirds of
 // the run, and its indifference to one brief dip.
 func TestVerdictOnGrowth(t *testing.T) {
 	// withBump changes one sample, the one taken at the given moment.
@@ -210,7 +222,7 @@ func TestVerdictOnGrowth(t *testing.T) {
 	}
 }
 
-// AC-06: a budget that is exceeded fails the run, each budget on its own.
+// RM-0001 AC-06: a budget that is exceeded fails the run, each budget on its own.
 func TestJudge(t *testing.T) {
 	within := outcome{
 		Requests:              30000,
@@ -230,6 +242,19 @@ func TestJudge(t *testing.T) {
 		RatePerSecond: 50,
 		RateShare:     1,
 		LatencyMs:     latency{P50: 3, P95: 6, P99: 12, Worst: 40},
+	}
+	// And a pipeline outcome.
+	pipelineWithin := pipelineOutcome{
+		Events:                   30000,
+		RatePerSecond:            100,
+		RateShare:                1,
+		LatencyMs:                latency{P50: 60, P95: 115, P99: 130, Worst: 400},
+		OutboxAgeWorstS:          0.1,
+		OutboxPendingPeak:        3,
+		ConsumerLagWorst:         2,
+		HarnessRSSSlopeMiBPerMin: 0.3,
+		HarnessRSSPeakMiB:        40,
+		HarnessGoroutinesPeak:    100,
 	}
 
 	tests := []struct {
@@ -260,6 +285,28 @@ func TestJudge(t *testing.T) {
 		{name: "a ledger check that stood still for the whole run", change: func(o *outcome) { o.ReconcileAgeWorstS = 300 }, wantFailed: "reconcile age worst"},
 		{name: "a ledger check a little over 15 s old", change: func(o *outcome) { o.ReconcileAgeWorstS = 15.1 }, wantFailed: "reconcile age worst"},
 		{name: "pool over 90% in use", change: func(o *outcome) { o.PoolInUsePeakShare = 0.91 }, wantFailed: "pool in use peak"},
+		// One lost event, one repeated effect, one event out of its order
+		// or one stall of the watchdog fails the run.
+		{name: "one lost event", change: func(o *outcome) { o.Pipeline.Lost = 1 }, wantFailed: "events lost"},
+		{name: "one effect applied twice", change: func(o *outcome) { o.Pipeline.Duplicates = 1 }, wantFailed: "duplicate effects"},
+		{name: "one event out of the order of its key", change: func(o *outcome) { o.Pipeline.OrderViolations = 1 }, wantFailed: "order violations"},
+		{name: "one stall of the watchdog of the harness", change: func(o *outcome) { o.Pipeline.WatchdogStalls = 1 }, wantFailed: "watchdog stalls"},
+		{name: "one stall of the watchdog of the service", change: func(o *outcome) { o.ServiceWatchdogStalls = 1 }, wantFailed: "watchdog stalls"},
+		{
+			name:       "a stall of each watchdog is one budget broken",
+			change:     func(o *outcome) { o.ServiceWatchdogStalls, o.Pipeline.WatchdogStalls = 1, 2 },
+			wantFailed: "watchdog stalls",
+		},
+		{name: "an event that waited in the outbox for over 5 s", change: func(o *outcome) { o.Pipeline.OutboxAgeWorstS = 5.1 }, wantFailed: "outbox age worst"},
+		{name: "a consumer over 500 messages behind", change: func(o *outcome) { o.Pipeline.ConsumerLagWorst = 501 }, wantFailed: "consumer lag worst"},
+		{name: "pipeline p50 over 250 ms", change: func(o *outcome) { o.Pipeline.LatencyMs.P50 = 251 }, wantFailed: "pipeline p50"},
+		{name: "pipeline p99 over 1 s", change: func(o *outcome) { o.Pipeline.LatencyMs.P99 = 1001 }, wantFailed: "pipeline p99"},
+		{name: "pipeline rate under 95% of the target", change: func(o *outcome) { o.Pipeline.RateShare = 0.94 }, wantFailed: "pipeline rate"},
+		{name: "harness RSS slope over 1 MiB a minute", change: func(o *outcome) { o.Pipeline.HarnessRSSSlopeMiBPerMin = 1.01 }, wantFailed: "harness RSS slope"},
+		{name: "harness goroutine slope over 1 a minute", change: func(o *outcome) { o.Pipeline.HarnessGoroutinesSlopePerMin = 1.5 }, wantFailed: "harness goroutines slope"},
+		// What the inbox dropped and what an earlier run left are not
+		// faults of this run.
+		{name: "deliveries the inbox dropped are not duplicates", change: func(o *outcome) { o.Pipeline.Redelivered, o.Pipeline.Foreign = 40, 7 }},
 		{
 			name: "a value equal to its budget is within it",
 			change: func(o *outcome) {
@@ -270,6 +317,10 @@ func TestJudge(t *testing.T) {
 				o.Ledger.LatencyMs = latency{P50: 10, P95: 50, P99: 100, Worst: 2000}
 				o.Ledger.RateShare = 0.95
 				o.ReconcileAgeWorstS, o.PoolInUsePeakShare = 15, 0.9
+				o.Pipeline.OutboxAgeWorstS, o.Pipeline.ConsumerLagWorst = 5, 500
+				o.Pipeline.LatencyMs = latency{P50: 250, P95: 600, P99: 1000, Worst: 9000}
+				o.Pipeline.RateShare = 0.95
+				o.Pipeline.HarnessRSSSlopeMiBPerMin, o.Pipeline.HarnessGoroutinesSlopePerMin = 1, 1
 			},
 		},
 		{name: "memory that shrinks is within its budget", change: func(o *outcome) { o.RSSSlopeMiBPerMin = -3 }},
@@ -281,10 +332,12 @@ func TestJudge(t *testing.T) {
 			measured := within
 			ledgerMeasured := ledgerWithin
 			measured.Ledger = &ledgerMeasured
+			pipelineMeasured := pipelineWithin
+			measured.Pipeline = &pipelineMeasured
 			tt.change(&measured)
 			checks := judge(b, measured)
-			if len(checks) != 20 {
-				t.Fatalf("judge made %d checks, want one for each of the 20 budgets", len(checks))
+			if len(checks) != 31 {
+				t.Fatalf("judge made %d checks, want one for each of the 31 budgets", len(checks))
 			}
 			if got := failed(checks); got != tt.wantFailed {
 				t.Errorf("failed checks = %q, want %q", got, tt.wantFailed)

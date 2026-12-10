@@ -2,17 +2,23 @@
   "smoke": {
     "rate": 20,
     "ledger_rate": 10,
+    "pipeline_rate": 20,
     "duration": "30s",
     "budgets": {
       "errors": 0,
       "ledger_errors": 0,
       "ledger_invariant_violations": 0,
-      "reconcile_age_worst_s": 15
+      "reconcile_age_worst_s": 15,
+      "pipeline_lost": 0,
+      "pipeline_duplicates": 0,
+      "pipeline_order_violations": 0,
+      "watchdog_stalls": 0
     }
   },
   "soak": {
     "rate": 100,
     "ledger_rate": 50,
+    "pipeline_rate": 100,
     "duration": "5m",
     "budgets": {
       "latency_p50_ms": 5,
@@ -34,7 +40,18 @@
       "ledger_rate_share": 0.95,
       "ledger_invariant_violations": 0,
       "reconcile_age_worst_s": 15,
-      "pool_in_use_share": 0.9
+      "pool_in_use_share": 0.9,
+      "pipeline_lost": 0,
+      "pipeline_duplicates": 0,
+      "pipeline_order_violations": 0,
+      "watchdog_stalls": 0,
+      "outbox_age_worst_s": 5,
+      "consumer_lag_worst": 500,
+      "pipeline_latency_p50_ms": 250,
+      "pipeline_latency_p99_ms": 1000,
+      "pipeline_rate_share": 0.95,
+      "harness_rss_slope_mib_per_min": 1,
+      "harness_goroutines_slope_per_min": 1
     }
   }
 }

@@ -35,6 +35,10 @@ type profile struct {
 	// starts per second, straight on the database of the stand, while the
 	// requests run. Zero: the run has no such operations.
 	LedgerRate int `json:"ledger_rate,omitempty"`
+	// PipelineRate is the number of events the harness writes per second
+	// into the outbox of the stand and carries through Kafka to its own
+	// consumer, while the requests run. Zero: the run has no pipeline.
+	PipelineRate int `json:"pipeline_rate,omitempty"`
 	// Duration is how long the load runs.
 	Duration duration `json:"duration"`
 	Budgets  budgets  `json:"budgets"`
@@ -45,8 +49,10 @@ type profile struct {
 //
 // The first eleven are about the requests and about the process of the
 // service. The next six are about the operations of the ledger, and are set
-// only by a profile that runs them. The last three are about what the
-// service says of its ledger and of its pool of connections.
+// only by a profile that runs them. Three more are about what the service
+// says of its ledger and of its pool of connections. The last eleven came
+// with the pipeline: ten are about it, and are set only by a profile that
+// runs it; the stalls of the watchdogs are counted in the service too.
 type budgets struct {
 	LatencyP50Ms   *float64 `json:"latency_p50_ms,omitempty"`
 	LatencyP95Ms   *float64 `json:"latency_p95_ms,omitempty"`
@@ -87,6 +93,40 @@ type budgets struct {
 	// PoolInUseShare is the share of its pool of connections the service
 	// may have in use in a sample, for example 0.9.
 	PoolInUseShare *float64 `json:"pool_in_use_share,omitempty"`
+
+	// PipelineLost is the number of events that may have no effect once
+	// the pipeline was given its time after the last write.
+	PipelineLost *float64 `json:"pipeline_lost,omitempty"`
+	// PipelineDuplicates is the number of effects an event may have beyond
+	// its first: a delivery the inbox did not drop.
+	PipelineDuplicates *float64 `json:"pipeline_duplicates,omitempty"`
+	// PipelineOrderViolations is the number of events that may have their
+	// effect after a later event of their key had its own.
+	PipelineOrderViolations *float64 `json:"pipeline_order_violations,omitempty"`
+	// WatchdogStalls is the number of stalls the watchdogs of the run may
+	// report, all of them together: the one of the service, which watches
+	// the checks of its ledger, and the one of the harness, which watches
+	// the relay and the consumer of the pipeline. It needs no pipeline: the
+	// service has its watchdog either way.
+	WatchdogStalls *float64 `json:"watchdog_stalls,omitempty"`
+	// OutboxAgeWorstS is how long, in seconds, the oldest event of the
+	// outbox that is not sent yet may have waited in a sample.
+	OutboxAgeWorstS *float64 `json:"outbox_age_worst_s,omitempty"`
+	// ConsumerLagWorst is the number of messages the consumer may be behind
+	// the end of its topic in a sample, all partitions together.
+	ConsumerLagWorst *float64 `json:"consumer_lag_worst,omitempty"`
+	// The latency of the pipeline runs from the commit that wrote an event
+	// to the commit of the handler that processed it.
+	PipelineLatencyP50Ms *float64 `json:"pipeline_latency_p50_ms,omitempty"`
+	PipelineLatencyP99Ms *float64 `json:"pipeline_latency_p99_ms,omitempty"`
+	// PipelineRateShare is the share of the target rate of the events the
+	// run must reach at least.
+	PipelineRateShare *float64 `json:"pipeline_rate_share,omitempty"`
+	// The harness runs the relay and the consumer in its own process, so a
+	// leak of either shows in its memory and its goroutines. The slopes are
+	// judged over the last two thirds of the run.
+	HarnessRSSSlopeMiBPerMin     *float64 `json:"harness_rss_slope_mib_per_min,omitempty"`
+	HarnessGoroutinesSlopePerMin *float64 `json:"harness_goroutines_slope_per_min,omitempty"`
 }
 
 // named lists the budgets with the names they have in the budgets file.
@@ -112,6 +152,17 @@ func (b budgets) named() []namedBudget {
 		{"ledger_invariant_violations", b.InvariantViolations},
 		{"reconcile_age_worst_s", b.ReconcileAgeWorstS},
 		{"pool_in_use_share", b.PoolInUseShare},
+		{"pipeline_lost", b.PipelineLost},
+		{"pipeline_duplicates", b.PipelineDuplicates},
+		{"pipeline_order_violations", b.PipelineOrderViolations},
+		{"watchdog_stalls", b.WatchdogStalls},
+		{"outbox_age_worst_s", b.OutboxAgeWorstS},
+		{"consumer_lag_worst", b.ConsumerLagWorst},
+		{"pipeline_latency_p50_ms", b.PipelineLatencyP50Ms},
+		{"pipeline_latency_p99_ms", b.PipelineLatencyP99Ms},
+		{"pipeline_rate_share", b.PipelineRateShare},
+		{"harness_rss_slope_mib_per_min", b.HarnessRSSSlopeMiBPerMin},
+		{"harness_goroutines_slope_per_min", b.HarnessGoroutinesSlopePerMin},
 	}
 }
 
@@ -125,6 +176,23 @@ func (b budgets) ofLedgerOperations() []namedBudget {
 		{"ledger_latency_worst_ms", b.LedgerLatencyWorstMs},
 		{"ledger_errors", b.LedgerErrors},
 		{"ledger_rate_share", b.LedgerRateShare},
+	}
+}
+
+// ofPipeline lists the budgets that only a run with the pipeline can be
+// judged by.
+func (b budgets) ofPipeline() []namedBudget {
+	return []namedBudget{
+		{"pipeline_lost", b.PipelineLost},
+		{"pipeline_duplicates", b.PipelineDuplicates},
+		{"pipeline_order_violations", b.PipelineOrderViolations},
+		{"outbox_age_worst_s", b.OutboxAgeWorstS},
+		{"consumer_lag_worst", b.ConsumerLagWorst},
+		{"pipeline_latency_p50_ms", b.PipelineLatencyP50Ms},
+		{"pipeline_latency_p99_ms", b.PipelineLatencyP99Ms},
+		{"pipeline_rate_share", b.PipelineRateShare},
+		{"harness_rss_slope_mib_per_min", b.HarnessRSSSlopeMiBPerMin},
+		{"harness_goroutines_slope_per_min", b.HarnessGoroutinesSlopePerMin},
 	}
 }
 
@@ -194,6 +262,9 @@ func (p profile) validate() error {
 	if p.LedgerRate < 0 || p.LedgerRate > maxLedgerRate {
 		return fmt.Errorf("ledger_rate is %d, want a number of operations per second from 0 to %d", p.LedgerRate, maxLedgerRate)
 	}
+	if p.PipelineRate < 0 || p.PipelineRate > maxPipelineRate {
+		return fmt.Errorf("pipeline_rate is %d, want a number of events per second from 0 to %d", p.PipelineRate, maxPipelineRate)
+	}
 	if p.Duration <= 0 {
 		return fmt.Errorf("duration is %s, want a positive one", time.Duration(p.Duration))
 	}
@@ -218,6 +289,7 @@ func (p profile) validate() error {
 		{"rate_share", p.Budgets.RateShare},
 		{"ledger_rate_share", p.Budgets.LedgerRateShare},
 		{"pool_in_use_share", p.Budgets.PoolInUseShare},
+		{"pipeline_rate_share", p.Budgets.PipelineRateShare},
 	} {
 		if share.value != nil && *share.value > 1 {
 			return fmt.Errorf("budget %s is %v, want a share between 0 and 1", share.name, *share.value)
@@ -232,11 +304,26 @@ func (p profile) validate() error {
 		}
 	}
 
+	// The same for the pipeline: without it the harness runs neither a relay
+	// nor a consumer, and has no event to lose.
+	if p.PipelineRate == 0 {
+		for _, budget := range p.Budgets.ofPipeline() {
+			if budget.value != nil {
+				return fmt.Errorf("budget %s is set and pipeline_rate is not: the run would have no pipeline to judge", budget.name)
+			}
+		}
+	}
+
 	// The rule is about the budget, not the name of the profile. A soak sets
 	// every budget, so a short soak is refused here too.
-	if p.Budgets.RSSSlopeMiBPerMin != nil && time.Duration(p.Duration) < minGrowthRun {
-		return fmt.Errorf("a run of %s with the budget rss_slope_mib_per_min is refused: memory growth is not judged on a run shorter than %s",
-			time.Duration(p.Duration), minGrowthRun)
+	for _, slope := range []namedBudget{
+		{"rss_slope_mib_per_min", p.Budgets.RSSSlopeMiBPerMin},
+		{"harness_rss_slope_mib_per_min", p.Budgets.HarnessRSSSlopeMiBPerMin},
+	} {
+		if slope.value != nil && time.Duration(p.Duration) < minGrowthRun {
+			return fmt.Errorf("a run of %s with the budget %s is refused: memory growth is not judged on a run shorter than %s",
+				time.Duration(p.Duration), slope.name, minGrowthRun)
+		}
 	}
 	return nil
 }

@@ -133,7 +133,7 @@ func exitCode(t *testing.T, err error) int {
 	}
 }
 
-// AC-06: the exit code is all that `make load` and CI see of a run. Only a
+// RM-0001 AC-06: the exit code is all that `make load` and CI see of a run. Only a
 // run within its budgets ends with 0; an exceeded budget and a run there was
 // nothing to judge in end with a code that is not 0.
 func TestExitCode(t *testing.T) {

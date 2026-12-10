@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -63,9 +65,12 @@ type config struct {
 	ReconcileEvery time.Duration
 	// PostgresDSN is the connection string of wallet-service on the stand.
 	// The service is given it, and the harness runs the operations of the
-	// ledger by it. It comes from the environment, not from a flag: a
-	// command line is printed by make and shown by ps.
+	// ledger and the pipeline by it. It comes from the environment, not
+	// from a flag: a command line is printed by make and shown by ps.
 	PostgresDSN string
+	// KafkaBroker is the address of the Kafka of the stand, which the
+	// pipeline of the harness sends its events through.
+	KafkaBroker string
 }
 
 // run does one load run: it starts the service, drives it with k6, samples
@@ -83,8 +88,11 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	if err != nil {
 		return false, err
 	}
-	if p.LedgerRate > 0 && cfg.PostgresDSN == "" {
-		return false, fmt.Errorf("profile %s runs operations of the ledger and %s is not set: `make load` takes it from .env", p.Name, dsnVariable)
+	if (p.LedgerRate > 0 || p.PipelineRate > 0) && cfg.PostgresDSN == "" {
+		return false, fmt.Errorf("profile %s works on the database of the stand and %s is not set: `make load` takes it from .env", p.Name, dsnVariable)
+	}
+	if p.PipelineRate > 0 && cfg.KafkaBroker == "" {
+		return false, fmt.Errorf("profile %s runs the pipeline and the address of Kafka is not given: `make load` takes it from .env", p.Name)
 	}
 
 	client := newClient()
@@ -104,7 +112,7 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	}
 	started := time.Now().UTC()
 	base := filepath.Join(cfg.ReportsDir, p.Name+"-"+started.Format("20060102T150405Z"))
-	serviceLog, k6Log := base+"-wallet.log", base+"-k6.log"
+	serviceLog, k6Log, pipelineLog := base+"-wallet.log", base+"-k6.log", base+"-pipeline.log"
 	// k6 resolves a relative path against its own idea of the working
 	// directory, so it gets an absolute one.
 	summaryPath, err := filepath.Abs(base + "-k6.json")
@@ -112,8 +120,8 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		return false, err
 	}
 
-	logger.Printf("profile %s: GET /healthz at %d requests/s and %d ledger operations/s for %s",
-		p.Name, p.Rate, p.LedgerRate, time.Duration(p.Duration))
+	logger.Printf("profile %s: GET /healthz at %d requests/s, %d ledger operations/s and %d pipeline events/s for %s",
+		p.Name, p.Rate, p.LedgerRate, p.PipelineRate, time.Duration(p.Duration))
 
 	serviceStarted := time.Now()
 	service, err := startChild(serviceLog, stopGrace, serviceEnv(cfg), cfg.ServicePath)
@@ -127,29 +135,56 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	}
 	logger.Printf("wallet-service is up on %s, its log is %s", cfg.ServiceAddr, serviceLog)
 
-	// The operations of the ledger run beside the requests, for as long.
-	// Deferred calls run last first: the operations are stopped and waited
-	// for before their pool is closed.
-	var ledgerEnded chan ledgerResult
-	ledgerCtx, stopLedger := context.WithCancel(ctx)
+	// What the two loads of the harness need is made ready before either
+	// starts, so that they start together and with the requests: the pool
+	// of the ledger load, then the relay and the consumer of the pipeline.
+	var ledgerPool *pgxpool.Pool
 	if p.LedgerRate > 0 {
-		pool, err := openLedgerPool(ctx, cfg.PostgresDSN)
+		ledgerPool, err = openLedgerPool(ctx, cfg.PostgresDSN)
 		if err != nil {
-			stopLedger()
 			return false, err
 		}
-		defer pool.Close()
+		defer ledgerPool.Close()
+	}
+	var line *pipeline
+	if p.PipelineRate > 0 {
+		line, err = startPipeline(ctx, pipelineConfig{
+			DSN: cfg.PostgresDSN, Broker: cfg.KafkaBroker, Length: time.Duration(p.Duration),
+			LogPath: pipelineLog, DumpDir: cfg.ReportsDir,
+		})
+		if err != nil {
+			return false, err
+		}
+		defer line.stop()
+		logger.Printf("the pipeline is up on the topic %s, its log is %s", pipelineTopic, pipelineLog)
+	}
+
+	// The operations of the ledger and the events of the pipeline run beside
+	// the requests, for as long. Deferred calls run last first: both loads
+	// are stopped and waited for before what they work on is closed.
+	loadCtx, stopLoads := context.WithCancel(ctx)
+	var ledgerEnded chan ledgerResult
+	if ledgerPool != nil {
 		ledgerEnded = make(chan ledgerResult, 1)
 		defer func() { <-ledgerEnded }()
 		go func() {
-			result := runLedgerLoad(ledgerCtx, pool, p.LedgerRate, time.Duration(p.Duration))
+			result := runLedgerLoad(loadCtx, ledgerPool, p.LedgerRate, time.Duration(p.Duration))
 			ledgerEnded <- result
 			// For the deferred wait, which may come after the result was
 			// taken.
 			close(ledgerEnded)
 		}()
 	}
-	defer stopLedger()
+	var writersEnded chan struct{}
+	if line != nil {
+		writersEnded = make(chan struct{})
+		defer func() { <-writersEnded }()
+		go func() {
+			defer close(writersEnded)
+			line.write(loadCtx, p.PipelineRate, time.Duration(p.Duration))
+		}()
+	}
+	defer stopLoads()
 
 	k6, err := startChild(k6Log, stopGrace, k6Env(os.Environ()), cfg.K6Path, k6Args(cfg, p, serviceURL, summaryPath)...)
 	if err != nil {
@@ -158,7 +193,8 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	defer k6.halt()
 
 	loadStarted := time.Now()
-	samples, failedSamples, abandoned := watch(ctx, client, cfg, p, service, k6, loadStarted, serviceStarted, serviceURL+"/metrics", logger)
+	seen := watch(ctx, client, cfg, p, service, k6, line, loadStarted, serviceStarted, serviceURL+"/metrics", logger)
+	samples, pipelineSamples, abandoned := seen.samples, seen.pipeline, seen.abandoned
 	// Nothing has asked the service to stop yet: if it is gone, it crashed.
 	// This is checked here and not only inside watch, so that a crash in the
 	// last moment of the load, when k6 exits too, is not missed.
@@ -176,23 +212,31 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	k6.halt()
 	loadEnded := abandoned == "" && k6.exitCode() == 0
 
-	// The operations end with the requests: they were started first and
-	// run for the same time. After a run that was cut short they are not
-	// waited for. The service is stopped only after them: until the last
-	// operation it goes on checking the ledger.
+	// The operations and the events end with the requests: they were
+	// started first and run for the same time. A run that was cut short
+	// stops them where they are. The service is stopped only after them:
+	// until the last operation it goes on checking the ledger.
+	if !loadEnded {
+		stopLoads()
+	}
 	var ledgerLoad *ledgerResult
 	if ledgerEnded != nil {
-		if !loadEnded {
-			stopLedger()
-		}
 		result := <-ledgerEnded
 		ledgerLoad = &result
+	}
+	if writersEnded != nil {
+		<-writersEnded
+		// The last events are still on their way to the handler.
+		if loadEnded && line.drain(ctx, pipelineDrain) != nil {
+			abandoned, loadEnded = "the run was interrupted", false
+		}
 	}
 
 	// The samples so far show the ledger as the service last checked it
 	// before the load ended: what the last operations left, no sample has
 	// seen. So one more is taken, after the service has had the time for
 	// another check.
+	failedSamples := seen.failed
 	if ledgerLoad != nil && loadEnded {
 		last, err := lastSample(ctx, client, checkWait(cfg.ReconcileEvery), loadStarted, serviceStarted, serviceURL+"/metrics")
 		switch {
@@ -205,17 +249,41 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 			samples = append(samples, last)
 		}
 	}
+
+	// The pipeline gets its last sample too, taken when it has nothing left
+	// to carry, and is then judged and stopped.
+	failedPipelineSamples, firstPipelineSampleError := seen.failedPipeline, seen.firstPipelineError
+	var pipelineRun *pipelineResult
+	if line != nil && loadEnded {
+		last, err := line.sample(loadStarted)
+		if err != nil {
+			failedPipelineSamples++
+			if firstPipelineSampleError == "" {
+				firstPipelineSampleError = err.Error()
+			}
+			logger.Printf("the sample after the pipeline had drained failed: %v", err)
+		} else {
+			pipelineSamples = append(pipelineSamples, last)
+		}
+		result := line.result()
+		pipelineRun = &result
+	}
+	if line != nil {
+		line.stop()
+	}
 	service.halt()
 
 	rep := report{
-		Profile:    p.Name,
-		StartedAt:  started,
-		Duration:   p.Duration,
-		Rate:       p.Rate,
-		LedgerRate: p.LedgerRate,
-		Host:       thisHost(),
-		Failures:   []string{},
-		Samples:    samples,
+		Profile:         p.Name,
+		StartedAt:       started,
+		Duration:        p.Duration,
+		Rate:            p.Rate,
+		LedgerRate:      p.LedgerRate,
+		PipelineRate:    p.PipelineRate,
+		Host:            thisHost(),
+		Failures:        []string{},
+		Samples:         samples,
+		PipelineSamples: pipelineSamples,
 	}
 	fail := func(format string, args ...any) {
 		rep.Failures = append(rep.Failures, fmt.Sprintf(format, args...))
@@ -231,13 +299,27 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		fail("%d of %d samples failed: the service did not give its /metrics within %s",
 			failedSamples, failedSamples+len(samples), hangAfter)
 	}
+	if failedPipelineSamples > 0 {
+		fail("%d of %d samples of the pipeline failed, the first: %s; its log is %s",
+			failedPipelineSamples, failedPipelineSamples+len(pipelineSamples), firstPipelineSampleError, pipelineLog)
+	}
 	if !serviceDied && service.exitCode() != 0 {
 		fail("the service did not stop cleanly within %s: %s; its log is %s",
 			stopGrace, service.ending(), serviceLog)
 	}
+	if pipelineRun != nil {
+		for _, failure := range pipelineRun.failures() {
+			fail("%s", failure)
+		}
+	}
 
 	if loadEnded {
 		measured, err := readAndMeasure(p, summaryPath, samples, ledgerLoad)
+		if err == nil && pipelineRun != nil {
+			var pipelineMeasured pipelineOutcome
+			pipelineMeasured, err = measurePipeline(p, *pipelineRun, pipelineSamples)
+			measured.Pipeline = &pipelineMeasured
+		}
 		if err != nil {
 			fail("%v", err)
 		} else {
@@ -255,34 +337,72 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	return rep.Passed, nil
 }
 
-// watch samples the service while k6 runs. It returns when k6 or the service
-// has exited, with abandoned empty, or when the run cannot go on for another
-// reason, with that reason.
+// watched is what watch saw of a run.
+type watched struct {
+	// samples are those of the service, pipeline those of the pipeline;
+	// failed and failedPipeline count the samples that could not be taken.
+	samples            []sample
+	failed             int
+	pipeline           []pipelineSample
+	failedPipeline     int
+	firstPipelineError string
+	// abandoned says why the run cannot go on; empty when k6 or the service
+	// has exited.
+	abandoned string
+}
+
+// watch samples the service, and the pipeline when the run has one, while
+// k6 runs. It returns when k6 or the service has exited, with abandoned
+// empty, or when the run cannot go on for another reason, with that reason.
+// line is nil when the profile runs no pipeline.
 func watch(
 	ctx context.Context, client *http.Client, cfg config, p profile,
-	service, k6 *child, loadStarted, serviceStarted time.Time, metricsURL string, logger *log.Logger,
-) (samples []sample, failed int, abandoned string) {
+	service, k6 *child, line *pipeline, loadStarted, serviceStarted time.Time, metricsURL string, logger *log.Logger,
+) (seen watched) {
 	ticker := time.NewTicker(cfg.SampleEvery)
 	defer ticker.Stop()
 	limit := time.NewTimer(time.Duration(p.Duration) + k6Slack)
 	defer limit.Stop()
 
-	take := func() {
-		if ctx.Err() != nil {
-			return
-		}
+	takeOfService := func() {
 		taken, err := takeSample(ctx, client, metricsURL, loadStarted, serviceStarted)
 		if err != nil {
-			failed++
+			seen.failed++
 			logger.Printf("%s: sample failed: %v", time.Since(loadStarted).Round(time.Second), err)
 			return
 		}
-		if len(samples)%progressEvery == 0 {
+		if len(seen.samples)%progressEvery == 0 {
 			logger.Printf("%s: RSS %s MiB, %s goroutines, %s ledger violations, last ledger check %s s ago",
 				taken.At.Round(time.Second), number(taken.RSSBytes/bytesInMiB), number(taken.Goroutines),
 				number(taken.Violations), number(taken.ReconcileAge.Seconds()))
 		}
-		samples = append(samples, taken)
+		seen.samples = append(seen.samples, taken)
+	}
+	takeOfPipeline := func() {
+		taken, err := line.sample(loadStarted)
+		if err != nil {
+			seen.failedPipeline++
+			if seen.firstPipelineError == "" {
+				seen.firstPipelineError = err.Error()
+			}
+			logger.Printf("%s: sample of the pipeline failed: %v", time.Since(loadStarted).Round(time.Second), err)
+			return
+		}
+		if len(seen.pipeline)%progressEvery == 0 {
+			logger.Printf("%s: pipeline: %s events wait in the outbox, the oldest for %s s, the consumer is %s behind; harness RSS %s MiB, %s goroutines",
+				taken.At.Round(time.Second), number(taken.OutboxPending), number(taken.OutboxAge.Seconds()),
+				number(taken.ConsumerLag), number(taken.RSSBytes/bytesInMiB), number(taken.Goroutines))
+		}
+		seen.pipeline = append(seen.pipeline, taken)
+	}
+	take := func() {
+		if ctx.Err() != nil {
+			return
+		}
+		takeOfService()
+		if line != nil {
+			takeOfPipeline()
+		}
 	}
 
 	take()
@@ -291,14 +411,16 @@ func watch(
 		case <-ticker.C:
 			take()
 		case <-k6.exited:
-			return samples, failed, ""
+			return seen
 		case <-service.exited:
 			// A crash: run finds the service gone and says so.
-			return samples, failed, ""
+			return seen
 		case <-limit.C:
-			return samples, failed, fmt.Sprintf("k6 was still running %s after the load should have ended", k6Slack)
+			seen.abandoned = fmt.Sprintf("k6 was still running %s after the load should have ended", k6Slack)
+			return seen
 		case <-ctx.Done():
-			return samples, failed, "the run was interrupted"
+			seen.abandoned = "the run was interrupted"
+			return seen
 		}
 	}
 }
@@ -311,13 +433,14 @@ func takeSample(ctx context.Context, client *http.Client, metricsURL string, loa
 		return sample{}, err
 	}
 	return sample{
-		At:           at,
-		RSSBytes:     state.RSSBytes,
-		Goroutines:   state.Goroutines,
-		Violations:   state.Violations,
-		ReconcileAge: reconcileAge(time.Now(), state.LastReconcile, serviceStarted),
-		PoolAcquired: state.PoolAcquired,
-		PoolMax:      state.PoolMax,
+		At:             at,
+		RSSBytes:       state.RSSBytes,
+		Goroutines:     state.Goroutines,
+		Violations:     state.Violations,
+		ReconcileAge:   reconcileAge(time.Now(), state.LastReconcile, serviceStarted),
+		PoolAcquired:   state.PoolAcquired,
+		PoolMax:        state.PoolMax,
+		WatchdogStalls: state.WatchdogStalls,
 	}, nil
 }
 

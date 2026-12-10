@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MoloF/pocketbook/internal/wallet/pgtest"
+	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
 // The tests of run start real processes. The test binary plays all of them:
@@ -55,6 +55,9 @@ const (
 	// begins to report the violations of serviceViolationsEnv; from the
 	// start unless set.
 	serviceViolationsAfterEnv = "SOAK_TEST_SERVICE_VIOLATIONS_AFTER"
+	// serviceWatchdogStallsEnv is the number of stalls the watchdog of the
+	// service reports; none, and no counter at all, unless set.
+	serviceWatchdogStallsEnv = "SOAK_TEST_SERVICE_WATCHDOG_STALLS"
 	// k6SummaryEnv is the summary k6 writes when its load has run.
 	k6SummaryEnv = "SOAK_TEST_K6_SUMMARY"
 	// k6ExitCodeEnv makes k6 exit with the code at once, without a summary.
@@ -72,10 +75,11 @@ const (
 // repoRoot is the root of the repository from the directory of this package.
 const repoRoot = "../.."
 
-// theStand is the PostgreSQL the ledger operations of the harness run on:
-// the service is a stand-in here, the database is not. It is set by TestMain
-// before the first test.
-var theStand *pgtest.Stand
+// theStand is the PostgreSQL the ledger operations of the harness run on and
+// the Kafka its pipeline sends through: the service is a stand-in here, the
+// database and the broker are not. It is set by TestMain before the first
+// test.
+var theStand *standtest.Stand
 
 // TestMain fails the package if a test leaves a goroutine running. Each
 // process the harness starts is waited for by a goroutine, so a leak here is
@@ -91,7 +95,14 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(standInService())
 	}
-	os.Exit(pgtest.Run(m, repoRoot, func(stand *pgtest.Stand) { theStand = stand }))
+	os.Exit(standtest.Run(m, standtest.Config{
+		RepoRoot: repoRoot,
+		Postgres: &standtest.Postgres{
+			Service:   "wallet",
+			Histories: standtest.ServiceHistories("wallet", "inbox", "outbox"),
+		},
+		Kafka: true,
+	}, func(stand *standtest.Stand) { theStand = stand }))
 }
 
 // newDatabase gives the test a database of its own and returns the
@@ -123,6 +134,10 @@ func standInService() int {
 	violationsAfter, _ := time.ParseDuration(os.Getenv(serviceViolationsAfterEnv))
 	violationsFrom := time.Now().Add(violationsAfter)
 	neverChecks := os.Getenv(serviceNeverChecksEnv) != ""
+	watchdogText := ""
+	if stalls, err := strconv.Atoi(os.Getenv(serviceWatchdogStallsEnv)); err == nil {
+		watchdogText = fmt.Sprintf("# TYPE watchdog_stalls_total counter\nwatchdog_stalls_total{loop=\"ledger-reconcile\"} %d\n", stalls)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
@@ -139,7 +154,7 @@ func standInService() int {
 		if time.Now().Before(violationsFrom) {
 			found = 0
 		}
-		_, _ = io.WriteString(w, processMetricsText+fmt.Sprintf(ledgerMetricsFormat, found, lastCheck))
+		_, _ = io.WriteString(w, processMetricsText+fmt.Sprintf(ledgerMetricsFormat, found, lastCheck)+watchdogText)
 	})
 
 	var listenConfig net.ListenConfig
@@ -240,6 +255,7 @@ func newHarness(t *testing.T, profileName, profiles string) *harness {
 		ReportsDir:         filepath.Join(t.TempDir(), "reports"),
 		SampleEvery:        20 * time.Millisecond,
 		ReconcileEvery:     20 * time.Millisecond,
+		KafkaBroker:        theStand.KafkaBrokers(t)[0],
 	}}
 }
 
@@ -303,6 +319,8 @@ type writtenReport struct {
 	Checks   []check  `json:"checks"`
 	Samples  []any    `json:"samples"`
 	Outcome  *outcome `json:"outcome"`
+	// PipelineSamples are there only when the profile runs the pipeline.
+	PipelineSamples []any `json:"pipeline_samples"`
 
 	markdown string
 }
@@ -324,7 +342,7 @@ const (
 		"ledger_invariant_violations": 0, "reconcile_age_worst_s": 0.5, "pool_in_use_share": 0.9}}}`
 )
 
-// AC-06: a run within its budgets passes, and anything else gives a failed
+// RM-0001 AC-06: a run within its budgets passes, and anything else gives a failed
 // run, which `make load` turns into a non-zero exit code. Either way the
 // report is written and the processes are stopped.
 func TestRunJudgesTheLoad(t *testing.T) {
@@ -367,6 +385,20 @@ func TestRunJudgesTheLoad(t *testing.T) {
 			env:          map[string]string{k6SummaryEnv: cleanSummary, serviceNeverChecksEnv: "1"},
 			database:     newDatabase,
 			wantExceeded: "reconcile age worst",
+		},
+		{
+			// A check of the ledger that hung in the service: its watchdog
+			// counted it, and the budget counts the watchdog of the service
+			// with the one of the harness.
+			name:         "a stall the watchdog of the service reports fails the run",
+			profiles:     `{"smoke": {"rate": 10, "duration": "1s", "budgets": {"errors": 0, "watchdog_stalls": 0}}}`,
+			env:          map[string]string{k6SummaryEnv: cleanSummary, serviceWatchdogStallsEnv: "1"},
+			wantExceeded: "watchdog stalls",
+		},
+		{
+			name:     "a watchdog of the service that reports no stall passes",
+			profiles: `{"smoke": {"rate": 10, "duration": "1s", "budgets": {"errors": 0, "watchdog_stalls": 0}}}`,
+			env:      map[string]string{k6SummaryEnv: cleanSummary, serviceWatchdogStallsEnv: "0"},
 		},
 		{
 			name:         "ledger operations that fail fail the run",
@@ -699,7 +731,7 @@ func TestRunRefuses(t *testing.T) {
 		wantErr string
 	}{
 		{
-			// AC-06, DEC-100005. The service binary does not exist: the
+			// RM-0001 AC-06, DEC-100005. The service binary does not exist: the
 			// refusal comes before anything is started.
 			name:    "a soak shorter than five minutes",
 			profile: "soak",
