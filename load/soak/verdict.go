@@ -100,6 +100,9 @@ type outcome struct {
 	Ledger *ledgerOutcome `json:"ledger"`
 	// Pipeline is nil when the profile runs no pipeline.
 	Pipeline *pipelineOutcome `json:"pipeline"`
+	// PgBouncer has the pools of PgBouncer the samples saw; none when the
+	// profile does not judge the waits there.
+	PgBouncer []poolOutcome `json:"pgbouncer"`
 }
 
 // pipelineOutcome is what the pipeline measured.
@@ -370,6 +373,12 @@ func judge(b budgets, o outcome) []check {
 		}
 		atMost("harness RSS slope", "MiB/min", l.HarnessRSSSlopeMiBPerMin, b.HarnessRSSSlopeMiBPerMin)
 		atMost("harness goroutines slope", "per min", l.HarnessGoroutinesSlopePerMin, b.HarnessGoroutinesSlopePerMin)
+	}
+
+	// One budget, a check for every pool: the wait of one pool is not
+	// averaged away by the others.
+	for _, pool := range o.PgBouncer {
+		atMost("PgBouncer wait worst "+pool.String(), "ms", pool.WaitWorstMs, b.PgBouncerWaitWorstMs)
 	}
 	return checks
 }

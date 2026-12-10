@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -63,11 +64,20 @@ type config struct {
 	// ReconcileEvery is how often the service is told to check its ledger
 	// under the load.
 	ReconcileEvery time.Duration
-	// PostgresDSN is the connection string of wallet-service on the stand.
-	// The service is given it, and the harness runs the operations of the
-	// ledger and the pipeline by it. It comes from the environment, not
-	// from a flag: a command line is printed by make and shown by ps.
-	PostgresDSN string
+	// The connection strings come from the environment, not from flags: a
+	// command line is printed by make and shown by ps.
+	//
+	// ServiceDSN is the one of wallet-service on the stand, through
+	// PgBouncer: the service is given it.
+	ServiceDSN string
+	// LoadDSN is the one of the harness, through PgBouncer to an alias of
+	// its own: the operations of the ledger and the pipeline run by it, on
+	// the database of the service, and cannot take the connections of the
+	// service.
+	LoadDSN string
+	// StatsDSN is the one of the console of statistics of PgBouncer, where
+	// the harness reads the waits of the pools.
+	StatsDSN string
 	// KafkaBroker is the address of the Kafka of the stand, which the
 	// pipeline of the harness sends its events through.
 	KafkaBroker string
@@ -88,8 +98,16 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	if err != nil {
 		return false, err
 	}
-	if (p.LedgerRate > 0 || p.PipelineRate > 0) && cfg.PostgresDSN == "" {
-		return false, fmt.Errorf("profile %s works on the database of the stand and %s is not set: `make load` takes it from .env", p.Name, dsnVariable)
+	if (p.LedgerRate > 0 || p.PipelineRate > 0) && cfg.LoadDSN == "" {
+		return false, fmt.Errorf("profile %s works on the database of the stand and %s is not set: `make load` takes it from .env", p.Name, loadDSNVariable)
+	}
+	// The pools of PgBouncer whose waits are judged: nil when the profile
+	// does not judge them.
+	var pools []poolKey
+	if p.Budgets.PgBouncerWaitWorstMs != nil {
+		if pools, err = poolsToWatch(cfg, p); err != nil {
+			return false, err
+		}
 	}
 	if p.PipelineRate > 0 && cfg.KafkaBroker == "" {
 		return false, fmt.Errorf("profile %s runs the pipeline and the address of Kafka is not given: `make load` takes it from .env", p.Name)
@@ -140,7 +158,7 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	// of the ledger load, then the relay and the consumer of the pipeline.
 	var ledgerPool *pgxpool.Pool
 	if p.LedgerRate > 0 {
-		ledgerPool, err = openLedgerPool(ctx, cfg.PostgresDSN)
+		ledgerPool, err = openLedgerPool(ctx, cfg.LoadDSN)
 		if err != nil {
 			return false, err
 		}
@@ -149,7 +167,7 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	var line *pipeline
 	if p.PipelineRate > 0 {
 		line, err = startPipeline(ctx, pipelineConfig{
-			DSN: cfg.PostgresDSN, Broker: cfg.KafkaBroker, Length: time.Duration(p.Duration),
+			DSN: cfg.LoadDSN, Broker: cfg.KafkaBroker, Length: time.Duration(p.Duration),
 			LogPath: pipelineLog, DumpDir: cfg.ReportsDir,
 		})
 		if err != nil {
@@ -193,7 +211,10 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	defer k6.halt()
 
 	loadStarted := time.Now()
-	seen := watch(ctx, client, cfg, p, service, k6, line, loadStarted, serviceStarted, serviceURL+"/metrics", logger)
+	if pools != nil {
+		logger.Printf("the waits in PgBouncer are read from its console, the pools %s are watched", poolNames(pools))
+	}
+	seen := watch(ctx, client, cfg, p, service, k6, line, pools, loadStarted, serviceStarted, serviceURL+"/metrics", logger)
 	samples, pipelineSamples, abandoned := seen.samples, seen.pipeline, seen.abandoned
 	// Nothing has asked the service to stop yet: if it is gone, it crashed.
 	// This is checked here and not only inside watch, so that a crash in the
@@ -274,16 +295,17 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	service.halt()
 
 	rep := report{
-		Profile:         p.Name,
-		StartedAt:       started,
-		Duration:        p.Duration,
-		Rate:            p.Rate,
-		LedgerRate:      p.LedgerRate,
-		PipelineRate:    p.PipelineRate,
-		Host:            thisHost(),
-		Failures:        []string{},
-		Samples:         samples,
-		PipelineSamples: pipelineSamples,
+		Profile:          p.Name,
+		StartedAt:        started,
+		Duration:         p.Duration,
+		Rate:             p.Rate,
+		LedgerRate:       p.LedgerRate,
+		PipelineRate:     p.PipelineRate,
+		Host:             thisHost(),
+		Failures:         []string{},
+		Samples:          samples,
+		PipelineSamples:  pipelineSamples,
+		PgBouncerSamples: seen.pgbouncer,
 	}
 	fail := func(format string, args ...any) {
 		rep.Failures = append(rep.Failures, fmt.Sprintf(format, args...))
@@ -303,6 +325,10 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		fail("%d of %d samples of the pipeline failed, the first: %s; its log is %s",
 			failedPipelineSamples, failedPipelineSamples+len(pipelineSamples), firstPipelineSampleError, pipelineLog)
 	}
+	if seen.failedPgBouncer > 0 {
+		fail("%d of %d samples of PgBouncer failed, the first: %s",
+			seen.failedPgBouncer, seen.failedPgBouncer+len(seen.pgbouncer), seen.firstPgBouncerError)
+	}
 	if !serviceDied && service.exitCode() != 0 {
 		fail("the service did not stop cleanly within %s: %s; its log is %s",
 			stopGrace, service.ending(), serviceLog)
@@ -319,6 +345,9 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 			var pipelineMeasured pipelineOutcome
 			pipelineMeasured, err = measurePipeline(p, *pipelineRun, pipelineSamples)
 			measured.Pipeline = &pipelineMeasured
+		}
+		if err == nil && pools != nil {
+			measured.PgBouncer, err = measurePgBouncer(seen.pgbouncer)
 		}
 		if err != nil {
 			fail("%v", err)
@@ -339,25 +368,31 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 
 // watched is what watch saw of a run.
 type watched struct {
-	// samples are those of the service, pipeline those of the pipeline;
-	// failed and failedPipeline count the samples that could not be taken.
-	samples            []sample
-	failed             int
-	pipeline           []pipelineSample
-	failedPipeline     int
-	firstPipelineError string
+	// samples are those of the service, pipeline those of the pipeline,
+	// pgbouncer those of the pools of PgBouncer; failed, failedPipeline and
+	// failedPgBouncer count the samples that could not be taken.
+	samples             []sample
+	failed              int
+	pipeline            []pipelineSample
+	failedPipeline      int
+	firstPipelineError  string
+	pgbouncer           []pgbouncerSample
+	failedPgBouncer     int
+	firstPgBouncerError string
 	// abandoned says why the run cannot go on; empty when k6 or the service
 	// has exited.
 	abandoned string
 }
 
-// watch samples the service, and the pipeline when the run has one, while
-// k6 runs. It returns when k6 or the service has exited, with abandoned
-// empty, or when the run cannot go on for another reason, with that reason.
-// line is nil when the profile runs no pipeline.
+// watch samples the service, the pipeline when the run has one and the
+// pools of PgBouncer when the run judges them, while k6 runs. It returns
+// when k6 or the service has exited, with abandoned empty, or when the run
+// cannot go on for another reason, with that reason. line is nil when the
+// profile runs no pipeline, pools when it does not judge the waits in
+// PgBouncer.
 func watch(
 	ctx context.Context, client *http.Client, cfg config, p profile,
-	service, k6 *child, line *pipeline, loadStarted, serviceStarted time.Time, metricsURL string, logger *log.Logger,
+	service, k6 *child, line *pipeline, pools []poolKey, loadStarted, serviceStarted time.Time, metricsURL string, logger *log.Logger,
 ) (seen watched) {
 	ticker := time.NewTicker(cfg.SampleEvery)
 	defer ticker.Stop()
@@ -395,6 +430,18 @@ func watch(
 		}
 		seen.pipeline = append(seen.pipeline, taken)
 	}
+	takeOfPgBouncer := func() {
+		taken, err := takePgBouncerSample(ctx, cfg.StatsDSN, pools, loadStarted)
+		if err != nil {
+			seen.failedPgBouncer++
+			if seen.firstPgBouncerError == "" {
+				seen.firstPgBouncerError = err.Error()
+			}
+			logger.Printf("%s: sample of PgBouncer failed: %v", time.Since(loadStarted).Round(time.Second), err)
+			return
+		}
+		seen.pgbouncer = append(seen.pgbouncer, taken)
+	}
 	take := func() {
 		if ctx.Err() != nil {
 			return
@@ -402,6 +449,9 @@ func watch(
 		takeOfService()
 		if line != nil {
 			takeOfPipeline()
+		}
+		if pools != nil {
+			takeOfPgBouncer()
 		}
 	}
 
@@ -529,30 +579,71 @@ func localURL(listenAddr string) (string, error) {
 	return "http://" + net.JoinHostPort(host, port), nil
 }
 
-// dsnVariable is the environment variable the connection string of the
-// service comes in: to the harness from make, to the service from the
-// harness.
-const dsnVariable = "WALLET_POSTGRES_DSN"
+// The environment variables the connection strings come in, to the harness
+// from make: that of the service, which the harness passes on to the
+// service, its own and that of the console of PgBouncer.
+const (
+	serviceDSNVariable = "WALLET_POSTGRES_DSN"
+	loadDSNVariable    = "WALLET_LOAD_POSTGRES_DSN"
+	statsDSNVariable   = "PGBOUNCER_STATS_DSN"
+)
 
-// serviceEnv is the environment of the service: that of the harness with the
-// service's own variables set. Of two values for one variable the later wins.
+// poolsToWatch returns the pools of PgBouncer the connection strings of the
+// run lead to: the one of the service, and the one of the harness when the
+// profile runs a load of its own.
+func poolsToWatch(cfg config, p profile) ([]poolKey, error) {
+	if cfg.StatsDSN == "" {
+		return nil, fmt.Errorf("profile %s judges the waits in PgBouncer and %s is not set: `make load` takes it from .env", p.Name, statsDSNVariable)
+	}
+	var pools []poolKey
+	for _, use := range []struct {
+		dsn, variable string
+	}{
+		{cfg.ServiceDSN, serviceDSNVariable},
+		{cfg.LoadDSN, loadDSNVariable},
+	} {
+		if use.dsn == "" || (use.variable == loadDSNVariable && p.LedgerRate == 0 && p.PipelineRate == 0) {
+			continue
+		}
+		pool, err := expectedPool(use.dsn, use.variable)
+		if err != nil {
+			return nil, err
+		}
+		pools = append(pools, pool)
+	}
+	if len(pools) == 0 {
+		return nil, fmt.Errorf("profile %s judges the waits in PgBouncer and no connection string of the run leads there", p.Name)
+	}
+	return pools, nil
+}
+
+// serviceEnv is the environment of the service: that of the harness without
+// the connection strings the service has no use for, and with the service's
+// own variables set. Of two values for one variable the later wins.
 func serviceEnv(cfg config) []string {
-	return append(os.Environ(),
+	return append(withoutVariables(os.Environ(), loadDSNVariable, statsDSNVariable),
 		"WALLET_HTTP_ADDR="+cfg.ServiceAddr,
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="+cfg.TracesEndpoint,
 		"WALLET_SHUTDOWN_TIMEOUT="+serviceShutdown.String(),
-		dsnVariable+"="+cfg.PostgresDSN,
+		serviceDSNVariable+"="+cfg.ServiceDSN,
 		"WALLET_RECONCILE_INTERVAL="+cfg.ReconcileEvery.String(),
 	)
 }
 
-// k6Env is the environment of k6: that of the harness without the
-// connection string. k6 only sends requests to the service, and a secret is
-// not handed to a process that has no use for it.
+// k6Env is the environment of k6: that of the harness without any of the
+// connection strings. k6 only sends requests to the service, and a secret
+// is not handed to a process that has no use for it.
 func k6Env(environ []string) []string {
+	return withoutVariables(environ, serviceDSNVariable, loadDSNVariable, statsDSNVariable)
+}
+
+// withoutVariables returns environ, a list of KEY=value strings, without
+// the given variables, wherever and however often they are set.
+func withoutVariables(environ []string, variables ...string) []string {
 	kept := make([]string, 0, len(environ))
 	for _, entry := range environ {
-		if !strings.HasPrefix(entry, dsnVariable+"=") {
+		name, _, _ := strings.Cut(entry, "=")
+		if !slices.Contains(variables, name) {
 			kept = append(kept, entry)
 		}
 	}

@@ -158,12 +158,15 @@ func openLedgerPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 }
 
 // openPool connects the harness to the database of the stand with a pool of
-// the given size, and returns once the database has answered.
+// the given size, and returns once the database has answered. The pool goes
+// through the alias of PgBouncer kept for the load, whose limits hold the
+// pools of the ledger load and of the pipeline together
+// (deploy/compose/pgbouncer/pgbouncer.ini).
 func openPool(ctx context.Context, dsn string, size int32) (*pgxpool.Pool, error) {
 	config, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		// The error of the driver would quote the connection string.
-		return nil, errors.New("WALLET_POSTGRES_DSN is not a connection string of PostgreSQL")
+		return nil, errors.New(loadDSNVariable + " is not a connection string of PostgreSQL")
 	}
 	config.MaxConns = size
 	pool, err := pgxpool.NewWithConfig(ctx, config)

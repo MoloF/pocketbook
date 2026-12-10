@@ -25,7 +25,8 @@ const allBudgets = `{
 	"pipeline_lost": 0, "pipeline_duplicates": 0, "pipeline_order_violations": 0, "watchdog_stalls": 0,
 	"outbox_age_worst_s": 5, "consumer_lag_worst": 500,
 	"pipeline_latency_p50_ms": 250, "pipeline_latency_p99_ms": 1000, "pipeline_rate_share": 0.95,
-	"harness_rss_slope_mib_per_min": 1, "harness_goroutines_slope_per_min": 1
+	"harness_rss_slope_mib_per_min": 1, "harness_goroutines_slope_per_min": 1,
+	"pgbouncer_wait_worst_ms": 100
 }`
 
 // soakRates is the three rates of the soak profile.
@@ -350,11 +351,12 @@ func TestLoadProfile(t *testing.T) {
 	}
 }
 
-// RM-0001 AC-06, DEC-100005, DEC-100073, DEC-100094: a soak checks every one of the
-// thirty-one budgets written down for it, the eleven of the first stages,
-// the nine that came with the ledger and the eleven that came with the
-// pipeline. The names are listed here and not taken from the code, so a
-// budget the code stopped asking for is noticed.
+// RM-0001 AC-06, DEC-100005, DEC-100073, DEC-100094, DEC-100107: a soak checks every
+// one of the thirty-two budgets written down for it, the eleven of the
+// first stages, the nine that came with the ledger, the eleven that came
+// with the pipeline and the one that came with PgBouncer. The names are
+// listed here and not taken from the code, so a budget the code stopped
+// asking for is noticed.
 func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 	limits := map[string]float64{
 		"latency_p50_ms":                   5,
@@ -388,6 +390,7 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		"pipeline_rate_share":              0.95,
 		"harness_rss_slope_mib_per_min":    1,
 		"harness_goroutines_slope_per_min": 1,
+		"pgbouncer_wait_worst_ms":          100,
 	}
 	// soakWithout is a budgets file with a soak of five minutes that sets
 	// every budget but the one named.
@@ -409,7 +412,7 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 	// With nothing left out the profile is accepted: each refusal below is
 	// about the one missing budget and nothing else in the file.
 	if _, err := loadProfile(soakWithout(t, ""), "soak"); err != nil {
-		t.Fatalf("soak with all thirty-one budgets: %v", err)
+		t.Fatalf("soak with all thirty-two budgets: %v", err)
 	}
 
 	tests := []struct {
@@ -446,8 +449,9 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "pipeline_rate_share"},
 		{missing: "harness_rss_slope_mib_per_min"},
 		{missing: "harness_goroutines_slope_per_min"},
+		{missing: "pgbouncer_wait_worst_ms"},
 	}
-	if len(tests) != len(limits) || len(tests) != 31 {
+	if len(tests) != len(limits) || len(tests) != 32 {
 		t.Fatalf("%d budgets are left out in turn, want each of the %d", len(tests), len(limits))
 	}
 

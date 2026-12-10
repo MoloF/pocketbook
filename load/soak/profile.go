@@ -50,9 +50,10 @@ type profile struct {
 // The first eleven are about the requests and about the process of the
 // service. The next six are about the operations of the ledger, and are set
 // only by a profile that runs them. Three more are about what the service
-// says of its ledger and of its pool of connections. The last eleven came
+// says of its ledger and of its pool of connections. The next eleven came
 // with the pipeline: ten are about it, and are set only by a profile that
-// runs it; the stalls of the watchdogs are counted in the service too.
+// runs it; the stalls of the watchdogs are counted in the service too. The
+// last one came with PgBouncer: the wait for a server connection there.
 type budgets struct {
 	LatencyP50Ms   *float64 `json:"latency_p50_ms,omitempty"`
 	LatencyP95Ms   *float64 `json:"latency_p95_ms,omitempty"`
@@ -127,6 +128,12 @@ type budgets struct {
 	// judged over the last two thirds of the run.
 	HarnessRSSSlopeMiBPerMin     *float64 `json:"harness_rss_slope_mib_per_min,omitempty"`
 	HarnessGoroutinesSlopePerMin *float64 `json:"harness_goroutines_slope_per_min,omitempty"`
+
+	// PgBouncerWaitWorstMs is how long, in milliseconds, a client may wait
+	// for a server connection in PgBouncer, in every pool on its own: the
+	// longest wait of a client still waiting (maxwait of SHOW POOLS) in a
+	// sample.
+	PgBouncerWaitWorstMs *float64 `json:"pgbouncer_wait_worst_ms,omitempty"`
 }
 
 // named lists the budgets with the names they have in the budgets file.
@@ -163,6 +170,7 @@ func (b budgets) named() []namedBudget {
 		{"pipeline_rate_share", b.PipelineRateShare},
 		{"harness_rss_slope_mib_per_min", b.HarnessRSSSlopeMiBPerMin},
 		{"harness_goroutines_slope_per_min", b.HarnessGoroutinesSlopePerMin},
+		{"pgbouncer_wait_worst_ms", b.PgBouncerWaitWorstMs},
 	}
 }
 

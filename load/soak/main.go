@@ -35,7 +35,13 @@ func main() {
 func realMain() int {
 	logger := log.New(os.Stdout, "load: ", 0)
 
-	cfg := config{SampleEvery: sampleEvery, ReconcileEvery: reconcileEvery, PostgresDSN: os.Getenv(dsnVariable)}
+	cfg := config{
+		SampleEvery:    sampleEvery,
+		ReconcileEvery: reconcileEvery,
+		ServiceDSN:     os.Getenv(serviceDSNVariable),
+		LoadDSN:        os.Getenv(loadDSNVariable),
+		StatsDSN:       os.Getenv(statsDSNVariable),
+	}
 	flag.StringVar(&cfg.Profile, "profile", "smoke", "profile of the budgets file to run: smoke or soak")
 	flag.StringVar(&cfg.BudgetsPath, "budgets", "load/healthz.budgets.json", "file with the profiles and their budgets")
 	flag.StringVar(&cfg.ScriptPath, "script", "load/healthz.js", "k6 scenario")

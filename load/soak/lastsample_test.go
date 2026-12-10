@@ -28,7 +28,7 @@ func TestInterruptWhileWaitingForTheLastSampleIsAnInterruptedRun(t *testing.T) {
 	h := newHarness(t, "smoke", `{"smoke": {"rate": 10, "ledger_rate": 50, "duration": "1s", "budgets": {
 		"errors": 0, "ledger_errors": 0, "ledger_invariant_violations": 0}}}`)
 	h.cfg.ReconcileEvery = reconcileEvery
-	h.cfg.PostgresDSN = newDatabase(t)
+	h.cfg.LoadDSN = newDatabase(t)
 	t.Setenv(k6SummaryEnv, cleanSummary)
 	// The stand-in k6 exits with its load, not a second later.
 	t.Setenv("GORACE", "atexit_sleep_ms=0")

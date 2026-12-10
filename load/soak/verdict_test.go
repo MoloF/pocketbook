@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +49,7 @@ func soakOfFiveMinutes() profile {
 			PipelineRateShare:            value(0.95),
 			HarnessRSSSlopeMiBPerMin:     value(1),
 			HarnessGoroutinesSlopePerMin: value(1),
+			PgBouncerWaitWorstMs:         value(100),
 		},
 	}
 }
@@ -236,6 +238,12 @@ func TestJudge(t *testing.T) {
 		ReconcileAgeWorstS:    5.1,
 		PoolInUsePeakShare:    0.1,
 	}
+	// The pools of PgBouncer: the one of the service and the one of the
+	// load. Every row gets a copy of its own to change.
+	poolsWithin := []poolOutcome{
+		{poolKey: poolKey{Database: "wallet", User: "wallet"}, WaitWorstMs: 0.3},
+		{poolKey: poolKey{Database: "wallet_load", User: "wallet"}, WaitWorstMs: 4, WaitingPeak: 2},
+	}
 	// Every row gets a ledger outcome of its own to change.
 	ledgerWithin := ledgerOutcome{
 		Operations:    15000,
@@ -324,6 +332,12 @@ func TestJudge(t *testing.T) {
 			},
 		},
 		{name: "memory that shrinks is within its budget", change: func(o *outcome) { o.RSSSlopeMiBPerMin = -3 }},
+		// The budget holds for every pool on its own.
+		{name: "a client of the service waited over 100 ms in PgBouncer", change: func(o *outcome) { o.PgBouncer[0].WaitWorstMs = 100.5 }, wantFailed: "PgBouncer wait worst wallet/wallet"},
+		{name: "a client of the load waited over 100 ms in PgBouncer", change: func(o *outcome) { o.PgBouncer[1].WaitWorstMs = 250 }, wantFailed: "PgBouncer wait worst wallet_load/wallet"},
+		{name: "a wait of 100 ms in PgBouncer is within its budget", change: func(o *outcome) { o.PgBouncer[0].WaitWorstMs, o.PgBouncer[1].WaitWorstMs = 100, 100 }},
+		// Clients that waited a moment and were served are no fault.
+		{name: "clients waiting in PgBouncer for a moment", change: func(o *outcome) { o.PgBouncer[1].WaitingPeak = 12 }},
 	}
 
 	b := soakOfFiveMinutes().Budgets
@@ -334,10 +348,11 @@ func TestJudge(t *testing.T) {
 			measured.Ledger = &ledgerMeasured
 			pipelineMeasured := pipelineWithin
 			measured.Pipeline = &pipelineMeasured
+			measured.PgBouncer = slices.Clone(poolsWithin)
 			tt.change(&measured)
 			checks := judge(b, measured)
-			if len(checks) != 31 {
-				t.Fatalf("judge made %d checks, want one for each of the 31 budgets", len(checks))
+			if len(checks) != 33 {
+				t.Fatalf("judge made %d checks, want one for each of the 31 other budgets and one for each of the 2 pools of PgBouncer", len(checks))
 			}
 			if got := failed(checks); got != tt.wantFailed {
 				t.Errorf("failed checks = %q, want %q", got, tt.wantFailed)
