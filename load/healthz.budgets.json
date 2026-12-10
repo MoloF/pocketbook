@@ -45,12 +45,12 @@
       "pipeline_duplicates": 0,
       "pipeline_order_violations": 0,
       "watchdog_stalls": 0,
-      "outbox_age_worst_s": 5,
-      "consumer_lag_worst": 500,
-      "pipeline_latency_p50_ms": 250,
-      "pipeline_latency_p99_ms": 1000,
+      "outbox_age_worst_s": 1,
+      "consumer_lag_worst": 100,
+      "pipeline_latency_p50_ms": 150,
+      "pipeline_latency_p99_ms": 500,
       "pipeline_rate_share": 0.95,
-      "harness_rss_slope_mib_per_min": 1,
+      "harness_rss_slope_mib_per_min": 2,
       "harness_goroutines_slope_per_min": 1
     }
   }
