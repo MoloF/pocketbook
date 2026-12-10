@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
@@ -109,6 +110,58 @@ func TestMetricsHandler(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A metric a service registers is served next to the ones of this package,
+// and a second metric of the same name is an error the service sees at its
+// start, not a silent replacement.
+func TestRegister(t *testing.T) {
+	telemetry := newTelemetry(newLogger(io.Discard), newMetrics(), noop.NewTracerProvider())
+	newGauge := func() prometheus.Gauge {
+		return prometheus.NewGauge(prometheus.GaugeOpts{Name: "ledger_invariant_violations", Help: "Test."})
+	}
+
+	violations := newGauge()
+	if err := telemetry.Register(violations); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	violations.Set(3)
+
+	response := httptest.NewRecorder()
+	scrape := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/metrics", nil)
+	telemetry.MetricsHandler().ServeHTTP(response, scrape)
+	parser := expfmt.NewTextParser(model.UTF8Validation)
+	families, err := parser.TextToMetricFamilies(response.Body)
+	if err != nil {
+		t.Fatalf("response is not in the Prometheus text format: %v", err)
+	}
+	metric := findMetric(families["ledger_invariant_violations"], map[string]string{})
+	if metric == nil {
+		t.Fatal("the registered metric is not served")
+	}
+	if got := metric.GetGauge().GetValue(); got != 3 {
+		t.Errorf("ledger_invariant_violations = %v, want 3", got)
+	}
+	if families["go_goroutines"] == nil {
+		t.Error("the metrics of the package are gone after Register")
+	}
+
+	tests := []struct {
+		name      string
+		collector prometheus.Collector
+	}{
+		{name: "the same metric again", collector: violations},
+		{name: "another metric of the same name", collector: newGauge()},
+		{name: "a name the package has taken", collector: prometheus.NewCounterVec(
+			prometheus.CounterOpts{Name: "http_requests_total", Help: "Test."}, []string{"route", "status"})},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := telemetry.Register(tt.collector); err == nil {
+				t.Error("Register accepted the metric, want an error")
+			}
+		})
+	}
 }
 
 // findMetric returns the metric of family whose labels are exactly want, or

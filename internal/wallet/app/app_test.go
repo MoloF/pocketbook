@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -18,12 +19,22 @@ import (
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"go.uber.org/goleak"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/MoloF/pocketbook/internal/wallet/pgtest"
 )
 
+// repoRoot is the root of the repository from the directory of this package.
+const repoRoot = "../../.."
+
+// theStand is the PostgreSQL of the package: the service does not start
+// without its database. It is set by TestMain before the first test.
+var theStand *pgtest.Stand
+
 // TestMain fails the package if a test leaves a goroutine running: a service
-// that has returned from Run must have stopped everything it started.
+// that has returned from Run must have stopped everything it started, the
+// pool of connections and the checks of the ledger among it.
 func TestMain(m *testing.M) {
-	goleak.VerifyTestMain(m, closedConnOnItsWayOut)
+	os.Exit(pgtest.Run(m, repoRoot, func(stand *pgtest.Stand) { theStand = stand }, closedConnOnItsWayOut))
 }
 
 // After net/http closes a connection whose request it could not read to the
@@ -295,7 +306,7 @@ func TestRun(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 			defer cancel()
 
-			err := Run(ctx, tt.cfg)
+			err := Run(ctx, withDatabase(t, tt.cfg))
 			if (err != nil) != tt.wantErr {
 				t.Errorf("Run = %v, want an error: %v", err, tt.wantErr)
 			}
@@ -311,7 +322,8 @@ func TestServeClosesListenerWhenTelemetryFails(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 
-	err = serve(context.Background(), Config{TracesEndpoint: "localhost:4318", ShutdownTimeout: time.Second}, listener)
+	cfg := withDatabase(t, Config{TracesEndpoint: "localhost:4318", ShutdownTimeout: time.Second})
+	err = serve(context.Background(), cfg, listener)
 	if err == nil {
 		t.Fatal("serve succeeded with an unusable traces endpoint, want an error")
 	}
@@ -328,10 +340,10 @@ func TestServeReturnsWhenTheServerFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	cfg := Config{
+	cfg := withDatabase(t, Config{
 		TracesEndpoint:  "http://" + closedAddr(t) + "/v1/traces",
 		ShutdownTimeout: 10 * time.Second,
-	}
+	})
 
 	// The context is never cancelled: serve has to return on its own.
 	returned := make(chan error, 1)
@@ -353,21 +365,32 @@ func TestServeReturnsWhenTheServerFails(t *testing.T) {
 // A broken rule is reported under the name of the environment variable: that
 // is the name the value was set by.
 func TestConfigValidate(t *testing.T) {
+	valid := Config{ShutdownTimeout: 10 * time.Second, ReconcileInterval: time.Minute, ReconcileTimeout: 30 * time.Second}
+
 	tests := []struct {
-		name            string
-		shutdownTimeout time.Duration
+		name string
+		// change makes the one field of a valid configuration the row is
+		// about.
+		change func(cfg *Config)
 		// wantErr is the text of the error; empty when the configuration is
 		// valid.
 		wantErr string
 	}{
-		{name: "positive timeout", shutdownTimeout: 10 * time.Second},
-		{name: "zero timeout", shutdownTimeout: 0, wantErr: "WALLET_SHUTDOWN_TIMEOUT: must be positive"},
-		{name: "negative timeout", shutdownTimeout: -time.Second, wantErr: "WALLET_SHUTDOWN_TIMEOUT: must be positive"},
+		{name: "valid", change: func(*Config) {}},
+		{name: "zero shutdown timeout", change: func(cfg *Config) { cfg.ShutdownTimeout = 0 }, wantErr: "WALLET_SHUTDOWN_TIMEOUT: must be positive"},
+		{name: "negative shutdown timeout", change: func(cfg *Config) { cfg.ShutdownTimeout = -time.Second }, wantErr: "WALLET_SHUTDOWN_TIMEOUT: must be positive"},
+		{name: "zero reconcile interval", change: func(cfg *Config) { cfg.ReconcileInterval = 0 }, wantErr: "WALLET_RECONCILE_INTERVAL: must be positive"},
+		{name: "negative reconcile interval", change: func(cfg *Config) { cfg.ReconcileInterval = -time.Minute }, wantErr: "WALLET_RECONCILE_INTERVAL: must be positive"},
+		{name: "zero reconcile timeout", change: func(cfg *Config) { cfg.ReconcileTimeout = 0 }, wantErr: "WALLET_RECONCILE_TIMEOUT: must be positive"},
+		{name: "negative reconcile timeout", change: func(cfg *Config) { cfg.ReconcileTimeout = -time.Second }, wantErr: "WALLET_RECONCILE_TIMEOUT: must be positive"},
+		// A check may take longer than the interval: the next one waits.
+		{name: "reconcile timeout above the interval", change: func(cfg *Config) { cfg.ReconcileInterval, cfg.ReconcileTimeout = time.Second, time.Minute }},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg := Config{ShutdownTimeout: tt.shutdownTimeout}
+			cfg := valid
+			tt.change(&cfg)
 
 			got := ""
 			if err := cfg.Validate(); err != nil {
@@ -390,8 +413,30 @@ type runningService struct {
 	stopped bool
 }
 
+// withDatabase fills in what every test of the service needs and few are
+// about: a database of its own, unless the test names one, and the default
+// pace of the checks of the ledger.
+func withDatabase(t *testing.T, cfg Config) Config {
+	t.Helper()
+	if cfg.PostgresDSN == "" {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		cfg.PostgresDSN = theStand.NewDatabase(ctx, t)
+	}
+	if cfg.ReconcileInterval == 0 {
+		cfg.ReconcileInterval = time.Minute
+	}
+	if cfg.ReconcileTimeout == 0 {
+		cfg.ReconcileTimeout = 30 * time.Second
+	}
+	return cfg
+}
+
+// startService starts the service with cfg, completed by withDatabase, and
+// stops it when the test ends: before the database of the test is dropped.
 func startService(t *testing.T, cfg Config) *runningService {
 	t.Helper()
+	cfg = withDatabase(t, cfg)
 	var listenConfig net.ListenConfig
 	listener, err := listenConfig.Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -469,6 +514,38 @@ func (s *runningService) healthzServed(t *testing.T) float64 {
 		}
 	}
 	return 0
+}
+
+// gauge returns the value of a gauge without labels on /metrics of the
+// service, and false when there is no such gauge.
+func (s *runningService) gauge(t *testing.T, name string) (float64, bool) {
+	t.Helper()
+	status, body := s.do(t, http.MethodGet, "/metrics")
+	if status != http.StatusOK {
+		t.Fatalf("GET /metrics = %d, want 200", status)
+	}
+	family := parseMetrics(t, body)[name]
+	if family == nil || len(family.GetMetric()) != 1 || family.GetMetric()[0].GetGauge() == nil {
+		return 0, false
+	}
+	return family.GetMetric()[0].GetGauge().GetValue(), true
+}
+
+// waitForGauge reads the gauge until its value is what the test waits for,
+// and returns that value.
+func (s *runningService) waitForGauge(t *testing.T, name string, reached func(value float64) bool) float64 {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		value, found := s.gauge(t, name)
+		if found && reached(value) {
+			return value
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s = %v (served: %v) after 30 s, want the value the test waits for", name, value, found)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // parseMetrics fails the test unless body is in the Prometheus text format.

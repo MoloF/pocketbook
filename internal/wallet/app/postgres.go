@@ -1,0 +1,95 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+)
+
+const (
+	// connectTimeout is how long the service waits at its start for the
+	// database to answer.
+	connectTimeout = 10 * time.Second
+	// poolCloseTimeout is how long the service waits at its stop for the
+	// pool to close. A pool whose database answers closes in milliseconds.
+	poolCloseTimeout = time.Second
+)
+
+// openPool returns the pool of connections of the service, with the
+// database reached once already: a service that cannot reach its database
+// does not start.
+//
+// The pool opens connections as they are needed, up to the default of the
+// driver: the number of CPUs and at least 4. So far one connection is in
+// use at a time, by the checks of the ledger.
+func openPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	config, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		// The error of the driver is not passed on: it quotes the string it
+		// could not read, and hides the password in it only as well as it
+		// could find one in a string that is not valid.
+		return nil, errors.New("WALLET_POSTGRES_DSN: not a connection string of PostgreSQL")
+	}
+
+	// The context of the pool is only that of its creation; ctx ends with
+	// the service, long after.
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		return nil, fmt.Errorf("create the pool of PostgreSQL connections: %w", err)
+	}
+
+	pingCtx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	// The error names the user, the database and the address, never the
+	// password.
+	if err := pool.Ping(pingCtx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("reach PostgreSQL: %w", err)
+	}
+	return pool, nil
+}
+
+// closePool closes the pool and reports whether it closed within
+// poolCloseTimeout.
+//
+// Close returns when every connection is closed, and the driver takes its
+// time over one whose query was just cancelled: it first asks the server to
+// cancel the query, and waits up to 15 seconds for a server that does not
+// answer. A service that is stopped because its database hangs would hang
+// with it. So the wait has an end; the connections left then are closed by
+// the driver in the background, or by the exit of the process.
+func closePool(pool *pgxpool.Pool) bool {
+	closed := make(chan struct{})
+	go func() {
+		pool.Close()
+		close(closed)
+	}()
+
+	limit := time.NewTimer(poolCloseTimeout)
+	defer limit.Stop()
+	select {
+	case <-closed:
+		return true
+	case <-limit.C:
+		return false
+	}
+}
+
+// poolMetrics are the gauges of the pool, read from it at every scrape. The
+// share of the pool in use is the first divided by the second.
+func poolMetrics(pool *pgxpool.Pool) []prometheus.Collector {
+	return []prometheus.Collector{
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "db_pool_acquired_connections",
+			Help: "Connections of the PostgreSQL pool that are in use at the moment.",
+		}, func() float64 { return float64(pool.Stat().AcquiredConns()) }),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "db_pool_max_connections",
+			Help: "Size of the PostgreSQL pool: the most connections it opens.",
+		}, func() float64 { return float64(pool.Stat().MaxConns()) }),
+	}
+}

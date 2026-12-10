@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/MoloF/pocketbook/pkg/obs"
 )
 
@@ -33,8 +35,11 @@ const (
 // Config is the configuration of wallet-service. cmd/wallet fills it from the
 // environment by the tags: env names the variable of a field and envDefault
 // the value the field gets when the variable is unset or empty. The defaults
-// are the values of .env.example, so the service starts next to the local
-// stand with no environment at all.
+// are the values of .env.example.
+//
+// One field has no default: the connection string holds a password, and a
+// password is not written in the code, not even the one of the local stand.
+// Without that variable the service does not start.
 type Config struct {
 	// HTTPAddr is the address /healthz and /metrics are served on.
 	HTTPAddr string `env:"WALLET_HTTP_ADDR" envDefault:"127.0.0.1:8081"`
@@ -43,6 +48,16 @@ type Config struct {
 	// ShutdownTimeout is the time the service has to stop: to finish the
 	// requests in flight and to export the spans still queued.
 	ShutdownTimeout time.Duration `env:"WALLET_SHUTDOWN_TIMEOUT" envDefault:"10s"`
+	// PostgresDSN is the connection string of the service: a URL or the
+	// key=value form, under the role that owns the schemas of the service.
+	// The value never reaches a log line, a span or an error.
+	PostgresDSN string `env:"WALLET_POSTGRES_DSN,notEmpty"`
+	// ReconcileInterval is how often the invariants of the ledger are
+	// checked.
+	ReconcileInterval time.Duration `env:"WALLET_RECONCILE_INTERVAL" envDefault:"1m"`
+	// ReconcileTimeout is how long one such check may take before it is
+	// given up.
+	ReconcileTimeout time.Duration `env:"WALLET_RECONCILE_TIMEOUT" envDefault:"30s"`
 }
 
 // Validate checks the rules a value has to hold beyond having the type of its
@@ -53,10 +68,19 @@ func (c Config) Validate() error {
 	if c.ShutdownTimeout <= 0 {
 		return errors.New("WALLET_SHUTDOWN_TIMEOUT: must be positive")
 	}
+	// A ticker cannot be made of such an interval, and a check with no time
+	// to run would fail every time: the ledger would never be checked.
+	if c.ReconcileInterval <= 0 {
+		return errors.New("WALLET_RECONCILE_INTERVAL: must be positive")
+	}
+	if c.ReconcileTimeout <= 0 {
+		return errors.New("WALLET_RECONCILE_TIMEOUT: must be positive")
+	}
 	return nil
 }
 
-// Run serves until ctx is cancelled, then stops within cfg.ShutdownTimeout.
+// Run serves until ctx is cancelled, then stops within cfg.ShutdownTimeout;
+// a database that hangs can add poolCloseTimeout to that.
 func Run(ctx context.Context, cfg Config) error {
 	var listenConfig net.ListenConfig
 	listener, err := listenConfig.Listen(ctx, "tcp", cfg.HTTPAddr)
@@ -78,6 +102,26 @@ func serve(ctx context.Context, cfg Config, listener net.Listener) error {
 		return fmt.Errorf("set up telemetry: %w", err)
 	}
 	logger := telemetry.Logger
+
+	pool, checks, err := openLedger(ctx, cfg, telemetry)
+	if err != nil {
+		_ = listener.Close()
+		// No request was traced: there is nothing to export, only the
+		// exporter to stop.
+		stopCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		defer cancel()
+		_ = stopTelemetry(stopCtx)
+		return err
+	}
+
+	// The loop has a context of its own: it also has to stop when the HTTP
+	// server fails and ctx is never cancelled.
+	checksCtx, stopChecks := context.WithCancel(ctx)
+	checksDone := make(chan struct{})
+	go func() {
+		defer close(checksDone)
+		checks.run(checksCtx)
+	}()
 
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", telemetry.Middleware("GET /healthz", http.HandlerFunc(healthz)))
@@ -115,6 +159,8 @@ func serve(ctx context.Context, cfg Config, listener net.Listener) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 
+	// What was started last stops first: the requests, then the loop, then
+	// the pool they both read through.
 	shutdownErr := server.Shutdown(shutdownCtx)
 	if shutdownErr != nil {
 		// The deadline passed with requests still in flight. Their
@@ -122,6 +168,14 @@ func serve(ctx context.Context, cfg Config, listener net.Listener) error {
 		_ = server.Close()
 	}
 	<-served
+
+	// A check in flight is cancelled with its query and returns at once.
+	// The pool closes only after it: every connection has to be back.
+	stopChecks()
+	<-checksDone
+	if !closePool(pool) {
+		logger.Warn("PostgreSQL connections not closed before shutdown", "waited", poolCloseTimeout.String())
+	}
 
 	// Spans that could not be exported in time are lost. That is reported
 	// but is not a failure of the service: it has stopped as asked.
@@ -137,6 +191,22 @@ func serve(ctx context.Context, cfg Config, listener net.Listener) error {
 		return fmt.Errorf("stop http server: %w", shutdownErr)
 	}
 	return nil
+}
+
+// openLedger connects the service to its database and prepares the checks of
+// the ledger that run on it, with their metrics on /metrics. On an error
+// nothing is left open.
+func openLedger(ctx context.Context, cfg Config, telemetry *obs.Telemetry) (*pgxpool.Pool, *reconciler, error) {
+	pool, err := openPool(ctx, cfg.PostgresDSN)
+	if err != nil {
+		return nil, nil, err
+	}
+	checks := newReconciler(pool, cfg.ReconcileInterval, cfg.ReconcileTimeout, telemetry.Logger)
+	if err := telemetry.Register(append(checks.metrics(), poolMetrics(pool)...)...); err != nil {
+		pool.Close()
+		return nil, nil, err
+	}
+	return pool, checks, nil
 }
 
 func healthz(w http.ResponseWriter, _ *http.Request) {

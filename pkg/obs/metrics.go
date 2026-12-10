@@ -1,6 +1,7 @@
 package obs
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -43,6 +44,20 @@ func newMetrics() *metrics {
 		m.duration,
 	)
 	return m
+}
+
+// Register adds metrics of the service's own to the ones /metrics serves:
+// what the service measures about its domain, which this package knows
+// nothing of. The rule about labels above holds for them too.
+//
+// It fails when a metric of the same name is registered already.
+func (t *Telemetry) Register(collectors ...prometheus.Collector) error {
+	for _, collector := range collectors {
+		if err := t.metrics.registry.Register(collector); err != nil {
+			return fmt.Errorf("obs: register a metric: %w", err)
+		}
+	}
+	return nil
 }
 
 // MetricsHandler serves the metrics of the process in the Prometheus text
