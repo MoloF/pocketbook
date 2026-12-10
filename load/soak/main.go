@@ -1,13 +1,17 @@
 // Command soak is the harness behind `make load`. It starts wallet-service,
 // drives it with k6 at the rate of the chosen profile and, when the profile
-// says so, runs operations of the ledger on the database of the stand at
-// the same time. It samples the service while the load runs: its memory and
-// goroutines, what it says of the invariants of its ledger, its pool of
-// connections. Then it judges the run against the budgets written next to
+// says so, runs two more loads at the same time: operations of the ledger
+// on the database of the stand, and a pipeline of its own that carries
+// events from the outbox through Kafka to a consumer with an inbox. It
+// samples the service while the load runs: its memory and goroutines, what
+// it says of the invariants of its ledger, its pool of connections; and it
+// samples the pipeline and its own process, in which the relay and the
+// consumer run. Then it judges the run against the budgets written next to
 // the scenario and writes a report.
 //
 // The exit code is 0 when the run held every budget and 1 otherwise: a budget
-// was exceeded, the service crashed or hung, or there was nothing to judge.
+// was exceeded, an event was lost, the service crashed or hung, or there was
+// nothing to judge.
 //
 // Whatever happens, the harness stops the processes it started before it
 // exits, on an interrupt too.
@@ -43,6 +47,7 @@ func realMain() int {
 	flag.StringVar(&cfg.K6Path, "k6", "bin/k6", "k6 binary")
 	flag.StringVar(&cfg.TracesEndpoint, "traces-endpoint", "http://localhost:4318/v1/traces", "Collector endpoint the service exports spans to")
 	flag.StringVar(&cfg.CollectorHealthURL, "collector-health", "http://127.0.0.1:13133/", "health endpoint of the Collector of the stand")
+	flag.StringVar(&cfg.KafkaBroker, "kafka", "localhost:9092", "address of the Kafka of the stand")
 	flag.StringVar(&cfg.ReportsDir, "reports", "load/reports", "directory the report and the logs are written to")
 	flag.Parse()
 	if flag.NArg() > 0 {

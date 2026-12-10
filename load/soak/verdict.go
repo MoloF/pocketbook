@@ -47,6 +47,9 @@ type sample struct {
 	// in use, PoolMax the size of that pool.
 	PoolAcquired float64
 	PoolMax      float64
+	// WatchdogStalls is what the counter watchdog_stalls_total of the
+	// service showed, all its loops together.
+	WatchdogStalls float64
 }
 
 // ledgerOutcome is what the operations of the ledger measured.
@@ -86,12 +89,116 @@ type outcome struct {
 	RSSPeakMiB            float64 `json:"rss_peak_mib"`
 	GoroutinesSlopePerMin float64 `json:"goroutines_slope_per_min"`
 	GoroutinesPeak        float64 `json:"goroutines_peak"`
-	// The next three are the worst of all the samples.
+	// The next four are the worst of all the samples.
 	InvariantViolations float64 `json:"ledger_invariant_violations"`
 	ReconcileAgeWorstS  float64 `json:"reconcile_age_worst_s"`
 	PoolInUsePeakShare  float64 `json:"pool_in_use_peak_share"`
+	// ServiceWatchdogStalls is the count the watchdog of the service has
+	// reached: the checks of its ledger that outlived their deadline.
+	ServiceWatchdogStalls float64 `json:"service_watchdog_stalls"`
 	// Ledger is nil when the profile runs no operations of the ledger.
 	Ledger *ledgerOutcome `json:"ledger"`
+	// Pipeline is nil when the profile runs no pipeline.
+	Pipeline *pipelineOutcome `json:"pipeline"`
+}
+
+// pipelineOutcome is what the pipeline measured.
+type pipelineOutcome struct {
+	// Events is the number of events written into the outbox.
+	Events        int     `json:"events"`
+	RatePerSecond float64 `json:"rate_per_second"`
+	RateShare     float64 `json:"rate_share"`
+	// Dropped is the number of events the harness did not write because all
+	// its writers were still busy.
+	Dropped int `json:"dropped"`
+	// WriteErrors is the number of events whose transaction failed, and
+	// FirstWriteError says how the first of them did.
+	WriteErrors     int    `json:"write_errors"`
+	FirstWriteError string `json:"first_write_error,omitempty"`
+	// Lost is the number of events that had no effect, Duplicates the
+	// number of effects beyond the first of an event, OrderViolations the
+	// number of events processed after a later event of their key.
+	Lost            int `json:"lost"`
+	Duplicates      int `json:"duplicates"`
+	OrderViolations int `json:"order_violations"`
+	// Repeated is the number of batches the harness had the relay send
+	// twice, Redelivered the number of deliveries the inbox dropped, and
+	// Foreign the number of deliveries of events of an earlier run.
+	Repeated    int `json:"repeated_batches"`
+	Redelivered int `json:"redelivered"`
+	Foreign     int `json:"foreign"`
+	// OnTrust is the number of events whose effect the harness has only
+	// the word of the inbox for: see pipelineResult.
+	OnTrust int `json:"effects_on_trust"`
+	// LatencyMs runs from the commit that wrote an event to the commit of
+	// the handler that processed it.
+	LatencyMs latency `json:"latency_ms"`
+	// The next four are the worst of all the samples.
+	OutboxAgeWorstS   float64 `json:"outbox_age_worst_s"`
+	OutboxPendingPeak float64 `json:"outbox_pending_peak"`
+	ConsumerLagWorst  float64 `json:"consumer_lag_worst"`
+	// WatchdogStalls is the count of the watchdog of the harness, which
+	// watches the relay and the consumer of the pipeline.
+	WatchdogStalls float64 `json:"watchdog_stalls"`
+	// The memory and the goroutines of the harness, which runs the relay
+	// and the consumer: the slopes over the last two thirds of the run, the
+	// peaks over all of it.
+	HarnessRSSSlopeMiBPerMin     float64 `json:"harness_rss_slope_mib_per_min"`
+	HarnessRSSPeakMiB            float64 `json:"harness_rss_peak_mib"`
+	HarnessGoroutinesSlopePerMin float64 `json:"harness_goroutines_slope_per_min"`
+	HarnessGoroutinesPeak        float64 `json:"harness_goroutines_peak"`
+}
+
+// measurePipeline turns what the pipeline came to and its samples into the
+// numbers the budgets are written in. It fails when there is nothing to
+// judge: no event was written, or the samples are too few to tell a slope.
+func measurePipeline(p profile, result pipelineResult, samples []pipelineSample) (pipelineOutcome, error) {
+	run := time.Duration(p.Duration)
+
+	// A pipeline that carried nothing lost nothing either, and would pass.
+	if result.Verdict.Written == 0 {
+		return pipelineOutcome{}, errors.New("no event of the pipeline was written")
+	}
+
+	rss := make([]point, 0, len(samples))
+	goroutines := make([]point, 0, len(samples))
+	measured := pipelineOutcome{
+		Events:          result.Verdict.Written,
+		Dropped:         result.Dropped,
+		WriteErrors:     result.WriteErrors,
+		FirstWriteError: result.FirstWriteError,
+		Lost:            result.Verdict.Lost,
+		Duplicates:      result.Verdict.Duplicates,
+		OrderViolations: result.Verdict.OrderViolations,
+		Repeated:        result.Repeated,
+		Redelivered:     result.Redelivered,
+		Foreign:         result.Verdict.Foreign,
+		OnTrust:         result.OnTrust,
+		LatencyMs:       percentiles(result.Verdict.Latencies),
+	}
+	measured.RatePerSecond = float64(measured.Events) / run.Seconds()
+	measured.RateShare = measured.RatePerSecond / float64(p.PipelineRate)
+	for _, s := range samples {
+		rss = append(rss, point{at: s.At, value: s.RSSBytes / bytesInMiB})
+		goroutines = append(goroutines, point{at: s.At, value: s.Goroutines})
+		measured.HarnessRSSPeakMiB = max(measured.HarnessRSSPeakMiB, s.RSSBytes/bytesInMiB)
+		measured.HarnessGoroutinesPeak = max(measured.HarnessGoroutinesPeak, s.Goroutines)
+		measured.OutboxAgeWorstS = max(measured.OutboxAgeWorstS, s.OutboxAge.Seconds())
+		measured.OutboxPendingPeak = max(measured.OutboxPendingPeak, s.OutboxPending)
+		measured.ConsumerLagWorst = max(measured.ConsumerLagWorst, s.ConsumerLag)
+		measured.WatchdogStalls = max(measured.WatchdogStalls, s.WatchdogStalls)
+	}
+
+	var ok bool
+	measured.HarnessRSSSlopeMiBPerMin, ok = theilSen(lastTwoThirds(rss, run))
+	if !ok {
+		return pipelineOutcome{}, fmt.Errorf("%d samples of the pipeline in a run of %s: too few in its last two thirds to tell a slope",
+			len(samples), run)
+	}
+	// Both series come from the same samples: if one has a slope, so has
+	// the other.
+	measured.HarnessGoroutinesSlopePerMin, _ = theilSen(lastTwoThirds(goroutines, run))
+	return measured, nil
 }
 
 // measure turns what k6, the samples and the operations of the ledger say
@@ -127,7 +234,7 @@ func measure(p profile, summary k6Summary, samples []sample, ledgerLoad *ledgerR
 
 	rss := make([]point, 0, len(samples))
 	goroutines := make([]point, 0, len(samples))
-	var rssPeak, goroutinesPeak, violations, reconcileAge, poolInUse float64
+	var rssPeak, goroutinesPeak, violations, reconcileAge, poolInUse, watchdogStalls float64
 	for _, s := range samples {
 		rss = append(rss, point{at: s.At, value: s.RSSBytes / bytesInMiB})
 		goroutines = append(goroutines, point{at: s.At, value: s.Goroutines})
@@ -135,6 +242,7 @@ func measure(p profile, summary k6Summary, samples []sample, ledgerLoad *ledgerR
 		goroutinesPeak = max(goroutinesPeak, s.Goroutines)
 		violations = max(violations, s.Violations)
 		reconcileAge = max(reconcileAge, s.ReconcileAge.Seconds())
+		watchdogStalls = max(watchdogStalls, s.WatchdogStalls)
 		if s.PoolMax > 0 {
 			poolInUse = max(poolInUse, s.PoolAcquired/s.PoolMax)
 		}
@@ -165,6 +273,7 @@ func measure(p profile, summary k6Summary, samples []sample, ledgerLoad *ledgerR
 		InvariantViolations:   violations,
 		ReconcileAgeWorstS:    reconcileAge,
 		PoolInUsePeakShare:    poolInUse,
+		ServiceWatchdogStalls: watchdogStalls,
 		Ledger:                ledgerMeasured,
 	}, nil
 }
@@ -230,6 +339,37 @@ func judge(b budgets, o outcome) []check {
 			Name: "pool in use peak", Unit: "% of pool", Value: o.PoolInUsePeakShare * 100, Budget: *b.PoolInUseShare * 100,
 			Pass: o.PoolInUsePeakShare <= *b.PoolInUseShare,
 		})
+	}
+
+	// As with the ledger: a profile sets a budget of the pipeline only when
+	// it runs one.
+	l := o.Pipeline
+	if l != nil {
+		atMost("events lost", "events", float64(l.Lost), b.PipelineLost)
+		atMost("duplicate effects", "effects", float64(l.Duplicates), b.PipelineDuplicates)
+		atMost("order violations", "events", float64(l.OrderViolations), b.PipelineOrderViolations)
+	}
+	// Every watchdog of the run counts: the one of the service, which
+	// watches the checks of the ledger, and the one of the harness, which
+	// watches the relay and the consumer of the pipeline when there is one.
+	stalls := o.ServiceWatchdogStalls
+	if l != nil {
+		stalls += l.WatchdogStalls
+	}
+	atMost("watchdog stalls", "stalls", stalls, b.WatchdogStalls)
+	if l != nil {
+		atMost("outbox age worst", "s", l.OutboxAgeWorstS, b.OutboxAgeWorstS)
+		atMost("consumer lag worst", "messages", l.ConsumerLagWorst, b.ConsumerLagWorst)
+		atMost("pipeline p50", "ms", l.LatencyMs.P50, b.PipelineLatencyP50Ms)
+		atMost("pipeline p99", "ms", l.LatencyMs.P99, b.PipelineLatencyP99Ms)
+		if b.PipelineRateShare != nil {
+			checks = append(checks, check{
+				Name: "pipeline rate", Unit: "% of target", Value: l.RateShare * 100, Budget: *b.PipelineRateShare * 100,
+				AtLeast: true, Pass: l.RateShare >= *b.PipelineRateShare,
+			})
+		}
+		atMost("harness RSS slope", "MiB/min", l.HarnessRSSSlopeMiBPerMin, b.HarnessRSSSlopeMiBPerMin)
+		atMost("harness goroutines slope", "per min", l.HarnessGoroutinesSlopePerMin, b.HarnessGoroutinesSlopePerMin)
 	}
 	return checks
 }

@@ -11,7 +11,10 @@ import (
 
 // soakReport is the report of a healthy five-minute soak: memory that grows
 // by half a MiB a minute from 100 MiB, 60 goroutines, the ledger operations
-// of healthyLedger.
+// of healthyLedger and the pipeline of healthyPipeline, in a harness whose
+// memory grows by a quarter of a MiB a minute from 40 MiB. One event of the
+// pipeline had its effect taken on the word of the inbox, as after a commit
+// whose answer was lost: the report has a number to show for it.
 func soakReport(t *testing.T) report {
 	t.Helper()
 	p := soakOfFiveMinutes()
@@ -20,19 +23,29 @@ func soakReport(t *testing.T) report {
 	if err != nil {
 		t.Fatalf("measure: %v", err)
 	}
+	pipelineSamples := fiveMinutesOfPipelineSamples(growing(40, 0.25), flat(100))
+	carried := healthyPipeline(t)
+	carried.OnTrust = 1
+	pipelineMeasured, err := measurePipeline(p, carried, pipelineSamples)
+	if err != nil {
+		t.Fatalf("measurePipeline: %v", err)
+	}
+	measured.Pipeline = &pipelineMeasured
 	checks := judge(p.Budgets, measured)
 	return report{
-		Profile:    p.Name,
-		StartedAt:  time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC),
-		Duration:   p.Duration,
-		Rate:       p.Rate,
-		LedgerRate: p.LedgerRate,
-		Host:       thisHost(),
-		Passed:     allPass(checks),
-		Failures:   []string{},
-		Checks:     checks,
-		Outcome:    &measured,
-		Samples:    samples,
+		Profile:         p.Name,
+		StartedAt:       time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC),
+		Duration:        p.Duration,
+		Rate:            p.Rate,
+		LedgerRate:      p.LedgerRate,
+		PipelineRate:    p.PipelineRate,
+		Host:            thisHost(),
+		Passed:          allPass(checks),
+		Failures:        []string{},
+		Checks:          checks,
+		Outcome:         &measured,
+		Samples:         samples,
+		PipelineSamples: pipelineSamples,
 	}
 }
 
@@ -53,12 +66,14 @@ func field(document map[string]any, path string) (any, bool) {
 	return current, true
 }
 
-// AC-06, PRA-STAB-SOAK: the report of a soak holds the request time p50, p95,
+// RM-0001 AC-06, PRA-STAB-SOAK: the report of a soak holds the request time p50, p95,
 // p99 and worst, the memory of the process, the goroutines over time and the
 // hangs, with the memory slope of PRA-STAB-SLOPE. Since the ledger
 // (DEC-100073) it also holds the time of the ledger operations, the pool of
-// connections in use and the violations of the invariants. The JSON file is
-// what a program reads, so its field names are part of the report.
+// connections in use and the violations of the invariants, and since the
+// pipeline (DEC-100094) the age of the outbox and the lag of the consumer
+// over time, with what became of the events. The JSON file is what a program
+// reads, so its field names are part of the report.
 func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 	base := filepath.Join(t.TempDir(), "soak-20261209T060000Z")
 	if err := soakReport(t).write(base); err != nil {
@@ -113,6 +128,30 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 		{path: "outcome.ledger_invariant_violations", want: 0.0},
 		{path: "outcome.reconcile_age_worst_s", want: 2.0},
 		{path: "outcome.pool_in_use_peak_share", want: 0.1},
+		{path: "pipeline_rate", want: 100.0},
+		{path: "outcome.pipeline.events", want: 30000.0},
+		{path: "outcome.pipeline.rate_per_second", want: 100.0},
+		{path: "outcome.pipeline.rate_share", want: 1.0},
+		{path: "outcome.pipeline.dropped", want: 0.0},
+		{path: "outcome.pipeline.write_errors", want: 0.0},
+		{path: "outcome.pipeline.lost", want: 0.0},
+		{path: "outcome.pipeline.duplicates", want: 0.0},
+		{path: "outcome.pipeline.order_violations", want: 0.0},
+		{path: "outcome.pipeline.repeated_batches", want: 4.0},
+		{path: "outcome.pipeline.redelivered", want: 40.0},
+		{path: "outcome.pipeline.effects_on_trust", want: 1.0},
+		{path: "outcome.service_watchdog_stalls", want: 0.0},
+		{path: "outcome.pipeline.foreign", want: 0.0},
+		{path: "outcome.pipeline.latency_ms.p50", want: 60.0},
+		{path: "outcome.pipeline.latency_ms.p99", want: 60.0},
+		{path: "outcome.pipeline.latency_ms.worst", want: 60.0},
+		{path: "outcome.pipeline.outbox_age_worst_s", want: 0.06},
+		{path: "outcome.pipeline.outbox_pending_peak", want: 2.0},
+		{path: "outcome.pipeline.consumer_lag_worst", want: 1.0},
+		{path: "outcome.pipeline.watchdog_stalls", want: 0.0},
+		{path: "outcome.pipeline.harness_rss_peak_mib", want: 41.25},
+		{path: "outcome.pipeline.harness_goroutines_slope_per_min", want: 0.0},
+		{path: "outcome.pipeline.harness_goroutines_peak", want: 100.0},
 	}
 	for _, tt := range fields {
 		t.Run(tt.path, func(t *testing.T) {
@@ -131,6 +170,11 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 		slope, isNumber := got.(float64)
 		if !isNumber || !near(slope, 0.5) {
 			t.Errorf("outcome.rss_slope_mib_per_min = %v, want 0.5", got)
+		}
+		got, _ = field(document, "outcome.pipeline.harness_rss_slope_mib_per_min")
+		slope, isNumber = got.(float64)
+		if !isNumber || !near(slope, 0.25) {
+			t.Errorf("outcome.pipeline.harness_rss_slope_mib_per_min = %v, want 0.25", got)
 		}
 	})
 
@@ -159,7 +203,7 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 		want := map[string]any{
 			"at_seconds": 300.0, "rss_mib": 102.5, "goroutines": 60.0,
 			"ledger_invariant_violations": 0.0, "reconcile_age_seconds": 2.0,
-			"pool_acquired": 1.0, "pool_max": 10.0,
+			"pool_acquired": 1.0, "pool_max": 10.0, "watchdog_stalls": 0.0,
 		}
 		if len(last) != len(want) {
 			t.Errorf("last sample = %v, want exactly the fields of %v", last, want)
@@ -167,6 +211,27 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 		for key, value := range want {
 			if last[key] != value {
 				t.Errorf("last sample: %s = %v, want %v", key, last[key], value)
+			}
+		}
+	})
+
+	t.Run("the pipeline over time", func(t *testing.T) {
+		samples, _ := document["pipeline_samples"].([]any)
+		if len(samples) != 61 {
+			t.Fatalf("the report has %d samples of the pipeline, want the 61 of the run", len(samples))
+		}
+		last, _ := samples[len(samples)-1].(map[string]any)
+		want := map[string]any{
+			"at_seconds": 300.0, "harness_rss_mib": 41.25, "harness_goroutines": 100.0,
+			"outbox_pending_rows": 2.0, "outbox_oldest_age_seconds": 0.06,
+			"consumer_lag": 1.0, "watchdog_stalls": 0.0,
+		}
+		if len(last) != len(want) {
+			t.Errorf("last sample of the pipeline = %v, want exactly the fields of %v", last, want)
+		}
+		for key, value := range want {
+			if last[key] != value {
+				t.Errorf("last sample of the pipeline: %s = %v, want %v", key, last[key], value)
 			}
 		}
 	})
@@ -190,15 +255,28 @@ func TestMarkdownReport(t *testing.T) {
 	broken.Checks = judge(soakOfFiveMinutes().Budgets, *broken.Outcome)
 	broken.Passed = allPass(broken.Checks)
 
+	// The pipeline went wrong: an event never reached the handler, another
+	// reached it out of its order, and a write failed.
+	leaky := soakReport(t)
+	leaky.Outcome.Pipeline.Lost, leaky.Outcome.Pipeline.OrderViolations = 1, 1
+	leaky.Outcome.Pipeline.WriteErrors, leaky.Outcome.Pipeline.FirstWriteError = 1, "outbox: store the event: the database is gone"
+	leaky.Checks = judge(soakOfFiveMinutes().Budgets, *leaky.Outcome)
+	leaky.Passed = allPass(leaky.Checks)
+
 	// A profile that runs no ledger operations.
 	requestsOnly := soakReport(t)
 	requestsOnly.LedgerRate, requestsOnly.Outcome.Ledger = 0, nil
+
+	// A profile that runs no pipeline.
+	withoutPipeline := soakReport(t)
+	withoutPipeline.PipelineRate, withoutPipeline.Outcome.Pipeline, withoutPipeline.PipelineSamples = 0, nil, nil
+	withoutPipeline.Checks = judge(soakOfFiveMinutes().Budgets, *withoutPipeline.Outcome)
 
 	// A run with nothing measured: the service crashed under load.
 	crashed := soakReport(t)
 	crashed.Passed, crashed.Outcome, crashed.Checks = false, nil, nil
 	crashed.Failures = []string{"the service exited during the run: exit status 2"}
-	crashed.Samples = crashed.Samples[:7]
+	crashed.Samples, crashed.PipelineSamples = crashed.Samples[:7], crashed.PipelineSamples[:7]
 
 	tests := []struct {
 		name   string
@@ -206,7 +284,11 @@ func TestMarkdownReport(t *testing.T) {
 		// want are lines of the report; wantAbsent must not be in it.
 		want       []string
 		wantAbsent []string
-		wantRows   int
+		// wantRows is the number of rows in the table of the service over
+		// time, wantPipelineRows in that of the pipeline; with zero of the
+		// latter the report has no such table.
+		wantRows         int
+		wantPipelineRows int
 	}{
 		{
 			name:   "a soak within its budgets",
@@ -245,8 +327,70 @@ func TestMarkdownReport(t *testing.T) {
 				"| invariant violations, violations | 0 | <= 0 | ok |",
 				"| reconcile age worst, s | 2 | <= 15 | ok |",
 				"| pool in use peak, % of pool | 10 | <= 90 | ok |",
+				"- Pipeline load: 100 events/s over 100 keys: outbox, relay, Kafka topic load.soak, consumer with an inbox",
+				"## Pipeline",
+				"| Events written | 30000, 100 per second, 100% of the target rate |",
+				"| Events the harness could not start | 0 |",
+				"| Events whose write failed | 0 |",
+				"| Events lost: no effect 30s after the last write | 0 |",
+				"| Duplicate effects | 0 |",
+				"| Events processed out of the order of their key | 0 |",
+				"| Batches the relay was told to send again | 4 |",
+				"| Deliveries the inbox dropped as repeated | 40 |",
+				"| Effects taken on the word of the inbox | 1 |",
+				"| Watchdog stalls of wallet-service | 0 |",
+				"| Latency p50 / p95 / p99 / worst, ms | 60 / 60 / 60 / 60 |",
+				"| Oldest event waiting in the outbox, worst sample | 0.06 s |",
+				"| Events waiting in the outbox, highest in a sample | 2 |",
+				"| Consumer lag, highest in a sample | 1 |",
+				"| Watchdog stalls of the harness | 0 |",
+				"| RSS of the harness | slope 0.25 MiB/min, peak 41.25 MiB |",
+				"| Goroutines of the harness | slope 0 per minute, peak 100 |",
+				"| events lost, events | 0 | <= 0 | ok |",
+				"| duplicate effects, effects | 0 | <= 0 | ok |",
+				"| order violations, events | 0 | <= 0 | ok |",
+				"| watchdog stalls, stalls | 0 | <= 0 | ok |",
+				"| outbox age worst, s | 0.06 | <= 5 | ok |",
+				"| consumer lag worst, messages | 1 | <= 500 | ok |",
+				"| pipeline p50, ms | 60 | <= 250 | ok |",
+				"| pipeline p99, ms | 60 | <= 1000 | ok |",
+				"| pipeline rate, % of target | 100 | >= 95 | ok |",
+				"| harness RSS slope, MiB/min | 0.25 | <= 1 | ok |",
+				"| harness goroutines slope, per min | 0 | <= 1 | ok |",
+				"| 300 | 2 | 0.06 | 1 | 0 | 41.25 | 100 |",
 			},
-			wantAbsent: []string{"EXCEEDED", "## Failures", "First error"},
+			wantAbsent:       []string{"EXCEEDED", "## Failures", "First error", "First failed write"},
+			wantRows:         61,
+			wantPipelineRows: 61,
+		},
+		{
+			name:   "a soak whose pipeline lost an event",
+			report: leaky,
+			want: []string{
+				"# Load report: soak, FAIL",
+				"| Events lost: no effect 30s after the last write | 1 |",
+				"| Events processed out of the order of their key | 1 |",
+				"| Events whose write failed | 1 |",
+				"| First failed write | outbox: store the event: the database is gone |",
+				"| events lost, events | 1 | <= 0 | EXCEEDED |",
+				"| order violations, events | 1 | <= 0 | EXCEEDED |",
+				"| duplicate effects, effects | 0 | <= 0 | ok |",
+			},
+			wantRows:         61,
+			wantPipelineRows: 61,
+		},
+		{
+			name:   "a run without the pipeline",
+			report: withoutPipeline,
+			want: []string{
+				"# Load report: soak, PASS",
+				"## Ledger operations",
+				// The watchdog of the service is judged without a pipeline
+				// too.
+				"| Watchdog stalls of wallet-service | 0 |",
+				"| watchdog stalls, stalls | 0 | <= 0 | ok |",
+			},
+			wantAbsent: []string{"Pipeline", "RSS of the harness", "in the outbox", "events lost", "of the harness"},
 			wantRows:   61,
 		},
 		{
@@ -263,8 +407,9 @@ func TestMarkdownReport(t *testing.T) {
 				"| reconcile age worst, s | 180 | <= 15 | EXCEEDED |",
 				"| 300 | 102.5 | 60 | 3 | 180 | 1 of 10 |",
 			},
-			wantAbsent: []string{"## Failures"},
-			wantRows:   61,
+			wantAbsent:       []string{"## Failures"},
+			wantRows:         61,
+			wantPipelineRows: 61,
 		},
 		{
 			name:   "a run without ledger operations",
@@ -275,8 +420,9 @@ func TestMarkdownReport(t *testing.T) {
 				// What the service says of its ledger is there all the same.
 				"| Ledger invariant violations, highest in a sample | 0 |",
 			},
-			wantAbsent: []string{"Ledger load", "## Ledger operations"},
-			wantRows:   61,
+			wantAbsent:       []string{"Ledger load", "## Ledger operations"},
+			wantRows:         61,
+			wantPipelineRows: 61,
 		},
 		{
 			name:   "a soak with hangs",
@@ -288,8 +434,9 @@ func TestMarkdownReport(t *testing.T) {
 				"| errors, requests | 2 | <= 0 | EXCEEDED |",
 				"| latency p99, ms | 2 | <= 50 | ok |",
 			},
-			wantAbsent: []string{"## Failures"},
-			wantRows:   61,
+			wantAbsent:       []string{"## Failures"},
+			wantRows:         61,
+			wantPipelineRows: 61,
 		},
 		{
 			name:   "a run the service did not survive",
@@ -300,9 +447,11 @@ func TestMarkdownReport(t *testing.T) {
 				"- the service exited during the run: exit status 2",
 				// What was sampled before the crash is still evidence.
 				"| 30 | 100.25 | 60 | 0 | 2 | 1 of 10 |",
+				"| 30 | 2 | 0.06 | 1 | 0 | 40.125 | 100 |",
 			},
-			wantAbsent: []string{"## Measured", "## Budgets"},
-			wantRows:   7,
+			wantAbsent:       []string{"## Measured", "## Budgets"},
+			wantRows:         7,
+			wantPipelineRows: 7,
 		},
 	}
 
@@ -330,8 +479,18 @@ func TestMarkdownReport(t *testing.T) {
 			if !found {
 				t.Fatalf("the report has no table of the service over time:\n%s", markdown)
 			}
+			// The table of the pipeline, when the run has one, comes last.
+			series, pipelineSeries, hasPipeline := strings.Cut(series, "\n## Pipeline over time\n\n"+
+				"| Time, s | Outbox pending | Oldest pending, s | Consumer lag | Watchdog stalls | Harness RSS, MiB | Harness goroutines |\n"+
+				"| --- | --- | --- | --- | --- | --- | --- |\n")
 			if rows := strings.Count(series, "\n"); rows != tt.wantRows {
 				t.Errorf("the table of the service over time has %d rows, want %d", rows, tt.wantRows)
+			}
+			if hasPipeline != (tt.wantPipelineRows > 0) {
+				t.Errorf("the report has a table of the pipeline over time: %v, want %v", hasPipeline, tt.wantPipelineRows > 0)
+			}
+			if rows := strings.Count(pipelineSeries, "\n"); rows != tt.wantPipelineRows {
+				t.Errorf("the table of the pipeline over time has %d rows, want %d", rows, tt.wantPipelineRows)
 			}
 		})
 	}
@@ -339,60 +498,82 @@ func TestMarkdownReport(t *testing.T) {
 
 // DEC-100005 records the two profiles and their first eleven budgets,
 // DEC-100073 and DEC-100081 the ledger operations of the soak and its nine
-// new ones, DEC-100082 the median of an operation at 20 ms. A
-// budget made looser turns a soak that should fail into one that passes, so
-// a change of the shipped file has to be repeated here, where a review sees
-// it.
+// new ones, DEC-100082 the median of an operation at 20 ms, DEC-100094 and
+// DEC-100097 the pipeline and its rates; the eleven budgets of the pipeline
+// came with it. A budget made looser turns a soak that should fail into one
+// that passes, so a change of the shipped file has to be repeated here,
+// where a review sees it.
 func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 	tests := []struct {
-		profile    string
-		rate       int
-		ledgerRate int
-		duration   time.Duration
-		budgets    map[string]float64
+		profile      string
+		rate         int
+		ledgerRate   int
+		pipelineRate int
+		duration     time.Duration
+		budgets      map[string]float64
 	}{
 		{
 			// Errors only, of the requests and of the ledger alike: a
 			// violation of an invariant is an error of the ledger. And zero
 			// violations count only while the service keeps checking, so
-			// the age of its last check is judged with them.
-			profile:    "smoke",
-			rate:       20,
-			ledgerRate: 10,
-			duration:   30 * time.Second,
+			// the age of its last check is judged with them. Of the
+			// pipeline, the four budgets that are zero: half a minute is
+			// enough to lose an event, and too short to judge a latency or
+			// a slope.
+			profile:      "smoke",
+			rate:         20,
+			ledgerRate:   10,
+			pipelineRate: 20,
+			duration:     30 * time.Second,
 			budgets: map[string]float64{
 				"errors":                      0,
 				"ledger_errors":               0,
 				"ledger_invariant_violations": 0,
 				"reconcile_age_worst_s":       15,
+				"pipeline_lost":               0,
+				"pipeline_duplicates":         0,
+				"pipeline_order_violations":   0,
+				"watchdog_stalls":             0,
 			},
 		},
 		{
-			profile:    "soak",
-			rate:       100,
-			ledgerRate: 50,
-			duration:   5 * time.Minute,
+			profile:      "soak",
+			rate:         100,
+			ledgerRate:   50,
+			pipelineRate: 100,
+			duration:     5 * time.Minute,
 			budgets: map[string]float64{
-				"latency_p50_ms":              5,
-				"latency_p95_ms":              20,
-				"latency_p99_ms":              50,
-				"latency_worst_ms":            1000,
-				"errors":                      0,
-				"hangs":                       0,
-				"rss_slope_mib_per_min":       1,
-				"rss_peak_mib":                200,
-				"goroutines_slope_per_min":    1,
-				"goroutines_peak":             300,
-				"rate_share":                  0.95,
-				"ledger_latency_p50_ms":       20,
-				"ledger_latency_p95_ms":       50,
-				"ledger_latency_p99_ms":       100,
-				"ledger_latency_worst_ms":     2000,
-				"ledger_errors":               0,
-				"ledger_rate_share":           0.95,
-				"ledger_invariant_violations": 0,
-				"reconcile_age_worst_s":       15,
-				"pool_in_use_share":           0.9,
+				"latency_p50_ms":                   5,
+				"latency_p95_ms":                   20,
+				"latency_p99_ms":                   50,
+				"latency_worst_ms":                 1000,
+				"errors":                           0,
+				"hangs":                            0,
+				"rss_slope_mib_per_min":            1,
+				"rss_peak_mib":                     200,
+				"goroutines_slope_per_min":         1,
+				"goroutines_peak":                  300,
+				"rate_share":                       0.95,
+				"ledger_latency_p50_ms":            20,
+				"ledger_latency_p95_ms":            50,
+				"ledger_latency_p99_ms":            100,
+				"ledger_latency_worst_ms":          2000,
+				"ledger_errors":                    0,
+				"ledger_rate_share":                0.95,
+				"ledger_invariant_violations":      0,
+				"reconcile_age_worst_s":            15,
+				"pool_in_use_share":                0.9,
+				"pipeline_lost":                    0,
+				"pipeline_duplicates":              0,
+				"pipeline_order_violations":        0,
+				"watchdog_stalls":                  0,
+				"outbox_age_worst_s":               5,
+				"consumer_lag_worst":               500,
+				"pipeline_latency_p50_ms":          250,
+				"pipeline_latency_p99_ms":          1000,
+				"pipeline_rate_share":              0.95,
+				"harness_rss_slope_mib_per_min":    1,
+				"harness_goroutines_slope_per_min": 1,
 			},
 		},
 	}
@@ -408,6 +589,9 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 			}
 			if p.LedgerRate != tt.ledgerRate {
 				t.Errorf("ledger rate = %d operations/s, want %d", p.LedgerRate, tt.ledgerRate)
+			}
+			if p.PipelineRate != tt.pipelineRate {
+				t.Errorf("pipeline rate = %d events/s, want %d", p.PipelineRate, tt.pipelineRate)
 			}
 			if got := time.Duration(p.Duration); got != tt.duration {
 				t.Errorf("duration = %s, want %s", got, tt.duration)

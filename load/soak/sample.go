@@ -44,7 +44,14 @@ type scraped struct {
 	// the size of the pool.
 	PoolAcquired float64
 	PoolMax      float64
+	// WatchdogStalls is watchdog_stalls_total of the service, summed over
+	// its loops: the pieces of work that outlived their deadline.
+	WatchdogStalls float64
 }
+
+// watchdogStallsMetric is the counter a watchdog of package obs keeps, in
+// the service and in the harness alike.
+const watchdogStallsMetric = "watchdog_stalls_total"
 
 // scrape reads the state of the service from its /metrics.
 func scrape(ctx context.Context, client *http.Client, metricsURL string) (scraped, error) {
@@ -101,7 +108,21 @@ func parseMetrics(body io.Reader) (scraped, error) {
 			return scraped{}, err
 		}
 	}
+	// A loop has its count of stalls from its first piece of work on: a
+	// service that has not checked its ledger yet has no series, and no
+	// stall.
+	state.WatchdogStalls = sum(families[watchdogStallsMetric])
 	return state, nil
+}
+
+// sum adds up the series of a gauge or of a counter; a metric that has none
+// adds up to zero.
+func sum(family *dto.MetricFamily) float64 {
+	total := 0.0
+	for _, metric := range family.GetMetric() {
+		total += metric.GetGauge().GetValue() + metric.GetCounter().GetValue()
+	}
+	return total
 }
 
 func gauge(families map[string]*dto.MetricFamily, name string) (float64, error) {

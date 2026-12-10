@@ -10,8 +10,9 @@ import (
 )
 
 // allBudgets is the budgets object of a profile that sets every budget. Six
-// of them are about the operations of the ledger, so the profile has to run
-// those: soakRates, in the place of the rate, makes it.
+// of them are about the operations of the ledger and eleven about the
+// pipeline, so the profile has to run both: soakRates, in the place of the
+// rate, makes it.
 const allBudgets = `{
 	"latency_p50_ms": 5, "latency_p95_ms": 20, "latency_p99_ms": 50, "latency_worst_ms": 1000,
 	"errors": 0, "hangs": 0,
@@ -20,11 +21,15 @@ const allBudgets = `{
 	"rate_share": 0.95,
 	"ledger_latency_p50_ms": 10, "ledger_latency_p95_ms": 50, "ledger_latency_p99_ms": 100, "ledger_latency_worst_ms": 2000,
 	"ledger_errors": 0, "ledger_rate_share": 0.95,
-	"ledger_invariant_violations": 0, "reconcile_age_worst_s": 15, "pool_in_use_share": 0.9
+	"ledger_invariant_violations": 0, "reconcile_age_worst_s": 15, "pool_in_use_share": 0.9,
+	"pipeline_lost": 0, "pipeline_duplicates": 0, "pipeline_order_violations": 0, "watchdog_stalls": 0,
+	"outbox_age_worst_s": 5, "consumer_lag_worst": 500,
+	"pipeline_latency_p50_ms": 250, "pipeline_latency_p99_ms": 1000, "pipeline_rate_share": 0.95,
+	"harness_rss_slope_mib_per_min": 1, "harness_goroutines_slope_per_min": 1
 }`
 
-// soakRates is the two rates of the soak profile.
-const soakRates = `"rate": 100, "ledger_rate": 50`
+// soakRates is the three rates of the soak profile.
+const soakRates = `"rate": 100, "ledger_rate": 50, "pipeline_rate": 100`
 
 func writeBudgets(t *testing.T, content string) string {
 	t.Helper()
@@ -73,7 +78,7 @@ func TestLoadProfile(t *testing.T) {
 			wantDuration: 30 * time.Minute,
 		},
 		{
-			// AC-06, DEC-100005: a soak shorter than five minutes is refused.
+			// RM-0001 AC-06, DEC-100005: a soak shorter than five minutes is refused.
 			name:    "soak a second short of five minutes is refused",
 			file:    `{"soak": {` + soakRates + `, "duration": "4m59s", "budgets": ` + allBudgets + `}}`,
 			profile: "soak",
@@ -120,7 +125,7 @@ func TestLoadProfile(t *testing.T) {
 			wantErr: "is not set: a soak checks every budget",
 		},
 		{
-			// AC-06: the length of a soak hangs on the RSS slope budget, so a
+			// RM-0001 AC-06: the length of a soak hangs on the RSS slope budget, so a
 			// soak must not get shorter by leaving that budget out.
 			name: "a short soak without the RSS slope budget is refused all the same",
 			file: `{"soak": {"rate": 100, "duration": "1m", "budgets": {
@@ -201,6 +206,72 @@ func TestLoadProfile(t *testing.T) {
 			wantErr: "budget ledger_latency_p50_ms is set and ledger_rate is not",
 		},
 		{
+			name:         "smoke with the pipeline and budgets on its events",
+			file:         `{"smoke": {"rate": 20, "pipeline_rate": 20, "duration": "30s", "budgets": {"errors": 0, "pipeline_lost": 0, "pipeline_order_violations": 0}}}`,
+			profile:      "smoke",
+			wantDuration: 30 * time.Second,
+		},
+		{
+			// With no event to lose, the budget would hold whatever the
+			// relay and the consumer do.
+			name:    "a budget on the lost events in a profile that runs no pipeline",
+			file:    `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"errors": 0, "pipeline_lost": 0}}}`,
+			profile: "smoke",
+			wantErr: "budget pipeline_lost is set and pipeline_rate is not",
+		},
+		{
+			// The service has a watchdog of its own, on the checks of its
+			// ledger: its stalls are counted with or without a pipeline.
+			name:         "a budget on the watchdog in a profile that runs no pipeline",
+			file:         `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"errors": 0, "watchdog_stalls": 0}}}`,
+			profile:      "smoke",
+			wantDuration: 30 * time.Second,
+		},
+		{
+			name:    "a budget on the age of the outbox in a profile that runs no pipeline",
+			file:    `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"errors": 0, "outbox_age_worst_s": 5}}}`,
+			profile: "smoke",
+			wantErr: "budget outbox_age_worst_s is set and pipeline_rate is not",
+		},
+		{
+			name:    "a soak that runs no pipeline",
+			file:    `{"soak": {"rate": 100, "ledger_rate": 50, "duration": "5m", "budgets": ` + allBudgets + `}}`,
+			profile: "soak",
+			wantErr: "budget pipeline_lost is set and pipeline_rate is not",
+		},
+		{
+			name:    "pipeline rate share above one",
+			file:    `{"smoke": {"rate": 20, "pipeline_rate": 20, "duration": "30s", "budgets": {"pipeline_rate_share": 95}}}`,
+			profile: "smoke",
+			wantErr: "pipeline_rate_share is 95",
+		},
+		{
+			name:    "negative pipeline rate",
+			file:    `{"smoke": {"rate": 20, "pipeline_rate": -1, "duration": "30s", "budgets": {"errors": 0}}}`,
+			profile: "smoke",
+			wantErr: "pipeline_rate is -1",
+		},
+		{
+			name:    "pipeline rate the harness cannot keep",
+			file:    `{"smoke": {"rate": 20, "pipeline_rate": 5001, "duration": "30s", "budgets": {"errors": 0}}}`,
+			profile: "smoke",
+			wantErr: "pipeline_rate is 5001",
+		},
+		{
+			// The memory of the harness is judged like that of the service:
+			// not on a run shorter than five minutes.
+			name:    "a profile with the RSS slope budget of the harness a second short of five minutes is refused",
+			file:    `{"stress": {"rate": 100, "pipeline_rate": 100, "duration": "4m59s", "budgets": {"errors": 0, "harness_rss_slope_mib_per_min": 4}}}`,
+			profile: "stress",
+			wantErr: "a run of 4m59s with the budget harness_rss_slope_mib_per_min is refused: memory growth is not judged on a run shorter than 5m0s",
+		},
+		{
+			name:         "the same profile of exactly five minutes is accepted",
+			file:         `{"stress": {"rate": 100, "pipeline_rate": 100, "duration": "5m", "budgets": {"errors": 0, "harness_rss_slope_mib_per_min": 4}}}`,
+			profile:      "stress",
+			wantDuration: 5 * time.Minute,
+		},
+		{
 			name:    "negative ledger rate",
 			file:    `{"smoke": {"rate": 20, "ledger_rate": -1, "duration": "30s", "budgets": {"errors": 0}}}`,
 			profile: "smoke",
@@ -279,32 +350,44 @@ func TestLoadProfile(t *testing.T) {
 	}
 }
 
-// AC-06, DEC-100005, DEC-100073: a soak checks every one of the twenty
-// budgets written down for it, the eleven of the first stages and the nine
-// that came with the ledger. The names are listed here and not taken from
-// the code, so a budget the code stopped asking for is noticed.
+// RM-0001 AC-06, DEC-100005, DEC-100073, DEC-100094: a soak checks every one of the
+// thirty-one budgets written down for it, the eleven of the first stages,
+// the nine that came with the ledger and the eleven that came with the
+// pipeline. The names are listed here and not taken from the code, so a
+// budget the code stopped asking for is noticed.
 func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 	limits := map[string]float64{
-		"latency_p50_ms":              5,
-		"latency_p95_ms":              20,
-		"latency_p99_ms":              50,
-		"latency_worst_ms":            1000,
-		"errors":                      0,
-		"hangs":                       0,
-		"rss_slope_mib_per_min":       1,
-		"rss_peak_mib":                200,
-		"goroutines_slope_per_min":    1,
-		"goroutines_peak":             300,
-		"rate_share":                  0.95,
-		"ledger_latency_p50_ms":       10,
-		"ledger_latency_p95_ms":       50,
-		"ledger_latency_p99_ms":       100,
-		"ledger_latency_worst_ms":     2000,
-		"ledger_errors":               0,
-		"ledger_rate_share":           0.95,
-		"ledger_invariant_violations": 0,
-		"reconcile_age_worst_s":       15,
-		"pool_in_use_share":           0.9,
+		"latency_p50_ms":                   5,
+		"latency_p95_ms":                   20,
+		"latency_p99_ms":                   50,
+		"latency_worst_ms":                 1000,
+		"errors":                           0,
+		"hangs":                            0,
+		"rss_slope_mib_per_min":            1,
+		"rss_peak_mib":                     200,
+		"goroutines_slope_per_min":         1,
+		"goroutines_peak":                  300,
+		"rate_share":                       0.95,
+		"ledger_latency_p50_ms":            10,
+		"ledger_latency_p95_ms":            50,
+		"ledger_latency_p99_ms":            100,
+		"ledger_latency_worst_ms":          2000,
+		"ledger_errors":                    0,
+		"ledger_rate_share":                0.95,
+		"ledger_invariant_violations":      0,
+		"reconcile_age_worst_s":            15,
+		"pool_in_use_share":                0.9,
+		"pipeline_lost":                    0,
+		"pipeline_duplicates":              0,
+		"pipeline_order_violations":        0,
+		"watchdog_stalls":                  0,
+		"outbox_age_worst_s":               5,
+		"consumer_lag_worst":               500,
+		"pipeline_latency_p50_ms":          250,
+		"pipeline_latency_p99_ms":          1000,
+		"pipeline_rate_share":              0.95,
+		"harness_rss_slope_mib_per_min":    1,
+		"harness_goroutines_slope_per_min": 1,
 	}
 	// soakWithout is a budgets file with a soak of five minutes that sets
 	// every budget but the one named.
@@ -326,7 +409,7 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 	// With nothing left out the profile is accepted: each refusal below is
 	// about the one missing budget and nothing else in the file.
 	if _, err := loadProfile(soakWithout(t, ""), "soak"); err != nil {
-		t.Fatalf("soak with all twenty budgets: %v", err)
+		t.Fatalf("soak with all thirty-one budgets: %v", err)
 	}
 
 	tests := []struct {
@@ -352,8 +435,19 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "ledger_invariant_violations"},
 		{missing: "reconcile_age_worst_s"},
 		{missing: "pool_in_use_share"},
+		{missing: "pipeline_lost"},
+		{missing: "pipeline_duplicates"},
+		{missing: "pipeline_order_violations"},
+		{missing: "watchdog_stalls"},
+		{missing: "outbox_age_worst_s"},
+		{missing: "consumer_lag_worst"},
+		{missing: "pipeline_latency_p50_ms"},
+		{missing: "pipeline_latency_p99_ms"},
+		{missing: "pipeline_rate_share"},
+		{missing: "harness_rss_slope_mib_per_min"},
+		{missing: "harness_goroutines_slope_per_min"},
 	}
-	if len(tests) != len(limits) || len(tests) != 20 {
+	if len(tests) != len(limits) || len(tests) != 31 {
 		t.Fatalf("%d budgets are left out in turn, want each of the %d", len(tests), len(limits))
 	}
 

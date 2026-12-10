@@ -362,7 +362,8 @@ load: gen-ready $(K6_STAMP)
 		-service $(BIN)/wallet \
 		-k6 $(K6) \
 		-traces-endpoint "$(OTEL_EXPORTER_OTLP_TRACES_ENDPOINT)" \
-		-collector-health "http://127.0.0.1:$(OTELCOL_HEALTH_PORT)/"
+		-collector-health "http://127.0.0.1:$(OTELCOL_HEALTH_PORT)/" \
+		-kafka "localhost:$(KAFKA_PORT)"
 
 # ----------------------------------------------------------------- infra ---
 
