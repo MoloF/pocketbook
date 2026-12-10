@@ -5,9 +5,13 @@
 *.out
 coverage.*
 
-# Go code generated from the contracts in proto/. `make proto`, `make test`
-# and `make lint` write it again every time
+# Go code generated from the contracts in proto/. `make proto`, `make test`,
+# `make lint` and `make load` write it again every time
 /gen/
+
+# Go code sqlc generates from the SQL queries of a service, written by the
+# same step of the same four commands
+/internal/wallet/ledger/ledgerdb/
 
 # Local configuration and secrets: only .env.example is tracked
 .env
