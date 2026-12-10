@@ -163,6 +163,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100104](records/DEC/DEC-100104.md) Заменяет PR-100155. · docs · accepted
 - [DEC-100105](records/DEC/DEC-100105.md) Лимит на учётную запись сервиса, на каждом слое · docs · accepted
 - [DEC-100106](records/DEC/DEC-100106.md) Одна учётная запись, две строки · docs · accepted
+- [DEC-100107](records/DEC/DEC-100107.md) Нагрузка на своём пуле пулера, тесты через пулер · docs · accepted
 
 ## Specs
 
