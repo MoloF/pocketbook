@@ -140,6 +140,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100085](records/DEC/DEC-100085.md) Проверять и бренд · docs · accepted
 - [DEC-100086](records/DEC/DEC-100086.md) Оставить четвёртый бюджет, дополнить решение · docs · accepted
 - [DEC-100087](records/DEC/DEC-100087.md) Предел в модуле денег: 512 байт · docs · accepted
+- [DEC-100088](records/DEC/DEC-100088.md) После конца операций ledger программа ждёт один период сверки и ещё пят… · docs · accepted
 
 ## Specs
 
