@@ -56,6 +56,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [ADR-100007](adr/ADR-100007-data-one-postgresql-schema-role-per-service.md) Data: one PostgreSQL, a schema and a role per service · platform · accepted
 - [ADR-100008](adr/ADR-100008-event-delivery-outbox-inbox-own-relay.md) Event delivery: transactional outbox and inbox, an own relay instead of CDC · events · accepted
 - [ADR-100009](adr/ADR-100009-service-communication-kafka-events-only.md) Service communication: Kafka events only · events · accepted
+- [ADR-100010](adr/ADR-100010-data-pgbouncer-transaction-mode-limits-per-role.md) Data: PgBouncer in transaction mode, connection limits per role on every layer · platform · accepted
 - [DEC-0001](records/DEC/DEC-0001.md) Pocketbook ведётся через SpecEngine и его хаб · docs · accepted
 - [DEC-100001](records/DEC/DEC-100001.md) Первый слой Terraform уже сейчас · docs · accepted
 - [DEC-100002](records/DEC/DEC-100002.md) Пустой сервис — `cmd/wallet` (wallet-service): запуск и сборка HTTP-сервера в `internal/wa… · docs · accepted
