@@ -1,0 +1,30 @@
+# How sqlc turns the queries of package inbox into Go code. `make test`,
+# `make lint`, `make proto` and `make load` run it in their first step,
+# gen-ready; the code it writes is not in the repository.
+#
+# sqlc knows only the table the migrations of the package create. No query
+# names a schema: the table is found by the schema of the role the service
+# connects under.
+#
+# The paths are relative to this file.
+version: "2"
+sql:
+  - engine: postgresql
+    schema: migrations
+    queries: queries.sql
+    gen:
+      go:
+        package: inboxdb
+        out: inboxdb
+        sql_package: pgx/v5
+        # A generated method takes the connection as an argument instead of
+        # keeping one: an event is recorded in the transaction of its
+        # handler.
+        emit_methods_with_db_argument: true
+        # Only the row types the queries use, not one per table.
+        omit_unused_structs: true
+        overrides:
+          - db_type: uuid
+            go_type:
+              import: github.com/google/uuid
+              type: UUID

@@ -97,10 +97,11 @@ export CHECKPOINT_DISABLE := 1
 #
 #   - gen/, the code of the contracts. buf.gen.yaml empties gen/ first, so
 #     the code there is always what the contracts in proto/ say now.
-#   - internal/wallet/ledger/ledgerdb/, the code of the SQL queries of
-#     wallet-service. sqlc reads internal/wallet/sqlc.yaml, checks every
-#     query against the tables the migrations create and writes its files
-#     over the ones that are there.
+#   - the code of the SQL queries: internal/wallet/ledger/ledgerdb/ of
+#     wallet-service, pkg/inbox/inboxdb/ and pkg/outbox/outboxdb/ of the two
+#     shared packages that own tables. Each has a sqlc.yaml of its own: sqlc
+#     checks every query against the tables the migrations next to it
+#     create and writes its files over the ones that are there.
 #
 # The generation is written here and nowhere else: `make test`, `make lint`,
 # `make proto` and `make load` all start with this step, so the tests that
@@ -110,6 +111,8 @@ export CHECKPOINT_DISABLE := 1
 gen-ready: $(BUF_STAMP) $(PROTOC_GEN_GO_STAMP) $(PROTOC_GEN_GO_GRPC_STAMP) $(SQLC_STAMP)
 	$(BUF) generate
 	$(SQLC) generate --file internal/wallet/sqlc.yaml
+	$(SQLC) generate --file pkg/inbox/sqlc.yaml
+	$(SQLC) generate --file pkg/outbox/sqlc.yaml
 
 # The tests in proto/ read the generated code and run buf themselves, to
 # prove that it rejects a breaking change of a contract.
@@ -220,11 +223,24 @@ proto: gen-ready $(BUF_STAMP)
 # anything, so the schema must exist by then: schemas are created by the
 # stand, not by a migration.
 #
+# A shared package that owns tables keeps their migrations in itself,
+# pkg/<package>/migrations/. They are applied into the schema of every
+# service that uses the package, as a history of their own, recorded in
+# <service>.goose_db_version_<package>. The histories of the packages of a
+# service come first, by alphabet, and its own history last: a migration of
+# a service may rely on a table of a package, never the other way round.
+#
+# The SQL of a package names no schema, because the same files serve every
+# service. Its tables land in the schema of the service all the same: goose
+# connects under the role of the service, and the stand has set the search
+# path of that role to its schema (deploy/compose/postgres/init.sh).
+#
 # goose connects as the service does: with the role of the service, which
 # owns its schema, and by the connection string of the service. The `case`
-# below names the variable of that string for every service that has
-# migrations; a service that gets its first migration gets a line there, and
-# an `export` line like the one above the target.
+# below names, for every service that has migrations, the variable of that
+# string and the packages the service uses; a service that gets its first
+# migration gets a line there, and an `export` line like the one above the
+# target.
 #
 # The string holds a password, so it stays out of every command line, where
 # `ps` would show it for as long as a migration runs. make puts it into the
@@ -234,11 +250,14 @@ proto: gen-ready $(BUF_STAMP)
 # MIGRATIONS_ROOT is the tree the migrations are taken from: this one, unless
 # the command names another. With a checkout of main there, the migrations of
 # main are applied first and a plain `make migrate` then puts those of the
-# branch on top of them.
+# branch on top of them. A package that has no migrations in that tree,
+# because it got its tables after the tree was made, is skipped with a
+# message. In this tree every package named below has them: a test of
+# pkg/standtest holds that.
 #
-# A tree with no such directory has nothing to apply: the command says so
-# and succeeds without connecting to the database, because goose itself
-# fails on a missing directory.
+# A tree with no migrations of a service has nothing to apply: the command
+# says so and succeeds without connecting to the database, because goose
+# itself fails on a missing directory.
 MIGRATIONS_ROOT ?= .
 
 migrate: export WALLET_POSTGRES_DSN := $(WALLET_POSTGRES_DSN)
@@ -248,8 +267,9 @@ migrate: $(GOOSE_STAMP)
 		[ -d "$$dir" ] || continue; \
 		found=1; \
 		service=$$(basename "$$(dirname "$$dir")"); \
+		packages=""; \
 		case "$$service" in \
-			wallet) variable=WALLET_POSTGRES_DSN ;; \
+			wallet) variable=WALLET_POSTGRES_DSN; packages="inbox outbox" ;; \
 			*) echo "migrate: the Makefile names no connection string for the service $$service"; exit 1 ;; \
 		esac; \
 		dsn=$$(printenv "$$variable"); \
@@ -257,6 +277,16 @@ migrate: $(GOOSE_STAMP)
 			echo "migrate: $$variable is not set"; \
 			exit 1; \
 		fi; \
+		for package in $$packages; do \
+			package_dir="$(MIGRATIONS_ROOT)/pkg/$$package/migrations"; \
+			if [ ! -d "$$package_dir" ]; then \
+				echo "migrate: service $$service, package $$package: no migrations under $(MIGRATIONS_ROOT), skipped"; \
+				continue; \
+			fi; \
+			echo "migrate: service $$service, package $$package"; \
+			GOOSE_DRIVER=postgres GOOSE_DBSTRING="$$dsn" \
+				$(GOOSE) -dir "$$package_dir" -table "$$service.goose_db_version_$$package" -allow-missing up || exit 1; \
+		done; \
 		echo "migrate: service $$service"; \
 		GOOSE_DRIVER=postgres GOOSE_DBSTRING="$$dsn" \
 			$(GOOSE) -dir "$$dir" -table "$$service.goose_db_version" -allow-missing up || exit 1; \
@@ -273,14 +303,19 @@ docker-ready:
 		exit 1; \
 	}
 
-# Returns 0 only when all nine containers are ready and the migrations are
-# applied. Eight containers have a healthcheck and compose waits for them;
-# the Collector is asked from the host, because its image has no shell to run
-# a check in.
+# Returns 0 only when all nine containers are ready, the topics are declared
+# and the migrations are applied. Eight containers have a healthcheck and
+# compose waits for them; the Collector is asked from the host, because its
+# image has no shell to run a check in.
+#
+# The topics come next: the broker creates none by itself, and the script
+# deploy/compose/kafka/topics.sh, run inside the container of the broker,
+# creates the ones in its list and fails the command when a topic is not as
+# the list declares it.
 #
 # The migrations come last, by the same `make migrate` a developer calls: a
 # stand that is up has its tables. Called again on a running stand, the
-# command finds nothing to start and nothing to apply.
+# command finds nothing to start, nothing to create and nothing to apply.
 up: docker-ready
 	$(COMPOSE) up --detach --wait --wait-timeout $(UP_TIMEOUT)
 	@waited=0; \
@@ -292,6 +327,7 @@ up: docker-ready
 		fi; \
 		sleep 1; \
 	done
+	$(COMPOSE) exec --no-TTY kafka sh /opt/pocketbook/topics.sh "localhost:$(KAFKA_PORT)"
 	@$(MAKE) --no-print-directory migrate
 	@echo "up: the stand is ready"
 
@@ -303,13 +339,16 @@ down: docker-ready
 
 # `make load` is the smoke profile, `make load PROFILE=soak` the soak run.
 # Both need the stand (`make up`), with its migrations applied. The harness
-# starts wallet-service itself, drives it with k6 and runs operations of the
-# ledger on the database of the stand at the same time, judges the run
-# against load/healthz.budgets.json, writes the report to load/reports/ and
-# stops the service. The exit code is non-zero when a budget is exceeded.
+# starts wallet-service itself and drives it with k6. At the same time it
+# runs operations of the ledger on the database of the stand, and a pipeline
+# of its own: it writes events into the outbox of the stand, and its relay,
+# the Kafka of the stand and its consumer with an inbox carry them to a
+# handler. It judges the run against load/healthz.budgets.json, writes the
+# report to load/reports/ and stops what it started. The exit code is
+# non-zero when a budget is exceeded.
 #
-# The service and the harness both import the generated code of the ledger,
-# so the command starts with the generation.
+# The service and the harness both import the generated code of the ledger
+# and of the shared packages, so the command starts with the generation.
 #
 # The connection string reaches the harness through its environment, and the
 # service through the harness: a value on the command line would be printed
