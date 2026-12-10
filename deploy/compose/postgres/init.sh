@@ -16,6 +16,14 @@
 # can create neither a schema nor a table in `public`: PostgreSQL gives a new
 # role no such right, and nothing here adds one.
 #
+# The role is told which schema is its own: its search path is that schema
+# and nothing else. The shared packages (pkg/outbox, pkg/inbox) name no
+# schema in their migrations and queries, because the same package serves
+# every service; their tables land in, and are found in, the schema this
+# setting names. It belongs to the role, not to a connection: the server
+# applies it to every session of the role, whoever opens it, a connection
+# pooler included.
+#
 # The account of the stand creates the roles and the schemas here and is
 # used for nothing else.
 set -e
@@ -28,4 +36,5 @@ psql --set ON_ERROR_STOP=1 \
 	--set wallet_password="${WALLET_POSTGRES_PASSWORD:?}" <<'SQL'
 CREATE ROLE wallet LOGIN PASSWORD :'wallet_password';
 CREATE SCHEMA wallet AUTHORIZATION wallet;
+ALTER ROLE wallet SET search_path = wallet;
 SQL

@@ -17,6 +17,17 @@ name: pocketbook
 services:
   postgres:
     image: postgres:19.0
+    # The server does not flush its files to the disk (fsync), and nothing
+    # else is changed. On a laptop the disk of the Docker VM turns every
+    # flush of the WAL into about 160 KB written to the SSD of the host, and
+    # under the commits of a load run the storage of the host then stands
+    # still for seconds. A commit is still answered only after its WAL record
+    # is written, so a PostgreSQL process that is killed loses nothing it has
+    # confirmed. What the stand no longer shows is a power loss of the
+    # machine, which it never tested. The containers of the tests run with
+    # the same command, and a test of pkg/standtest fails when the two
+    # differ.
+    command: ["postgres", "-c", "fsync=off"]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
@@ -58,6 +69,19 @@ services:
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      # By default the broker holds the first member of a new consumer group
+      # for three seconds, in case more members follow. On the stand a group
+      # starts with one consumer and would only wait. The tests run a broker
+      # with these same settings and start a new group in almost every one.
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # A topic exists because kafka/topics.sh declares it, with its
+      # partitions and its cleanup policy. A mistyped name in a client is
+      # then an error, not a new topic with the defaults of the broker.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    volumes:
+      # The topics of the stand. `make up` runs the script in this container
+      # once the broker is ready: the tools it calls come with the image.
+      - ./kafka/topics.sh:/opt/pocketbook/topics.sh:ro
     ports:
       - "127.0.0.1:${KAFKA_PORT:?}:${KAFKA_PORT:?}"
     healthcheck:
