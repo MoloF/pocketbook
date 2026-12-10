@@ -162,6 +162,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100103](records/DEC/DEC-100103.md) 1) outbox.Add принимает сообщение с методом GetEnvelope (конверт из gen/): тип и event… · docs · accepted
 - [DEC-100104](records/DEC/DEC-100104.md) Заменяет PR-100155. · docs · accepted
 - [DEC-100105](records/DEC/DEC-100105.md) Лимит на учётную запись сервиса, на каждом слое · docs · accepted
+- [DEC-100106](records/DEC/DEC-100106.md) Одна учётная запись, две строки · docs · accepted
 
 ## Specs
 
