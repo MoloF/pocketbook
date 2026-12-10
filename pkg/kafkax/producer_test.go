@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"go.opentelemetry.io/otel/trace"
@@ -321,13 +320,10 @@ func TestSendRefusesABatchWithAMessageThatIsTooLarge(t *testing.T) {
 // is written is not.
 func TestSendFailureInTheMiddleStopsThePartition(t *testing.T) {
 	ctx := testContext(t)
-	topic := theStand.NewTopic(ctx, t, 1)
-	limit := "2000"
-	if _, err := admin(t).AlterTopicConfigs(ctx, []kadm.AlterConfig{
-		{Op: kadm.SetConfig, Name: "max.message.bytes", Value: &limit},
-	}, topic); err != nil {
-		t.Fatalf("limit the size of a message in %s: %v", topic, err)
-	}
+	// The topic has its limit from the start. Set on a topic that exists,
+	// the limit holds only once the broker has applied it, and on a busy
+	// machine the batch below arrived before that and was written whole.
+	topic := theStand.NewTopicWith(ctx, t, 1, map[string]string{"max.message.bytes": "2000"})
 	producer := newTestProducer(t)
 
 	// Random bytes: a batch that compressed below the limit would pass.
@@ -381,14 +377,8 @@ func TestSendFailureInTheMiddleStopsThePartition(t *testing.T) {
 
 // A broker that does not answer must not hold a Send past its deadline: the
 // relay would stop publishing without an error.
-//
-// Send stops sending before the deadline and keeps the rest of its time, a
-// second of the two here, for taking out of the client what was not
-// confirmed. The client of the producer lets go at once, so Send is back
-// well before its deadline; one that came back only at the deadline kept no
-// time, and had the records taken from the client by force.
 func TestSendReturnsAtItsDeadline(t *testing.T) {
-	const deadline = 2 * time.Second
+	const deadline = 300 * time.Millisecond
 
 	tests := []struct {
 		name string
@@ -439,16 +429,14 @@ func TestSendReturnsAtItsDeadline(t *testing.T) {
 			type result struct {
 				confirmed int
 				err       error
-				took      time.Duration
 			}
 			returned := make(chan result, 1)
-			started := time.Now()
 			go func() {
 				confirmed, err := producer.Send(ctx, []Message{
 					{Topic: topic, Key: "player-1", EventType: stringEvent, Payload: event(t, item{"player-1", 2})},
 					{Topic: topic, Key: "player-1", EventType: stringEvent, Payload: event(t, item{"player-1", 3})},
 				})
-				returned <- result{confirmed, err, time.Since(started)}
+				returned <- result{confirmed, err}
 			}()
 
 			// Far past the deadline and far short of what the client
@@ -459,15 +447,11 @@ func TestSendReturnsAtItsDeadline(t *testing.T) {
 				if !errors.Is(got.err, context.DeadlineExceeded) || got.confirmed != 0 {
 					t.Errorf("Send = %d, %v; want 0 and the deadline", got.confirmed, got.err)
 				}
-				if got.took >= deadline {
-					t.Errorf("Send returned after %s, the whole of the %s it was given: it kept no time for the client to let go of the records",
-						got.took, deadline)
-				}
 				// Neither a record that never found its partition nor a
 				// batch on its way to the silent broker stays behind: a
 				// later send, or a later write to a dead-letter topic by
 				// the same function, would write it.
-				if left := producer.client.BufferedProduceRecords(); left != 0 {
+				if left := heldAfterAMoment(producer.client); left != 0 {
 					t.Errorf("the client holds %d records after Send returned at its deadline, want none", left)
 				}
 				producer.Close()
@@ -476,6 +460,128 @@ func TestSendReturnsAtItsDeadline(t *testing.T) {
 				// Closing the client fails what it holds: Send returns.
 				producer.Close()
 				<-returned
+			}
+		})
+	}
+}
+
+// heldAfterAMoment is the number of records the client still holds. A record
+// that was taken from the client by force is failed first and counted out a
+// moment later, so the count gets a second to come down.
+func heldAfterAMoment(client *kgo.Client) int64 {
+	for waited := time.Duration(0); waited < time.Second; waited += time.Millisecond {
+		if client.BufferedProduceRecords() == 0 {
+			return 0
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return client.BufferedProduceRecords()
+}
+
+// The time kept at the end of a send is a tenth of the send, and a second
+// at the most.
+func TestReserveOf(t *testing.T) {
+	tests := []struct {
+		left time.Duration
+		want time.Duration
+	}{
+		{left: time.Minute, want: time.Second},
+		// The ten seconds of an iteration of the relay and of a write to a
+		// dead-letter topic.
+		{left: 10 * time.Second, want: time.Second},
+		{left: 5 * time.Second, want: 500 * time.Millisecond},
+		{left: 100 * time.Millisecond, want: 10 * time.Millisecond},
+		{left: 0, want: 0},
+		// The deadline has passed.
+		{left: -time.Second, want: 0},
+	}
+	for _, tt := range tests {
+		if got := reserveOf(tt.left); got != tt.want {
+			t.Errorf("reserveOf(%s) = %s, want %s", tt.left, got, tt.want)
+		}
+	}
+}
+
+// recordDeadlines notes, for every record the client is handed, when the
+// context it travels under ends; the zero time when it has no deadline.
+type recordDeadlines struct {
+	mu   sync.Mutex
+	ends []time.Time
+}
+
+func (h *recordDeadlines) OnProduceRecordBuffered(record *kgo.Record) {
+	end, _ := record.Context.Deadline()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.ends = append(h.ends, end)
+}
+
+// Send stops sending before its deadline, by the reserve: the records travel
+// under a context that ends that much earlier than the one of the caller.
+// The time is read off the records, not off a clock: the sends here go
+// through at once.
+func TestSendStopsSendingBeforeItsDeadline(t *testing.T) {
+	tests := []struct {
+		name string
+		// timeout is the time the caller gives the Send; zero: no deadline.
+		timeout time.Duration
+		// The records end between wantLeast and wantMost before the caller.
+		wantLeast, wantMost time.Duration
+	}{
+		{name: "a long send keeps a second", timeout: time.Minute, wantLeast: time.Second, wantMost: time.Second},
+		{
+			// A tenth of what is left when Send gets to it, which is a
+			// little less than what the caller gave.
+			name:    "a send of five seconds keeps a tenth of them",
+			timeout: 5 * time.Second, wantLeast: time.Nanosecond, wantMost: 500 * time.Millisecond,
+		},
+		{name: "a send without a deadline gives its records none", timeout: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := testContext(t)
+			topic := theStand.NewTopic(ctx, t, 1)
+			noted := &recordDeadlines{}
+			producer, err := newProducer(ProducerConfig{Brokers: theStand.KafkaBrokers(t)}, kgo.WithHooks(noted))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(producer.Close)
+
+			// The context of the test has a deadline of its own, far away:
+			// the one of the caller is taken apart from it.
+			sendCtx := context.WithoutCancel(ctx)
+			var callerEnds time.Time
+			if tt.timeout > 0 {
+				var cancel context.CancelFunc
+				sendCtx, cancel = context.WithTimeout(sendCtx, tt.timeout)
+				defer cancel()
+				callerEnds, _ = sendCtx.Deadline()
+			}
+			batch := []Message{
+				{Topic: topic, Key: "player-1", EventType: stringEvent, Payload: event(t, item{"player-1", 1})},
+				{Topic: topic, Key: "player-1", EventType: stringEvent, Payload: event(t, item{"player-1", 2})},
+			}
+			if confirmed, err := producer.Send(sendCtx, batch); err != nil || confirmed != len(batch) {
+				t.Fatalf("Send = %d, %v; want %d, nil", confirmed, err, len(batch))
+			}
+
+			noted.mu.Lock()
+			defer noted.mu.Unlock()
+			if len(noted.ends) != len(batch) {
+				t.Fatalf("the client was handed %d records, want %d", len(noted.ends), len(batch))
+			}
+			for n, end := range noted.ends {
+				if tt.timeout == 0 {
+					if !end.IsZero() {
+						t.Errorf("record %d travels under a deadline, %s, and its Send had none", n+1, end)
+					}
+					continue
+				}
+				if kept := callerEnds.Sub(end); end.IsZero() || kept < tt.wantLeast || kept > tt.wantMost {
+					t.Errorf("record %d: its context ends %s before the deadline of the Send, want between %s and %s",
+						n+1, kept, tt.wantLeast, tt.wantMost)
+				}
 			}
 		})
 	}

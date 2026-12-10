@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
@@ -88,13 +87,9 @@ func TestSendHeldInTheMiddleWritesNothingAfterTheFailure(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := testContext(t)
-			topic := theStand.NewTopic(ctx, t, 1)
-			limit := "2000"
-			if _, err := admin(t).AlterTopicConfigs(ctx, []kadm.AlterConfig{
-				{Op: kadm.SetConfig, Name: "max.message.bytes", Value: &limit},
-			}, topic); err != nil {
-				t.Fatalf("limit the size of a message in %s: %v", topic, err)
-			}
+			// The limit is the topic's from the start: set on a topic that
+			// exists, it holds only once the broker has applied it.
+			topic := theStand.NewTopicWith(ctx, t, 1, map[string]string{"max.message.bytes": "2000"})
 
 			const key = "player-1"
 			message := func(seq int) Message {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"runtime/debug"
 	"slices"
+	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
 
@@ -109,12 +110,24 @@ func (c *Consumer) attempt(ctx context.Context, handle handler, record *kgo.Reco
 	return handle(ctx, record.Value)
 }
 
+// deadLetterTimeout is the time one write to a dead-letter topic has, the
+// wait for the turn of the worker included.
+//
+// It is not HandlerTimeout. That one is the time of an attempt of a handler,
+// and a service may set it short; a write to Kafka that is cut off while its
+// request is on the way is tried again and lands in the topic a second
+// time. In a dead-letter topic every message is an alert, so the write gets
+// the time a send to Kafka needs, the ten seconds an iteration of the relay
+// has, and a copy is left to the case that cannot be helped: an answer of
+// the broker that was lost.
+const deadLetterTimeout = 10 * time.Second
+
 // deadLetter writes the record to the dead-letter topic of its topic, with
 // its key, its value and its headers as they came and one more header, the
 // reason. A record that could not be written there is not lost: the caller
 // tries again.
 func (c *Consumer) deadLetter(ctx context.Context, record *kgo.Record, eventType, reason string) error {
-	ctx, cancel := context.WithTimeout(ctx, c.cfg.HandlerTimeout)
+	ctx, cancel := context.WithTimeout(ctx, deadLetterTimeout)
 	defer cancel()
 
 	deadLetter := &kgo.Record{
