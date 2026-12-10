@@ -9,14 +9,22 @@ import (
 	"time"
 )
 
-// allBudgets is the budgets object of a profile that sets every budget.
+// allBudgets is the budgets object of a profile that sets every budget. Six
+// of them are about the operations of the ledger, so the profile has to run
+// those: soakRates, in the place of the rate, makes it.
 const allBudgets = `{
 	"latency_p50_ms": 5, "latency_p95_ms": 20, "latency_p99_ms": 50, "latency_worst_ms": 1000,
 	"errors": 0, "hangs": 0,
 	"rss_slope_mib_per_min": 1, "rss_peak_mib": 200,
 	"goroutines_slope_per_min": 1, "goroutines_peak": 300,
-	"rate_share": 0.95
+	"rate_share": 0.95,
+	"ledger_latency_p50_ms": 10, "ledger_latency_p95_ms": 50, "ledger_latency_p99_ms": 100, "ledger_latency_worst_ms": 2000,
+	"ledger_errors": 0, "ledger_rate_share": 0.95,
+	"ledger_invariant_violations": 0, "reconcile_age_worst_s": 15, "pool_in_use_share": 0.9
 }`
+
+// soakRates is the two rates of the soak profile.
+const soakRates = `"rate": 100, "ledger_rate": 50`
 
 func writeBudgets(t *testing.T, content string) string {
 	t.Helper()
@@ -54,26 +62,26 @@ func TestLoadProfile(t *testing.T) {
 	}{
 		{
 			name:         "soak of five minutes",
-			file:         `{"soak": {"rate": 100, "duration": "5m", "budgets": ` + allBudgets + `}}`,
+			file:         `{"soak": {` + soakRates + `, "duration": "5m", "budgets": ` + allBudgets + `}}`,
 			profile:      "soak",
 			wantDuration: 5 * time.Minute,
 		},
 		{
 			name:         "soak longer than five minutes",
-			file:         `{"soak": {"rate": 100, "duration": "30m", "budgets": ` + allBudgets + `}}`,
+			file:         `{"soak": {` + soakRates + `, "duration": "30m", "budgets": ` + allBudgets + `}}`,
 			profile:      "soak",
 			wantDuration: 30 * time.Minute,
 		},
 		{
 			// AC-06, DEC-100005: a soak shorter than five minutes is refused.
 			name:    "soak a second short of five minutes is refused",
-			file:    `{"soak": {"rate": 100, "duration": "4m59s", "budgets": ` + allBudgets + `}}`,
+			file:    `{"soak": {` + soakRates + `, "duration": "4m59s", "budgets": ` + allBudgets + `}}`,
 			profile: "soak",
 			wantErr: "a run of 4m59s with the budget rss_slope_mib_per_min is refused",
 		},
 		{
 			name:    "soak of one minute is refused",
-			file:    `{"soak": {"rate": 100, "duration": "1m", "budgets": ` + allBudgets + `}}`,
+			file:    `{"soak": {` + soakRates + `, "duration": "1m", "budgets": ` + allBudgets + `}}`,
 			profile: "soak",
 			wantErr: "a run of 1m0s with the budget rss_slope_mib_per_min is refused",
 		},
@@ -148,6 +156,63 @@ func TestLoadProfile(t *testing.T) {
 			wantErr: "rate_share is 95",
 		},
 		{
+			name:    "ledger rate share above one",
+			file:    `{"smoke": {"rate": 20, "ledger_rate": 10, "duration": "30s", "budgets": {"ledger_rate_share": 95}}}`,
+			profile: "smoke",
+			wantErr: "ledger_rate_share is 95",
+		},
+		{
+			name:    "share of the pool above one",
+			file:    `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"pool_in_use_share": 90}}}`,
+			profile: "smoke",
+			wantErr: "pool_in_use_share is 90",
+		},
+		{
+			name:         "smoke with ledger operations and a budget on their errors",
+			file:         `{"smoke": {"rate": 20, "ledger_rate": 10, "duration": "30s", "budgets": {"errors": 0, "ledger_errors": 0}}}`,
+			profile:      "smoke",
+			wantDuration: 30 * time.Second,
+		},
+		{
+			// With no operation to fail, the budget would hold whatever the
+			// ledger does.
+			name:    "a budget on the ledger operations in a profile that runs none",
+			file:    `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"errors": 0, "ledger_errors": 0}}}`,
+			profile: "smoke",
+			wantErr: "budget ledger_errors is set and ledger_rate is not",
+		},
+		{
+			name:    "a budget on the latency of the ledger in a profile that runs no operations",
+			file:    `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"ledger_latency_p99_ms": 100}}}`,
+			profile: "smoke",
+			wantErr: "budget ledger_latency_p99_ms is set and ledger_rate is not",
+		},
+		{
+			// What the service says of its ledger needs no load on it.
+			name:         "a budget on the violations in a profile that runs no operations",
+			file:         `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"ledger_invariant_violations": 0, "reconcile_age_worst_s": 15}}}`,
+			profile:      "smoke",
+			wantDuration: 30 * time.Second,
+		},
+		{
+			name:    "a soak that runs no ledger operations",
+			file:    `{"soak": {"rate": 100, "duration": "5m", "budgets": ` + allBudgets + `}}`,
+			profile: "soak",
+			wantErr: "budget ledger_latency_p50_ms is set and ledger_rate is not",
+		},
+		{
+			name:    "negative ledger rate",
+			file:    `{"smoke": {"rate": 20, "ledger_rate": -1, "duration": "30s", "budgets": {"errors": 0}}}`,
+			profile: "smoke",
+			wantErr: "ledger_rate is -1",
+		},
+		{
+			name:    "ledger rate the harness cannot keep",
+			file:    `{"smoke": {"rate": 20, "ledger_rate": 1001, "duration": "30s", "budgets": {"errors": 0}}}`,
+			profile: "smoke",
+			wantErr: "ledger_rate is 1001",
+		},
+		{
 			name:    "zero rate",
 			file:    `{"smoke": {"rate": 0, "duration": "30s", "budgets": {"errors": 0}}}`,
 			profile: "smoke",
@@ -214,22 +279,32 @@ func TestLoadProfile(t *testing.T) {
 	}
 }
 
-// AC-06, DEC-100005: a soak checks every one of the eleven budgets written
-// down for it. The names are listed here and not taken from the code, so a
-// budget the code stopped asking for is noticed.
+// AC-06, DEC-100005, DEC-100073: a soak checks every one of the twenty
+// budgets written down for it, the eleven of the first stages and the nine
+// that came with the ledger. The names are listed here and not taken from
+// the code, so a budget the code stopped asking for is noticed.
 func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 	limits := map[string]float64{
-		"latency_p50_ms":           5,
-		"latency_p95_ms":           20,
-		"latency_p99_ms":           50,
-		"latency_worst_ms":         1000,
-		"errors":                   0,
-		"hangs":                    0,
-		"rss_slope_mib_per_min":    1,
-		"rss_peak_mib":             200,
-		"goroutines_slope_per_min": 1,
-		"goroutines_peak":          300,
-		"rate_share":               0.95,
+		"latency_p50_ms":              5,
+		"latency_p95_ms":              20,
+		"latency_p99_ms":              50,
+		"latency_worst_ms":            1000,
+		"errors":                      0,
+		"hangs":                       0,
+		"rss_slope_mib_per_min":       1,
+		"rss_peak_mib":                200,
+		"goroutines_slope_per_min":    1,
+		"goroutines_peak":             300,
+		"rate_share":                  0.95,
+		"ledger_latency_p50_ms":       10,
+		"ledger_latency_p95_ms":       50,
+		"ledger_latency_p99_ms":       100,
+		"ledger_latency_worst_ms":     2000,
+		"ledger_errors":               0,
+		"ledger_rate_share":           0.95,
+		"ledger_invariant_violations": 0,
+		"reconcile_age_worst_s":       15,
+		"pool_in_use_share":           0.9,
 	}
 	// soakWithout is a budgets file with a soak of five minutes that sets
 	// every budget but the one named.
@@ -245,13 +320,13 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode the budgets: %v", err)
 		}
-		return writeBudgets(t, `{"soak": {"rate": 100, "duration": "5m", "budgets": `+string(set)+`}}`)
+		return writeBudgets(t, `{"soak": {`+soakRates+`, "duration": "5m", "budgets": `+string(set)+`}}`)
 	}
 
 	// With nothing left out the profile is accepted: each refusal below is
 	// about the one missing budget and nothing else in the file.
 	if _, err := loadProfile(soakWithout(t, ""), "soak"); err != nil {
-		t.Fatalf("soak with all eleven budgets: %v", err)
+		t.Fatalf("soak with all twenty budgets: %v", err)
 	}
 
 	tests := []struct {
@@ -268,8 +343,17 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "goroutines_slope_per_min"},
 		{missing: "goroutines_peak"},
 		{missing: "rate_share"},
+		{missing: "ledger_latency_p50_ms"},
+		{missing: "ledger_latency_p95_ms"},
+		{missing: "ledger_latency_p99_ms"},
+		{missing: "ledger_latency_worst_ms"},
+		{missing: "ledger_errors"},
+		{missing: "ledger_rate_share"},
+		{missing: "ledger_invariant_violations"},
+		{missing: "reconcile_age_worst_s"},
+		{missing: "pool_in_use_share"},
 	}
-	if len(tests) != len(limits) {
+	if len(tests) != len(limits) || len(tests) != 20 {
 		t.Fatalf("%d budgets are left out in turn, want each of the %d", len(tests), len(limits))
 	}
 

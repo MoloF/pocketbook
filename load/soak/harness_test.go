@@ -143,7 +143,7 @@ func TestExitCode(t *testing.T) {
 		withinBudgets = `{"smoke": {"rate": 10, "duration": "12s", "budgets": {"errors": 0, "rss_peak_mib": 200}}}`
 		// The stand-in service reports 28 MiB.
 		memoryOverBudget = `{"smoke": {"rate": 10, "duration": "12s", "budgets": {"errors": 0, "rss_peak_mib": 20}}}`
-		shortSoak        = `{"soak": {"rate": 100, "duration": "4m59s", "budgets": ` + allBudgets + `}}`
+		shortSoak        = `{"soak": {` + soakRates + `, "duration": "4m59s", "budgets": ` + allBudgets + `}}`
 		// withinBudgets with the RSS slope budget added to it.
 		shortWithRSSSlope = `{"smoke": {"rate": 10, "duration": "12s", "budgets": {"errors": 0, "rss_peak_mib": 200, "rss_slope_mib_per_min": 1}}}`
 	)

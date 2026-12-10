@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -18,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"go.uber.org/goleak"
+	"github.com/MoloF/pocketbook/internal/wallet/pgtest"
 )
 
 // The tests of run start real processes. The test binary plays all of them:
@@ -42,15 +45,37 @@ const (
 	// serviceFailScrapeEnv is the number of the one request for /metrics the
 	// service answers with 503, counted from 1.
 	serviceFailScrapeEnv = "SOAK_TEST_SERVICE_FAIL_SCRAPE"
+	// serviceViolationsEnv is the number of violations of the ledger
+	// invariants the service reports; 0 unless set.
+	serviceViolationsEnv = "SOAK_TEST_SERVICE_VIOLATIONS"
+	// serviceNeverChecksEnv makes the service report that no check of its
+	// ledger has succeeded, as one whose checks fail every time does.
+	serviceNeverChecksEnv = "SOAK_TEST_SERVICE_NEVER_CHECKS"
+	// serviceViolationsAfterEnv is how long after its start the service
+	// begins to report the violations of serviceViolationsEnv; from the
+	// start unless set.
+	serviceViolationsAfterEnv = "SOAK_TEST_SERVICE_VIOLATIONS_AFTER"
 	// k6SummaryEnv is the summary k6 writes when its load has run.
 	k6SummaryEnv = "SOAK_TEST_K6_SUMMARY"
 	// k6ExitCodeEnv makes k6 exit with the code at once, without a summary.
 	k6ExitCodeEnv = "SOAK_TEST_K6_EXIT_CODE"
 
+	// k6SawTheConnectionString is the exit code of the stand-in k6 that
+	// finds the connection string of the service in its environment.
+	k6SawTheConnectionString = 9
+
 	// standInLifetime is how long the stand-in service runs at the most. No
 	// test needs it for longer than its load of 30 s.
 	standInLifetime = 2 * time.Minute
 )
+
+// repoRoot is the root of the repository from the directory of this package.
+const repoRoot = "../.."
+
+// theStand is the PostgreSQL the ledger operations of the harness run on:
+// the service is a stand-in here, the database is not. It is set by TestMain
+// before the first test.
+var theStand *pgtest.Stand
 
 // TestMain fails the package if a test leaves a goroutine running. Each
 // process the harness starts is waited for by a goroutine, so a leak here is
@@ -66,11 +91,21 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(standInService())
 	}
-	goleak.VerifyTestMain(m)
+	os.Exit(pgtest.Run(m, repoRoot, func(stand *pgtest.Stand) { theStand = stand }))
+}
+
+// newDatabase gives the test a database of its own and returns the
+// connection string to it.
+func newDatabase(t *testing.T) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	return theStand.NewDatabase(ctx, t)
 }
 
 // standInService answers /healthz and /metrics like wallet-service and exits
-// on SIGTERM.
+// on SIGTERM. Its ledger is sound and checked a moment before every scrape,
+// unless the test says otherwise.
 func standInService() int {
 	// The signal is dealt with before the port is opened: a test that has
 	// seen the service answer can rely on what SIGTERM will do to it.
@@ -84,6 +119,10 @@ func standInService() int {
 
 	failedScrape, _ := strconv.ParseInt(os.Getenv(serviceFailScrapeEnv), 10, 64)
 	var scrapes atomic.Int64
+	violations, _ := strconv.Atoi(os.Getenv(serviceViolationsEnv))
+	violationsAfter, _ := time.ParseDuration(os.Getenv(serviceViolationsAfterEnv))
+	violationsFrom := time.Now().Add(violationsAfter)
+	neverChecks := os.Getenv(serviceNeverChecksEnv) != ""
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
@@ -92,7 +131,15 @@ func standInService() int {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		_, _ = io.WriteString(w, metricsText)
+		lastCheck := float64(time.Now().UnixNano()) / float64(time.Second)
+		if neverChecks {
+			lastCheck = 0
+		}
+		found := violations
+		if time.Now().Before(violationsFrom) {
+			found = 0
+		}
+		_, _ = io.WriteString(w, processMetricsText+fmt.Sprintf(ledgerMetricsFormat, found, lastCheck))
 	})
 
 	var listenConfig net.ListenConfig
@@ -127,6 +174,11 @@ func standInK6(args []string) int {
 	if code, err := strconv.Atoi(os.Getenv(k6ExitCodeEnv)); err == nil {
 		return code
 	}
+	// k6 has no use for the connection string of the service: a harness
+	// that hands it over fails its run here.
+	if os.Getenv(dsnVariable) != "" {
+		return k6SawTheConnectionString
+	}
 
 	env := map[string]string{}
 	for i, arg := range args {
@@ -152,6 +204,10 @@ func standInK6(args []string) int {
 	}
 	return 0
 }
+
+// passwordOfTheTest stands in a connection string where a real password
+// would: no error of the harness may show it.
+const passwordOfTheTest = "pa55word-of-the-test"
 
 // harness is a run of the harness prepared by a test: a stand that answers,
 // a free address for the service and the test binary in both roles.
@@ -183,6 +239,7 @@ func newHarness(t *testing.T, profileName, profiles string) *harness {
 		CollectorHealthURL: collector.URL,
 		ReportsDir:         filepath.Join(t.TempDir(), "reports"),
 		SampleEvery:        20 * time.Millisecond,
+		ReconcileEvery:     20 * time.Millisecond,
 	}}
 }
 
@@ -245,6 +302,7 @@ type writtenReport struct {
 	Failures []string `json:"failures"`
 	Checks   []check  `json:"checks"`
 	Samples  []any    `json:"samples"`
+	Outcome  *outcome `json:"outcome"`
 
 	markdown string
 }
@@ -257,6 +315,13 @@ const (
 	longSmoke = `{"smoke": {"rate": 10, "duration": "30s", "budgets": {"errors": 0}}}`
 
 	cleanSummary = `{"requests": 10, "errors": 0, "hangs": 0, "dropped": 0, "latency_ms": {"p50": 0.5, "p95": 1, "p99": 2, "worst": 3}}`
+
+	// A second of requests with 200 ledger operations beside them, and
+	// every budget a run of a second can be judged by. The service is a
+	// stand-in; the operations run on a real database.
+	withLedger = `{"smoke": {"rate": 10, "ledger_rate": 200, "duration": "1s", "budgets": {
+		"errors": 0, "ledger_errors": 0, "ledger_rate_share": 0.5, "ledger_latency_worst_ms": 2000,
+		"ledger_invariant_violations": 0, "reconcile_age_worst_s": 0.5, "pool_in_use_share": 0.9}}}`
 )
 
 // AC-06: a run within its budgets passes, and anything else gives a failed
@@ -267,6 +332,10 @@ func TestRunJudgesTheLoad(t *testing.T) {
 		name     string
 		profiles string
 		env      map[string]string
+		// database is where the ledger operations of the profile run: a
+		// database of the stand as `make up` leaves it, or one that has no
+		// table, as when the migrations were not applied.
+		database func(t *testing.T) string
 		// wantFailure is a part of the failure the report must name, and
 		// wantExceeded the check it must show as exceeded; with both empty
 		// the run passes.
@@ -277,6 +346,34 @@ func TestRunJudgesTheLoad(t *testing.T) {
 			name:     "a run within its budgets passes",
 			profiles: shortSmoke,
 			env:      map[string]string{k6SummaryEnv: cleanSummary},
+		},
+		{
+			name:     "a run with ledger operations within its budgets passes",
+			profiles: withLedger,
+			env:      map[string]string{k6SummaryEnv: cleanSummary},
+			database: newDatabase,
+		},
+		{
+			name:         "a violation of the ledger invariants fails the run",
+			profiles:     withLedger,
+			env:          map[string]string{k6SummaryEnv: cleanSummary, serviceViolationsEnv: "2"},
+			database:     newDatabase,
+			wantExceeded: "invariant violations",
+		},
+		{
+			// Zero violations prove nothing when nobody looked.
+			name:         "a service that does not check its ledger fails the run",
+			profiles:     withLedger,
+			env:          map[string]string{k6SummaryEnv: cleanSummary, serviceNeverChecksEnv: "1"},
+			database:     newDatabase,
+			wantExceeded: "reconcile age worst",
+		},
+		{
+			name:         "ledger operations that fail fail the run",
+			profiles:     withLedger,
+			env:          map[string]string{k6SummaryEnv: cleanSummary},
+			database:     databaseWithoutTables,
+			wantExceeded: "ledger errors",
 		},
 		{
 			name:         "errors over the budget fail the run",
@@ -323,6 +420,13 @@ func TestRunJudgesTheLoad(t *testing.T) {
 			for key, value := range tt.env {
 				t.Setenv(key, value)
 			}
+			if tt.database != nil {
+				h.cfg.PostgresDSN = tt.database(t)
+				// As under `make load`: the connection string is in the
+				// environment of the harness, and so within reach of
+				// everything it starts.
+				t.Setenv(dsnVariable, h.cfg.PostgresDSN)
+			}
 			wantPassed := tt.wantFailure == "" && tt.wantExceeded == ""
 
 			start := time.Now()
@@ -368,8 +472,194 @@ func TestRunJudgesTheLoad(t *testing.T) {
 			if tt.wantExceeded != "" && !strings.Contains(written.markdown, "EXCEEDED") {
 				t.Errorf("Markdown report does not mark the exceeded budget:\n%s", written.markdown)
 			}
+
+			// The ledger operations are in the report exactly when the
+			// profile runs them.
+			ran := written.Outcome != nil && written.Outcome.Ledger != nil
+			if ran != (tt.database != nil) {
+				t.Fatalf("the report has ledger operations: %v, want %v", ran, tt.database != nil)
+			}
+			if ran {
+				l := written.Outcome.Ledger
+				if l.Operations < 100 {
+					t.Errorf("%d ledger operations ended, want at least half of the 200 of the profile", l.Operations)
+				}
+				if failedAll := l.Errors == l.Operations; failedAll != (tt.wantExceeded == "ledger errors") {
+					t.Errorf("%d of %d ledger operations failed (the first: %q)", l.Errors, l.Operations, l.FirstError)
+				}
+				if !strings.Contains(written.markdown, "## Ledger operations") {
+					t.Errorf("Markdown report has no ledger operations:\n%s", written.markdown)
+				}
+			}
 		})
 	}
+}
+
+// What the last operations of the ledger leave is judged too. The samples
+// taken while the load runs show the ledger as the service checked it before
+// the load ended; here the service finds a violation only after that, and
+// the one sample taken once the load is over is what fails the run.
+func TestRunJudgesWhatTheLastOperationsLeft(t *testing.T) {
+	const (
+		// The service checks every 2.5 s, so the last sample comes 3 s
+		// after the load of a second, about 4 s after the service started.
+		reconcileEvery = 2500 * time.Millisecond
+		// By then the load is over for a second and a half, and the last
+		// sample is as far ahead.
+		violationsAfter = 2700 * time.Millisecond
+	)
+	h := newHarness(t, "smoke", `{"smoke": {"rate": 10, "ledger_rate": 50, "duration": "1s", "budgets": {
+		"errors": 0, "ledger_errors": 0, "ledger_invariant_violations": 0}}}`)
+	h.cfg.ReconcileEvery = reconcileEvery
+	h.cfg.PostgresDSN = newDatabase(t)
+	t.Setenv(k6SummaryEnv, cleanSummary)
+	t.Setenv(serviceViolationsEnv, "2")
+	t.Setenv(serviceViolationsAfterEnv, violationsAfter.String())
+	// The stand-in k6 exits with its load, not a second later, so the
+	// samples of the load end with the load.
+	t.Setenv("GORACE", "atexit_sleep_ms=0")
+
+	passed, err := h.run(context.Background(), t)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if passed {
+		t.Error("the run passed, want the violations the service found after the last operation to fail it")
+	}
+	written := h.report(t)
+	if written == nil {
+		t.Fatal("no report was written")
+	}
+	if got := failed(written.Checks); got != "invariant violations" {
+		t.Errorf("report shows exceeded checks %q, want the invariant violations", got)
+	}
+	if len(written.Failures) != 0 {
+		t.Errorf("report names failures %q, want none", written.Failures)
+	}
+
+	last, _ := written.Samples[len(written.Samples)-1].(map[string]any)
+	if last["ledger_invariant_violations"] != 2.0 {
+		t.Errorf("the last sample shows %v violations, want the 2 the service found after the load", last["ledger_invariant_violations"])
+	}
+	if at, _ := last["at_seconds"].(float64); at < 1+checkWait(reconcileEvery).Seconds() {
+		t.Errorf("the last sample was taken %v s into the run, want it after the load of 1 s and the %s the service has for its next check",
+			at, checkWait(reconcileEvery))
+	}
+	for i, entry := range written.Samples[:len(written.Samples)-1] {
+		if s, _ := entry.(map[string]any); s["ledger_invariant_violations"] != 0.0 {
+			t.Logf("sample %d, taken during the load, already shows violations: the machine was too slow for this test to tell the last sample apart", i)
+		}
+	}
+}
+
+func TestLastSample(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, processMetricsText+fmt.Sprintf(ledgerMetricsFormat, 3, 0))
+	}))
+	defer server.Close()
+	client := &http.Client{Transport: &http.Transport{}, Timeout: 5 * time.Second}
+	defer client.CloseIdleConnections()
+	loadStarted := time.Now().Add(-time.Minute)
+
+	t.Run("waits, then reads the service", func(t *testing.T) {
+		const wait = 200 * time.Millisecond
+		called := time.Now()
+		got, err := lastSample(context.Background(), client, wait, loadStarted, loadStarted, server.URL)
+		if err != nil {
+			t.Fatalf("lastSample: %v", err)
+		}
+		if elapsed := time.Since(called); elapsed < wait {
+			t.Errorf("lastSample returned after %s, want it to wait %s for the next check of the service", elapsed, wait)
+		}
+		if got.Violations != 3 || got.Goroutines != 61 || got.PoolMax != 10 {
+			t.Errorf("lastSample = %+v, want what the service reports: 3 violations, 61 goroutines, a pool of 10", got)
+		}
+		if got.At < time.Minute+wait {
+			t.Errorf("the sample is dated %s into the run, want it after the wait", got.At)
+		}
+	})
+
+	t.Run("an interrupt ends the wait", func(t *testing.T) {
+		ctx, interrupt := context.WithCancel(context.Background())
+		interrupt()
+		called := time.Now()
+		if _, err := lastSample(ctx, client, time.Minute, loadStarted, loadStarted, server.URL); !errors.Is(err, context.Canceled) {
+			t.Errorf("lastSample = %v, want the interrupt", err)
+		}
+		if elapsed := time.Since(called); elapsed > 10*time.Second {
+			t.Errorf("lastSample returned %s after the interrupt, want it not to wait its minute", elapsed)
+		}
+	})
+
+	t.Run("a service that does not answer is an error", func(t *testing.T) {
+		if _, err := lastSample(context.Background(), client, 0, loadStarted, loadStarted, "http://"+freeAddr(t)+"/metrics"); err == nil {
+			t.Error("lastSample succeeded with nothing listening, want an error")
+		}
+	})
+
+	if got := checkWait(5 * time.Second); got != 6*time.Second {
+		t.Errorf("checkWait(5s) = %s, want 6s: the interval and a fifth of it", got)
+	}
+}
+
+// The environment k6 is started with is that of the harness less the
+// connection string, wherever in it the string is and however often.
+func TestK6EnvLeavesTheConnectionStringOut(t *testing.T) {
+	tests := []struct {
+		name    string
+		environ []string
+		want    []string
+	}{
+		{name: "nothing to leave out", environ: []string{"PATH=/bin", "HOME=/home"}, want: []string{"PATH=/bin", "HOME=/home"}},
+		{name: "the connection string", environ: []string{"PATH=/bin", "WALLET_POSTGRES_DSN=postgres://wallet:secret@db/pocketbook", "HOME=/home"}, want: []string{"PATH=/bin", "HOME=/home"}},
+		{name: "set twice", environ: []string{"WALLET_POSTGRES_DSN=a", "PATH=/bin", "WALLET_POSTGRES_DSN=b"}, want: []string{"PATH=/bin"}},
+		{name: "set and empty", environ: []string{"WALLET_POSTGRES_DSN=", "PATH=/bin"}, want: []string{"PATH=/bin"}},
+		// Other variables stay, the ones that only start alike too.
+		{name: "a name that starts the same", environ: []string{"WALLET_POSTGRES_DSN_FILE=/run/dsn", "WALLET_HTTP_ADDR=:8081"}, want: []string{"WALLET_POSTGRES_DSN_FILE=/run/dsn", "WALLET_HTTP_ADDR=:8081"}},
+		{name: "empty environment", environ: nil, want: []string{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := k6Env(tt.environ)
+			if len(got) != len(tt.want) {
+				t.Fatalf("k6Env = %q, want %q", got, tt.want)
+			}
+			for i := range got {
+				if got[i] != tt.want[i] {
+					t.Fatalf("k6Env = %q, want %q", got, tt.want)
+				}
+			}
+		})
+	}
+}
+
+// databaseWithoutTables gives the test a database the role of the service
+// can connect to and that has none of its tables, and returns the connection
+// string to it.
+func databaseWithoutTables(t *testing.T) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	// A database of the stand, for the address and the role in its
+	// connection string.
+	dsn, err := url.Parse(theStand.NewDatabase(ctx, t))
+	if err != nil {
+		t.Fatalf("parse the connection string of the stand: %v", err)
+	}
+	bare := strings.TrimPrefix(dsn.Path, "/") + "_bare"
+	if err := theStand.Admin(ctx, "postgres", "CREATE DATABASE "+bare); err != nil {
+		t.Fatalf("create a database without tables: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := theStand.Admin(ctx, "postgres", "DROP DATABASE "+bare+" WITH (FORCE)"); err != nil {
+			t.Errorf("drop the database without tables: %v", err)
+		}
+	})
+	dsn.Path = "/" + bare
+	return dsn.String()
 }
 
 // An interrupt must stop both processes and end the run without waiting for
@@ -414,7 +704,7 @@ func TestRunRefuses(t *testing.T) {
 			name:    "a soak shorter than five minutes",
 			profile: "soak",
 			change: func(t *testing.T, h *harness) {
-				h.cfg.BudgetsPath = writeBudgets(t, `{"soak": {"rate": 100, "duration": "4m", "budgets": `+allBudgets+`}}`)
+				h.cfg.BudgetsPath = writeBudgets(t, `{"soak": {`+soakRates+`, "duration": "4m", "budgets": `+allBudgets+`}}`)
 				h.cfg.ServicePath = filepath.Join(t.TempDir(), "absent")
 			},
 			wantErr: "a run of 4m0s with the budget rss_slope_mib_per_min is refused",
@@ -460,6 +750,37 @@ func TestRunRefuses(t *testing.T) {
 			wantErr: "start ",
 		},
 		{
+			// Refused before anything is started: the service binary does
+			// not exist.
+			name:    "ledger operations without a connection string",
+			profile: "smoke",
+			change: func(t *testing.T, h *harness) {
+				h.cfg.BudgetsPath = writeBudgets(t, withLedger)
+				h.cfg.ServicePath = filepath.Join(t.TempDir(), "absent")
+			},
+			wantErr: "WALLET_POSTGRES_DSN is not set",
+		},
+		{
+			name:    "ledger operations with a connection string that is not one",
+			profile: "smoke",
+			change: func(t *testing.T, h *harness) {
+				t.Setenv(k6SummaryEnv, cleanSummary)
+				h.cfg.BudgetsPath = writeBudgets(t, withLedger)
+				h.cfg.PostgresDSN = "user=wallet password = " + passwordOfTheTest + " host"
+			},
+			wantErr: "WALLET_POSTGRES_DSN is not a connection string of PostgreSQL",
+		},
+		{
+			name:    "ledger operations on a database that is down",
+			profile: "smoke",
+			change: func(t *testing.T, h *harness) {
+				t.Setenv(k6SummaryEnv, cleanSummary)
+				h.cfg.BudgetsPath = writeBudgets(t, withLedger)
+				h.cfg.PostgresDSN = "postgres://wallet:" + passwordOfTheTest + "@" + freeAddr(t) + "/pocketbook?sslmode=disable"
+			},
+			wantErr: "the database of the stand does not answer",
+		},
+		{
 			name:    "a service address without a port",
 			profile: "smoke",
 			change: func(_ *testing.T, h *harness) {
@@ -483,6 +804,9 @@ func TestRunRefuses(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tt.wantErr) {
 				t.Errorf("run error = %q, want it to contain %q", err, tt.wantErr)
+			}
+			if strings.Contains(err.Error(), passwordOfTheTest) {
+				t.Errorf("run error shows the password of the connection string: %q", err)
 			}
 			if h.report(t) != nil {
 				t.Error("a report was written for a run that did not happen")

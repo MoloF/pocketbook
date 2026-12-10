@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -20,6 +22,10 @@ const (
 	hangAfter = 5 * time.Second
 	// sampleEvery is how often the state of the service is read.
 	sampleEvery = 5 * time.Second
+	// reconcileEvery is how often the service checks its ledger under the
+	// load: far more often than the minute it takes by default, so that a
+	// run of five minutes has dozens of checks and not five.
+	reconcileEvery = 5 * time.Second
 	// startTimeout is how long the service may take to answer its first
 	// /healthz.
 	startTimeout = 15 * time.Second
@@ -52,6 +58,14 @@ type config struct {
 	CollectorHealthURL string
 	ReportsDir         string
 	SampleEvery        time.Duration
+	// ReconcileEvery is how often the service is told to check its ledger
+	// under the load.
+	ReconcileEvery time.Duration
+	// PostgresDSN is the connection string of wallet-service on the stand.
+	// The service is given it, and the harness runs the operations of the
+	// ledger by it. It comes from the environment, not from a flag: a
+	// command line is printed by make and shown by ps.
+	PostgresDSN string
 }
 
 // run does one load run: it starts the service, drives it with k6, samples
@@ -68,6 +82,9 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	serviceURL, err := localURL(cfg.ServiceAddr)
 	if err != nil {
 		return false, err
+	}
+	if p.LedgerRate > 0 && cfg.PostgresDSN == "" {
+		return false, fmt.Errorf("profile %s runs operations of the ledger and %s is not set: `make load` takes it from .env", p.Name, dsnVariable)
 	}
 
 	client := newClient()
@@ -95,8 +112,10 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		return false, err
 	}
 
-	logger.Printf("profile %s: GET /healthz at %d requests/s for %s", p.Name, p.Rate, time.Duration(p.Duration))
+	logger.Printf("profile %s: GET /healthz at %d requests/s and %d ledger operations/s for %s",
+		p.Name, p.Rate, p.LedgerRate, time.Duration(p.Duration))
 
+	serviceStarted := time.Now()
 	service, err := startChild(serviceLog, stopGrace, serviceEnv(cfg), cfg.ServicePath)
 	if err != nil {
 		return false, err
@@ -108,13 +127,38 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	}
 	logger.Printf("wallet-service is up on %s, its log is %s", cfg.ServiceAddr, serviceLog)
 
-	k6, err := startChild(k6Log, stopGrace, os.Environ(), cfg.K6Path, k6Args(cfg, p, serviceURL, summaryPath)...)
+	// The operations of the ledger run beside the requests, for as long.
+	// Deferred calls run last first: the operations are stopped and waited
+	// for before their pool is closed.
+	var ledgerEnded chan ledgerResult
+	ledgerCtx, stopLedger := context.WithCancel(ctx)
+	if p.LedgerRate > 0 {
+		pool, err := openLedgerPool(ctx, cfg.PostgresDSN)
+		if err != nil {
+			stopLedger()
+			return false, err
+		}
+		defer pool.Close()
+		ledgerEnded = make(chan ledgerResult, 1)
+		defer func() { <-ledgerEnded }()
+		go func() {
+			result := runLedgerLoad(ledgerCtx, pool, p.LedgerRate, time.Duration(p.Duration))
+			ledgerEnded <- result
+			// For the deferred wait, which may come after the result was
+			// taken.
+			close(ledgerEnded)
+		}()
+	}
+	defer stopLedger()
+
+	k6, err := startChild(k6Log, stopGrace, k6Env(os.Environ()), cfg.K6Path, k6Args(cfg, p, serviceURL, summaryPath)...)
 	if err != nil {
 		return false, err
 	}
 	defer k6.halt()
 
-	samples, failedSamples, abandoned := watch(ctx, client, cfg, p, service, k6, serviceURL+"/metrics", logger)
+	loadStarted := time.Now()
+	samples, failedSamples, abandoned := watch(ctx, client, cfg, p, service, k6, loadStarted, serviceStarted, serviceURL+"/metrics", logger)
 	// Nothing has asked the service to stop yet: if it is gone, it crashed.
 	// This is checked here and not only inside watch, so that a crash in the
 	// last moment of the load, when k6 exits too, is not missed.
@@ -130,22 +174,53 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	}
 
 	k6.halt()
+	loadEnded := abandoned == "" && k6.exitCode() == 0
+
+	// The operations end with the requests: they were started first and
+	// run for the same time. After a run that was cut short they are not
+	// waited for. The service is stopped only after them: until the last
+	// operation it goes on checking the ledger.
+	var ledgerLoad *ledgerResult
+	if ledgerEnded != nil {
+		if !loadEnded {
+			stopLedger()
+		}
+		result := <-ledgerEnded
+		ledgerLoad = &result
+	}
+
+	// The samples so far show the ledger as the service last checked it
+	// before the load ended: what the last operations left, no sample has
+	// seen. So one more is taken, after the service has had the time for
+	// another check.
+	if ledgerLoad != nil && loadEnded {
+		last, err := lastSample(ctx, client, checkWait(cfg.ReconcileEvery), loadStarted, serviceStarted, serviceURL+"/metrics")
+		switch {
+		case ctx.Err() != nil:
+			abandoned, loadEnded = "the run was interrupted", false
+		case err != nil:
+			failedSamples++
+			logger.Printf("the sample after the ledger load failed: %v", err)
+		default:
+			samples = append(samples, last)
+		}
+	}
 	service.halt()
 
 	rep := report{
-		Profile:   p.Name,
-		StartedAt: started,
-		Duration:  p.Duration,
-		Rate:      p.Rate,
-		Host:      thisHost(),
-		Failures:  []string{},
-		Samples:   samples,
+		Profile:    p.Name,
+		StartedAt:  started,
+		Duration:   p.Duration,
+		Rate:       p.Rate,
+		LedgerRate: p.LedgerRate,
+		Host:       thisHost(),
+		Failures:   []string{},
+		Samples:    samples,
 	}
 	fail := func(format string, args ...any) {
 		rep.Failures = append(rep.Failures, fmt.Sprintf(format, args...))
 	}
 
-	loadEnded := abandoned == "" && k6.exitCode() == 0
 	switch {
 	case abandoned != "":
 		fail("%s", abandoned)
@@ -162,7 +237,7 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	}
 
 	if loadEnded {
-		measured, err := readAndMeasure(p, summaryPath, samples)
+		measured, err := readAndMeasure(p, summaryPath, samples, ledgerLoad)
 		if err != nil {
 			fail("%v", err)
 		} else {
@@ -185,9 +260,8 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 // reason, with that reason.
 func watch(
 	ctx context.Context, client *http.Client, cfg config, p profile,
-	service, k6 *child, metricsURL string, logger *log.Logger,
+	service, k6 *child, loadStarted, serviceStarted time.Time, metricsURL string, logger *log.Logger,
 ) (samples []sample, failed int, abandoned string) {
-	started := time.Now()
 	ticker := time.NewTicker(cfg.SampleEvery)
 	defer ticker.Stop()
 	limit := time.NewTimer(time.Duration(p.Duration) + k6Slack)
@@ -197,17 +271,18 @@ func watch(
 		if ctx.Err() != nil {
 			return
 		}
-		at := time.Since(started)
-		rssBytes, goroutines, err := scrape(ctx, client, metricsURL)
+		taken, err := takeSample(ctx, client, metricsURL, loadStarted, serviceStarted)
 		if err != nil {
 			failed++
-			logger.Printf("%s: sample failed: %v", at.Round(time.Second), err)
+			logger.Printf("%s: sample failed: %v", time.Since(loadStarted).Round(time.Second), err)
 			return
 		}
 		if len(samples)%progressEvery == 0 {
-			logger.Printf("%s: RSS %s MiB, %s goroutines", at.Round(time.Second), number(rssBytes/bytesInMiB), number(goroutines))
+			logger.Printf("%s: RSS %s MiB, %s goroutines, %s ledger violations, last ledger check %s s ago",
+				taken.At.Round(time.Second), number(taken.RSSBytes/bytesInMiB), number(taken.Goroutines),
+				number(taken.Violations), number(taken.ReconcileAge.Seconds()))
 		}
-		samples = append(samples, sample{At: at, RSSBytes: rssBytes, Goroutines: goroutines})
+		samples = append(samples, taken)
 	}
 
 	take()
@@ -226,6 +301,57 @@ func watch(
 			return samples, failed, "the run was interrupted"
 		}
 	}
+}
+
+// takeSample reads the state of the service now.
+func takeSample(ctx context.Context, client *http.Client, metricsURL string, loadStarted, serviceStarted time.Time) (sample, error) {
+	at := time.Since(loadStarted)
+	state, err := scrape(ctx, client, metricsURL)
+	if err != nil {
+		return sample{}, err
+	}
+	return sample{
+		At:           at,
+		RSSBytes:     state.RSSBytes,
+		Goroutines:   state.Goroutines,
+		Violations:   state.Violations,
+		ReconcileAge: reconcileAge(time.Now(), state.LastReconcile, serviceStarted),
+		PoolAcquired: state.PoolAcquired,
+		PoolMax:      state.PoolMax,
+	}, nil
+}
+
+// checkWait is how long after the last operation of the ledger the service
+// has surely checked the ledger again: the interval between two checks, and
+// a fifth of it for the check itself.
+func checkWait(reconcileEvery time.Duration) time.Duration {
+	return reconcileEvery + reconcileEvery/5
+}
+
+// lastSample waits and then reads the state of the service once more. A
+// cancelled ctx ends the wait with its error.
+func lastSample(ctx context.Context, client *http.Client, wait time.Duration, loadStarted, serviceStarted time.Time, metricsURL string) (sample, error) {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+		return sample{}, ctx.Err()
+	}
+	return takeSample(ctx, client, metricsURL, loadStarted, serviceStarted)
+}
+
+// reconcileAge returns how long before now the service last checked its
+// ledger with success. lastSuccess is the Unix time its metric shows, zero
+// when no check has succeeded yet: the age is then counted from the start of
+// the service, so that a service that never checks grows as old as the run.
+func reconcileAge(now time.Time, lastSuccess float64, serviceStarted time.Time) time.Duration {
+	seconds, fraction := math.Modf(lastSuccess)
+	last := time.Unix(int64(seconds), int64(fraction*float64(time.Second)))
+	if last.Before(serviceStarted) {
+		last = serviceStarted
+	}
+	return max(now.Sub(last), 0)
 }
 
 // waitReady returns nil once the service answers its /healthz.
@@ -253,7 +379,7 @@ func waitReady(ctx context.Context, client *http.Client, service *child, healthz
 
 // readAndMeasure reads the summary k6 has written and turns it, with the
 // samples, into the outcome of the run.
-func readAndMeasure(p profile, summaryPath string, samples []sample) (outcome, error) {
+func readAndMeasure(p profile, summaryPath string, samples []sample, ledgerLoad *ledgerResult) (outcome, error) {
 	data, err := os.ReadFile(summaryPath)
 	if err != nil {
 		return outcome{}, fmt.Errorf("read the summary of k6: %w", err)
@@ -262,7 +388,7 @@ func readAndMeasure(p profile, summaryPath string, samples []sample) (outcome, e
 	if err := json.Unmarshal(data, &summary); err != nil {
 		return outcome{}, fmt.Errorf("summary of k6 in %s: %w", summaryPath, err)
 	}
-	return measure(p, summary, samples)
+	return measure(p, summary, samples, ledgerLoad)
 }
 
 // localURL returns the URL at which the harness reaches a service that
@@ -280,6 +406,11 @@ func localURL(listenAddr string) (string, error) {
 	return "http://" + net.JoinHostPort(host, port), nil
 }
 
+// dsnVariable is the environment variable the connection string of the
+// service comes in: to the harness from make, to the service from the
+// harness.
+const dsnVariable = "WALLET_POSTGRES_DSN"
+
 // serviceEnv is the environment of the service: that of the harness with the
 // service's own variables set. Of two values for one variable the later wins.
 func serviceEnv(cfg config) []string {
@@ -287,7 +418,22 @@ func serviceEnv(cfg config) []string {
 		"WALLET_HTTP_ADDR="+cfg.ServiceAddr,
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="+cfg.TracesEndpoint,
 		"WALLET_SHUTDOWN_TIMEOUT="+serviceShutdown.String(),
+		dsnVariable+"="+cfg.PostgresDSN,
+		"WALLET_RECONCILE_INTERVAL="+cfg.ReconcileEvery.String(),
 	)
+}
+
+// k6Env is the environment of k6: that of the harness without the
+// connection string. k6 only sends requests to the service, and a secret is
+// not handed to a process that has no use for it.
+func k6Env(environ []string) []string {
+	kept := make([]string, 0, len(environ))
+	for _, entry := range environ {
+		if !strings.HasPrefix(entry, dsnVariable+"=") {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
 }
 
 func k6Args(cfg config, p profile, serviceURL, summaryPath string) []string {

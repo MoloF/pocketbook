@@ -1,7 +1,10 @@
 // Command soak is the harness behind `make load`. It starts wallet-service,
-// drives it with k6 at the rate of the chosen profile, samples the memory and
-// the goroutines of the service while the load runs, judges the run against
-// the budgets written next to the scenario and writes a report.
+// drives it with k6 at the rate of the chosen profile and, when the profile
+// says so, runs operations of the ledger on the database of the stand at
+// the same time. It samples the service while the load runs: its memory and
+// goroutines, what it says of the invariants of its ledger, its pool of
+// connections. Then it judges the run against the budgets written next to
+// the scenario and writes a report.
 //
 // The exit code is 0 when the run held every budget and 1 otherwise: a budget
 // was exceeded, the service crashed or hung, or there was nothing to judge.
@@ -28,7 +31,7 @@ func main() {
 func realMain() int {
 	logger := log.New(os.Stdout, "load: ", 0)
 
-	cfg := config{SampleEvery: sampleEvery}
+	cfg := config{SampleEvery: sampleEvery, ReconcileEvery: reconcileEvery, PostgresDSN: os.Getenv(dsnVariable)}
 	flag.StringVar(&cfg.Profile, "profile", "smoke", "profile of the budgets file to run: smoke or soak")
 	flag.StringVar(&cfg.BudgetsPath, "budgets", "load/healthz.budgets.json", "file with the profiles and their budgets")
 	flag.StringVar(&cfg.ScriptPath, "script", "load/healthz.js", "k6 scenario")
