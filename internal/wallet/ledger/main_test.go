@@ -1,0 +1,79 @@
+package ledger
+
+import (
+	"context"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/MoloF/pocketbook/internal/wallet/pgtest"
+)
+
+// The tests of this package run against a real PostgreSQL: one container
+// for the package, built the way `make up` and `make migrate` build the
+// stand, and a database of its own for every test. Package pgtest does
+// both.
+
+// repoRoot is the root of the repository from the directory of this package.
+const repoRoot = "../../.."
+
+// testTimeout is the deadline of the context every test works under: a test
+// that waits for a lock forever fails instead of hanging.
+const testTimeout = 2 * time.Minute
+
+// theStand is set by TestMain before the first test and never changes.
+var theStand *pgtest.Stand
+
+func TestMain(m *testing.M) {
+	os.Exit(pgtest.Run(m, repoRoot, func(stand *pgtest.Stand) { theStand = stand }))
+}
+
+// testContext returns the context a test works under.
+func testContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// newDatabase gives the test a database of its own and returns a pool of
+// conns connections to it under the role of the service. The pool is closed
+// when the test ends.
+//
+// All the connections are open when the function returns. A pool opens a
+// connection only when it has none idle, and that takes longer than a whole
+// operation of the ledger: left to itself, a test that starts many
+// goroutines would run the first of them alone.
+func newDatabase(ctx context.Context, t *testing.T, conns int32) *pgxpool.Pool {
+	t.Helper()
+
+	config, err := pgxpool.ParseConfig(theStand.NewDatabase(ctx, t))
+	if err != nil {
+		t.Fatalf("parse the connection string: %v", err)
+	}
+	config.MaxConns = conns
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("create the pool: %v", err)
+	}
+	// Registered after the drop of the database, so it runs before it.
+	t.Cleanup(pool.Close)
+
+	// Holding every connection at once makes the pool open them all.
+	held := make([]*pgxpool.Conn, 0, conns)
+	defer func() {
+		for _, conn := range held {
+			conn.Release()
+		}
+	}()
+	for range conns {
+		conn, err := pool.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("connect under the role of the service: %v", err)
+		}
+		held = append(held, conn)
+	}
+	return pool
+}
