@@ -24,10 +24,17 @@ services:
     # still for seconds. A commit is still answered only after its WAL record
     # is written, so a PostgreSQL process that is killed loses nothing it has
     # confirmed. What the stand no longer shows is a power loss of the
-    # machine, which it never tested. The containers of the tests run with
-    # the same command, and a test of pkg/standtest fails when the two
-    # differ.
-    command: ["postgres", "-c", "fsync=off"]
+    # machine, which it never tested.
+    #
+    # The connections are counted out, not left to the defaults: of
+    # max_connections, superuser_reserved_connections are kept for the
+    # account of the stand, and the roles of the services share the rest,
+    # each within its CONNECTION LIMIT (postgres/init.sh). The limits of all
+    # the roles leave at least 10 of the rest free.
+    #
+    # The containers of the tests run with the same command, and a test of
+    # pkg/standtest fails when the two differ.
+    command: ["postgres", "-c", "fsync=off", "-c", "max_connections=100", "-c", "superuser_reserved_connections=3"]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
@@ -48,6 +55,41 @@ services:
       timeout: 5s
       retries: 5
       start_period: 60s
+      start_interval: 1s
+
+  # The connection pooler, in transaction mode: a service reaches PostgreSQL
+  # only through it, the migrations go to PostgreSQL directly. Its aliases,
+  # users and limits are in pgbouncer/pgbouncer.ini.
+  pgbouncer:
+    image: ghcr.io/cloudnative-pg/pgbouncer:1.26.1-202611251233-trixie
+    # The script writes the passwords of PgBouncer into its file, then runs
+    # PgBouncer.
+    entrypoint: ["sh", "/etc/pgbouncer/start.sh"]
+    # SIGTERM, the default of Docker, makes PgBouncer 1.26 wait until every
+    # client has left, so a service still connected would hold `make down`
+    # for the whole stop timeout. SIGINT waits only for the transactions in
+    # flight.
+    stop_signal: SIGINT
+    environment:
+      WALLET_POSTGRES_PASSWORD: ${WALLET_POSTGRES_PASSWORD:?}
+      PGBOUNCER_STATS_PASSWORD: ${PGBOUNCER_STATS_PASSWORD:?}
+    volumes:
+      - ./pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./pgbouncer/pg_hba.conf:/etc/pgbouncer/pg_hba.conf:ro
+      - ./pgbouncer/start.sh:/etc/pgbouncer/start.sh:ro
+    ports:
+      - "127.0.0.1:${PGBOUNCER_PORT:?}:6432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # PgBouncer answers once it listens; it connects to PostgreSQL when a
+      # client needs it.
+      test: ["CMD", "pg_isready", "--host", "127.0.0.1", "--port", "6432"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
       start_interval: 1s
 
   # One node that is both broker and controller (KRaft). It listens inside the

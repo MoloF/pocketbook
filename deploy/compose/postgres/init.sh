@@ -10,7 +10,15 @@
 #
 # A service has one role, with one password. The role owns the schema and
 # may do anything inside it: the migrations of the service run under it, and
-# the service connects with it, by the same connection string.
+# the service connects with it. The two come by two connection strings: the
+# service through PgBouncer, the migrations to PostgreSQL directly.
+#
+# Every role has a connection limit of its own: the server connections
+# PgBouncer may open for it (pgbouncer.ini), and two more for the migrations.
+# A role that has taken all its connections, through PgBouncer or around
+# it, is refused the next one and takes nothing from another role. A test of
+# pkg/standtest fails when a role that logs in has no limit, or when the
+# limits of all the roles do not fit into max_connections of compose.yaml.
 #
 # Outside its schema the role has nothing. No other schema lets it in, and it
 # can create neither a schema nor a table in `public`: PostgreSQL gives a new
@@ -34,7 +42,7 @@ psql --set ON_ERROR_STOP=1 \
 	--username "${POSTGRES_USER:?}" \
 	--dbname "${POSTGRES_DB:?}" \
 	--set wallet_password="${WALLET_POSTGRES_PASSWORD:?}" <<'SQL'
-CREATE ROLE wallet LOGIN PASSWORD :'wallet_password';
+CREATE ROLE wallet LOGIN PASSWORD :'wallet_password' CONNECTION LIMIT 40;
 CREATE SCHEMA wallet AUTHORIZATION wallet;
 ALTER ROLE wallet SET search_path = wallet;
 SQL
