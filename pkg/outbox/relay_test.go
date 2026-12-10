@@ -228,9 +228,13 @@ func TestConfirmedEventsAreMarkedAfterASendThatUsedUpItsTime(t *testing.T) {
 			add(ctx, t, pool, "outbox.test", "player-1", message)
 		}
 
+		// A second, not less: the turn has to take the lease and read the
+		// queue within it before the send can run into its end. With a
+		// tenth of a second a busy machine had the turn fail before its
+		// send, and the relay then came with the head of the queue alone.
 		cfg := relayConfig()
-		cfg.IterationTimeout = 100 * time.Millisecond
-		cfg.LeaseTTL = 3 * time.Second
+		cfg.IterationTimeout = time.Second
+		cfg.LeaseTTL = 3100 * time.Millisecond
 		kafka := &confirmsLate{confirmFirst: confirmed, called: make(chan struct{})}
 		startRelay(t, cfg, pool, kafka, io.Discard)
 
