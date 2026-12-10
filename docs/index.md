@@ -139,6 +139,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100084](records/DEC/DEC-100084.md) Обвязка вынесена сейчас в пакет internal/wallet/pgtest: его импортируют только… · docs · accepted
 - [DEC-100085](records/DEC/DEC-100085.md) Проверять и бренд · docs · accepted
 - [DEC-100086](records/DEC/DEC-100086.md) Оставить четвёртый бюджет, дополнить решение · docs · accepted
+- [DEC-100087](records/DEC/DEC-100087.md) Предел в модуле денег: 512 байт · docs · accepted
 
 ## Specs
 
