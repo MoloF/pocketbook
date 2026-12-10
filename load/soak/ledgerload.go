@@ -37,6 +37,14 @@ const (
 	ledgerWorkers = 16
 	// ledgerPlayers is how many players the operations are spread over.
 	ledgerPlayers = 100
+	// ledgerKept is the most deposits and the most settled bets the load
+	// keeps to pick its next operation from. Kept without a limit the two
+	// lists were a third of what the heap of the harness grew by in a run,
+	// by the heap profiles of one, and the budget on the memory of the
+	// harness is there to show a relay or a consumer that keeps something
+	// for every event. Both lists are full within the first minute of a
+	// soak.
+	ledgerKept = 512
 )
 
 // The names of the six operations in the report: the kinds the ledger
@@ -131,13 +139,14 @@ type ledgerLoad struct {
 
 	mu sync.Mutex
 	// wallets is every player in every currency. funded has a wallet once
-	// for each deposit it got: the holds are drawn from it, so they follow
-	// the money.
+	// for each deposit it got, of the ledgerKept deposits that are kept:
+	// the holds are drawn from it, so they follow the money.
 	wallets []wallet
 	funded  []wallet
 	// held has the bets whose money is on hold, settled the bets that have
-	// a loss or a win. A bet an operation is running on is in neither: no
-	// two operations work on one bet at once.
+	// a loss or a win, ledgerKept of them at the most. A bet an operation
+	// is running on is in neither: no two operations work on one bet at
+	// once.
 	held    []bet
 	settled []bet
 	result  ledgerResult
@@ -285,6 +294,17 @@ func pick[T any](from []T) T {
 	return from[rand.IntN(len(from))]
 }
 
+// keep adds an entry to a list the load picks from. A list that has
+// ledgerKept entries gets the new one in the place of one picked at random:
+// the list stays a sample of the run so far, and does not grow with it.
+func keep[T any](list *[]T, entry T) {
+	if len(*list) < ledgerKept {
+		*list = append(*list, entry)
+		return
+	}
+	(*list)[rand.IntN(len(*list))] = entry
+}
+
 // take removes a bet from the list and returns it.
 func take(from *[]bet) bet {
 	list := *from
@@ -304,7 +324,7 @@ func (l *ledgerLoad) drop(job ledgerJob) {
 	case opRelease, opLoss, opWin:
 		l.held = append(l.held, job.bet)
 	case opResettlement:
-		l.settled = append(l.settled, job.bet)
+		keep(&l.settled, job.bet)
 	}
 }
 
@@ -355,17 +375,17 @@ func (l *ledgerLoad) accepted(job ledgerJob) {
 	b := job.bet
 	switch job.kind {
 	case opDeposit:
-		l.funded = append(l.funded, b.wallet)
+		keep(&l.funded, b.wallet)
 	case opHold:
 		l.held = append(l.held, b)
 	case opRelease:
 		// The bet is over.
 	case opLoss, opWin:
 		b.version = 1
-		l.settled = append(l.settled, b)
+		keep(&l.settled, b)
 	case opResettlement:
 		b.version++
-		l.settled = append(l.settled, b)
+		keep(&l.settled, b)
 	}
 }
 

@@ -145,3 +145,41 @@ func TestLedgerLoadStopsWhenCancelled(t *testing.T) {
 		t.Errorf("%d operations counted as failed, the first: %s", result.Errors, result.FirstError)
 	}
 }
+
+// The lists the load picks its operations from stop growing: the memory of
+// the harness must not follow the number of operations it has run. What a
+// full list holds is a sample of the whole run, not its first entries and
+// not only its last.
+func TestLedgerLoadKeepsListsOfABoundedSize(t *testing.T) {
+	const runs = 20
+	var list []int
+	for entry := 1; entry <= runs*ledgerKept; entry++ {
+		keep(&list, entry)
+		if len(list) > ledgerKept {
+			t.Fatalf("the list holds %d entries after %d were kept, want %d at the most", len(list), entry, ledgerKept)
+		}
+		if entry == ledgerKept/2 && len(list) != entry {
+			t.Fatalf("the list holds %d of the first %d entries, want all of them: it is not full yet", len(list), entry)
+		}
+	}
+	if len(list) != ledgerKept {
+		t.Fatalf("the list holds %d entries, want it full with %d", len(list), ledgerKept)
+	}
+	var first, last int
+	for _, entry := range list {
+		switch {
+		case entry <= ledgerKept:
+			first++
+		case entry > (runs-1)*ledgerKept:
+			last++
+		}
+	}
+	// Each of the first entries had nineteen lists' worth of chances to be
+	// replaced; of the last ones about two in three are still there.
+	if first == ledgerKept {
+		t.Error("the list still holds the entries it was first filled with: nothing was replaced")
+	}
+	if last == 0 || last == ledgerKept {
+		t.Errorf("%d of the %d entries of the list are among the last %d kept, want some and not all", last, ledgerKept, ledgerKept)
+	}
+}
