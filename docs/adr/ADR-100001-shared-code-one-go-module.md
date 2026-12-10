@@ -1,6 +1,7 @@
 ---
 class: decision
 id: ADR-100001
+rev: 2
 title: "Shared code: one Go module per repository, mechanisms in pkg/, import boundaries held by the linter"
 status: accepted
 date: "2026-12-09"
@@ -22,7 +23,7 @@ The repository is one Go module, `github.com/MoloF/pocketbook`, with one `go.mod
 - **A shared mechanism is written once, in `pkg/`** (RULE-SHARED-PACKAGES, MEC-PACKAGES). Projection tables are not shared: each service writes its own.
 - **Four import boundaries** (PRA-ENG-BOUNDARIES): `pkg/` does not import `internal/`; a service does not import the `internal/` of another service; `ledger` does not import `betting`; the BFF does not import a Kafka client.
 - **The linter holds them.** The boundaries are `depguard` rules in `.golangci.yml`; `make lint` runs them, and a violation fails CI. With this layout the compiler does not help: a top-level `internal/` is closed to other modules, not to the packages of this one.
-- **The guard is checked too.** `testdata/boundaries/` holds a package under `pkg/` that imports `internal/` on purpose, and `make lint` fails unless the linter rejects it. That proves the first rule and that the linter runs with the project's configuration; the other three rules have no fixture.
+- **The guard is checked too.** `testdata/boundaries/` holds packages that break a boundary on purpose: one under `pkg/` that imports `internal/` and, since stage 3, one under `internal/wallet/ledger/` that imports `betting`. `make lint` fails unless the linter rejects each of them by the name of its rule. That proves the first and the third rule and that the linter runs with the project's configuration; the other two rules have no fixture.
 
 ## Rejected options
 
