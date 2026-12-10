@@ -31,12 +31,26 @@ func answers(ctx context.Context, client *http.Client, url string) error {
 	return response.Body.Close()
 }
 
-// scrape reads the resident memory and the number of goroutines of the
-// service from its /metrics.
-func scrape(ctx context.Context, client *http.Client, metricsURL string) (rssBytes, goroutines float64, err error) {
+// scraped is what one reading of /metrics says about the service.
+type scraped struct {
+	RSSBytes   float64
+	Goroutines float64
+	// Violations is ledger_invariant_violations.
+	Violations float64
+	// LastReconcile is ledger_reconcile_last_success_timestamp_seconds:
+	// Unix time, and zero when no check of the ledger has succeeded yet.
+	LastReconcile float64
+	// PoolAcquired and PoolMax are the connections of the pool in use and
+	// the size of the pool.
+	PoolAcquired float64
+	PoolMax      float64
+}
+
+// scrape reads the state of the service from its /metrics.
+func scrape(ctx context.Context, client *http.Client, metricsURL string) (scraped, error) {
 	response, err := get(ctx, client, metricsURL)
 	if err != nil {
-		return 0, 0, err
+		return scraped{}, err
 	}
 	defer func() { _ = response.Body.Close() }()
 	return parseMetrics(response.Body)
@@ -60,23 +74,34 @@ func get(ctx context.Context, client *http.Client, url string) (*http.Response, 
 	return response, nil
 }
 
-// parseMetrics takes the two gauges the harness follows out of a response in
-// the Prometheus text format.
-func parseMetrics(body io.Reader) (rssBytes, goroutines float64, err error) {
+// parseMetrics takes the gauges the harness follows out of a response in
+// the Prometheus text format. Every one of them must be there: a service
+// that stopped publishing a gauge would otherwise pass the budget on it.
+func parseMetrics(body io.Reader) (scraped, error) {
 	parser := expfmt.NewTextParser(model.UTF8Validation)
 	families, err := parser.TextToMetricFamilies(body)
 	if err != nil {
-		return 0, 0, fmt.Errorf("parse /metrics: %w", err)
+		return scraped{}, fmt.Errorf("parse /metrics: %w", err)
 	}
-	rssBytes, err = gauge(families, "process_resident_memory_bytes")
-	if err != nil {
-		return 0, 0, err
+
+	var state scraped
+	for _, read := range []struct {
+		name string
+		into *float64
+	}{
+		{"process_resident_memory_bytes", &state.RSSBytes},
+		{"go_goroutines", &state.Goroutines},
+		{"ledger_invariant_violations", &state.Violations},
+		{"ledger_reconcile_last_success_timestamp_seconds", &state.LastReconcile},
+		{"db_pool_acquired_connections", &state.PoolAcquired},
+		{"db_pool_max_connections", &state.PoolMax},
+	} {
+		*read.into, err = gauge(families, read.name)
+		if err != nil {
+			return scraped{}, err
+		}
 	}
-	goroutines, err = gauge(families, "go_goroutines")
-	if err != nil {
-		return 0, 0, err
-	}
-	return rssBytes, goroutines, nil
+	return state, nil
 }
 
 func gauge(families map[string]*dto.MetricFamily, name string) (float64, error) {

@@ -37,6 +37,36 @@ type sample struct {
 	At         time.Duration
 	RSSBytes   float64
 	Goroutines float64
+	// Violations is what the metric ledger_invariant_violations showed.
+	Violations float64
+	// ReconcileAge is how long before the sample the service last checked
+	// its ledger with success. While it has not done so once, the age is
+	// counted from the start of the service.
+	ReconcileAge time.Duration
+	// PoolAcquired is the number of connections of the pool of the service
+	// in use, PoolMax the size of that pool.
+	PoolAcquired float64
+	PoolMax      float64
+}
+
+// ledgerOutcome is what the operations of the ledger measured.
+type ledgerOutcome struct {
+	// Operations is the number of operations that ended: made by the
+	// ledger, refused by it, or failed.
+	Operations int `json:"operations"`
+	// ByKind counts the operations the ledger made, by their kind.
+	ByKind map[string]int `json:"by_kind"`
+	// Refused is the number of holds answered with "insufficient funds".
+	Refused int `json:"refused"`
+	Errors  int `json:"errors"`
+	// FirstError says how the first failed operation failed.
+	FirstError string `json:"first_error,omitempty"`
+	// Dropped is the number of operations the harness did not start
+	// because all its workers were still busy.
+	Dropped       int     `json:"dropped"`
+	RatePerSecond float64 `json:"rate_per_second"`
+	RateShare     float64 `json:"rate_share"`
+	LatencyMs     latency `json:"latency_ms"`
 }
 
 // outcome is what a run measured, in the units of the budgets.
@@ -56,27 +86,58 @@ type outcome struct {
 	RSSPeakMiB            float64 `json:"rss_peak_mib"`
 	GoroutinesSlopePerMin float64 `json:"goroutines_slope_per_min"`
 	GoroutinesPeak        float64 `json:"goroutines_peak"`
+	// The next three are the worst of all the samples.
+	InvariantViolations float64 `json:"ledger_invariant_violations"`
+	ReconcileAgeWorstS  float64 `json:"reconcile_age_worst_s"`
+	PoolInUsePeakShare  float64 `json:"pool_in_use_peak_share"`
+	// Ledger is nil when the profile runs no operations of the ledger.
+	Ledger *ledgerOutcome `json:"ledger"`
 }
 
-// measure turns what k6 and the samples say into the numbers the budgets are
-// written in. It fails when there is nothing to judge: no request was sent,
-// or the samples are too few to tell a slope.
-func measure(p profile, summary k6Summary, samples []sample) (outcome, error) {
+// measure turns what k6, the samples and the operations of the ledger say
+// into the numbers the budgets are written in. ledgerLoad is nil when the
+// profile runs no such operations. It fails when there is nothing to judge:
+// no request was sent, no operation ended, or the samples are too few to
+// tell a slope.
+func measure(p profile, summary k6Summary, samples []sample, ledgerLoad *ledgerResult) (outcome, error) {
 	run := time.Duration(p.Duration)
 
 	// A load that sent nothing has no errors either, and would pass.
 	if summary.Requests == 0 {
 		return outcome{}, errors.New("k6 sent no requests")
 	}
+	var ledgerMeasured *ledgerOutcome
+	if ledgerLoad != nil {
+		if ledgerLoad.ended() == 0 {
+			return outcome{}, errors.New("no operation of the ledger ended")
+		}
+		rate := float64(ledgerLoad.ended()) / run.Seconds()
+		ledgerMeasured = &ledgerOutcome{
+			Operations:    ledgerLoad.ended(),
+			ByKind:        ledgerLoad.Accepted,
+			Refused:       ledgerLoad.Refused,
+			Errors:        ledgerLoad.Errors,
+			FirstError:    ledgerLoad.FirstError,
+			Dropped:       ledgerLoad.Dropped,
+			RatePerSecond: rate,
+			RateShare:     rate / float64(p.LedgerRate),
+			LatencyMs:     percentiles(ledgerLoad.Durations),
+		}
+	}
 
 	rss := make([]point, 0, len(samples))
 	goroutines := make([]point, 0, len(samples))
-	var rssPeak, goroutinesPeak float64
+	var rssPeak, goroutinesPeak, violations, reconcileAge, poolInUse float64
 	for _, s := range samples {
 		rss = append(rss, point{at: s.At, value: s.RSSBytes / bytesInMiB})
 		goroutines = append(goroutines, point{at: s.At, value: s.Goroutines})
 		rssPeak = max(rssPeak, s.RSSBytes/bytesInMiB)
 		goroutinesPeak = max(goroutinesPeak, s.Goroutines)
+		violations = max(violations, s.Violations)
+		reconcileAge = max(reconcileAge, s.ReconcileAge.Seconds())
+		if s.PoolMax > 0 {
+			poolInUse = max(poolInUse, s.PoolAcquired/s.PoolMax)
+		}
 	}
 
 	rssSlope, ok := theilSen(lastTwoThirds(rss, run))
@@ -101,6 +162,10 @@ func measure(p profile, summary k6Summary, samples []sample) (outcome, error) {
 		RSSPeakMiB:            rssPeak,
 		GoroutinesSlopePerMin: goroutinesSlope,
 		GoroutinesPeak:        goroutinesPeak,
+		InvariantViolations:   violations,
+		ReconcileAgeWorstS:    reconcileAge,
+		PoolInUsePeakShare:    poolInUse,
+		Ledger:                ledgerMeasured,
 	}, nil
 }
 
@@ -140,6 +205,30 @@ func judge(b budgets, o outcome) []check {
 		checks = append(checks, check{
 			Name: "rate", Unit: "% of target", Value: o.RateShare * 100, Budget: *b.RateShare * 100,
 			AtLeast: true, Pass: o.RateShare >= *b.RateShare,
+		})
+	}
+
+	// A profile sets a budget of the ledger operations only when it runs
+	// them, and then there is an outcome to set it against.
+	if l := o.Ledger; l != nil {
+		atMost("ledger p50", "ms", l.LatencyMs.P50, b.LedgerLatencyP50Ms)
+		atMost("ledger p95", "ms", l.LatencyMs.P95, b.LedgerLatencyP95Ms)
+		atMost("ledger p99", "ms", l.LatencyMs.P99, b.LedgerLatencyP99Ms)
+		atMost("ledger worst", "ms", l.LatencyMs.Worst, b.LedgerLatencyWorstMs)
+		atMost("ledger errors", "operations", float64(l.Errors), b.LedgerErrors)
+		if b.LedgerRateShare != nil {
+			checks = append(checks, check{
+				Name: "ledger rate", Unit: "% of target", Value: l.RateShare * 100, Budget: *b.LedgerRateShare * 100,
+				AtLeast: true, Pass: l.RateShare >= *b.LedgerRateShare,
+			})
+		}
+	}
+	atMost("invariant violations", "violations", o.InvariantViolations, b.InvariantViolations)
+	atMost("reconcile age worst", "s", o.ReconcileAgeWorstS, b.ReconcileAgeWorstS)
+	if b.PoolInUseShare != nil {
+		checks = append(checks, check{
+			Name: "pool in use peak", Unit: "% of pool", Value: o.PoolInUsePeakShare * 100, Budget: *b.PoolInUseShare * 100,
+			Pass: o.PoolInUsePeakShare <= *b.PoolInUseShare,
 		})
 	}
 	return checks

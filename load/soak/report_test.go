@@ -10,27 +10,29 @@ import (
 )
 
 // soakReport is the report of a healthy five-minute soak: memory that grows
-// by half a MiB a minute from 100 MiB, 60 goroutines.
+// by half a MiB a minute from 100 MiB, 60 goroutines, the ledger operations
+// of healthyLedger.
 func soakReport(t *testing.T) report {
 	t.Helper()
 	p := soakOfFiveMinutes()
 	samples := fiveMinutesOfSamples(growing(100, 0.5), flat(60))
-	measured, err := measure(p, healthySummary(), samples)
+	measured, err := measure(p, healthySummary(), samples, healthyLedger())
 	if err != nil {
 		t.Fatalf("measure: %v", err)
 	}
 	checks := judge(p.Budgets, measured)
 	return report{
-		Profile:   p.Name,
-		StartedAt: time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC),
-		Duration:  p.Duration,
-		Rate:      p.Rate,
-		Host:      thisHost(),
-		Passed:    allPass(checks),
-		Failures:  []string{},
-		Checks:    checks,
-		Outcome:   &measured,
-		Samples:   samples,
+		Profile:    p.Name,
+		StartedAt:  time.Date(2026, 12, 9, 6, 0, 0, 0, time.UTC),
+		Duration:   p.Duration,
+		Rate:       p.Rate,
+		LedgerRate: p.LedgerRate,
+		Host:       thisHost(),
+		Passed:     allPass(checks),
+		Failures:   []string{},
+		Checks:     checks,
+		Outcome:    &measured,
+		Samples:    samples,
 	}
 }
 
@@ -53,8 +55,10 @@ func field(document map[string]any, path string) (any, bool) {
 
 // AC-06, PRA-STAB-SOAK: the report of a soak holds the request time p50, p95,
 // p99 and worst, the memory of the process, the goroutines over time and the
-// hangs, with the memory slope of PRA-STAB-SLOPE. The JSON file is what a
-// program reads, so its field names are part of the report.
+// hangs, with the memory slope of PRA-STAB-SLOPE. Since the ledger
+// (DEC-100073) it also holds the time of the ledger operations, the pool of
+// connections in use and the violations of the invariants. The JSON file is
+// what a program reads, so its field names are part of the report.
 func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 	base := filepath.Join(t.TempDir(), "soak-20261209T060000Z")
 	if err := soakReport(t).write(base); err != nil {
@@ -89,6 +93,26 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 		{path: "outcome.rss_peak_mib", want: 102.5},
 		{path: "outcome.goroutines_slope_per_min", want: 0.0},
 		{path: "outcome.goroutines_peak", want: 60.0},
+		{path: "ledger_rate", want: 50.0},
+		{path: "outcome.ledger.operations", want: 15000.0},
+		{path: "outcome.ledger.rate_per_second", want: 50.0},
+		{path: "outcome.ledger.rate_share", want: 1.0},
+		{path: "outcome.ledger.by_kind.deposit", want: 3000.0},
+		{path: "outcome.ledger.by_kind.hold", want: 5000.0},
+		{path: "outcome.ledger.by_kind.release", want: 500.0},
+		{path: "outcome.ledger.by_kind.loss", want: 2500.0},
+		{path: "outcome.ledger.by_kind.win", want: 2000.0},
+		{path: "outcome.ledger.by_kind.resettlement", want: 1500.0},
+		{path: "outcome.ledger.refused", want: 500.0},
+		{path: "outcome.ledger.errors", want: 0.0},
+		{path: "outcome.ledger.dropped", want: 0.0},
+		{path: "outcome.ledger.latency_ms.p50", want: 3.0},
+		{path: "outcome.ledger.latency_ms.p95", want: 3.0},
+		{path: "outcome.ledger.latency_ms.p99", want: 12.0},
+		{path: "outcome.ledger.latency_ms.worst", want: 40.0},
+		{path: "outcome.ledger_invariant_violations", want: 0.0},
+		{path: "outcome.reconcile_age_worst_s", want: 2.0},
+		{path: "outcome.pool_in_use_peak_share", want: 0.1},
 	}
 	for _, tt := range fields {
 		t.Run(tt.path, func(t *testing.T) {
@@ -126,13 +150,20 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 		}
 	})
 
-	t.Run("memory and goroutines over time", func(t *testing.T) {
+	t.Run("the service over time", func(t *testing.T) {
 		samples, _ := document["samples"].([]any)
 		if len(samples) != 61 {
 			t.Fatalf("the report has %d samples, want the 61 of the run", len(samples))
 		}
 		last, _ := samples[len(samples)-1].(map[string]any)
-		want := map[string]any{"at_seconds": 300.0, "rss_mib": 102.5, "goroutines": 60.0}
+		want := map[string]any{
+			"at_seconds": 300.0, "rss_mib": 102.5, "goroutines": 60.0,
+			"ledger_invariant_violations": 0.0, "reconcile_age_seconds": 2.0,
+			"pool_acquired": 1.0, "pool_max": 10.0,
+		}
+		if len(last) != len(want) {
+			t.Errorf("last sample = %v, want exactly the fields of %v", last, want)
+		}
 		for key, value := range want {
 			if last[key] != value {
 				t.Errorf("last sample: %s = %v, want %v", key, last[key], value)
@@ -149,6 +180,19 @@ func TestMarkdownReport(t *testing.T) {
 	exceeded.Outcome.Hangs, exceeded.Outcome.Errors = 2, 2
 	exceeded.Checks = judge(soakOfFiveMinutes().Budgets, *exceeded.Outcome)
 	exceeded.Passed = allPass(exceeded.Checks)
+
+	// The money went wrong: an operation failed, and the service found a
+	// violation and then stopped looking.
+	broken := soakReport(t)
+	broken.Outcome.Ledger.Errors, broken.Outcome.Ledger.FirstError = 1, "win: the hold account refused a debit"
+	broken.Outcome.InvariantViolations, broken.Outcome.ReconcileAgeWorstS = 3, 180
+	broken.Samples[60].Violations, broken.Samples[60].ReconcileAge = 3, 180*time.Second
+	broken.Checks = judge(soakOfFiveMinutes().Budgets, *broken.Outcome)
+	broken.Passed = allPass(broken.Checks)
+
+	// A profile that runs no ledger operations.
+	requestsOnly := soakReport(t)
+	requestsOnly.LedgerRate, requestsOnly.Outcome.Ledger = 0, nil
 
 	// A run with nothing measured: the service crashed under load.
 	crashed := soakReport(t)
@@ -179,9 +223,59 @@ func TestMarkdownReport(t *testing.T) {
 				"| RSS slope, MiB/min | 0.5 | <= 1 | ok |",
 				"| hangs, requests | 0 | <= 0 | ok |",
 				"| rate, % of target | 100 | >= 95 | ok |",
-				"| 300 | 102.5 | 60 |",
+				"| 300 | 102.5 | 60 | 0 | 2 | 1 of 10 |",
+				"- Ledger load: 50 operations/s on the database of the stand, 100 players, USD, EUR, USDT",
+				"| Ledger invariant violations, highest in a sample | 0 |",
+				"| Age of the last successful ledger check, oldest in a sample | 2 s |",
+				"| Pool of wallet-service in use, highest in a sample | 10% |",
+				"## Ledger operations",
+				"| Operations | 15000, 50 per second, 100% of the target rate |",
+				"| Made: deposit | 3000 |",
+				"| Made: hold | 5000 |",
+				"| Made: release | 500 |",
+				"| Made: loss | 2500 |",
+				"| Made: win | 2000 |",
+				"| Made: resettlement | 1500 |",
+				"| Holds refused for insufficient funds | 500 |",
+				"| Operations the harness could not start | 0 |",
+				"| Latency p50 / p95 / p99 / worst, ms | 3 / 3 / 12 / 40 |",
+				"| ledger p99, ms | 12 | <= 100 | ok |",
+				"| ledger errors, operations | 0 | <= 0 | ok |",
+				"| ledger rate, % of target | 100 | >= 95 | ok |",
+				"| invariant violations, violations | 0 | <= 0 | ok |",
+				"| reconcile age worst, s | 2 | <= 15 | ok |",
+				"| pool in use peak, % of pool | 10 | <= 90 | ok |",
 			},
-			wantAbsent: []string{"EXCEEDED", "## Failures"},
+			wantAbsent: []string{"EXCEEDED", "## Failures", "First error"},
+			wantRows:   61,
+		},
+		{
+			name:   "a soak in which the money went wrong",
+			report: broken,
+			want: []string{
+				"# Load report: soak, FAIL",
+				"| Ledger invariant violations, highest in a sample | 3 |",
+				"| Age of the last successful ledger check, oldest in a sample | 180 s |",
+				"| Errors | 1 |",
+				"| First error | win: the hold account refused a debit |",
+				"| ledger errors, operations | 1 | <= 0 | EXCEEDED |",
+				"| invariant violations, violations | 3 | <= 0 | EXCEEDED |",
+				"| reconcile age worst, s | 180 | <= 15 | EXCEEDED |",
+				"| 300 | 102.5 | 60 | 3 | 180 | 1 of 10 |",
+			},
+			wantAbsent: []string{"## Failures"},
+			wantRows:   61,
+		},
+		{
+			name:   "a run without ledger operations",
+			report: requestsOnly,
+			want: []string{
+				"# Load report: soak, PASS",
+				"- Load: GET /healthz at 100 requests/s for 5m0s",
+				// What the service says of its ledger is there all the same.
+				"| Ledger invariant violations, highest in a sample | 0 |",
+			},
+			wantAbsent: []string{"Ledger load", "## Ledger operations"},
 			wantRows:   61,
 		},
 		{
@@ -205,7 +299,7 @@ func TestMarkdownReport(t *testing.T) {
 				"## Failures",
 				"- the service exited during the run: exit status 2",
 				// What was sampled before the crash is still evidence.
-				"| 30 | 100.25 | 60 |",
+				"| 30 | 100.25 | 60 | 0 | 2 | 1 of 10 |",
 			},
 			wantAbsent: []string{"## Measured", "## Budgets"},
 			wantRows:   7,
@@ -230,7 +324,9 @@ func TestMarkdownReport(t *testing.T) {
 				}
 			}
 
-			_, series, found := strings.Cut(markdown, "## Service over time\n\n| Time, s | RSS, MiB | Goroutines |\n| --- | --- | --- |\n")
+			_, series, found := strings.Cut(markdown, "## Service over time\n\n"+
+				"| Time, s | RSS, MiB | Goroutines | Violations | Last ledger check, s ago | Pool in use |\n"+
+				"| --- | --- | --- | --- | --- | --- |\n")
 			if !found {
 				t.Fatalf("the report has no table of the service over time:\n%s", markdown)
 			}
@@ -241,38 +337,62 @@ func TestMarkdownReport(t *testing.T) {
 	}
 }
 
-// DEC-100005 records the two profiles and the starting budgets. A budget made
-// looser turns a soak that should fail into one that passes, so a change of
-// the shipped file has to be repeated here, where a review sees it.
+// DEC-100005 records the two profiles and their first eleven budgets,
+// DEC-100073 and DEC-100081 the ledger operations of the soak and its nine
+// new ones, DEC-100082 the median of an operation at 20 ms. A
+// budget made looser turns a soak that should fail into one that passes, so
+// a change of the shipped file has to be repeated here, where a review sees
+// it.
 func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 	tests := []struct {
-		profile  string
-		rate     int
-		duration time.Duration
-		budgets  map[string]float64
+		profile    string
+		rate       int
+		ledgerRate int
+		duration   time.Duration
+		budgets    map[string]float64
 	}{
 		{
-			profile:  "smoke",
-			rate:     20,
-			duration: 30 * time.Second,
-			budgets:  map[string]float64{"errors": 0},
+			// Errors only, of the requests and of the ledger alike: a
+			// violation of an invariant is an error of the ledger. And zero
+			// violations count only while the service keeps checking, so
+			// the age of its last check is judged with them.
+			profile:    "smoke",
+			rate:       20,
+			ledgerRate: 10,
+			duration:   30 * time.Second,
+			budgets: map[string]float64{
+				"errors":                      0,
+				"ledger_errors":               0,
+				"ledger_invariant_violations": 0,
+				"reconcile_age_worst_s":       15,
+			},
 		},
 		{
-			profile:  "soak",
-			rate:     100,
-			duration: 5 * time.Minute,
+			profile:    "soak",
+			rate:       100,
+			ledgerRate: 50,
+			duration:   5 * time.Minute,
 			budgets: map[string]float64{
-				"latency_p50_ms":           5,
-				"latency_p95_ms":           20,
-				"latency_p99_ms":           50,
-				"latency_worst_ms":         1000,
-				"errors":                   0,
-				"hangs":                    0,
-				"rss_slope_mib_per_min":    1,
-				"rss_peak_mib":             200,
-				"goroutines_slope_per_min": 1,
-				"goroutines_peak":          300,
-				"rate_share":               0.95,
+				"latency_p50_ms":              5,
+				"latency_p95_ms":              20,
+				"latency_p99_ms":              50,
+				"latency_worst_ms":            1000,
+				"errors":                      0,
+				"hangs":                       0,
+				"rss_slope_mib_per_min":       1,
+				"rss_peak_mib":                200,
+				"goroutines_slope_per_min":    1,
+				"goroutines_peak":             300,
+				"rate_share":                  0.95,
+				"ledger_latency_p50_ms":       20,
+				"ledger_latency_p95_ms":       50,
+				"ledger_latency_p99_ms":       100,
+				"ledger_latency_worst_ms":     2000,
+				"ledger_errors":               0,
+				"ledger_rate_share":           0.95,
+				"ledger_invariant_violations": 0,
+				"reconcile_age_worst_s":       15,
+				"pool_in_use_share":           0.9,
 			},
 		},
 	}
@@ -285,6 +405,9 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 			}
 			if p.Rate != tt.rate {
 				t.Errorf("rate = %d requests/s, want %d", p.Rate, tt.rate)
+			}
+			if p.LedgerRate != tt.ledgerRate {
+				t.Errorf("ledger rate = %d operations/s, want %d", p.LedgerRate, tt.ledgerRate)
 			}
 			if got := time.Duration(p.Duration); got != tt.duration {
 				t.Errorf("duration = %s, want %s", got, tt.duration)

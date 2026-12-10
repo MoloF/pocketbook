@@ -11,9 +11,10 @@ func value(v float64) *float64 { return &v }
 // soakOfFiveMinutes is the soak profile with the starting budgets.
 func soakOfFiveMinutes() profile {
 	return profile{
-		Name:     soakProfile,
-		Rate:     100,
-		Duration: duration(5 * time.Minute),
+		Name:       soakProfile,
+		Rate:       100,
+		LedgerRate: 50,
+		Duration:   duration(5 * time.Minute),
 		Budgets: budgets{
 			LatencyP50Ms:          value(5),
 			LatencyP95Ms:          value(20),
@@ -26,8 +27,36 @@ func soakOfFiveMinutes() profile {
 			GoroutinesSlopePerMin: value(1),
 			GoroutinesPeak:        value(300),
 			RateShare:             value(0.95),
+			LedgerLatencyP50Ms:    value(10),
+			LedgerLatencyP95Ms:    value(50),
+			LedgerLatencyP99Ms:    value(100),
+			LedgerLatencyWorstMs:  value(2000),
+			LedgerErrors:          value(0),
+			LedgerRateShare:       value(0.95),
+			InvariantViolations:   value(0),
+			ReconcileAgeWorstS:    value(15),
+			PoolInUseShare:        value(0.9),
 		},
 	}
+}
+
+// healthyLedger is what five minutes at 50 operations per second come to on
+// a database that is well: every operation takes 3 ms, one in a hundred
+// 12 ms, and one of them all 40 ms.
+func healthyLedger() *ledgerResult {
+	result := &ledgerResult{
+		Accepted: map[string]int{opDeposit: 3000, opHold: 5000, opRelease: 500, opLoss: 2500, opWin: 2000, opResettlement: 1500},
+		Refused:  500,
+	}
+	for i := range 15000 {
+		took := 3 * time.Millisecond
+		if i%100 == 0 {
+			took = 12 * time.Millisecond
+		}
+		result.Durations = append(result.Durations, took)
+	}
+	result.Durations[7] = 40 * time.Millisecond
+	return result
 }
 
 // healthySummary is what k6 reports after five minutes at 100 requests per
@@ -39,11 +68,16 @@ func healthySummary() k6Summary {
 	}
 }
 
-// fiveMinutesOfSamples is a sample every 5 s of a five-minute run.
+// fiveMinutesOfSamples is a sample every 5 s of a five-minute run. The
+// ledger of the service is sound in each of them: no violation, the last
+// check two seconds old, one connection of ten in use.
 func fiveMinutesOfSamples(rssMiB, goroutines func(time.Duration) float64) []sample {
 	samples := make([]sample, 0, 61)
 	for at := time.Duration(0); at <= 5*time.Minute; at += 5 * time.Second {
-		samples = append(samples, sample{At: at, RSSBytes: rssMiB(at) * bytesInMiB, Goroutines: goroutines(at)})
+		samples = append(samples, sample{
+			At: at, RSSBytes: rssMiB(at) * bytesInMiB, Goroutines: goroutines(at),
+			ReconcileAge: 2 * time.Second, PoolAcquired: 1, PoolMax: 10,
+		})
 	}
 	return samples
 }
@@ -160,7 +194,7 @@ func TestVerdictOnGrowth(t *testing.T) {
 	p := soakOfFiveMinutes()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			measured, err := measure(p, healthySummary(), fiveMinutesOfSamples(tt.rssMiB, tt.goroutines))
+			measured, err := measure(p, healthySummary(), fiveMinutesOfSamples(tt.rssMiB, tt.goroutines), healthyLedger())
 			if err != nil {
 				t.Fatalf("measure: %v", err)
 			}
@@ -187,6 +221,15 @@ func TestJudge(t *testing.T) {
 		RSSPeakMiB:            30,
 		GoroutinesSlopePerMin: 0,
 		GoroutinesPeak:        61,
+		ReconcileAgeWorstS:    5.1,
+		PoolInUsePeakShare:    0.1,
+	}
+	// Every row gets a ledger outcome of its own to change.
+	ledgerWithin := ledgerOutcome{
+		Operations:    15000,
+		RatePerSecond: 50,
+		RateShare:     1,
+		LatencyMs:     latency{P50: 3, P95: 6, P99: 12, Worst: 40},
 	}
 
 	tests := []struct {
@@ -206,6 +249,17 @@ func TestJudge(t *testing.T) {
 		{name: "goroutine slope over 1 a minute", change: func(o *outcome) { o.GoroutinesSlopePerMin = 1.5 }, wantFailed: "goroutines slope"},
 		{name: "goroutine peak over 300", change: func(o *outcome) { o.GoroutinesPeak = 301 }, wantFailed: "goroutines peak"},
 		{name: "rate under 95% of the target", change: func(o *outcome) { o.RateShare = 0.94 }, wantFailed: "rate"},
+		{name: "ledger p50 over 10 ms", change: func(o *outcome) { o.Ledger.LatencyMs.P50 = 10.1 }, wantFailed: "ledger p50"},
+		{name: "ledger p95 over 50 ms", change: func(o *outcome) { o.Ledger.LatencyMs.P95 = 51 }, wantFailed: "ledger p95"},
+		{name: "ledger p99 over 100 ms", change: func(o *outcome) { o.Ledger.LatencyMs.P99 = 101 }, wantFailed: "ledger p99"},
+		{name: "ledger worst over 2 s", change: func(o *outcome) { o.Ledger.LatencyMs.Worst = 2001 }, wantFailed: "ledger worst"},
+		{name: "one failed ledger operation", change: func(o *outcome) { o.Ledger.Errors = 1 }, wantFailed: "ledger errors"},
+		{name: "refused holds are not errors", change: func(o *outcome) { o.Ledger.Refused = 5000 }},
+		{name: "ledger rate under 95% of the target", change: func(o *outcome) { o.Ledger.RateShare = 0.94 }, wantFailed: "ledger rate"},
+		{name: "one violation of the invariants in one sample", change: func(o *outcome) { o.InvariantViolations = 1 }, wantFailed: "invariant violations"},
+		{name: "a ledger check that stood still for the whole run", change: func(o *outcome) { o.ReconcileAgeWorstS = 300 }, wantFailed: "reconcile age worst"},
+		{name: "a ledger check a little over 15 s old", change: func(o *outcome) { o.ReconcileAgeWorstS = 15.1 }, wantFailed: "reconcile age worst"},
+		{name: "pool over 90% in use", change: func(o *outcome) { o.PoolInUsePeakShare = 0.91 }, wantFailed: "pool in use peak"},
 		{
 			name: "a value equal to its budget is within it",
 			change: func(o *outcome) {
@@ -213,6 +267,9 @@ func TestJudge(t *testing.T) {
 				o.RSSSlopeMiBPerMin, o.RSSPeakMiB = 1, 200
 				o.GoroutinesSlopePerMin, o.GoroutinesPeak = 1, 300
 				o.RateShare = 0.95
+				o.Ledger.LatencyMs = latency{P50: 10, P95: 50, P99: 100, Worst: 2000}
+				o.Ledger.RateShare = 0.95
+				o.ReconcileAgeWorstS, o.PoolInUsePeakShare = 15, 0.9
 			},
 		},
 		{name: "memory that shrinks is within its budget", change: func(o *outcome) { o.RSSSlopeMiBPerMin = -3 }},
@@ -222,10 +279,12 @@ func TestJudge(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			measured := within
+			ledgerMeasured := ledgerWithin
+			measured.Ledger = &ledgerMeasured
 			tt.change(&measured)
 			checks := judge(b, measured)
-			if len(checks) != 11 {
-				t.Fatalf("judge made %d checks, want one for each of the 11 budgets", len(checks))
+			if len(checks) != 20 {
+				t.Fatalf("judge made %d checks, want one for each of the 20 budgets", len(checks))
 			}
 			if got := failed(checks); got != tt.wantFailed {
 				t.Errorf("failed checks = %q, want %q", got, tt.wantFailed)
@@ -260,7 +319,7 @@ func TestMeasure(t *testing.T) {
 	t.Run("rate is the requests over the length of the run", func(t *testing.T) {
 		summary := healthySummary()
 		summary.Requests = 27000
-		measured, err := measure(p, summary, steady)
+		measured, err := measure(p, summary, steady, healthyLedger())
 		if err != nil {
 			t.Fatalf("measure: %v", err)
 		}
@@ -269,22 +328,174 @@ func TestMeasure(t *testing.T) {
 		}
 	})
 
+	t.Run("the ledger operations: every one that ended, over the length of the run", func(t *testing.T) {
+		load := healthyLedger()
+		// 13500 ended, 1500 the harness could not start.
+		load.Durations, load.Dropped = load.Durations[:13500], 1500
+		load.Errors, load.FirstError = 2, "hold: the database is gone"
+		measured, err := measure(p, healthySummary(), steady, load)
+		if err != nil {
+			t.Fatalf("measure: %v", err)
+		}
+		got := measured.Ledger
+		if got == nil {
+			t.Fatal("the outcome has no ledger operations")
+		}
+		if got.Operations != 13500 || !near(got.RatePerSecond, 45) || !near(got.RateShare, 0.9) {
+			t.Errorf("%d operations, %v per second, share %v; want 13500, 45 and 0.9", got.Operations, got.RatePerSecond, got.RateShare)
+		}
+		if got.Refused != 500 || got.Errors != 2 || got.FirstError != "hold: the database is gone" || got.Dropped != 1500 {
+			t.Errorf("refused %d, errors %d (%q), dropped %d; want 500, 2 with the text of the first and 1500", got.Refused, got.Errors, got.FirstError, got.Dropped)
+		}
+		if got.ByKind[opWin] != 2000 || len(got.ByKind) != 6 {
+			t.Errorf("operations by kind = %v, want the six kinds as the load counted them", got.ByKind)
+		}
+		if want := (latency{P50: 3, P95: 3, P99: 12, Worst: 40}); got.LatencyMs != want {
+			t.Errorf("latency = %+v, want %+v", got.LatencyMs, want)
+		}
+	})
+
+	t.Run("a profile without ledger operations has no ledger outcome", func(t *testing.T) {
+		measured, err := measure(p, healthySummary(), steady, nil)
+		if err != nil {
+			t.Fatalf("measure: %v", err)
+		}
+		if measured.Ledger != nil {
+			t.Errorf("ledger outcome = %+v, want none", measured.Ledger)
+		}
+	})
+
+	t.Run("the state of the ledger is the worst of all the samples", func(t *testing.T) {
+		samples := fiveMinutesOfSamples(flat(120), flat(60))
+		// One bad sample each, the first of them in the part of the run a
+		// slope leaves to the warm-up: a violation counts whenever it shows.
+		samples[3].Violations = 2
+		samples[30].ReconcileAge = 42 * time.Second
+		samples[50].PoolAcquired = 9
+		measured, err := measure(p, healthySummary(), samples, healthyLedger())
+		if err != nil {
+			t.Fatalf("measure: %v", err)
+		}
+		if measured.InvariantViolations != 2 || measured.ReconcileAgeWorstS != 42 || !near(measured.PoolInUsePeakShare, 0.9) {
+			t.Errorf("violations %v, oldest check %v s, pool in use %v; want 2, 42 and 0.9",
+				measured.InvariantViolations, measured.ReconcileAgeWorstS, measured.PoolInUsePeakShare)
+		}
+		if got := failed(judge(p.Budgets, measured)); got != "invariant violations, reconcile age worst" {
+			t.Errorf("failed checks = %q, want the violations and the age of the check", got)
+		}
+	})
+
 	failures := []struct {
 		name     string
 		requests int
 		samples  []sample
+		ledger   *ledgerResult
 	}{
-		{name: "a load that sent nothing cannot pass", requests: 0, samples: steady},
-		{name: "no samples", requests: 30000, samples: nil},
-		{name: "one sample in the judged part", requests: 30000, samples: steady[:21]}, // 0 s ... 100 s
-		{name: "samples of the first third only", requests: 30000, samples: steady[:10]},
+		{name: "a load that sent nothing cannot pass", requests: 0, samples: steady, ledger: healthyLedger()},
+		{name: "no samples", requests: 30000, samples: nil, ledger: healthyLedger()},
+		{name: "one sample in the judged part", requests: 30000, samples: steady[:21], ledger: healthyLedger()}, // 0 s ... 100 s
+		{name: "samples of the first third only", requests: 30000, samples: steady[:10], ledger: healthyLedger()},
+		// Like a load that sent nothing: no operation, no error, no latency.
+		{name: "ledger operations of which none ended cannot pass", requests: 30000, samples: steady, ledger: &ledgerResult{Dropped: 15000}},
 	}
 	for _, tt := range failures {
 		t.Run(tt.name, func(t *testing.T) {
 			summary := healthySummary()
 			summary.Requests = tt.requests
-			if measured, err := measure(p, summary, tt.samples); err == nil {
+			if measured, err := measure(p, summary, tt.samples, tt.ledger); err == nil {
 				t.Errorf("measure = %+v, want an error", measured)
+			}
+		})
+	}
+}
+
+func TestPercentiles(t *testing.T) {
+	ms := func(values ...int) []time.Duration {
+		durations := make([]time.Duration, len(values))
+		for i, value := range values {
+			durations[i] = time.Duration(value) * time.Millisecond
+		}
+		return durations
+	}
+	// 1 ms to 100 ms, one of each, in no order.
+	var hundred []time.Duration
+	for i := range 100 {
+		hundred = append(hundred, time.Duration((i*37)%100+1)*time.Millisecond)
+	}
+
+	tests := []struct {
+		name      string
+		durations []time.Duration
+		want      latency
+	}{
+		{name: "none", durations: nil, want: latency{}},
+		{name: "one", durations: ms(7), want: latency{P50: 7, P95: 7, P99: 7, Worst: 7}},
+		{name: "two", durations: ms(9, 1), want: latency{P50: 1, P95: 9, P99: 9, Worst: 9}},
+		{name: "a hundred", durations: hundred, want: latency{P50: 50, P95: 95, P99: 99, Worst: 100}},
+		{name: "one slow among many", durations: append(ms(500), make([]time.Duration, 999)...), want: latency{Worst: 500}},
+		{name: "parts of a millisecond", durations: []time.Duration{1500 * time.Microsecond}, want: latency{P50: 1.5, P95: 1.5, P99: 1.5, Worst: 1.5}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before := append([]time.Duration(nil), tt.durations...)
+			if got := percentiles(tt.durations); got != tt.want {
+				t.Errorf("percentiles = %+v, want %+v", got, tt.want)
+			}
+			for i := range before {
+				if tt.durations[i] != before[i] {
+					t.Fatal("percentiles changed the order of the durations it was given")
+				}
+			}
+		})
+	}
+}
+
+// The age of the last successful check of the ledger, as a sample sees it.
+func TestReconcileAge(t *testing.T) {
+	serviceStarted := time.Unix(1_796_860_000, 0)
+	unix := func(at time.Time) float64 { return float64(at.UnixNano()) / float64(time.Second) }
+
+	tests := []struct {
+		name        string
+		now         time.Time
+		lastSuccess float64
+		want        time.Duration
+	}{
+		{
+			name:        "a check two seconds ago",
+			now:         serviceStarted.Add(60 * time.Second),
+			lastSuccess: unix(serviceStarted.Add(58 * time.Second)),
+			want:        2 * time.Second,
+		},
+		{
+			// No check has succeeded: the age is that of the service, and
+			// grows with the run.
+			name:        "a service that has not checked yet",
+			now:         serviceStarted.Add(300 * time.Millisecond),
+			lastSuccess: 0,
+			want:        300 * time.Millisecond,
+		},
+		{
+			name:        "a service that never checks",
+			now:         serviceStarted.Add(5 * time.Minute),
+			lastSuccess: 0,
+			want:        5 * time.Minute,
+		},
+		{
+			// The clock of the sample read a moment before the check ended.
+			name:        "a check later than the sample",
+			now:         serviceStarted.Add(10 * time.Second),
+			lastSuccess: unix(serviceStarted.Add(10*time.Second + time.Millisecond)),
+			want:        0,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := reconcileAge(tt.now, tt.lastSuccess, serviceStarted)
+			// The metric is a float64 of seconds: a Unix time of today keeps
+			// less than a microsecond of it.
+			if difference := (got - tt.want).Abs(); difference > time.Microsecond {
+				t.Errorf("reconcileAge = %s, want %s", got, tt.want)
 			}
 		})
 	}

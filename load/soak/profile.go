@@ -19,14 +19,22 @@ const minGrowthRun = 5 * time.Minute
 
 const soakProfile = "soak"
 
+// maxLedgerRate is the highest rate of ledger operations a profile may ask
+// for: the harness hands them out by a ticker, one tick an operation.
+const maxLedgerRate = 1000
+
 // profile is one way to run the scenario: how hard, for how long, and what
 // the run must hold. The profiles are written in the budgets file next to
 // the scenario.
 type profile struct {
 	// Name is the key of the profile in the budgets file.
 	Name string `json:"-"`
-	// Rate is the number of requests started per second.
+	// Rate is the number of GET /healthz requests started per second.
 	Rate int `json:"rate"`
+	// LedgerRate is the number of operations of the ledger the harness
+	// starts per second, straight on the database of the stand, while the
+	// requests run. Zero: the run has no such operations.
+	LedgerRate int `json:"ledger_rate,omitempty"`
 	// Duration is how long the load runs.
 	Duration duration `json:"duration"`
 	Budgets  budgets  `json:"budgets"`
@@ -34,6 +42,11 @@ type profile struct {
 
 // budgets are the limits of a run. A budget that is not set is not checked;
 // the soak profile must set every one of them.
+//
+// The first eleven are about the requests and about the process of the
+// service. The next six are about the operations of the ledger, and are set
+// only by a profile that runs them. The last three are about what the
+// service says of its ledger and of its pool of connections.
 type budgets struct {
 	LatencyP50Ms   *float64 `json:"latency_p50_ms,omitempty"`
 	LatencyP95Ms   *float64 `json:"latency_p95_ms,omitempty"`
@@ -52,6 +65,28 @@ type budgets struct {
 	// RateShare is the share of the target rate the run must reach at least,
 	// for example 0.95.
 	RateShare *float64 `json:"rate_share,omitempty"`
+
+	LedgerLatencyP50Ms   *float64 `json:"ledger_latency_p50_ms,omitempty"`
+	LedgerLatencyP95Ms   *float64 `json:"ledger_latency_p95_ms,omitempty"`
+	LedgerLatencyP99Ms   *float64 `json:"ledger_latency_p99_ms,omitempty"`
+	LedgerLatencyWorstMs *float64 `json:"ledger_latency_worst_ms,omitempty"`
+	// LedgerErrors is the number of operations that may fail. A hold
+	// refused for insufficient funds did not fail: it was answered.
+	LedgerErrors *float64 `json:"ledger_errors,omitempty"`
+	// LedgerRateShare is the share of the target rate of the operations the
+	// run must reach at least.
+	LedgerRateShare *float64 `json:"ledger_rate_share,omitempty"`
+
+	// InvariantViolations is the highest value the metric
+	// ledger_invariant_violations of the service may show in a sample.
+	InvariantViolations *float64 `json:"ledger_invariant_violations,omitempty"`
+	// ReconcileAgeWorstS is how old, in seconds, the last successful check
+	// of the ledger may be in a sample: a service that keeps checking keeps
+	// it under its interval.
+	ReconcileAgeWorstS *float64 `json:"reconcile_age_worst_s,omitempty"`
+	// PoolInUseShare is the share of its pool of connections the service
+	// may have in use in a sample, for example 0.9.
+	PoolInUseShare *float64 `json:"pool_in_use_share,omitempty"`
 }
 
 // named lists the budgets with the names they have in the budgets file.
@@ -68,6 +103,28 @@ func (b budgets) named() []namedBudget {
 		{"goroutines_slope_per_min", b.GoroutinesSlopePerMin},
 		{"goroutines_peak", b.GoroutinesPeak},
 		{"rate_share", b.RateShare},
+		{"ledger_latency_p50_ms", b.LedgerLatencyP50Ms},
+		{"ledger_latency_p95_ms", b.LedgerLatencyP95Ms},
+		{"ledger_latency_p99_ms", b.LedgerLatencyP99Ms},
+		{"ledger_latency_worst_ms", b.LedgerLatencyWorstMs},
+		{"ledger_errors", b.LedgerErrors},
+		{"ledger_rate_share", b.LedgerRateShare},
+		{"ledger_invariant_violations", b.InvariantViolations},
+		{"reconcile_age_worst_s", b.ReconcileAgeWorstS},
+		{"pool_in_use_share", b.PoolInUseShare},
+	}
+}
+
+// ofLedgerOperations lists the budgets that only a run with operations of
+// the ledger can be judged by.
+func (b budgets) ofLedgerOperations() []namedBudget {
+	return []namedBudget{
+		{"ledger_latency_p50_ms", b.LedgerLatencyP50Ms},
+		{"ledger_latency_p95_ms", b.LedgerLatencyP95Ms},
+		{"ledger_latency_p99_ms", b.LedgerLatencyP99Ms},
+		{"ledger_latency_worst_ms", b.LedgerLatencyWorstMs},
+		{"ledger_errors", b.LedgerErrors},
+		{"ledger_rate_share", b.LedgerRateShare},
 	}
 }
 
@@ -134,6 +191,9 @@ func (p profile) validate() error {
 	if p.Rate <= 0 {
 		return fmt.Errorf("rate is %d, want a positive number of requests per second", p.Rate)
 	}
+	if p.LedgerRate < 0 || p.LedgerRate > maxLedgerRate {
+		return fmt.Errorf("ledger_rate is %d, want a number of operations per second from 0 to %d", p.LedgerRate, maxLedgerRate)
+	}
 	if p.Duration <= 0 {
 		return fmt.Errorf("duration is %s, want a positive one", time.Duration(p.Duration))
 	}
@@ -154,8 +214,22 @@ func (p profile) validate() error {
 	if set == 0 {
 		return errors.New("no budget is set: the run would check nothing")
 	}
-	if share := p.Budgets.RateShare; share != nil && *share > 1 {
-		return fmt.Errorf("budget rate_share is %v, want a share of the target rate between 0 and 1", *share)
+	for _, share := range []namedBudget{
+		{"rate_share", p.Budgets.RateShare},
+		{"ledger_rate_share", p.Budgets.LedgerRateShare},
+		{"pool_in_use_share", p.Budgets.PoolInUseShare},
+	} {
+		if share.value != nil && *share.value > 1 {
+			return fmt.Errorf("budget %s is %v, want a share between 0 and 1", share.name, *share.value)
+		}
+	}
+	// A budget with nothing to measure would hold whatever the ledger does.
+	if p.LedgerRate == 0 {
+		for _, budget := range p.Budgets.ofLedgerOperations() {
+			if budget.value != nil {
+				return fmt.Errorf("budget %s is set and ledger_rate is not: the run would have no operation of the ledger to judge", budget.name)
+			}
+		}
 	}
 
 	// The rule is about the budget, not the name of the profile. A soak sets
