@@ -13,11 +13,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/MoloF/pocketbook/pkg/money"
+	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
 // parallelConns is the size of the pool in the tests that call the ledger
-// from many goroutines at once: so many sessions of PostgreSQL really run
-// beside each other. The server of the tests accepts a hundred.
+// from many goroutines at once: so many clients call at once. They reach
+// PostgreSQL through PgBouncer, which lends them up to
+// standtest.TestDatabaseServerConns sessions at a time; a transaction that
+// finds them all busy waits in PgBouncer for one.
 const parallelConns = 50
 
 // deadlockDetected is the SQLSTATE PostgreSQL aborts a transaction with when
@@ -30,20 +33,30 @@ const deadlockDetected = "40P01"
 //
 // The transactions are open before the first call starts: without that the
 // first call could commit while the others are still asking the pool for a
-// connection, and nothing would have run at once.
+// connection, and nothing would have run at once. As many of them as
+// PgBouncer has sessions for a database of the tests are opened before the
+// start, each holding its session; the others begin with the start and wait
+// in PgBouncer until a session comes free. Opened before the start, they
+// would wait for a session nobody gives up.
 func atOnce(ctx context.Context, pool *pgxpool.Pool, calls []call) ([]Operation, []error) {
 	operations := make([]Operation, len(calls))
 	results := make([]error, len(calls))
 	start := make(chan struct{})
+	early := min(len(calls), standtest.TestDatabaseServerConns)
 
 	// Every goroutine ends by the deadline of ctx at the latest, and the
 	// function waits for all of them.
 	var opened, finished sync.WaitGroup
-	opened.Add(len(calls))
+	opened.Add(early)
 	for i, c := range calls {
 		finished.Go(func() {
+			if i >= early {
+				<-start
+			}
 			tx, err := pool.Begin(ctx)
-			opened.Done()
+			if i < early {
+				opened.Done()
+			}
 			if err != nil {
 				results[i] = err
 				return

@@ -23,10 +23,13 @@ const (
 // database reached once already: a service that cannot reach its database
 // does not start.
 //
-// The pool opens connections as they are needed, up to the default of the
-// driver: the number of CPUs and at least 4. So far one connection is in
-// use at a time, by the checks of the ledger.
-func openPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+// The pool opens connections as they are needed, up to maxConns. They are
+// connections to PgBouncer, in transaction mode: each lends a server
+// connection for one transaction, so the pool keeps nothing in a session.
+// The driver stays in its default mode, which prepares every statement
+// under a name; PgBouncer prepares it again on a server connection that
+// lacks it (max_prepared_statements in pgbouncer.ini).
+func openPool(ctx context.Context, dsn string, maxConns int32) (*pgxpool.Pool, error) {
 	config, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		// The error of the driver is not passed on: it quotes the string it
@@ -34,6 +37,7 @@ func openPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 		// could find one in a string that is not valid.
 		return nil, errors.New("WALLET_POSTGRES_DSN: not a connection string of PostgreSQL")
 	}
+	config.MaxConns = maxConns
 
 	// The context of the pool is only that of its creation; ctx ends with
 	// the service, long after.
