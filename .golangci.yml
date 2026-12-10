@@ -6,6 +6,7 @@ linters:
   default: standard
   enable:
     - depguard # the import boundaries below
+    - forbidigo # no float in money, see below
     - bodyclose # an unclosed response body leaks a connection
     - errorlint # an error compared with == stops matching once it is wrapped
     - misspell
@@ -18,10 +19,32 @@ linters:
       require-specific: true
       require-explanation: true
 
+    # Money is a decimal number and never a binary floating-point one
+    # (MEC-LEDGER). pkg/money has no float in it at all, and its own test
+    # holds that. This rule guards the rest of the repository: it forbids
+    # the functions of the decimal library that take or return a float. The
+    # fixture in testdata/moneyfloat calls each of them once, which is how
+    # `make lint` proves the rule works.
+    #
+    # The rule does not see a method reached through a struct that embeds
+    # decimal.Decimal, so a decimal is held in a named field, as pkg/money
+    # holds it, and never embedded.
+    forbidigo:
+      # With the types the rule follows the library itself, whatever name a
+      # file imports it under and whatever variable holds the decimal.
+      analyze-types: true
+      forbid:
+        - pattern: ^decimal\.(NewFromFloat|NewFromFloat32|NewFromFloatWithExponent|NewFromBigFloat)$
+          pkg: ^github\.com/shopspring/decimal$
+          msg: a decimal must not be built from a binary floating-point number
+        - pattern: ^decimal\.Decimal\.(Float64|InexactFloat64|BigFloat)$
+          pkg: ^github\.com/shopspring/decimal$
+          msg: a decimal must not be turned into a binary floating-point number
+
     # Import boundaries (PRA-ENG-BOUNDARIES). The file globs are matched
     # against absolute paths and are not anchored to the repository root on
-    # purpose: the fixture in testdata/boundaries is caught by the same glob
-    # as the real code, which is how `make lint` proves a rule works.
+    # purpose: a fixture in testdata/boundaries is caught by the same glob as
+    # the real code, which is how `make lint` proves a rule works.
     depguard:
       rules:
         # 1. pkg/ does not import internal/: shared packages know nothing
