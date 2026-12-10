@@ -149,6 +149,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100092](records/DEC/DEC-100092.md) Аренда одной строкой, без блокировок сессии · docs · accepted
 - [DEC-100093](records/DEC/DEC-100093.md) CREATE TABLE outbox_events ( · docs · accepted
 - [DEC-100094](records/DEC/DEC-100094.md) Конвейер внутри программы нагрузки · docs · accepted
+- [DEC-100095](records/DEC/DEC-100095.md) Повтор на месте и отдельный топик для негодных · docs · accepted
 
 ## Specs
 
