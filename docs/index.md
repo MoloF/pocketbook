@@ -133,6 +133,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100078](records/DEC/DEC-100078.md) Release, Lose и Win до блокировок читают, что положил на счёт hold холд этой ст… · docs · accepted
 - [DEC-100079](records/DEC/DEC-100079.md) Схема не меняется (DEC-100056). Закрыто кодом: все счета операции строятся… · docs · accepted
 - [DEC-100080](records/DEC/DEC-100080.md) Старт: только соединение — один запрос к базе со сроком 10 с; база не о… · docs · accepted
+- [DEC-100081](records/DEC/DEC-100081.md) Нагрузка ledger: частота в файле профилей (ledger_rate), операции идут по часа… · docs · accepted
 
 ## Specs
 
