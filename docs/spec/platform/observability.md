@@ -1,6 +1,6 @@
 ---
 id: MEC-OBSERVABILITY
-rev: 3
+rev: 4
 class: canon
 tier: 2
 title: "Observability"
@@ -39,13 +39,15 @@ reviewed: 2026-12-09
 | Группа | Метрики |
 | --- | --- |
 | Приём ставок | `bets_total{result}`, `bet_rejections_total{reason}`, `bet_placement_duration_seconds`, `idempotency_replays_total` |
-| Деньги | `ledger_tx_total{kind}`, `wallet_hold_duration_seconds`, `insufficient_funds_total`, `ledger_invariant_violations` |
+| Деньги | `ledger_tx_total{kind}`, `wallet_hold_duration_seconds`, `insufficient_funds_total`, `ledger_invariant_violations`, `ledger_reconcile_last_success_timestamp_seconds` |
 | Outbox и Kafka | `outbox_pending_rows`, `outbox_oldest_age_seconds`, lag по consumer group, `inbox_duplicates_total`, `dlq_messages_total` |
 | Расчёт | `settlement_duration_seconds` от результата до последней проводки, `settlement_batch_size`, `resettlements_total` |
 | Линия | `odds_propagation_seconds` от метки времени фида до отправки клиенту, `ws_clients`, `ws_subscriptions`, `ws_conflated_total`, `ws_dropped_clients_total` |
-| Рантайм и база | Горутины, паузы GC, heap; занятость пула pgx, длительность запросов |
+| Рантайм и база | Горутины, паузы GC, heap; пул pgx: `db_pool_acquired_connections`, `db_pool_max_connections`; длительность запросов |
 
 В метках метрик нет `player_id` и `bet_id`: высокая кардинальность положит Prometheus. Идентификаторы живут в трейсах и логах.
+
+`ledger_invariant_violations` — сумма трёх счётчиков сверки ledger, без меток: значение последнего прохода, дошедшего до конца. Одна эта метрика не отличает «нарушений нет» от «сверка не идёт», поэтому рядом стоит `ledger_reconcile_last_success_timestamp_seconds`: проход, который упал или не уложился в срок, не меняет ни одной из двух, и время перестаёт расти (MEC-LEDGER, DEC-100062). Занятость пула — отношение `db_pool_acquired_connections` к `db_pool_max_connections` (DEC-100081).
 
 ## Дашборды
 
@@ -68,7 +70,7 @@ reviewed: 2026-12-09
 | Медленный приём | p99 приёма выше порога 10 минут | Предупреждение |
 | Пул соединений исчерпан | Занято больше 90% пула 5 минут | Предупреждение |
 
-Пороги в таблице стартовые, итоговые подбираются по нагрузочным тестам. У каждого алерта есть ссылка на дашборд и на runbook в репозитории. Уведомления идут через Alertmanager в Telegram.
+Пороги в таблице стартовые, итоговые подбираются по нагрузочным тестам. У каждого алерта есть ссылка на дашборд и на runbook в репозитории. Уведомления идут через Alertmanager в Telegram. Алерт на устаревание `ledger_reconcile_last_success_timestamp_seconds` добавляется на RM-0011 вместе с остальными (DEC-100062).
 
 Проверка алертов входит в сценарии отказов: остановил relay, через 2 минуты пришёл «Outbox не публикуется». Результат каждого сценария записан в README.
 
