@@ -607,6 +607,10 @@ What they guarantee, and how:
   `<topic>.dlq`, with the reason in the header `dlq-reason`, and count in
   `dlq_messages_total`. Any other error is tried again in place, without a limit, and the
   later messages of the same key wait. An event no handler is registered for is skipped.
+  A write to a dead-letter topic has 10 s of its own, not the time of a handler: a
+  write that is cut off with its request on the way is tried again and lands in the
+  topic twice, and there every message is an alert. A copy is left to the case that
+  cannot be helped, an answer of the broker that was lost.
 - **A relay that fails.** After a failed iteration it pauses, from 200 ms doubling to
   10 s, and then sends the head of the queue alone, one event, until an iteration
   succeeds: the events behind a head that cannot be sent are not written to Kafka again
@@ -622,13 +626,13 @@ What they guarantee, and how:
   is failed and taken out of the client, so no later send writes it. `Send` tells how
   many of the first messages are confirmed, and the relay marks those and no other. The
   consumer writes to a dead-letter topic the same way, one message at a time.
-- **A send is over by its deadline.** `Send` stops sending a second before the deadline
-  it was given, or at half of a shorter time, and uses the rest to take out of the client
-  what was not confirmed; a client that does not let go in that time has the records
-  taken from it by force. An iteration of the relay is therefore never longer than its
-  10 s and the 2 s of the mark, which is what the lease and the watchdog count on. A
-  `Send` that waits for another one, and a worker of the consumer that waits to write to
-  a dead-letter topic, give up when their own context ends.
+- **A send is over by its deadline.** `Send` keeps the last tenth of the time it was
+  given, a second at the most, to take out of the client what was not confirmed; a
+  client that does not let go in that time has the records taken from it by force. An
+  iteration of the relay is therefore never longer than its 10 s and the 2 s of the
+  mark, which is what the lease and the watchdog count on. A `Send` that waits for
+  another one, and a worker of the consumer that waits to write to a dead-letter topic,
+  give up when their own context ends.
 - **A message has a largest size**, `kafkax.MaxMessageBytes`: 512 KiB for its key, its
   payload and its headers together. `Send` refuses a whole batch for one message over it,
   and `outbox.Add` refuses such an event before it is stored. Left to itself, the Kafka
@@ -660,7 +664,7 @@ package gets environment variables for them in stage 5.
 | --- | --- |
 | `outbox.DefaultRelayConfig()` | A batch of 100 events. A pause of 100 ms on an empty queue, and between two looks of a relay that waits for the lease. 10 s for an iteration. A lease of 15 s, extended when less than 12 s of it are left. After a failure a pause from 200 ms, doubling to 10 s, ±20 %, with no limit on the attempts. A sent event is kept 24 h; the cleanup runs once a minute and deletes 1000 rows a statement. |
 | Constants of `pkg/outbox` | 2 s for the mark of the confirmed events, on top of the iteration; the lease has to be longer than both together. 1 s to give up the lease at a stop. |
-| A constant of `pkg/kafkax` | 1 s at the end of a send, or half of a send that has less than 2 s, for the client to let go of the records that were not confirmed, before they are taken from it by force. |
+| Constants of `pkg/kafkax` | The last tenth of a send, 1 s at the most, for the client to let go of the records that were not confirmed, before they are taken from it by force. 10 s for a write to a dead-letter topic. |
 | `kafkax.DefaultConsumerConfig()` | 4 workers a partition, 64 messages in the queue of a worker. 10 s for an attempt of a handler. A retry in place from 100 ms, doubling to 10 s, ±20 %, with no limit. Offsets are committed every second, at a stop and when a partition is taken away; a commit has 5 s. A fetch with nothing to return is held 500 ms. |
 | `kafkax.MaxMessageBytes` | 512 KiB. |
 | `obs.DefaultWatchdogConfig()` | A grace of 5 s past the deadline of the work. A constant next to it: one goroutine dump a minute at the most. |
@@ -859,59 +863,60 @@ and the pipeline every 5 seconds; with the last sample, taken after the loads, a
 Two runs in a row of the same sources, on a stand started for them, on darwin/arm64 with
 14 CPUs and PostgreSQL and Kafka in Docker (OrbStack). Both passed all thirty-one
 budgets. Neither lost an event, processed one twice or out of order, and no watchdog
-reported a stall. No load stood still: the worst latency of a request was 14 ms and of a
-ledger operation 48 ms, and no request, operation or event was left out for want of a
-free worker. Eight runs of the sources as they were before the last change to the relay
-passed the same way on the same stand. Before the stand ran PostgreSQL with `fsync=off`
-that was not so: see [The laptop under the pipeline](#the-laptop-under-the-pipeline).
+reported a stall. No load stood still: the worst latency of a request was 11 ms and of a
+ledger operation 55 ms, and no request, operation or event was left out for want of a
+free worker. A run on a CI runner, made before five budgets of the pipeline were set
+anew, is within the new ones too; its numbers are in the notes below. Before the stand
+ran PostgreSQL with `fsync=off` a laptop often did not get through such a run: see
+[The laptop under the pipeline](#the-laptop-under-the-pipeline).
 
-| Measure | Run of 2026-12-10 14:47 UTC | Run of 2026-12-10 14:52 UTC | Budget |
+| Measure | Run of 2026-12-10 16:49 UTC | Run of 2026-12-10 16:54 UTC | Budget |
 | --- | --- | --- | --- |
-| Requests | 30001 | 30001 | |
-| Rate, % of the target | 100.003 | 100.003 | at least 95 |
+| Requests | 30000 | 30001 | |
+| Rate, % of the target | 100 | 100.003 | at least 95 |
 | Errors | 0 | 0 | 0 |
 | Hangs, no reply within 5 s | 0 | 0 | 0 |
-| Latency p50, ms | 0.409 | 0.402 | at most 5 |
-| Latency p95, ms | 0.54 | 0.567 | at most 20 |
-| Latency p99, ms | 0.705 | 0.783 | at most 50 |
-| Latency worst, ms | 13.642 | 7.549 | at most 1000 |
-| RSS slope, MiB/min | 0.368 | 0.134 | at most 1 |
-| RSS peak, MiB | 37.062 | 36.812 | at most 200 |
+| Latency p50, ms | 0.413 | 0.401 | at most 5 |
+| Latency p95, ms | 0.67 | 0.615 | at most 20 |
+| Latency p99, ms | 1.007 | 0.872 | at most 50 |
+| Latency worst, ms | 9.88 | 11.48 | at most 1000 |
+| RSS slope, MiB/min | 0.36 | 0.128 | at most 1 |
+| RSS peak, MiB | 36.156 | 36.656 | at most 200 |
 | Goroutines slope, per minute | 0 | 0 | at most 1 |
-| Goroutines peak | 65 | 65 | at most 300 |
-| Ledger operations | 14999 | 14999 | |
-| Ledger rate, % of the target | 99.993 | 99.993 | at least 95 |
-| Made: deposit / hold / release | 3136 / 5209 / 632 | 3300 / 5066 / 639 | |
-| Made: loss / win / resettlement | 2588 / 1844 / 1458 | 2566 / 1791 / 1496 | |
-| Holds refused for insufficient funds | 132 | 141 | |
+| Goroutines peak | 65 | 64 | at most 300 |
+| Ledger operations | 15000 | 14999 | |
+| Ledger rate, % of the target | 100 | 99.993 | at least 95 |
+| Made: deposit / hold / release | 3276 / 5057 / 597 | 3128 / 5111 / 639 | |
+| Made: loss / win / resettlement | 2552 / 1902 / 1506 | 2536 / 1892 / 1553 | |
+| Holds refused for insufficient funds | 110 | 140 | |
 | Ledger errors | 0 | 0 | 0 |
-| Ledger latency p50, ms | 4.711 | 4.592 | at most 20 |
-| Ledger latency p95, ms | 9.598 | 8.74 | at most 50 |
-| Ledger latency p99, ms | 12.958 | 12.436 | at most 100 |
-| Ledger latency worst, ms | 28.275 | 48.497 | at most 2000 |
+| Ledger latency p50, ms | 4.279 | 4.487 | at most 20 |
+| Ledger latency p95, ms | 8.709 | 8.614 | at most 50 |
+| Ledger latency p99, ms | 12.59 | 11.804 | at most 100 |
+| Ledger latency worst, ms | 54.612 | 43.431 | at most 2000 |
 | Ledger invariant violations, highest in a sample | 0 | 0 | 0 |
-| Age of the last successful ledger check, oldest in a sample, s | 1.152 | 1.077 | at most 15 |
+| Age of the last successful ledger check, oldest in a sample, s | 1.217 | 1.16 | at most 15 |
 | Pool of the service in use, highest in a sample, % | 0 | 0 | at most 90 |
-| Events written | 30000 | 29999 | |
-| Pipeline rate, % of the target | 100 | 99.997 | at least 95 |
+| Events written | 29999 | 30000 | |
+| Pipeline rate, % of the target | 99.997 | 100 | at least 95 |
 | Events lost | 0 | 0 | 0 |
 | Duplicate effects | 0 | 0 | 0 |
 | Events processed out of the order of their key | 0 | 0 | 0 |
 | Batches the relay was told to send again | 4 | 4 | |
-| Deliveries the inbox dropped as repeated | 40 | 41 | |
+| Deliveries the inbox dropped as repeated | 40 | 40 | |
 | Effects taken on the word of the inbox | 0 | 0 | |
 | Watchdog stalls, wallet-service and harness together | 0 | 0 | 0 |
-| Pipeline latency p50, ms | 57.78 | 57.265 | at most 250 |
-| Pipeline latency p95, ms | 104.774 | 103.957 | |
-| Pipeline latency p99, ms | 109.015 | 107.231 | at most 1000 |
-| Pipeline latency worst, ms | 243.457 | 252.265 | |
-| Oldest event waiting in the outbox, worst sample, s | 0.106 | 0.106 | at most 5 |
-| Events waiting in the outbox, highest in a sample | 11 | 11 | |
-| Consumer lag, highest in a sample, messages | 10 | 8 | at most 500 |
-| Harness RSS slope, MiB/min | 0.727 | 0.835 | at most 1 |
-| Harness RSS peak, MiB | 38.547 | 38.359 | |
+| Pipeline latency p50, ms | 58.159 | 57.524 | at most 150 |
+| Pipeline latency p95, ms | 104.686 | 103.924 | |
+| Pipeline latency p99, ms | 109.184 | 107.341 | at most 500 |
+| Pipeline latency worst, ms | 254.843 | 259.061 | |
+| Oldest event waiting in the outbox, worst sample, s | 0.096 | 0.102 | at most 1 |
+| Events waiting in the outbox, highest in a sample | 10 | 11 | |
+| Consumer lag, highest in a sample, messages | 11 | 8 | at most 100 |
+| Harness RSS slope, MiB/min | 0.312 | 0.54 | at most 2 |
+| Harness RSS peak, MiB | 38.109 | 37.891 | |
 | Harness goroutines slope, per minute | 0 | 0 | at most 1 |
-| Harness goroutines peak | 102 | 101 | |
+| Harness goroutines peak | 103 | 102 | |
 
 How to read the numbers:
 
@@ -924,10 +929,10 @@ How to read the numbers:
   7 ms; with the pipeline keeping the database busy it is under 5 ms; the test of the
   load, which runs 400 operations a second on the same machine, measures a median under
   2 ms. That is why the budget of the median is 20 ms and not the 10 it started with: on
-  a laptop 10 left a margin of a fifth. In these two runs the only budget more than half
-  used is the slope of the memory of the harness. The slope of the RSS of the service is
-  the measure that moves most between runs of one build: from 0.08 to 0.75 MiB/min in
-  the runs of stages 3 and 4.
+  a laptop 10 left a margin of a fifth. The slope of the RSS of the service is the
+  measure that moves most between runs of one build: from 0.08 to 0.75 MiB/min in the
+  runs of stages 3 and 4, and 1.33, over its budget, in one run of this stage that was
+  made to measure the memory of the harness.
 - The age of the last successful check is what says that zero violations were looked
   for: a service whose checks fail keeps the violations at zero and lets the age grow.
 - The pool is read at the moment of a sample. The service uses a connection only for a
@@ -941,25 +946,38 @@ How to read the numbers:
   at the most, and the send, the fetch and the transaction of the handler add less than
   ten. The worst latency, 250 ms, belongs to the batches that are sent twice: a relay
   that is told its send failed pauses 200 ms before it sends again.
-- The ten budgets of the pipeline were set from runs on the laptop, with room for a CI
-  runner, where a transaction took up to five times longer in stage 3. A latency of the
-  pipeline cannot grow five times, because most of it is the pause of the relay, so
-  250 ms and 1 s leave more room than that. The age of the outbox and the lag have the
-  same meaning in two units: the pipeline may be 5 s behind, which is 500 events.
+- The budgets of the pipeline follow one rule: the worst that a laptop and a CI runner
+  measured, times two to three, rounded. The runner measured a median of 54.5 ms and a
+  p99 of 103 ms, an oldest event that had waited 0.095 s and a consumer 10 messages
+  behind; the laptop 57 to 58 ms, 107 to 114 ms, up to 0.12 s and up to 11 messages.
+  The batches that are sent twice on purpose are counted in. A relay that is told its
+  send failed pauses 200 ms: an event of such a batch takes up to 400 ms, a sample can
+  find an event that has waited in the outbox as long, and what gathered during the
+  pause reaches the consumer at once. So the p99 has 500 ms where the rule alone gives
+  300, the age of the outbox has a second and the lag 100 messages. The budgets of the
+  requests and of the ledger operations are older and were left as they are.
 - The budget of the watchdogs counts the stalls of the service and of the harness
   together. It stands in a profile without a pipeline as well: the service has a
   watchdog of its own, on the checks of its ledger.
-- The harness keeps an event only until its effect, so its memory does not follow the
-  number of events it has carried. What still grows with a run is one latency, 8 bytes,
-  for every event and every ledger operation, and the bets of the ledger load. The RSS
-  of the harness grew by 0.45 to 0.84 MiB a minute in the ten runs on this stand; that
-  of the service, which keeps nothing, by 0.09 to 0.65. The harness has the budget of
-  the service, 1 MiB/min, and uses more of it than the service does: the second run of
-  the table left a sixth. A relay or a consumer that kept 100 bytes of every event would
-  add 0.6 MiB a minute to the heap alone and break it. When the harness still remembered
-  every event its RSS grew by 1.2 to 2.3 MiB a minute, under a budget of 4.
+- The memory of the harness grows over a run: its RSS by 0.31 to 0.84 MiB a minute on
+  the laptop and by 0.72 on a CI runner. The budget, 2 MiB/min, is the worst of them by
+  the rule above. What grows was measured in two runs, with heap profiles at the 60th
+  and the 300th second and the statistics of the Go runtime. In the first the live heap
+  grew by 1.0 MiB in those four minutes, and 0.4 MiB of it were the lists the ledger
+  load picks its operations from; they are cut at 512 entries now. In the second, after
+  the cut, it grew by 0.7 MiB: 0.4 MiB are connections that the database pools opened
+  in the middle of the run, each with its cache of statements, 0.2 MiB the latencies of
+  the events and 0.1 MiB those of the ledger operations, 8 bytes each. The relay, the
+  consumer and the Kafka client together grew by less than 0.1 MiB in both. The larger
+  part, more than 2 MiB in the four minutes, is memory the Go runtime holds beyond the
+  live heap: the harness makes 1.8 MiB of garbage a second over a live heap of 5 MiB.
+  So the cut took a third off the growth of the live heap and less off the slope: 0.45
+  to 0.84 MiB a minute in the ten runs before it, 0.31 and 0.54 in the two of the
+  table. A relay or a consumer that kept 300 bytes of every event would add 1.7 MiB a
+  minute to the heap alone and break the budget; one that kept 100 could pass under
+  it. The goroutines, which do not grow at all, have the sharper budget.
 - Zero duplicate effects are tested in every run. Four times in each of these two the
-  relay sent a batch twice, the consumer got its 40 and 41 events a second time, and the
+  relay sent a batch twice, the consumer got its 40 events a second time, and the
   inbox dropped every one of them: the handler had no second effect. The harness plays
   a send whose answer was lost. That a relay killed between the send and the mark
   delivers an event twice the same way is what the tests of the packages show.
@@ -981,7 +999,7 @@ the same laptop, with requests at 20 a second and no ledger load.
 
 | Asked for, events/s | Written and carried, events/s | Pipeline latency p50 / p99, ms | Outbox, most rows waiting | Consumer lag, most messages |
 | --- | --- | --- | --- | --- |
-| 200 | 200 | 57 / 120 | 19 | 0 |
+| 200 | 200 | 56.5 / 120 | 19 | 0 |
 | 500 | 500 | 54 / 110 | 49 | 45 |
 | 1000 | 1000 | 52 / 107 | 101 | 0 |
 | 1500 | 1498 | 50 / 129 | 149 | 0 |
@@ -1054,11 +1072,11 @@ is not established.
 | The same, the pipeline at 25 events a second instead of 100 | 1 | 0 | 12 GB |
 | The same, a commit not waiting for the flush (`synchronous_commit = off`) | 4 | 0 | 1.8 GB |
 | The same, the data of PostgreSQL in the memory of the VM | 1 | 0 | 0.7 GB |
-| `fsync = off`, as the stand is now | 10 | 0 | 0.6 to 1.1 GB |
+| `fsync = off`, as the stand is now | 14 | 0 | 0.6 to 1.2 GB |
 
 **The cure** is in `compose.yaml`: PostgreSQL runs with `fsync=off` and asks the disk for
 no flush at all. The rows above the last were measured before it and are not repeated;
-the last row is the two runs of the section above and the eight before them.
+the last row is the two runs of the section above and the twelve before them.
 
 What the stand shows with it, and what it does not. A commit is still answered only
 after its WAL record is written (`synchronous_commit` stays on), so a process that is
