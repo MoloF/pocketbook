@@ -136,6 +136,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100081](records/DEC/DEC-100081.md) Нагрузка ledger: частота в файле профилей (ledger_rate), операции идут по часа… · docs · accepted
 - [DEC-100082](records/DEC/DEC-100082.md) Поднять до 20 мс сейчас · docs · accepted
 - [DEC-100083](records/DEC/DEC-100083.md) Срок — отдельная переменная WALLET_RECONCILE_TIMEOUT, по умолчанию 30s, рядом с п… · docs · accepted
+- [DEC-100084](records/DEC/DEC-100084.md) Обвязка вынесена сейчас в пакет internal/wallet/pgtest: его импортируют только… · docs · accepted
 
 ## Specs
 
