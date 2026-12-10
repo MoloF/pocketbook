@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -22,11 +23,20 @@ import (
 
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/MoloF/pocketbook/internal/wallet/pgtest"
 )
 
 // runMainEnv makes the test binary run main and nothing else: the tests
 // start it as the wallet-service process.
 const runMainEnv = "WALLET_TEST_RUN_MAIN"
+
+// repoRoot is the root of the repository from the directory of this package.
+const repoRoot = "../.."
+
+// theStand is the PostgreSQL the service processes of the tests connect to.
+// It is set by TestMain before the first test.
+var theStand *pgtest.Stand
 
 func TestMain(m *testing.M) {
 	if os.Getenv(runMainEnv) != "" {
@@ -34,7 +44,16 @@ func TestMain(m *testing.M) {
 		// main returns only after a clean stop; a failed one exits with 1.
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	os.Exit(pgtest.Run(m, repoRoot, func(stand *pgtest.Stand) { theStand = stand }))
+}
+
+// newDatabase gives the test a database of its own and returns the
+// connection string to it.
+func newDatabase(t *testing.T) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	return theStand.NewDatabase(ctx, t)
 }
 
 // collectorState is what the service finds at its traces endpoint.
@@ -145,6 +164,7 @@ func TestProcessStopsOnASignal(t *testing.T) {
 				"WALLET_HTTP_ADDR":                   "127.0.0.1:0",
 				"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": collector.endpoint,
 				"WALLET_SHUTDOWN_TIMEOUT":            tt.shutdownTimeout.String(),
+				"WALLET_POSTGRES_DSN":                newDatabase(t),
 			})
 
 			started := service.waitFor(t, "wallet-service started")
@@ -234,14 +254,52 @@ func TestProcessFailsToStart(t *testing.T) {
 	}
 	defer func() { _ = busy.Close() }()
 
+	// Nothing listens here: a database that is down.
+	closed, err := listenConfig.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	databaseDown := "postgres://wallet:" + passwordOfTheTest + "@" + closed.Addr().String() + "/pocketbook?sslmode=disable"
+	if err := closed.Close(); err != nil {
+		t.Fatalf("close listener: %v", err)
+	}
+
 	tests := []struct {
 		name string
 		env  map[string]string
+		// wantInError is a part of what the line of the failure says.
+		wantInError string
 	}{
 		{name: "address in use", env: map[string]string{"WALLET_HTTP_ADDR": busy.Addr().String()}},
 		{name: "shutdown timeout that is not a duration", env: map[string]string{"WALLET_SHUTDOWN_TIMEOUT": "ten seconds"}},
 		{name: "shutdown timeout that is not positive", env: map[string]string{"WALLET_SHUTDOWN_TIMEOUT": "0s"}},
 		{name: "traces endpoint that is not a URL", env: map[string]string{"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "localhost:4318"}},
+		{
+			// The variable is required: the line names it.
+			name:        "no connection string",
+			env:         map[string]string{"WALLET_POSTGRES_DSN": ""},
+			wantInError: `"WALLET_POSTGRES_DSN" should not be empty`,
+		},
+		{
+			name:        "connection string that is not one",
+			env:         map[string]string{"WALLET_POSTGRES_DSN": "user=wallet password = " + passwordOfTheTest + " host"},
+			wantInError: "WALLET_POSTGRES_DSN: not a connection string of PostgreSQL",
+		},
+		{
+			name:        "database that is down",
+			env:         map[string]string{"WALLET_POSTGRES_DSN": databaseDown},
+			wantInError: "reach PostgreSQL",
+		},
+		{
+			name:        "reconcile interval that is not positive",
+			env:         map[string]string{"WALLET_RECONCILE_INTERVAL": "0s"},
+			wantInError: "WALLET_RECONCILE_INTERVAL: must be positive",
+		},
+		{
+			name:        "reconcile timeout that is not positive",
+			env:         map[string]string{"WALLET_RECONCILE_TIMEOUT": "-1s"},
+			wantInError: "WALLET_RECONCILE_TIMEOUT: must be positive",
+		},
 	}
 
 	for _, tt := range tests {
@@ -249,6 +307,7 @@ func TestProcessFailsToStart(t *testing.T) {
 			env := map[string]string{
 				"WALLET_HTTP_ADDR":                   "127.0.0.1:0",
 				"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://127.0.0.1:1/v1/traces",
+				"WALLET_POSTGRES_DSN":                newDatabase(t),
 			}
 			for key, value := range tt.env {
 				env[key] = value
@@ -263,11 +322,64 @@ func TestProcessFailsToStart(t *testing.T) {
 				t.Errorf("the process wrote to stderr, want every line on stdout:\n%s", stderr)
 			}
 			if len(service.lines) != 1 || service.lines[0]["msg"] != "wallet-service failed" || service.lines[0]["level"] != "ERROR" {
-				t.Errorf("lines = %v, want the one line of the failure", service.lines)
+				t.Fatalf("lines = %v, want the one line of the failure", service.lines)
+			}
+			said, _ := service.lines[0]["error"].(string)
+			if !strings.Contains(said, tt.wantInError) {
+				t.Errorf("the failure says %q, want it to contain %q", said, tt.wantInError)
+			}
+			if strings.Contains(service.printed.String(), passwordOfTheTest) {
+				t.Errorf("the process printed the password of its connection string:\n%s", service.printed.String())
 			}
 		})
 	}
 }
+
+// The connection string is the one secret the service holds. A service whose
+// database goes away writes an error line at every check of the ledger: none
+// of them, and nothing else the process prints, shows the password.
+func TestProcessNeverPrintsItsPassword(t *testing.T) {
+	dsn, err := url.Parse(newDatabase(t))
+	if err != nil {
+		t.Fatalf("parse the connection string of the stand: %v", err)
+	}
+	// Made up at random when the stand started: it is in a line only if the
+	// service put it there.
+	password, _ := dsn.User.Password()
+	database := strings.TrimPrefix(dsn.Path, "/")
+
+	service := startProcess(t, map[string]string{
+		"WALLET_HTTP_ADDR":                   "127.0.0.1:0",
+		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://127.0.0.1:1/v1/traces",
+		"WALLET_POSTGRES_DSN":                dsn.String(),
+		"WALLET_RECONCILE_INTERVAL":          "20ms",
+	})
+	service.waitFor(t, "wallet-service started")
+
+	// The database is dropped under the service, its connections with it.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := theStand.Admin(ctx, "postgres", "DROP DATABASE "+database+" WITH (FORCE)"); err != nil {
+		t.Fatalf("drop the database: %v", err)
+	}
+	// The connection that was cut, then the database that is not there.
+	service.waitFor(t, "ledger check failed")
+	service.waitFor(t, "ledger check failed")
+
+	if code, _ := service.stop(t, syscall.SIGTERM); code != 0 {
+		t.Errorf("exit code = %d, want 0: the service stops cleanly without its database", code)
+	}
+	if password == "" || strings.Contains(service.printed.String(), password) {
+		t.Errorf("the process printed the password %q of its connection string:\n%s", password, service.printed.String())
+	}
+	if stderr := service.stderr.String(); stderr != "" {
+		t.Errorf("the process wrote to stderr, want every line on stdout:\n%s", stderr)
+	}
+}
+
+// passwordOfTheTest stands in a connection string where a real password
+// would: nothing the process prints may show it.
+const passwordOfTheTest = "pa55word-of-the-test"
 
 // serviceProcess is wallet-service running as a process of its own.
 type serviceProcess struct {
@@ -276,8 +388,10 @@ type serviceProcess struct {
 	// output carries the lines of stdout as they are printed and is closed
 	// when the process has exited.
 	output chan string
-	// lines are the lines read so far, decoded.
-	lines []map[string]any
+	// lines are the lines read so far, decoded; printed is the same lines
+	// as the process wrote them.
+	lines   []map[string]any
+	printed strings.Builder
 }
 
 // startProcess starts the test binary as wallet-service with env as its
@@ -324,6 +438,7 @@ func (p *serviceProcess) next(t *testing.T) (map[string]any, bool) {
 		if !open {
 			return nil, false
 		}
+		p.printed.WriteString(text + "\n")
 		var line map[string]any
 		if err := json.Unmarshal([]byte(text), &line); err != nil {
 			t.Errorf("a line of stdout is not a JSON object: %q", text)
@@ -475,9 +590,10 @@ func (c *testCollector) traceIDs() []string {
 	return append([]string(nil), c.ids...)
 }
 
-// The defaults of the service must be the values of .env.example: the README
-// starts it with no environment next to a stand that make built from that
-// file.
+// The defaults of the service must be the values of .env.example: the stand
+// is built from that file, and the README starts the service with it as the
+// environment. The connection string is the exception: it has no default in
+// the code, so the file only has to set it.
 func TestDefaultsMatchEnvExample(t *testing.T) {
 	data, err := os.ReadFile("../../.env.example")
 	if err != nil {
@@ -493,9 +609,9 @@ func TestDefaultsMatchEnvExample(t *testing.T) {
 		}
 	}
 
-	defaults, err := configFromEnv(nil)
+	defaults, err := configFromEnv([]string{"WALLET_POSTGRES_DSN=" + example["WALLET_POSTGRES_DSN"]})
 	if err != nil {
-		t.Fatalf("configFromEnv: %v", err)
+		t.Fatalf("configFromEnv with the connection string of .env.example alone: %v", err)
 	}
 	fromExample, err := configFromEnv(exampleEnviron)
 	if err != nil {
@@ -508,6 +624,9 @@ func TestDefaultsMatchEnvExample(t *testing.T) {
 		{variable: "WALLET_HTTP_ADDR"},
 		{variable: "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"},
 		{variable: "WALLET_SHUTDOWN_TIMEOUT"},
+		{variable: "WALLET_POSTGRES_DSN"},
+		{variable: "WALLET_RECONCILE_INTERVAL"},
+		{variable: "WALLET_RECONCILE_TIMEOUT"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.variable, func(t *testing.T) {
