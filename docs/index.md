@@ -169,6 +169,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100108](records/DEC/DEC-100108.md) 1) Образ ghcr.io/cloudnative-pg/pgbouncer:1.26.1-202611251233-trixie (PGDG-пакет 1.26.1, Debian, есть sh и psq… · docs · accepted
 - [DEC-100109](records/DEC/DEC-100109.md) 1) Пункт 5 DEC-100108 отменён: тесты ledger держат 50/40/20/15 вызовов. atOnce открывае… · docs · accepted
 - [DEC-100110](records/DEC/DEC-100110.md) Б. Свой пул пулера для фона · docs · accepted
+- [DEC-100111](records/DEC/DEC-100111.md) Как в рабочем ответе · docs · accepted
 
 ## Specs
 
