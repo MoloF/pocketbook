@@ -156,6 +156,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100099](records/DEC/DEC-100099.md) 1. На стенде появляется Grafana Pyroscope: контейнер в compose (в kind — на этапе 11)… · docs · accepted
 - [DEC-100100](records/DEC/DEC-100100.md) Отдельной задачей сразу после этапа 4 · docs · accepted
 - [DEC-100101](records/DEC/DEC-100101.md) PostgreSQL стенда docker-compose работает с настройкой fsync=off: журнал пишется в п… · docs · accepted
+- [DEC-100102](records/DEC/DEC-100102.md) 1) Тесты: модуль kafka из testcontainers образ стенда apache/kafka не запускает (он по… · docs · accepted
 
 ## Specs
 
