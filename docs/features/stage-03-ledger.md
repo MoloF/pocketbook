@@ -2,7 +2,8 @@
 id: RM-0003
 rev: 2
 class: spec
-status: draft
+status: shipped
+shipped: "2026-12-10"
 title: "Этап 3. Ledger"
 parent: MEC-LEDGER
 scope: [money]

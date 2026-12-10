@@ -156,7 +156,6 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 
 ## Specs
 
-- [docs/features/stage-03-ledger.md](features/stage-03-ledger.md) Этап 3. Ledger · money · draft
 - [docs/features/stage-04-shared-packages.md](features/stage-04-shared-packages.md) Этап 4. Общие пакеты · events · draft
 - [docs/features/stage-05-bet-placement.md](features/stage-05-bet-placement.md) Этап 5. Приём ставки · betting · draft
 - [docs/features/stage-06-feed-and-line.md](features/stage-06-feed-and-line.md) Этап 6. Фид и линия · betting · draft
@@ -171,3 +170,4 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [ADR-100004](adr/ADR-100004-typed-contracts-protobuf-buf.md) superseded-by ADR-100005
 - [docs/features/stage-01-skeleton.md](features/stage-01-skeleton.md) shipped
 - [docs/features/stage-02-contracts.md](features/stage-02-contracts.md) shipped
+- [docs/features/stage-03-ledger.md](features/stage-03-ledger.md) shipped
