@@ -153,6 +153,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100096](records/DEC/DEC-100096.md) Сторож включён всегда · docs · accepted
 - [DEC-100097](records/DEC/DEC-100097.md) Значения лежат в структурах конфигурации пакетов; переменные окруж… · docs · accepted
 - [DEC-100098](records/DEC/DEC-100098.md) 1) Kafka: franz-go, точная версия в go.mod на день реализации. Producer (acks=all, идемпо… · docs · accepted
+- [DEC-100099](records/DEC/DEC-100099.md) 1. На стенде появляется Grafana Pyroscope: контейнер в compose (в kind — на этапе 11)… · docs · accepted
 
 ## Specs
 
