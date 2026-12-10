@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -194,15 +195,21 @@ func serve(ctx context.Context, cfg Config, listener net.Listener) error {
 }
 
 // openLedger connects the service to its database and prepares the checks of
-// the ledger that run on it, with their metrics on /metrics. On an error
-// nothing is left open.
+// the ledger that run on it, with their metrics on /metrics and a watchdog
+// over every check. On an error nothing is left open.
 func openLedger(ctx context.Context, cfg Config, telemetry *obs.Telemetry) (*pgxpool.Pool, *reconciler, error) {
 	pool, err := openPool(ctx, cfg.PostgresDSN)
 	if err != nil {
 		return nil, nil, err
 	}
-	checks := newReconciler(pool, cfg.ReconcileInterval, cfg.ReconcileTimeout, telemetry.Logger)
-	if err := telemetry.Register(append(checks.metrics(), poolMetrics(pool)...)...); err != nil {
+	watchdog, err := obs.NewWatchdog(telemetry.Logger, obs.DefaultWatchdogConfig())
+	if err != nil {
+		pool.Close()
+		return nil, nil, err
+	}
+	checks := newReconciler(pool, cfg.ReconcileInterval, cfg.ReconcileTimeout, telemetry.Logger, watchdog)
+	metrics := slices.Concat(checks.metrics(), poolMetrics(pool), watchdog.Collectors())
+	if err := telemetry.Register(metrics...); err != nil {
 		pool.Close()
 		return nil, nil, err
 	}

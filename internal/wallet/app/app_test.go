@@ -20,7 +20,7 @@ import (
 	"go.uber.org/goleak"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/MoloF/pocketbook/internal/wallet/pgtest"
+	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
 // repoRoot is the root of the repository from the directory of this package.
@@ -28,13 +28,20 @@ const repoRoot = "../../.."
 
 // theStand is the PostgreSQL of the package: the service does not start
 // without its database. It is set by TestMain before the first test.
-var theStand *pgtest.Stand
+var theStand *standtest.Stand
 
 // TestMain fails the package if a test leaves a goroutine running: a service
 // that has returned from Run must have stopped everything it started, the
 // pool of connections and the checks of the ledger among it.
 func TestMain(m *testing.M) {
-	os.Exit(pgtest.Run(m, repoRoot, func(stand *pgtest.Stand) { theStand = stand }, closedConnOnItsWayOut))
+	os.Exit(standtest.Run(m, standtest.Config{
+		RepoRoot: repoRoot,
+		Postgres: &standtest.Postgres{
+			Service:   "wallet",
+			Histories: standtest.ServiceHistories("wallet", "inbox", "outbox"),
+		},
+		Ignore: []goleak.Option{closedConnOnItsWayOut},
+	}, func(stand *standtest.Stand) { theStand = stand }))
 }
 
 // After net/http closes a connection whose request it could not read to the
@@ -43,7 +50,7 @@ func TestMain(m *testing.M) {
 // leak checks do not count it.
 var closedConnOnItsWayOut = goleak.IgnoreAnyFunction("net/http.(*conn).closeWriteAndWait")
 
-// AC-02: the test starts the service and gets 200 from /healthz and a
+// RM-0001 AC-02: the test starts the service and gets 200 from /healthz and a
 // Prometheus response from /metrics.
 func TestServiceAnswersHealthzAndMetrics(t *testing.T) {
 	collector := newFakeCollector(t)
@@ -514,6 +521,24 @@ func (s *runningService) healthzServed(t *testing.T) float64 {
 		}
 	}
 	return 0
+}
+
+// watchdogStalls returns watchdog_stalls_total of the loop, as /metrics of
+// the service reports it, and false when the loop has no series there.
+func (s *runningService) watchdogStalls(t *testing.T, loop string) (float64, bool) {
+	t.Helper()
+	status, body := s.do(t, http.MethodGet, "/metrics")
+	if status != http.StatusOK {
+		t.Fatalf("GET /metrics = %d, want 200", status)
+	}
+	for _, series := range parseMetrics(t, body)["watchdog_stalls_total"].GetMetric() {
+		for _, label := range series.GetLabel() {
+			if label.GetName() == "loop" && label.GetValue() == loop {
+				return series.GetCounter().GetValue(), true
+			}
+		}
+	}
+	return 0, false
 }
 
 // gauge returns the value of a gauge without labels on /metrics of the

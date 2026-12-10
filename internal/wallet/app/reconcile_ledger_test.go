@@ -261,7 +261,8 @@ func TestEveryWayOfBreakingTheLedgerReachesTheMetric(t *testing.T) {
 			player := soundLedger(ctx, t, pool)
 
 			var log bytes.Buffer
-			checks := newReconciler(pool, time.Minute, 30*time.Second, slog.New(slog.NewJSONHandler(&log, nil)))
+			logger := slog.New(slog.NewJSONHandler(&log, nil))
+			checks := newReconciler(pool, time.Minute, 30*time.Second, logger, newTestWatchdog(t, logger))
 			checks.check(ctx)
 			if got := gaugeValue(t, checks.violations); got != 0 || log.Len() != 0 {
 				t.Fatalf("the check of the sound ledger published %v violations and wrote %q, want 0 and nothing", got, log.String())
