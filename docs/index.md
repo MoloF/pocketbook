@@ -158,6 +158,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100101](records/DEC/DEC-100101.md) PostgreSQL стенда docker-compose работает с настройкой fsync=off: журнал пишется в п… · docs · accepted
 - [DEC-100102](records/DEC/DEC-100102.md) 1) Тесты: модуль kafka из testcontainers образ стенда apache/kafka не запускает (он по… · docs · accepted
 - [DEC-100103](records/DEC/DEC-100103.md) 1) outbox.Add принимает сообщение с методом GetEnvelope (конверт из gen/): тип и event… · docs · accepted
+- [DEC-100104](records/DEC/DEC-100104.md) Заменяет PR-100155. · docs · accepted
 
 ## Specs
 
