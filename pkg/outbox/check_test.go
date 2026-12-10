@@ -111,7 +111,9 @@ func TestCheckRefusesARoleWithoutASchemaOfItsOwn(t *testing.T) {
 }
 
 // poolWithSearchPath returns a pool to a database of the test whose
-// sessions have the given search path instead of the one of the role.
+// sessions have the given search path instead of the one of the role. The
+// pool goes through PgBouncer, which keeps the value the client started
+// with and sets it on every server connection the client gets.
 func poolWithSearchPath(ctx context.Context, t *testing.T, searchPath string) *pgxpool.Pool {
 	t.Helper()
 	config, err := pgxpool.ParseConfig(theStand.NewDatabase(ctx, t))

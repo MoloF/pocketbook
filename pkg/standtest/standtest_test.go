@@ -1,7 +1,6 @@
 package standtest
 
 import (
-	"encoding/json"
 	"maps"
 	"os"
 	"slices"
@@ -29,6 +28,7 @@ func TestImagesAreTheOnesOfTheStand(t *testing.T) {
 		image string
 	}{
 		{name: "PostgreSQL", image: PostgresImage},
+		{name: "PgBouncer", image: PgBouncerImage},
 		{name: "Kafka", image: KafkaImage},
 	}
 	for _, tt := range tests {
@@ -44,25 +44,9 @@ func TestImagesAreTheOnesOfTheStand(t *testing.T) {
 // The PostgreSQL of the tests is started with the command of the stand: a
 // server setting given to one and not to the other fails here.
 func TestPostgresCommandIsTheOneOfTheStand(t *testing.T) {
-	_, service, found := strings.Cut(readCompose(t), "\n  postgres:\n")
-	if !found {
-		t.Fatalf("%s has no service postgres", composeFile)
-	}
-	var ofTheStand []string
-	for line := range strings.SplitSeq(service, "\n") {
-		// The keys of the service are four spaces in. A line that is two
-		// spaces in belongs to what follows the service.
-		if len(line) > 2 && strings.HasPrefix(line, "  ") && line[2] != ' ' {
-			break
-		}
-		command, isCommand := strings.CutPrefix(line, "    command: ")
-		if !isCommand {
-			continue
-		}
-		// The file writes the command as a list in brackets, which is JSON.
-		if err := json.Unmarshal([]byte(command), &ofTheStand); err != nil {
-			t.Fatalf("%s, command of postgres: cannot read %q: %v", composeFile, command, err)
-		}
+	ofTheStand, err := composeCommand(readCompose(t), "postgres")
+	if err != nil {
+		t.Fatalf("%s: %v", composeFile, err)
 	}
 	if !slices.Equal(ofTheStand, postgresCommand) {
 		t.Errorf("the tests start PostgreSQL with %q, %s with %q", postgresCommand, composeFile, ofTheStand)
@@ -149,5 +133,87 @@ func TestStandThatCannotBePreparedIsAnError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), initScript) {
 		t.Errorf("the error does not name the file that is missing, %s: %v", initScript, err)
+	}
+}
+
+// The PgBouncer of the tests is started as compose.yaml starts the one of
+// the stand: the same script with the same files where compose.yaml mounts
+// them, the passwords in the same variables and the same signal to stop. A
+// change to one and not to the other fails here.
+func TestPgBouncerIsStartedAsOnTheStand(t *testing.T) {
+	compose := readCompose(t)
+	_, service, found := strings.Cut(compose, "\n  pgbouncer:\n")
+	if !found {
+		t.Fatalf("%s has no service pgbouncer", composeFile)
+	}
+	service, _, _ = strings.Cut(service, "\n\n")
+	for _, line := range []string{
+		`    entrypoint: ["sh", "` + pgbouncerStartPath + `"]`,
+		"    stop_signal: " + pgbouncerStopSignal,
+		"      - ./pgbouncer/pgbouncer.ini:" + pgbouncerConfigPath + ":ro",
+		"      - ./pgbouncer/pg_hba.conf:" + pgbouncerHBAPath + ":ro",
+		"      - ./pgbouncer/start.sh:" + pgbouncerStartPath + ":ro",
+	} {
+		if !strings.Contains(service, line+"\n") {
+			t.Errorf("the service pgbouncer of %s has no line %q: the tests start PgBouncer another way", composeFile, strings.TrimSpace(line))
+		}
+	}
+
+	ofTheStand := slices.Sorted(maps.Keys(composeEnvironment(t, compose, "pgbouncer")))
+	ofTheTests := slices.Sorted(maps.Keys((&postgresStand{service: "wallet"}).pgbouncerPasswords()))
+	if !slices.Equal(ofTheStand, ofTheTests) {
+		t.Errorf("start.sh gets %v on the stand and %v in the tests", ofTheStand, ofTheTests)
+	}
+
+	// The file start.sh writes is the one PgBouncer reads, and so is the
+	// pg_hba.conf the tests copy where compose.yaml mounts it.
+	config := readFile(t, pgbouncerFile)
+	if !strings.Contains(config, "\nauth_file = "+pgbouncerAuthFilePath+"\n") {
+		t.Errorf("%s does not read its passwords from %s", pgbouncerFile, pgbouncerAuthFilePath)
+	}
+	if !strings.Contains(config, "\nauth_hba_file = "+pgbouncerHBAPath+"\n") {
+		t.Errorf("%s does not read pg_hba.conf from %s", pgbouncerFile, pgbouncerHBAPath)
+	}
+	if script := readFile(t, "../../"+pgbouncerStart); !strings.Contains(script, "\nauth_file="+pgbouncerAuthFilePath+"\n") {
+		t.Errorf("%s does not write the passwords to %s", pgbouncerStart, pgbouncerAuthFilePath)
+	}
+}
+
+// The configuration of the tests is the one of the stand with one line
+// more: the alias * of the databases of the tests; and so is pg_hba.conf,
+// with the line that lets the role of the service in to them.
+func TestPgBouncerConfigOfTheTestsIsTheOneOfTheStand(t *testing.T) {
+	// The line is written out here, not taken from the code that adds it:
+	// a weaker line, one that lets in every user or no password, fails.
+	const testLine = "host all wallet all scram-sha-256\n"
+	hbaOfTheTests, err := testHBA(repoRoot, "wallet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hbaOfTheTests != readFile(t, pgbouncerHBAFile)+testLine {
+		t.Errorf("pg_hba.conf of the tests is not the one of the stand with %q:\n%s", testLine, hbaOfTheTests)
+	}
+
+	ofTheStand := readFile(t, pgbouncerFile)
+	ofTheTests, err := testConfig(repoRoot, TestDatabaseServerConns, testDatabaseClients)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := testAlias(TestDatabaseServerConns, testDatabaseClients) + "\n"
+	if strings.Replace(ofTheTests, line, "", 1) != ofTheStand {
+		t.Errorf("the configuration of the tests is not the one of the stand with %q", line)
+	}
+	// The alias has every limit an alias of the stand must have.
+	ini, err := parsePgBouncerINI(ofTheTests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"pool_size", "max_db_connections", "max_db_client_connections"} {
+		if _, err := positive(ini.databases["*"], name); err != nil {
+			t.Errorf("alias *: %v", err)
+		}
+	}
+	if ini.databases["*"]["pool_mode"] != "transaction" || ini.databases["*"]["reserve_pool_size"] != "0" {
+		t.Errorf("alias * = %v, want transaction mode and no reserve", ini.databases["*"])
 	}
 }
