@@ -37,10 +37,10 @@ jobs:
   # Linters with the import boundaries and the Terraform checks, tests with
   # the race detector, buf.
   #
-  # The tests need Docker, which the runner has: the ledger, the service and
-  # the load harness are tested against PostgreSQL in containers the tests
-  # start and remove themselves. `make test` fails without Docker, it does
-  # not skip them.
+  # The tests need Docker, which the runner has: the ledger, the service, the
+  # load harness and the shared packages are tested against PostgreSQL and
+  # Kafka in containers the tests start and remove themselves. `make test`
+  # fails without Docker, it does not skip them.
   checks:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -72,14 +72,15 @@ jobs:
       # never updated under its key, so the key follows the Go sources: a
       # run on new sources starts from the latest cache and saves its own.
       # The contracts and buf.gen.yaml are sources too, and so are the SQL
-      # files and the sqlc configuration of a service: the Go code in gen/
-      # and the code of the queries are generated from them during the run
-      # and do not exist yet when the key is computed. The migrations are
-      # among the SQL files: the tests apply them.
+      # files and the sqlc configuration of a service or of a shared
+      # package: the Go code in gen/ and the code of the queries are
+      # generated from them during the run and do not exist yet when the key
+      # is computed. The migrations are among the SQL files: the tests apply
+      # them.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/go-build
-          key: checks-go-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', '**/*.go', 'proto/**', 'buf.gen.yaml', '**/*.sql', 'internal/*/sqlc.yaml') }}
+          key: checks-go-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', '**/*.go', 'proto/**', 'buf.gen.yaml', '**/*.sql', 'internal/*/sqlc.yaml', 'pkg/*/sqlc.yaml') }}
           restore-keys: |
             checks-go-${{ runner.os }}-${{ runner.arch }}-
 
@@ -87,8 +88,16 @@ jobs:
       - run: make test
       - run: make proto
 
-  # The local stand with its migrations, the load profiles with the soak run,
+  # The local stand with its topics and its migrations, the two load profiles,
   # the kind cluster through Terraform.
+  #
+  # A load profile drives three things at once: the service with requests,
+  # the ledger with operations on the database of the stand, and a pipeline
+  # of events that the load harness carries itself, from the outbox through
+  # a relay, the Kafka of the stand and a consumer with an inbox. The soak
+  # run does so for five minutes and fails on any of its thirty-one budgets:
+  # an event lost, processed twice or out of the order of its key among
+  # them, and a stall of the watchdog.
   stand:
     runs-on: ubuntu-26.04
     timeout-minutes: 40
@@ -109,23 +118,79 @@ jobs:
             ~/.cache/go-build
           key: stand-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile') }}
 
-      # The stand from nothing, with the migrations of the branch.
+      # The stand from nothing, with its topics and the migrations of the
+      # branch. `make up` itself fails when a topic is not as declared.
       - run: make up
 
       # `make up` has applied the migrations, so goose finds nothing to apply
       # when it is asked again. A `make up` that left the tables out would
       # have them created here, and this step would fail on it.
+      #
+      # goose says so once for every history: those of the two shared
+      # packages wallet-service uses, and the one of the service. Fewer
+      # lines mean that a history was applied only now, or was not asked
+      # for at all.
       - name: A second make migrate applies nothing
         run: |
           make migrate 2>&1 | tee "$RUNNER_TEMP/migrate-again.log"
-          grep -q 'goose: no migrations to run' "$RUNNER_TEMP/migrate-again.log"
+          histories=$(grep -c 'goose: no migrations to run' "$RUNNER_TEMP/migrate-again.log" || true)
+          if [ "$histories" -ne 3 ]; then
+            echo "goose found nothing to apply in $histories histories, want 3: inbox, outbox and wallet"
+            exit 1
+          fi
 
+      # The SQL of a shared package names no schema: its tables are in the
+      # schema of the service because the role of the service says so. A
+      # history applied under another account, or a role without its search
+      # path, would leave them in public.
+      - name: The tables of the shared packages are in the schema of the service
+        run: |
+          query="SELECT schemaname || '.' || tablename FROM pg_tables WHERE schemaname IN ('wallet', 'public') ORDER BY 1"
+          tables=$(docker compose --env-file .env --file deploy/compose/compose.yaml exec --no-TTY postgres \
+            sh -c 'psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --tuples-only --no-align --command "$0"' "$query")
+          echo "$tables"
+          for table in goose_db_version goose_db_version_inbox goose_db_version_outbox inbox outbox_events outbox_relay_lease; do
+            if ! echo "$tables" | grep -qxF "wallet.$table"; then
+              echo "the schema wallet has no table $table"
+              exit 1
+            fi
+          done
+          if echo "$tables" | grep -q '^public\.'; then
+            echo "tables in the schema public, want none"
+            exit 1
+          fi
+
+      # The producer of the Kafka distribution asks the broker to create the
+      # topic it writes to, and a broker that creates topics by itself would.
+      # The send is expected to fail; what counts is the list afterwards.
+      - name: A topic that is not declared is not created
+        run: |
+          port=$(grep '^KAFKA_PORT=' .env | cut -d = -f 2)
+          docker compose --env-file .env --file deploy/compose/compose.yaml exec --no-TTY kafka \
+            sh -c "echo probe | /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:$port --topic not.declared --producer-property max.block.ms=5000" || true
+          topics=$(docker compose --env-file .env --file deploy/compose/compose.yaml exec --no-TTY kafka \
+            /opt/kafka/bin/kafka-topics.sh --bootstrap-server "localhost:$port" --list)
+          echo "$topics"
+          if echo "$topics" | grep -qxF 'not.declared'; then
+            echo "the broker created the topic not.declared, which nothing declares"
+            exit 1
+          fi
+
+      # The smoke profile: half a minute, and of the pipeline only the budgets
+      # that are zero. The harness creates the topic of its pipeline,
+      # load.soak, itself: the stand declares the topics of the services
+      # only.
       - run: make load
+
+      # The soak run, on the stand the smoke profile has just used: its
+      # pipeline goes on from the offsets the smoke run committed.
       - run: make load PROFILE=soak
 
       # Also after a failed load step: a run that broke a budget is the one
-      # whose report is needed. The service logs next to the reports are
-      # large and stay on the runner.
+      # whose report is needed. The log of the pipeline, where its relay and
+      # its consumer say what went wrong, and the goroutine dumps of the
+      # watchdog, if it wrote any, go with the reports. The service logs
+      # next to them are large and stay on the runner.
       - name: Upload the load reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -134,6 +199,8 @@ jobs:
           path: |
             load/reports/*.md
             load/reports/*.json
+            load/reports/*-pipeline.log
+            load/reports/watchdog-*.txt
 
       - run: make down
 
