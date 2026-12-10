@@ -142,6 +142,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100087](records/DEC/DEC-100087.md) Предел в модуле денег: 512 байт · docs · accepted
 - [DEC-100088](records/DEC/DEC-100088.md) После конца операций ledger программа ждёт один период сверки и ещё пят… · docs · accepted
 - [DEC-100089](records/DEC/DEC-100089.md) Отсекает модуль ставок (этап расчёта) · docs · accepted
+- [DEC-100090](records/DEC/DEC-100090.md) 1. Дельта топика сериализуется один раз; всем подписчикам в очередь и… · docs · accepted
 
 ## Specs
 
