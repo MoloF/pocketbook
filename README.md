@@ -68,7 +68,8 @@ Two of the lines are there because of what the repository does not hold:
   command: `make: *** [proto] Error 1`, exit code 2. Go on with the next line, or create
   the branch with `git fetch origin main:main`. See
   [The generated code is not in the repository](#the-generated-code-is-not-in-the-repository).
-- A password in the code. The service does not start without `WALLET_POSTGRES_DSN`, and
+- A password in the code. The service does not start without `WALLET_POSTGRES_DSN`, its
+  connection string through PgBouncer, and
   it does not read `.env` itself. `set -a; . ./.env` puts every line of `.env` into the
   environment of the one command, in a subshell, so nothing stays behind in your shell.
   A plain `go run ./cmd/wallet` stops with `environment variable "WALLET_POSTGRES_DSN"
@@ -81,14 +82,14 @@ something already answers there, so a service started by hand has to be stopped 
 
 | Command | What it does |
 | --- | --- |
-| `make up` | Starts the local stand, declares its Kafka topics, then applies the migrations with `make migrate`. Returns 0 only when all nine containers are ready, the seven topics are as declared and the migrations are applied. See [Topics](#topics). |
+| `make up` | Starts the local stand, declares its Kafka topics, then applies the migrations with `make migrate`. Returns 0 only when all ten containers are ready, the seven topics are as declared and the migrations are applied. See [Topics](#topics) and [PgBouncer](#pgbouncer-and-the-limits-of-the-connections). |
 | `make down` | Removes the containers of the stand, their data and its network. |
 | `make test` | Generates the Go code of the contracts into `gen/` and the code of the SQL queries, then `go test -race ./...`. Needs Docker. See [Tests](#tests). |
 | `make lint` | Generates the same code; then golangci-lint with the import boundaries, a proof that every fixture breaking a boundary is rejected, and a proof that every call that builds money from a float or turns it into one is rejected; then `terraform fmt -check`, `terraform validate` and tflint for `infra/`. |
 | `make proto` | Generates the same code, then `buf lint` and `buf breaking` against the local branch `main`. See [Contracts](#contracts). |
-| `make migrate` | For every `internal/<service>/migrations/`: applies with goose the migrations of the shared packages the service uses, then those of the service, each as a history of its own in the schema of the service. With nothing new to apply it says so, once a history, and returns 0. Needs `make up`, which also calls it. See [Migrations](#migrations). |
-| `make load` | Smoke profile: 30 s of `GET /healthz` at 20 requests/s, 10 operations of the ledger a second on the database of the stand and 20 events a second through the outbox, Kafka and a consumer with an inbox; then 6 s until the last sample, 36 s in all. Eight budgets: zero errors of the requests and of the ledger, zero violations of the ledger invariants, a last successful check of them no older than 15 s, no event lost, processed twice or out of order, no stall of the watchdog. Generates the code first. Needs `make up`. |
-| `make load PROFILE=soak` | Soak run: 5 minutes of 100 requests/s, 50 ledger operations a second and 100 events a second, 306 s with the last sample; a report in `load/reports/`, a non-zero exit code when one of the thirty-one budgets is exceeded. Needs `make up`. See [Soak numbers](#soak-numbers). |
+| `make migrate` | For every `internal/<service>/migrations/`: applies with goose the migrations of the shared packages the service uses, then those of the service, each as a history of its own in the schema of the service, by the connection string of the migrations, to PostgreSQL directly. With nothing new to apply it says so, once a history, and returns 0. Needs `make up`, which also calls it. See [Migrations](#migrations). |
+| `make load` | Smoke profile: 30 s of `GET /healthz` at 20 requests/s, 10 operations of the ledger a second on the database of the stand and 20 events a second through the outbox, Kafka and a consumer with an inbox; then 6 s until the last sample, 36 s in all. Nine budgets: zero errors of the requests and of the ledger, zero violations of the ledger invariants, a last successful check of them no older than 15 s, no event lost, processed twice or out of order, no stall of the watchdog, no client of the service or of the load waiting over 100 ms for a server connection in PgBouncer. Generates the code first. Needs `make up`. |
+| `make load PROFILE=soak` | Soak run: 5 minutes of 100 requests/s, 50 ledger operations a second and 100 events a second, 306 s with the last sample; a report in `load/reports/`, a non-zero exit code when one of the thirty-two budgets is exceeded. Needs `make up`. See [Soak numbers](#soak-numbers). |
 | `make infra-up` | Creates the kind cluster `pocketbook` through Terraform and returns 0 only when its node is Ready. |
 | `make infra-down` | Removes the cluster. |
 
@@ -100,9 +101,9 @@ that the Docker daemon answers and say so when it does not.
 
 ### docker-compose: the infrastructure for the fast loop
 
-`make up` starts what a service under development needs around it: PostgreSQL, Kafka (one
-KRaft node), Redis, Keycloak in development mode, the OpenTelemetry Collector, Prometheus,
-Grafana, Loki and Tempo. The services themselves are not in the stand: they run on the
+`make up` starts what a service under development needs around it: PostgreSQL with
+PgBouncer in front of it, Kafka (one KRaft node), Redis, Keycloak in development mode, the
+OpenTelemetry Collector, Prometheus, Grafana, Loki and Tempo. The services themselves are not in the stand: they run on the
 host with `go run` and reach it through ports published on `127.0.0.1`.
 
 The stand keeps nothing between runs. There are no named volumes, and `make down` removes
@@ -119,6 +120,67 @@ two differ.
 
 Loki is up and connected to Grafana but empty: the services log to stdout and nothing
 ships the lines there yet.
+
+### PgBouncer and the limits of the connections
+
+A service reaches PostgreSQL only through PgBouncer, in transaction mode: a server
+connection is lent to a client for one transaction and taken back at its end, so a
+service keeps nothing in a session. The migrations do not go through it: `make migrate`
+connects to PostgreSQL directly. The role is one and so is its password; the connection
+strings are two, `WALLET_POSTGRES_DSN` through PgBouncer and `WALLET_POSTGRES_MIGRATE_DSN`
+directly. The load harness has a third, `WALLET_LOAD_POSTGRES_DSN`, to an alias of its
+own: it runs under the role of the service, and its load must not take the connections
+of the service.
+
+Every role has limits of its own on every layer, written out and not left to a default,
+so that no service can take the connections of another. There is no reserve pool: a
+limit is the most a client gets. Every alias belongs to one user:
+`deploy/compose/pgbouncer/pg_hba.conf` lets the user `wallet` in to its two aliases and
+the account of the console in to the console, and refuses anyone else, so the limits of
+an alias are those of one user. The aliases of a user fit into the limits of the user,
+and the users into `max_client_conn` of PgBouncer. For the role `wallet`:
+
+| Layer | Where | Limit |
+| --- | --- | --- |
+| Pool of wallet-service | `WALLET_POSTGRES_POOL_MAX_CONNS` | 10 connections a replica |
+| Alias `wallet` in PgBouncer | `deploy/compose/pgbouncer/pgbouncer.ini` | 40 clients (4 replicas of 10), 10 server connections |
+| Alias `wallet_load` in PgBouncer | same | 48 clients (the pools of the harness, 16 and 32), 28 server connections |
+| User `wallet` in PgBouncer | same | 88 clients, 38 server connections: its two aliases together |
+| Role `wallet` in PostgreSQL | `deploy/compose/postgres/init.sh` | `CONNECTION LIMIT 40`: the 38 of PgBouncer and 2 for the migrations |
+
+PostgreSQL has `max_connections` 100, 3 of them kept for the account of the stand; the
+limits of all the roles leave at least 10 of the rest free. A client that waits 5 s for a
+server connection gets an error (`query_wait_timeout`), and a transaction left open and
+idle for 30 s loses its client.
+
+The driver stays in its default mode, which prepares every statement under a name.
+PgBouncer keeps up to 200 such statements on every server connection and prepares one
+again where a transaction lands on a connection that lacks it
+(`max_prepared_statements`).
+
+The image is `ghcr.io/cloudnative-pg/pgbouncer:1.26.1-202611251233-trixie`: PgBouncer
+1.26.1 from the packages of the PostgreSQL project, built by CloudNativePG; the project of
+PgBouncer publishes no image of its own. PgBouncer takes the passwords of its users from
+a file and nothing from its environment, so `deploy/compose/pgbouncer/start.sh` writes the
+file from the environment of the container, `WALLET_POSTGRES_PASSWORD` and
+`PGBOUNCER_STATS_PASSWORD`, and then starts PgBouncer. `pgbouncer_stats` is an account of
+PgBouncer only: it reads the console of statistics (`SHOW POOLS` and the like), where the
+load harness reads the waits of the pools.
+
+`compose.yaml` stops PgBouncer with SIGINT: on SIGTERM, the default of Docker,
+PgBouncer 1.26 waits until every client has left, and a service still connected would
+hold `make down` for the whole stop timeout. SIGINT waits for the transactions in flight
+only.
+
+A test of `pkg/standtest` reads `compose.yaml`, `init.sh`, `pgbouncer.ini` and
+`pg_hba.conf` and fails when a role that logs in has no limit, a user or an alias of
+PgBouncer lacks one, a pool mode is not `transaction`, a reserve is set, the stand has the
+alias `*`, an alias belongs to no user or to more than one, the aliases of a user do not
+fit into the user, the users into `max_client_conn`, or the limits into
+`max_connections`. Another starts two roles in front of a PostgreSQL that has no room to
+spare, lets one take every connection it may take, and requires the other to be answered
+within 200 ms without waiting for a server connection, and to be refused on an alias of
+the first.
 
 ### Topics
 
@@ -178,7 +240,7 @@ Local values live in `.env`, which `make` creates from `.env.example` and git do
 track. Nothing in it is a secret: the accounts are those of a stand that listens on
 `127.0.0.1` only. `make` and docker compose read the file; the service does not. It reads
 plain environment variables and falls back to the defaults of the table, which are the
-values of `.env.example`. The connection string is the exception: it holds a password, so
+values of `.env.example`. A connection string is the exception: it holds a password, so
 the code has no default for it, and the value lives in `.env.example` and in the
 environment only.
 
@@ -189,8 +251,13 @@ environment only.
 | `WALLET_RECONCILE_INTERVAL` | `1m` | How often the service checks the invariants of the ledger. |
 | `WALLET_RECONCILE_TIMEOUT` | `30s` | How long one check may take before it is given up. |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | `http://localhost:4318/v1/traces` | Collector endpoint the service sends every span to. |
-| `WALLET_POSTGRES_DSN` | `postgres://wallet:wallet@127.0.0.1:5432/pocketbook?sslmode=disable` | **Required, no default in the code.** Connection string of the role `wallet`. The service connects by it, `make migrate` gives it to goose and `make load` to the service and to the harness. |
-| `WALLET_POSTGRES_PASSWORD` | `wallet` | Password the stand gives the role `wallet` when it creates it. Read by the stand only; the connection string repeats it. |
+| `WALLET_POSTGRES_DSN` | `postgres://wallet:wallet@127.0.0.1:6432/wallet?sslmode=disable` | **Required, no default in the code.** Connection string of the role `wallet` through PgBouncer, to its alias `wallet`. The service connects by it, and `make load` gives it to the service it starts. |
+| `WALLET_POSTGRES_POOL_MAX_CONNS` | `10` | Most connections the pool of the service opens; above zero. PgBouncer lets in 40 clients of the service, room for 4 replicas. |
+| `WALLET_POSTGRES_MIGRATE_DSN` | `postgres://wallet:wallet@127.0.0.1:5432/pocketbook?sslmode=disable` | **Required by `make migrate`.** Connection string of the same role to PostgreSQL directly; `make migrate` gives it to goose. |
+| `WALLET_LOAD_POSTGRES_DSN` | `postgres://wallet:wallet@127.0.0.1:6432/wallet_load?sslmode=disable` | **Required by `make load`.** Connection string of the same role through PgBouncer, to the alias of the load harness. |
+| `WALLET_POSTGRES_PASSWORD` | `wallet` | Password the stand gives the role `wallet` when it creates it, and PgBouncer knows it by. Read by the stand only; the connection strings repeat it. |
+| `PGBOUNCER_STATS_PASSWORD` | `pgbouncer_stats` | Password of the account of the console of statistics of PgBouncer. Read by the stand only. |
+| `PGBOUNCER_STATS_DSN` | `postgres://pgbouncer_stats:pgbouncer_stats@127.0.0.1:6432/pgbouncer?sslmode=disable` | **Required by `make load`.** Connection string of that console; the harness reads the waits of the pools there. |
 | `TRACE_SAMPLING_DECISION_WAIT` | `30s` | How long the Collector waits before it decides whether to keep a trace. |
 | `TRACE_SAMPLING_SLOW_THRESHOLD_MS` | `500` | Traces slower than this are always kept. |
 | `TRACE_SAMPLING_REST_PERCENT` | `10` | Share of the remaining traces that is kept. Traces with an error are always kept. |
@@ -198,15 +265,16 @@ environment only.
 `make` creates `.env` only when it is missing. After a pull that changed `.env.example`,
 an old `.env` lacks the new lines: remove it and let `make` create it again. With a stale
 one `make up` stops in docker compose, before any container, with `required variable
-WALLET_POSTGRES_PASSWORD is missing a value`; on a stand that is already up,
-`make migrate` stops with `migrate: WALLET_POSTGRES_DSN is not set`.
+PGBOUNCER_PORT is missing a value`; on a stand that is already up, `make migrate` stops
+with `migrate: WALLET_POSTGRES_MIGRATE_DSN is not set`.
 
-The first six are the configuration of the service. It is one struct, `Config` in
+The first seven are the configuration of the service. It is one struct, `Config` in
 `internal/wallet/app/app.go`: the tag `env` of a field names its variable and the tag
 `envDefault` its default. The service fills the struct from its environment once, when it
 starts, with [caarlos0/env](https://github.com/caarlos0/env). The rules the configuration
 checks beyond the type of a field are in the method `Validate()` of the struct: the
-shutdown timeout, the reconcile interval and the reconcile timeout are above zero.
+shutdown timeout, the reconcile interval, the reconcile timeout and the size of the pool
+are above zero.
 
 - A variable that is set but empty gives the default, like a variable that is not set.
   For `WALLET_POSTGRES_DSN`, which has no default, both stop the service.
@@ -217,8 +285,8 @@ shutdown timeout, the reconcile interval and the reconcile timeout are above zer
   PostgreSQL` and no more: the error of the driver would quote the string. A database
   that cannot be reached is reported with the user, the database and the address, without
   the password.
-- The pool of connections has the default size of the driver: the number of CPUs, and at
-  least 4. So far the service uses one connection at a time, for the checks of the
+- The pool of connections opens up to `WALLET_POSTGRES_POOL_MAX_CONNS` connections, to
+  PgBouncer. So far the service uses one connection at a time, for the checks of the
   ledger.
 
 `(set -a; . ./.env; WALLET_SHUTDOWN_TIMEOUT='ten seconds' go run ./cmd/wallet)` prints
@@ -246,7 +314,8 @@ service has taken its port, and the database after the endpoint: the service wai
 | Port | Who listens | Variable |
 | --- | --- | --- |
 | 8081 | `wallet` service, on the host | `WALLET_HTTP_ADDR`; fixed under `make load` |
-| 5432 | PostgreSQL | `POSTGRES_PORT`, and the port inside `WALLET_POSTGRES_DSN` |
+| 5432 | PostgreSQL | `POSTGRES_PORT`, and the port inside `WALLET_POSTGRES_MIGRATE_DSN` |
+| 6432 | PgBouncer | `PGBOUNCER_PORT`, and the port inside `WALLET_POSTGRES_DSN`, `WALLET_LOAD_POSTGRES_DSN` and `PGBOUNCER_STATS_DSN` |
 | 9092 | Kafka | `KAFKA_PORT`; `make load` tells the harness to reach Kafka at `localhost:<KAFKA_PORT>` |
 | 6379 | Redis | `REDIS_PORT` |
 | 8080 | Keycloak | `KEYCLOAK_PORT` |
@@ -259,9 +328,11 @@ service has taken its port, and the database after the endpoint: the service wai
 
 When another program already holds a port of the stand, change it in `.env`. The port of
 PostgreSQL is written there twice: in `POSTGRES_PORT`, which the stand publishes, and
-inside `WALLET_POSTGRES_DSN`, by which the service, goose and the load harness connect.
-Change both, or they connect to the old port. The same holds for `POSTGRES_DB` and for the
-password of the role, `WALLET_POSTGRES_PASSWORD`. The accounts of the stand
+inside `WALLET_POSTGRES_MIGRATE_DSN`, by which goose connects. The port of PgBouncer is in
+`PGBOUNCER_PORT` and inside the three connection strings that go through it. Change them
+together, or they connect to the old port. The same holds for `POSTGRES_DB`, for the
+password of the role, `WALLET_POSTGRES_PASSWORD`, and for that of the console,
+`PGBOUNCER_STATS_PASSWORD`. The accounts of the stand
 (`POSTGRES_USER`, `KEYCLOAK_ADMIN_USER`, `GRAFANA_ADMIN_USER` and their passwords) are in
 `.env.example` as well.
 
@@ -701,14 +772,24 @@ tests end:
 | `pkg/kafkax` | | yes |
 
 - the images are those of the stand, and PostgreSQL is started with the command of the
-  stand, `postgres -c fsync=off`; a test fails when `compose.yaml` names another image
-  or another command;
+  stand, with `fsync=off` and the limits of the connections; a test fails when
+  `compose.yaml` names another image or another command;
 - PostgreSQL is built the way `make up` builds the stand: the script
   `deploy/compose/postgres/init.sh` creates the role and the schema, then the migrations
   are applied with the goose library, under the role of the service and in the order of
   `make migrate`: the shared packages, then the service;
+- a PgBouncer of the image of the stand stands in front of PostgreSQL, started by
+  `start.sh` with `pgbouncer.ini` of the stand and one alias more, `*`, for the databases
+  of the tests, which have no alias of their own: up to 38 server connections and 88
+  clients each, what the user `wallet` has; `pg_hba.conf` of the stand gets one line
+  more, which lets the user `wallet` in to them; a test fails when the tests start
+  PgBouncer otherwise than `compose.yaml` does;
 - every test gets a database of its own, a copy of that template, and connects under the
-  role `wallet`, not as an administrator;
+  role `wallet`, not as an administrator, through PgBouncer, as the service does; the
+  migrations of the template go to PostgreSQL directly, as `make migrate` does. A test
+  that calls the ledger from 50 clients at once has 38 of them in a transaction when the
+  calls start, as many as PgBouncer lends a database; the others wait in PgBouncer for a
+  server connection;
 - Kafka runs with the settings of the stand, and every test gets topics of its own;
 - the passwords are made up when the container starts.
 
@@ -777,11 +858,12 @@ apply goose says so, once for each of the three histories, and the command retur
   stand creates it, together with the role of the service, in
   `deploy/compose/postgres/init.sh`, when it creates the database.
 - A service has one PostgreSQL role, and the role owns the schema of the service. The
-  migrations run under it, by the connection string of the service: `make migrate` gives
-  goose `WALLET_POSTGRES_DSN` for `internal/wallet/migrations/`, in the environment
+  migrations run under it, by a connection string of their own that goes to PostgreSQL
+  directly, not through PgBouncer: `make migrate` gives goose
+  `WALLET_POSTGRES_MIGRATE_DSN` for `internal/wallet/migrations/`, in the environment
   variable `GOOSE_DBSTRING` and not on the command line, where `ps` would show the
-  password. `make load` hands the string to the harness and to the service the same way,
-  and k6 does not get it at all. Outside its schema the
+  password. `make load` hands its connection strings to the harness the same way, the
+  harness passes the one of the service on to the service, and k6 gets none of them. Outside its schema the
   role has no rights. The account of the stand (`POSTGRES_USER`) creates the roles and
   the schemas and is used for nothing else.
 - Operations and entries of the ledger are only added. The database does not enforce it:
@@ -834,7 +916,8 @@ and the pipeline every 5 seconds; with the last sample, taken after the loads, a
 - k6 sends `GET /healthz` at 100 requests/s;
 - the harness itself runs 50 operations of the ledger a second on the database of the
   stand, under the role of the service, the way the bet placement will: one operation in
-  one transaction. The operations follow the life of a bet for 100 players in USD, EUR and
+  one transaction. Its operations and its pipeline go through PgBouncer, to an alias of
+  their own, `wallet_load`; the service goes to its alias, `wallet`. The operations follow the life of a bet for 100 players in USD, EUR and
   USDT: a deposit, a hold, then a release, a loss or a win, then resettlements. All six
   operations run; some holds are refused for insufficient funds, and a resettlement that
   takes back more than a player has left puts the rest on the debt account;
@@ -858,7 +941,15 @@ and the pipeline every 5 seconds; with the last sample, taken after the loads, a
   empty, and then judges: an event without an effect is lost, a second effect of an
   event is a duplicate, an event processed after a later one of its key is out of order.
   A run in which the inbox dropped no delivery fails too: nothing would have tested its
-  zero duplicates.
+  zero duplicates;
+- every sample also reads `SHOW POOLS` from the console of PgBouncer: how long the oldest
+  client still waiting for a server connection has waited, `maxwait`, in the pool of the
+  service and in the pool of the load. The budget of 100 ms holds for each pool on its
+  own, and a pool that does not show fails the run: its client does not go through
+  PgBouncer. A wait that ended between two samples is not in `maxwait`, so every sample
+  reads `SHOW STATS` too, and the report shows for every pool the transactions of the
+  run, how long its clients waited in all and that per transaction; these are shown, not
+  judged.
 
 Two runs in a row of the same sources, on a stand started for them, on darwin/arm64 with
 14 CPUs and PostgreSQL and Kafka in Docker (OrbStack). Both passed all thirty-one
@@ -988,7 +1079,7 @@ How to read the numbers:
   well has none.
 
 The budgets are in `load/healthz.budgets.json`; a soak profile without any one of the
-thirty-one is refused before it starts. Reports go to `load/reports/`, which git does
+thirty-two is refused before it starts. Reports go to `load/reports/`, which git does
 not track, with the log of the pipeline next to them; CI attaches them to the run as the
 artifact `load-reports`.
 
