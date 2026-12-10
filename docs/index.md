@@ -130,6 +130,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100075](records/DEC/DEC-100075.md) 1) Один контейнер PostgreSQL на тестовый пакет, поднимается в TestMain; тег обр… · docs · accepted
 - [DEC-100076](records/DEC/DEC-100076.md) 1) make up после готовности стенда вызывает make migrate. 2) Рецепт migrate получае… · docs · accepted
 - [DEC-100077](records/DEC/DEC-100077.md) 1. У игрока по балансу на валюту. Баланс — это счета игрока в ledger в это… · docs · accepted
+- [DEC-100078](records/DEC/DEC-100078.md) Release, Lose и Win до блокировок читают, что положил на счёт hold холд этой ст… · docs · accepted
 
 ## Specs
 
