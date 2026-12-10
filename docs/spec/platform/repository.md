@@ -1,6 +1,6 @@
 ---
 id: MEC-REPOSITORY
-rev: 7
+rev: 8
 class: canon
 tier: 2
 title: "Репозиторий"
@@ -23,8 +23,8 @@ pocketbook/
   internal/<service>/migrations/              # the service's own SQL migrations: one directory and one goose history; a shared package has a history of its own
   internal/<service>/sqlc.yaml                # sqlc: one configuration per service; the generated query code is not in git
   internal/wallet/{betting,ledger}/           # two modules, one transaction; ledger never imports betting
-  internal/wallet/pgtest/                     # a real PostgreSQL for the tests of wallet-service; only tests import it
-  pkg/{money,outbox,inbox,idem,latch,kafkax,obs,pii}/
+  pkg/{money,outbox,inbox,idem,latch,kafkax,obs,pii,standtest}/
+  pkg/<package>/{migrations/,sqlc.yaml}       # a shared package that owns tables: its own goose history and sqlc configuration
   proto/                 # gRPC and Kafka event contracts, buf lint + buf breaking
   gen/                   # generated Go types; not in git: generated from proto/ before a build
   deploy/{compose,helm}/
@@ -36,7 +36,7 @@ pocketbook/
 
 Миграции самого сервиса лежат в его каталоге; каталога `migrations/` верхнего уровня нет. У wallet-service две схемы, `wallet` и `bet`: их миграции лежат в одной папке и применяются одной историей. У остальных сервисов с базой по одной схеме. Миграции общего пакета (outbox, inbox) лежат в самом пакете: команда миграций применяет их в схему сервиса отдельной историей, со своей таблицей версий на пакет (MEC-PACKAGES).
 
-Код запросов, который sqlc генерирует из SQL, в git не хранится, как и код контрактов: его пишет тот же шаг `gen-ready`, с которого начинаются `make test`, `make lint`, `make proto` и `make load` (DEC-100070). Настройка sqlc у каждого сервиса своя, `internal/<service>/sqlc.yaml`, и знает только таблицы этого сервиса: запрос к таблице чужого сервиса не скомпилируется. Схему миграции не создают, поэтому рядом с настройкой лежит файл `sqlc_schema.sql` в одну строку `CREATE SCHEMA`; он нужен только sqlc и к базе не применяется (DEC-100071). На свежем клоне сервис не собирается, пока код не сгенерирован.
+Код запросов, который sqlc генерирует из SQL, в git не хранится, как и код контрактов: его пишет тот же шаг `gen-ready`, с которого начинаются `make test`, `make lint`, `make proto` и `make load` (DEC-100070). Настройка sqlc у каждого сервиса своя, `internal/<service>/sqlc.yaml`, и знает только таблицы этого сервиса: запрос к таблице чужого сервиса не скомпилируется. У общего пакета с таблицами настройка тоже своя, `pkg/<package>/sqlc.yaml`. Схему миграции не создают, поэтому рядом с настройкой лежит файл `sqlc_schema.sql` в одну строку `CREATE SCHEMA`; он нужен только sqlc и к базе не применяется (DEC-100071). На свежем клоне сервис не собирается, пока код не сгенерирован.
 
 Доменный пакет сервиса не импортирует пакеты других сервисов, и линтер проверяет это в CI. Версия Go — последняя стабильная на момент старта проекта.
 
@@ -59,9 +59,9 @@ pocketbook/
 
 `make up`, `down`, `test`, `lint`, `proto`, `migrate`, `load`, `infra-up`, `infra-down` работают с первого этапа и не ломаются позже (PRA-ENG-MAKE).
 
-- `make up` после готовности стенда применяет миграции тем же `make migrate`; повторный `make migrate` ничего не применяет (DEC-100076).
-- `make migrate` подключается так же, как сервис: под ролью сервиса, по его строке подключения (`WALLET_POSTGRES_DSN` у wallet-service). В строке пароль, поэтому она приходит через окружение и не попадает в командную строку (DEC-100063). Переменная `MIGRATIONS_ROOT` называет дерево, из которого берутся миграции; по умолчанию это сам репозиторий.
-- `make test` требует Docker: тесты с базой поднимают PostgreSQL в контейнере (PRA-ENG-TESTS-WITH-CODE).
+- `make up` после готовности стенда объявляет топики (MEC-INFRA) и применяет миграции тем же `make migrate`; повторный `make migrate` ничего не применяет (DEC-100076).
+- `make migrate` подключается так же, как сервис: под ролью сервиса, по его строке подключения (`WALLET_POSTGRES_DSN` у wallet-service). В строке пароль, поэтому она приходит через окружение и не попадает в командную строку (DEC-100063). Для каждого сервиса сначала применяются истории его общих пакетов, затем его собственная (MEC-PACKAGES). Переменная `MIGRATIONS_ROOT` называет дерево, из которого берутся миграции; по умолчанию это сам репозиторий.
+- `make test` требует Docker: тесты поднимают PostgreSQL и Kafka в контейнерах (PRA-ENG-TESTS-WITH-CODE).
 
 ## Порядок работ
 
@@ -71,12 +71,14 @@ pocketbook/
 
 Workflow один — `ci`, файл `.github/workflows/ci.yml`. В нём два задания:
 
-- `checks` — линтер с границами импортов и проверками Terraform, тесты с `-race`, контракты buf. Тестам нужен Docker раннера: они сами поднимают и убирают контейнеры PostgreSQL;
+- `checks` — линтер с границами импортов и проверками Terraform, тесты с `-race`, контракты buf. Тестам нужен Docker раннера: они сами поднимают и убирают контейнеры PostgreSQL и Kafka;
 - `stand` — стенд с миграциями, нагрузка и выдержка, кластер kind.
 
-Миграции в `stand` применяются дважды (DEC-100076). Первый проход — с нуля: `make up` поднимает стенд и применяет миграции ветки, а шаг «A second make migrate applies nothing» падает, если повторный `make migrate` что-то применил. Второй проход идёт только на pull request — поверх `main`: новый стенд получает миграции `main` из копии её дерева (`MIGRATIONS_ROOT`), затем обычный `make migrate` применяет то, что добавила ветка. Миграция ветки, которая работает только на пустой базе, падает здесь.
+Миграции в `stand` применяются дважды (DEC-100076). Первый проход — с нуля: `make up` поднимает стенд и применяет миграции ветки, а шаг «A second make migrate applies nothing» падает, если повторный `make migrate` что-то применил в любой из историй. Второй проход идёт только на pull request — поверх `main`: новый стенд получает миграции `main` из копии её дерева (`MIGRATIONS_ROOT`), затем обычный `make migrate` применяет то, что добавила ветка. Миграция ветки, которая работает только на пустой базе, падает здесь.
 
-Ключ кэша сборки Go в `checks` следует и за файлами `**/*.sql`, и за `internal/*/sqlc.yaml`: код запросов генерируется из них во время прогона.
+Ещё два шага `stand` сверяют стенд после первого прохода: таблицы общих пакетов лежат в схеме сервиса, а в `public` их нет; сообщение в необъявленный топик этот топик не создаёт.
+
+Ключ кэша сборки Go в `checks` следует и за файлами `**/*.sql`, и за `internal/*/sqlc.yaml` и `pkg/*/sqlc.yaml`: код запросов генерируется из них во время прогона.
 
 На каждом pull request оба задания идут целиком, что бы он ни менял (DEC-100006). Push в `main` запускает те же задания, кроме push, который меняет только спеку — `docs/**` и `CLAUDE.md`: подтверждения хаба приходят отдельными коммитами и прогон не запускают (DEC-100039). Список называет то, что пропускается, поэтому любой другой путь, в том числе неизвестный, запускает оба задания.
 
