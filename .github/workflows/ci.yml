@@ -36,6 +36,11 @@ concurrency:
 jobs:
   # Linters with the import boundaries and the Terraform checks, tests with
   # the race detector, buf.
+  #
+  # The tests need Docker, which the runner has: the ledger, the service and
+  # the load harness are tested against PostgreSQL in containers the tests
+  # start and remove themselves. `make test` fails without Docker, it does
+  # not skip them.
   checks:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
@@ -66,13 +71,15 @@ jobs:
       # The Go build cache, which holds the test results too. A cache is
       # never updated under its key, so the key follows the Go sources: a
       # run on new sources starts from the latest cache and saves its own.
-      # The contracts and buf.gen.yaml are sources too: the Go code in gen/ is
-      # generated from them during the run and does not exist yet when the key
-      # is computed.
+      # The contracts and buf.gen.yaml are sources too, and so are the SQL
+      # files and the sqlc configuration of a service: the Go code in gen/
+      # and the code of the queries are generated from them during the run
+      # and do not exist yet when the key is computed. The migrations are
+      # among the SQL files: the tests apply them.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/go-build
-          key: checks-go-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', '**/*.go', 'proto/**', 'buf.gen.yaml') }}
+          key: checks-go-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum', '**/*.go', 'proto/**', 'buf.gen.yaml', '**/*.sql', 'internal/*/sqlc.yaml') }}
           restore-keys: |
             checks-go-${{ runner.os }}-${{ runner.arch }}-
 
@@ -80,8 +87,8 @@ jobs:
       - run: make test
       - run: make proto
 
-  # Everything that needs Docker: the local stand, the load profiles with the
-  # soak run, the kind cluster through Terraform.
+  # The local stand with its migrations, the load profiles with the soak run,
+  # the kind cluster through Terraform.
   stand:
     runs-on: ubuntu-26.04
     timeout-minutes: 40
@@ -102,8 +109,17 @@ jobs:
             ~/.cache/go-build
           key: stand-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile') }}
 
+      # The stand from nothing, with the migrations of the branch.
       - run: make up
-      - run: make migrate
+
+      # `make up` has applied the migrations, so goose finds nothing to apply
+      # when it is asked again. A `make up` that left the tables out would
+      # have them created here, and this step would fail on it.
+      - name: A second make migrate applies nothing
+        run: |
+          make migrate 2>&1 | tee "$RUNNER_TEMP/migrate-again.log"
+          grep -q 'goose: no migrations to run' "$RUNNER_TEMP/migrate-again.log"
+
       - run: make load
       - run: make load PROFILE=soak
 
@@ -122,6 +138,37 @@ jobs:
       - run: make down
 
       - name: No container of the stand is left
+        run: |
+          left=$(docker ps --all --quiet --filter label=com.docker.compose.project=pocketbook)
+          if [ -n "$left" ]; then
+            echo "containers of the stand after make down:"
+            docker ps --all --filter label=com.docker.compose.project=pocketbook
+            exit 1
+          fi
+
+      # The second pass: the migrations of the branch on top of those of
+      # main, which is the database the merge will meet. A new stand gets the
+      # migrations of main, taken from a copy of its tree, and a plain
+      # `make migrate` then applies what the branch adds. A migration of the
+      # branch that only works on an empty database fails here.
+      #
+      # On a push to main the branch is main, and there is no second pass.
+      - name: Fetch the branch main
+        if: github.event_name == 'pull_request'
+        run: git fetch --no-tags --depth=1 origin main:main
+
+      - name: The migrations of the branch apply on top of those of main
+        if: github.event_name == 'pull_request'
+        run: |
+          main_tree="$RUNNER_TEMP/main-tree"
+          mkdir "$main_tree"
+          git archive refs/heads/main internal pkg | tar -x -C "$main_tree"
+          make up MIGRATIONS_ROOT="$main_tree"
+          make migrate
+          make down
+
+      - name: No container of the stand is left after the second pass
+        if: github.event_name == 'pull_request'
         run: |
           left=$(docker ps --all --quiet --filter label=com.docker.compose.project=pocketbook)
           if [ -n "$left" ]; then
