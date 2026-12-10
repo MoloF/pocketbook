@@ -58,6 +58,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [ADR-100009](adr/ADR-100009-service-communication-kafka-events-only.md) Service communication: Kafka events only · events · accepted
 - [ADR-100010](adr/ADR-100010-data-pgbouncer-transaction-mode-limits-per-role.md) Data: PgBouncer in transaction mode, connection limits per role on every layer · platform · accepted
 - [ADR-100011](adr/ADR-100011-pgbouncer-auth-alias-bound-to-its-user.md) PgBouncer authentication: every alias bound to its own user by pg_hba.conf · platform · accepted
+- [ADR-100012](adr/ADR-100012-hot-path-one-service-one-transaction.md) Hot path: one service accepts a bet in one transaction (option A) · betting · accepted
 - [DEC-0001](records/DEC/DEC-0001.md) Pocketbook ведётся через SpecEngine и его хаб · docs · accepted
 - [DEC-100001](records/DEC/DEC-100001.md) Первый слой Terraform уже сейчас · docs · accepted
 - [DEC-100002](records/DEC/DEC-100002.md) Пустой сервис — `cmd/wallet` (wallet-service): запуск и сборка HTTP-сервера в `internal/wa… · docs · accepted
