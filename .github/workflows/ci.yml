@@ -95,9 +95,10 @@ jobs:
   # the ledger with operations on the database of the stand, and a pipeline
   # of events that the load harness carries itself, from the outbox through
   # a relay, the Kafka of the stand and a consumer with an inbox. The soak
-  # run does so for five minutes and fails on any of its thirty-one budgets:
+  # run does so for five minutes and fails on any of its thirty-two budgets:
   # an event lost, processed twice or out of the order of its key among
-  # them, and a stall of the watchdog.
+  # them, a stall of the watchdog, and a client that waited too long for a
+  # server connection in PgBouncer.
   stand:
     runs-on: ubuntu-26.04
     timeout-minutes: 40
@@ -121,6 +122,49 @@ jobs:
       # The stand from nothing, with its topics and the migrations of the
       # branch. `make up` itself fails when a topic is not as declared.
       - run: make up
+
+      # The limits of the connections as the running stand has them: a test
+      # of pkg/standtest reads them from the files, this step asks
+      # PostgreSQL and PgBouncer. Every role that logs in, but the account
+      # of the stand, has a CONNECTION LIMIT; PgBouncer pools in transaction
+      # mode and lets a user in by pg_hba.conf, which binds every alias to
+      # its user. And `make up` has applied the migrations by their own
+      # connection string, to PostgreSQL directly: PgBouncer has no pool yet
+      # but the one of its console.
+      - name: The roles have their limits and the migrations went past PgBouncer
+        run: |
+          compose="docker compose --env-file .env --file deploy/compose/compose.yaml"
+          unlimited=$($compose exec --no-TTY postgres \
+            sh -c 'psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --tuples-only --no-align --command "$0"' \
+            "SELECT rolname FROM pg_roles WHERE rolcanlogin AND NOT rolsuper AND rolconnlimit = -1")
+          if [ -n "$unlimited" ]; then
+            echo "roles that log in without a CONNECTION LIMIT: $unlimited"
+            exit 1
+          fi
+          # The console is asked from inside the container, where its
+          # password is in the environment of compose; it reaches psql in
+          # PGPASSWORD, never on a command line.
+          console() {
+            $compose exec --no-TTY pgbouncer \
+              sh -c 'PGPASSWORD="$PGBOUNCER_STATS_PASSWORD" psql --host 127.0.0.1 --port 6432 --username pgbouncer_stats --dbname pgbouncer --tuples-only --no-align --command "$0"' "$1"
+          }
+          config=$(console "SHOW CONFIG")
+          if ! echo "$config" | grep -q '^pool_mode|transaction|'; then
+            echo "PgBouncer does not pool in transaction mode:"
+            echo "$config" | grep '^pool_mode|'
+            exit 1
+          fi
+          if ! echo "$config" | grep -q '^auth_type|hba|'; then
+            echo "PgBouncer does not let users in by pg_hba.conf:"
+            echo "$config" | grep '^auth_type|'
+            exit 1
+          fi
+          pools=$(console "SHOW POOLS" | cut -d '|' -f 1,2)
+          echo "$pools"
+          if [ "$pools" != "pgbouncer|pgbouncer" ]; then
+            echo "PgBouncer has pools after make up: something connected through it, want only its console"
+            exit 1
+          fi
 
       # `make up` has applied the migrations, so goose finds nothing to apply
       # when it is asked again. A `make up` that left the tables out would
@@ -181,6 +225,22 @@ jobs:
       # load.soak, itself: the stand declares the topics of the services
       # only.
       - run: make load
+
+      # `make load` has built the service. Without its connection string it
+      # does not start, and says which variable is missing. A service that
+      # starts all the same would run until the job times out: it is given
+      # 10 seconds, and timeout ends it with code 124, or kills it 5 seconds
+      # later, with code 137, if it does not stop.
+      - name: The service does not start without its connection string
+        run: |
+          code=0
+          out=$(timeout -k 5 10 env -u WALLET_POSTGRES_DSN bin/wallet 2>&1) || code=$?
+          echo "$out"
+          if [ "$code" -eq 0 ] || [ "$code" -eq 124 ] || [ "$code" -eq 137 ]; then
+            echo "the service started without WALLET_POSTGRES_DSN (exit code $code)"
+            exit 1
+          fi
+          echo "$out" | grep -q '"WALLET_POSTGRES_DSN\\" should not be empty'
 
       # The soak run, on the stand the smoke profile has just used: its
       # pipeline goes on from the offsets the smoke run committed.
