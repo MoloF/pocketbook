@@ -182,10 +182,31 @@ func (s *Stand) NewTopic(ctx context.Context, t testing.TB, partitions int32) st
 	return name
 }
 
+// NewTopicWith is NewTopic for a topic with settings of its own, such as
+// "max.message.bytes". The topic is created with them, so they hold from its
+// first message. A setting changed on a topic that exists holds only once
+// the broker has applied it, some time after it has answered: on a busy
+// machine a test that writes straight after the change writes under the old
+// setting.
+func (s *Stand) NewTopicWith(ctx context.Context, t testing.TB, partitions int32, settings map[string]string) string {
+	t.Helper()
+	if s.kafka == nil {
+		t.Fatal("standtest: the package did not ask for Kafka")
+	}
+	name := fmt.Sprintf("test-%d", s.kafka.topics.Add(1))
+	s.createTopic(ctx, t, name, partitions, settings)
+	return name
+}
+
 // CreateTopic creates a topic under the given name: the topic a test needs
 // next to its own, such as the dead-letter topic of that one. It returns
 // once every partition of the topic has a leader.
 func (s *Stand) CreateTopic(ctx context.Context, t testing.TB, name string, partitions int32) {
+	t.Helper()
+	s.createTopic(ctx, t, name, partitions, nil)
+}
+
+func (s *Stand) createTopic(ctx context.Context, t testing.TB, name string, partitions int32, settings map[string]string) {
 	t.Helper()
 	client, err := kgo.NewClient(kgo.SeedBrokers(s.KafkaBrokers(t)...))
 	if err != nil {
@@ -194,8 +215,15 @@ func (s *Stand) CreateTopic(ctx context.Context, t testing.TB, name string, part
 	defer client.Close()
 	admin := kadm.NewClient(client)
 
+	var configs map[string]*string
+	if len(settings) > 0 {
+		configs = make(map[string]*string, len(settings))
+		for setting, value := range settings {
+			configs[setting] = &value
+		}
+	}
 	// One replica: the stand of the tests is one broker.
-	if _, err := admin.CreateTopic(ctx, partitions, 1, nil, name); err != nil {
+	if _, err := admin.CreateTopic(ctx, partitions, 1, configs, name); err != nil {
 		t.Fatalf("create the topic %s: %v", name, err)
 	}
 
