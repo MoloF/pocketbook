@@ -8,6 +8,7 @@
 GOLANGCI_LINT_VERSION := v2.15.0
 BUF_VERSION           := v1.76.0
 GOOSE_VERSION         := v3.30.2
+SQLC_VERSION          := v1.31.1
 K6_VERSION            := v2.4.0
 KIND_VERSION          := v0.33.0
 TFLINT_VERSION        := v0.66.0
@@ -35,6 +36,7 @@ BIN := bin
 GOLANGCI_LINT := $(BIN)/golangci-lint
 BUF           := $(BIN)/buf
 GOOSE         := $(BIN)/goose
+SQLC          := $(BIN)/sqlc
 K6            := $(BIN)/k6
 KIND          := $(BIN)/kind
 TFLINT        := $(BIN)/tflint
@@ -45,6 +47,7 @@ TERRAFORM     := $(BIN)/terraform
 GOLANGCI_LINT_STAMP := $(BIN)/.golangci-lint-$(GOLANGCI_LINT_VERSION)
 BUF_STAMP           := $(BIN)/.buf-$(BUF_VERSION)
 GOOSE_STAMP         := $(BIN)/.goose-$(GOOSE_VERSION)
+SQLC_STAMP          := $(BIN)/.sqlc-$(SQLC_VERSION)
 K6_STAMP            := $(BIN)/.k6-$(K6_VERSION)
 KIND_STAMP          := $(BIN)/.kind-$(KIND_VERSION)
 TFLINT_STAMP        := $(BIN)/.tflint-$(TFLINT_VERSION)
@@ -89,48 +92,84 @@ export CHECKPOINT_DISABLE := 1
 
 # ---------------------------------------------------------------- checks ---
 
-# gen/, the Go code of the contracts, is not in the repository: it is written
-# again before anything compiles it. buf.gen.yaml empties gen/ first, so the
-# code there is always what the contracts in proto/ say now.
+# Two kinds of Go code are not in the repository and are written again before
+# anything compiles them:
 #
-# The generation is written here and nowhere else: `make test`, `make lint`
-# and `make proto` all start with this step, so the tests that read the
-# generated code prove it for all three. The step itself checks nothing and
-# needs no branch main.
+#   - gen/, the code of the contracts. buf.gen.yaml empties gen/ first, so
+#     the code there is always what the contracts in proto/ say now.
+#   - internal/wallet/ledger/ledgerdb/, the code of the SQL queries of
+#     wallet-service. sqlc reads internal/wallet/sqlc.yaml, checks every
+#     query against the tables the migrations create and writes its files
+#     over the ones that are there.
 #
-# `make load` builds the service without this step: no service imports a
-# generated package yet. The stage that makes one use the contracts adds the
-# step there.
-gen-ready: $(BUF_STAMP) $(PROTOC_GEN_GO_STAMP) $(PROTOC_GEN_GO_GRPC_STAMP)
+# The generation is written here and nowhere else: `make test`, `make lint`,
+# `make proto` and `make load` all start with this step, so the tests that
+# read the generated code prove it for all four. The step itself checks
+# nothing beyond what the generators check, and needs neither a database nor
+# a branch main.
+gen-ready: $(BUF_STAMP) $(PROTOC_GEN_GO_STAMP) $(PROTOC_GEN_GO_GRPC_STAMP) $(SQLC_STAMP)
 	$(BUF) generate
+	$(SQLC) generate --file internal/wallet/sqlc.yaml
 
 # The tests in proto/ read the generated code and run buf themselves, to
 # prove that it rejects a breaking change of a contract.
-test: gen-ready $(BUF_STAMP)
+#
+# The tests of the ledger run against PostgreSQL in a container they start
+# themselves, so the command needs Docker and says so before it runs
+# anything. Without Docker the tests would fail, never skip: a criterion
+# that was not checked must not look checked.
+test: docker-ready gen-ready $(BUF_STAMP)
 	go test -race ./...
 
 # The generated code comes first: the linter loads every package, the tests
 # in proto/ among them, and they import it. The linter itself leaves gen/
 # alone, because every file there starts with the "Code generated" line.
 #
-# The second step proves that the import boundaries are guarded: the fixture
-# in testdata/boundaries breaks one, and a linter that accepts it guards
-# nothing. Exit code 1 of golangci-lint means "issues found"; any other code
-# is a failure of the linter itself.
+# The second step proves that the import boundaries are guarded: every
+# fixture in testdata/boundaries breaks one, and a linter that accepts it
+# guards nothing. Each rule named in BOUNDARY_FIXTURE_RULES has to reject its
+# fixture by name: with two fixtures, a rule that stopped working would
+# otherwise hide behind the other one. Exit code 1 of golangci-lint means
+# "issues found"; any other code is a failure of the linter itself.
+#
+# The third step proves the same way that money is kept away from float: the
+# fixture in testdata/moneyfloat calls every function of the decimal library
+# that takes or returns a float, FLOAT_FIXTURE_CALLS calls in all, and
+# forbidigo has to reject each of them. A function dropped from the rule in
+# .golangci.yml leaves one call accepted and fails the step.
 #
 # The last four steps check the Terraform code: its format, the layer as a
 # whole (`validate` needs the provider, so `init` downloads it first) and the
 # tflint rules in every directory under infra/.
+BOUNDARY_FIXTURE_RULES := pkg-no-internal ledger-no-betting
+FLOAT_FIXTURE_CALLS    := 7
+
 lint: gen-ready $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP)
 	$(GOLANGCI_LINT) run ./...
 	@out=$$($(GOLANGCI_LINT) run --enable-only depguard ./testdata/boundaries/... 2>&1); code=$$?; \
-	if [ $$code -ne 1 ] || ! printf '%s\n' "$$out" | grep -q '(depguard)'; then \
+	if [ $$code -ne 1 ]; then \
 		printf '%s\n' "$$out"; \
-		echo "lint: the boundary fixture was not rejected by depguard (exit code $$code)"; \
+		echo "lint: the boundary fixtures were not rejected by depguard (exit code $$code)"; \
 		exit 1; \
 	fi; \
+	for rule in $(BOUNDARY_FIXTURE_RULES); do \
+		if ! printf '%s\n' "$$out" | grep -q "from list '$$rule'.*(depguard)"; then \
+			printf '%s\n' "$$out"; \
+			echo "lint: the fixture of the boundary $$rule was not rejected by depguard"; \
+			exit 1; \
+		fi; \
+	done; \
 	printf '%s\n' "$$out" | grep '(depguard)'; \
-	echo "lint: boundary fixture rejected, as it must be"
+	echo "lint: boundary fixtures rejected, as they must be"
+	@out=$$($(GOLANGCI_LINT) run --enable-only forbidigo ./testdata/moneyfloat/... 2>&1); code=$$?; \
+	rejected=$$(printf '%s\n' "$$out" | grep -c '(forbidigo)'); \
+	if [ $$code -ne 1 ] || [ "$$rejected" -ne $(FLOAT_FIXTURE_CALLS) ]; then \
+		printf '%s\n' "$$out"; \
+		echo "lint: forbidigo rejected $$rejected of the $(FLOAT_FIXTURE_CALLS) float calls of the fixture (exit code $$code)"; \
+		exit 1; \
+	fi; \
+	printf '%s\n' "$$out" | grep '(forbidigo)'; \
+	echo "lint: float fixture rejected, as it must be"
 	$(TERRAFORM) fmt -check -diff -recursive infra
 	$(TERRAFORM) -chdir=$(INFRA_LAYER) init -input=false
 	$(TERRAFORM) -chdir=$(INFRA_LAYER) validate
@@ -181,23 +220,49 @@ proto: gen-ready $(BUF_STAMP)
 # anything, so the schema must exist by then: schemas are created by the
 # stand, not by a migration.
 #
-# With no such directory the command says so and succeeds without connecting
-# to the database: goose itself fails on a missing directory.
+# goose connects as the service does: with the role of the service, which
+# owns its schema, and by the connection string of the service. The `case`
+# below names the variable of that string for every service that has
+# migrations; a service that gets its first migration gets a line there, and
+# an `export` line like the one above the target.
+#
+# The string holds a password, so it stays out of every command line, where
+# `ps` would show it for as long as a migration runs. make puts it into the
+# environment of the recipe; the recipe reads it from there by the name of
+# its variable and gives it to goose in GOOSE_DBSTRING.
+#
+# MIGRATIONS_ROOT is the tree the migrations are taken from: this one, unless
+# the command names another. With a checkout of main there, the migrations of
+# main are applied first and a plain `make migrate` then puts those of the
+# branch on top of them.
+#
+# A tree with no such directory has nothing to apply: the command says so
+# and succeeds without connecting to the database, because goose itself
+# fails on a missing directory.
+MIGRATIONS_ROOT ?= .
+
+migrate: export WALLET_POSTGRES_DSN := $(WALLET_POSTGRES_DSN)
 migrate: $(GOOSE_STAMP)
 	@found=0; \
-	for dir in internal/*/migrations; do \
+	for dir in "$(MIGRATIONS_ROOT)"/internal/*/migrations; do \
 		[ -d "$$dir" ] || continue; \
 		found=1; \
-		if [ -z "$(POSTGRES_DSN)" ]; then \
-			echo "migrate: POSTGRES_DSN is not set"; \
+		service=$$(basename "$$(dirname "$$dir")"); \
+		case "$$service" in \
+			wallet) variable=WALLET_POSTGRES_DSN ;; \
+			*) echo "migrate: the Makefile names no connection string for the service $$service"; exit 1 ;; \
+		esac; \
+		dsn=$$(printenv "$$variable"); \
+		if [ -z "$$dsn" ]; then \
+			echo "migrate: $$variable is not set"; \
 			exit 1; \
 		fi; \
-		service=$$(basename "$$(dirname "$$dir")"); \
 		echo "migrate: service $$service"; \
-		$(GOOSE) -dir "$$dir" -table "$$service.goose_db_version" -allow-missing postgres "$(POSTGRES_DSN)" up || exit 1; \
+		GOOSE_DRIVER=postgres GOOSE_DBSTRING="$$dsn" \
+			$(GOOSE) -dir "$$dir" -table "$$service.goose_db_version" -allow-missing up || exit 1; \
 	done; \
 	if [ $$found -eq 0 ]; then \
-		echo "migrate: no migrations yet (RM-0003)"; \
+		echo "migrate: no migrations under $(MIGRATIONS_ROOT)/internal"; \
 	fi
 
 # ----------------------------------------------------------------- stand ---
@@ -208,9 +273,14 @@ docker-ready:
 		exit 1; \
 	}
 
-# Returns 0 only when all nine containers are ready. Eight have a healthcheck
-# and compose waits for them; the Collector is asked from the host, because
-# its image has no shell to run a check in.
+# Returns 0 only when all nine containers are ready and the migrations are
+# applied. Eight containers have a healthcheck and compose waits for them;
+# the Collector is asked from the host, because its image has no shell to run
+# a check in.
+#
+# The migrations come last, by the same `make migrate` a developer calls: a
+# stand that is up has its tables. Called again on a running stand, the
+# command finds nothing to start and nothing to apply.
 up: docker-ready
 	$(COMPOSE) up --detach --wait --wait-timeout $(UP_TIMEOUT)
 	@waited=0; \
@@ -222,6 +292,7 @@ up: docker-ready
 		fi; \
 		sleep 1; \
 	done
+	@$(MAKE) --no-print-directory migrate
 	@echo "up: the stand is ready"
 
 # Removes the containers, their data and the network of the stand.
@@ -231,11 +302,20 @@ down: docker-ready
 # ------------------------------------------------------------------ load ---
 
 # `make load` is the smoke profile, `make load PROFILE=soak` the soak run.
-# Both need the stand (`make up`). The harness starts wallet-service itself,
-# drives it with k6, judges the run against load/healthz.budgets.json, writes
-# the report to load/reports/ and stops the service. The exit code is
-# non-zero when a budget is exceeded.
-load: $(K6_STAMP)
+# Both need the stand (`make up`), with its migrations applied. The harness
+# starts wallet-service itself, drives it with k6 and runs operations of the
+# ledger on the database of the stand at the same time, judges the run
+# against load/healthz.budgets.json, writes the report to load/reports/ and
+# stops the service. The exit code is non-zero when a budget is exceeded.
+#
+# The service and the harness both import the generated code of the ledger,
+# so the command starts with the generation.
+#
+# The connection string reaches the harness through its environment, and the
+# service through the harness: a value on the command line would be printed
+# by make with the recipe.
+load: export WALLET_POSTGRES_DSN := $(WALLET_POSTGRES_DSN)
+load: gen-ready $(K6_STAMP)
 	go build -o $(BIN)/wallet ./cmd/wallet
 	go build -o $(BIN)/soak ./load/soak
 	$(BIN)/soak \
@@ -310,6 +390,14 @@ $(PROTOC_GEN_GO_GRPC_STAMP):
 $(GOOSE_STAMP):
 	GOBIN="$(CURDIR)/$(BIN)" go install github.com/pressly/goose/v3/cmd/goose@$(GOOSE_VERSION)
 	@rm -f $(BIN)/.goose-*
+	@touch $@
+
+# With cgo, sqlc compiles the PostgreSQL parser from C and needs a C compiler
+# on the machine. Without it, sqlc takes the same parser compiled to
+# WebAssembly, and the build needs nothing but Go.
+$(SQLC_STAMP):
+	CGO_ENABLED=0 GOBIN="$(CURDIR)/$(BIN)" go install github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION)
+	@rm -f $(BIN)/.sqlc-*
 	@touch $@
 
 $(K6_STAMP):
