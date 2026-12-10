@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
+
+	"github.com/MoloF/pocketbook/pkg/obs"
 )
 
 // passwordOfTheTest stands in a connection string where a real password
@@ -48,7 +50,8 @@ func TestCheckPublishesWhatItFinds(t *testing.T) {
 	defer func() { _ = locker.Close(ctx) }()
 
 	var log bytes.Buffer
-	checks := newReconciler(pool, time.Minute, 30*time.Second, slog.New(slog.NewJSONHandler(&log, nil)))
+	logger := slog.New(slog.NewJSONHandler(&log, nil))
+	checks := newReconciler(pool, time.Minute, 30*time.Second, logger, newTestWatchdog(t, logger))
 	if got := gaugeValue(t, checks.lastSuccess); got != 0 {
 		t.Fatalf("last success before the first check = %v, want 0: no check has run", got)
 	}
@@ -171,6 +174,12 @@ func TestServiceChecksItsLedger(t *testing.T) {
 	execute(ctx, t, pool, mendTheLedger)
 	service.waitForGauge(t, "ledger_invariant_violations", func(value float64) bool { return value == 0 })
 
+	// The checks are watched from the first one on: the series of their loop
+	// is served, and nothing has hung.
+	if stalls, found := service.watchdogStalls(t, watchdogLoop); !found || stalls != 0 {
+		t.Errorf("watchdog_stalls_total{loop=%q} = %v (served: %v), want 0", watchdogLoop, stalls, found)
+	}
+
 	if size, found := service.gauge(t, "db_pool_max_connections"); !found || size < 1 {
 		t.Errorf("db_pool_max_connections = %v (served: %v), want the size of the pool", size, found)
 	}
@@ -184,6 +193,19 @@ func TestServiceChecksItsLedger(t *testing.T) {
 	if _, err := service.stop(t); err != nil {
 		t.Errorf("service stopped with %v, want nil", err)
 	}
+}
+
+// newTestWatchdog returns a watchdog that reports to logger and keeps its
+// dumps in a directory of the test.
+func newTestWatchdog(t *testing.T, logger *slog.Logger) *obs.Watchdog {
+	t.Helper()
+	cfg := obs.DefaultWatchdogConfig()
+	cfg.DumpDir = t.TempDir()
+	watchdog, err := obs.NewWatchdog(logger, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return watchdog
 }
 
 // testPool returns a pool that is closed when the test ends.

@@ -24,7 +24,7 @@ import (
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/MoloF/pocketbook/internal/wallet/pgtest"
+	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
 // runMainEnv makes the test binary run main and nothing else: the tests
@@ -36,7 +36,7 @@ const repoRoot = "../.."
 
 // theStand is the PostgreSQL the service processes of the tests connect to.
 // It is set by TestMain before the first test.
-var theStand *pgtest.Stand
+var theStand *standtest.Stand
 
 func TestMain(m *testing.M) {
 	if os.Getenv(runMainEnv) != "" {
@@ -44,7 +44,13 @@ func TestMain(m *testing.M) {
 		// main returns only after a clean stop; a failed one exits with 1.
 		os.Exit(0)
 	}
-	os.Exit(pgtest.Run(m, repoRoot, func(stand *pgtest.Stand) { theStand = stand }))
+	os.Exit(standtest.Run(m, standtest.Config{
+		RepoRoot: repoRoot,
+		Postgres: &standtest.Postgres{
+			Service:   "wallet",
+			Histories: standtest.ServiceHistories("wallet", "inbox", "outbox"),
+		},
+	}, func(stand *standtest.Stand) { theStand = stand }))
 }
 
 // newDatabase gives the test a database of its own and returns the

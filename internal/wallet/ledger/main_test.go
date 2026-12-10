@@ -8,12 +8,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/MoloF/pocketbook/internal/wallet/pgtest"
+	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
 // The tests of this package run against a real PostgreSQL: one container
 // for the package, built the way `make up` and `make migrate` build the
-// stand, and a database of its own for every test. Package pgtest does
+// stand, and a database of its own for every test. Package standtest does
 // both.
 
 // repoRoot is the root of the repository from the directory of this package.
@@ -24,10 +24,16 @@ const repoRoot = "../../.."
 const testTimeout = 2 * time.Minute
 
 // theStand is set by TestMain before the first test and never changes.
-var theStand *pgtest.Stand
+var theStand *standtest.Stand
 
 func TestMain(m *testing.M) {
-	os.Exit(pgtest.Run(m, repoRoot, func(stand *pgtest.Stand) { theStand = stand }))
+	os.Exit(standtest.Run(m, standtest.Config{
+		RepoRoot: repoRoot,
+		Postgres: &standtest.Postgres{
+			Service:   "wallet",
+			Histories: standtest.ServiceHistories("wallet", "inbox", "outbox"),
+		},
+	}, func(stand *standtest.Stand) { theStand = stand }))
 }
 
 // testContext returns the context a test works under.

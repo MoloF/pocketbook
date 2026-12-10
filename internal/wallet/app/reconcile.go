@@ -10,7 +10,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/MoloF/pocketbook/internal/wallet/ledger"
+	"github.com/MoloF/pocketbook/internal/wallet/ledger/ledgerdb"
+	"github.com/MoloF/pocketbook/pkg/obs"
 )
+
+// watchdogLoop is the name the checks of the ledger are watched under.
+const watchdogLoop = "ledger-reconcile"
 
 // reconciler checks the invariants of the ledger in the background, again
 // and again, and publishes what it finds as two metrics.
@@ -21,22 +26,28 @@ import (
 // ledger_reconcile_last_success_timestamp_seconds stops growing: that is how
 // a broken check shows.
 type reconciler struct {
-	pool     *pgxpool.Pool
+	// pool is what a check reads the ledger through: the pool of the
+	// service. A test puts a database that fails or hangs in its place.
+	pool     ledgerdb.DBTX
 	interval time.Duration
 	// timeout is the time one check has.
 	timeout time.Duration
 	logger  *slog.Logger
+	// watchdog reports a check that is still running after its timeout: one
+	// that the cancelled query did not stop.
+	watchdog *obs.Watchdog
 
 	violations  prometheus.Gauge
 	lastSuccess prometheus.Gauge
 }
 
-func newReconciler(pool *pgxpool.Pool, interval, timeout time.Duration, logger *slog.Logger) *reconciler {
+func newReconciler(pool *pgxpool.Pool, interval, timeout time.Duration, logger *slog.Logger, watchdog *obs.Watchdog) *reconciler {
 	return &reconciler{
 		pool:     pool,
 		interval: interval,
 		timeout:  timeout,
 		logger:   logger,
+		watchdog: watchdog,
 		violations: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "ledger_invariant_violations",
 			Help: "Violations of the ledger invariants found by the last check that ran to its end. Anything above zero means money is wrong.",
@@ -74,6 +85,8 @@ func (r *reconciler) run(ctx context.Context) {
 func (r *reconciler) check(ctx context.Context) {
 	passCtx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
+	end := r.watchdog.Begin(watchdogLoop, r.timeout)
+	defer end()
 
 	found, err := ledger.Reconcile(passCtx, r.pool)
 	switch {
