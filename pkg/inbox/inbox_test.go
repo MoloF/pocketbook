@@ -105,7 +105,9 @@ func TestCheckRefusesARoleWithoutASchemaOfItsOwn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// In place of the search path of the role.
+			// In place of the search path of the role. The connection goes
+			// through PgBouncer, which keeps the value the client started
+			// with and sets it on every server connection the client gets.
 			config.ConnConfig.RuntimeParams["search_path"] = tt.searchPath
 			pool, err := pgxpool.NewWithConfig(ctx, config)
 			if err != nil {

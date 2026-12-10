@@ -20,6 +20,7 @@ import (
 	"github.com/pressly/goose/v3"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
+	"github.com/testcontainers/testcontainers-go/network"
 )
 
 // PostgresImage is the image of the stand. A test of this package fails
@@ -29,7 +30,7 @@ const PostgresImage = "postgres:19.0"
 // postgresCommand is the command the server of the stand is started with:
 // the `command:` of the service `postgres` in compose.yaml, where the reason
 // for it is written down. A test of this package fails when the two differ.
-var postgresCommand = []string{"postgres", "-c", "fsync=off"}
+var postgresCommand = []string{"postgres", "-c", "fsync=off", "-c", "max_connections=100", "-c", "superuser_reserved_connections=3"}
 
 // initScript is the script of the stand that creates the roles and the
 // schemas of the services, from the root of the repository.
@@ -40,8 +41,9 @@ const initScript = "deploy/compose/postgres/init.sh"
 //
 // The account of the stand does here what it does on the stand, it runs
 // init.sh, and one thing the stand has no need of: it copies and drops the
-// databases of the tests. Everything else, the migrations included, runs
-// under the role of the service.
+// databases of the tests. Everything else runs under the role of the
+// service: the migrations directly, as `make migrate` applies them, and the
+// code under test through PgBouncer, as the service connects.
 const (
 	adminUser        = "pocketbook"
 	templateDatabase = "pocketbook"
@@ -105,33 +107,50 @@ func PackageHistory(service, pkg string) History {
 	}
 }
 
-// postgresStand is the PostgreSQL of one test package.
+// postgresStand is the PostgreSQL of one test package and the PgBouncer in
+// front of it, in a network of their own.
 type postgresStand struct {
+	network   *testcontainers.DockerNetwork
 	container *postgres.PostgresContainer
-	address   string // host:port as seen from the test
+	address   string // host:port of PostgreSQL as seen from the test
+	pgbouncer *pgbouncerStand
 	service   string
 
-	// The passwords exist for this container only: they are made up when
-	// it starts and are gone with it.
+	// The passwords exist for these containers only: they are made up when
+	// they start and are gone with them.
 	adminPassword   string
 	servicePassword string
+	statsPassword   string
 
 	databases atomic.Int64 // databases handed out so far, for their names
 }
 
 // startPostgres starts PostgreSQL and brings the template database to the
 // state of the stand after `make up`: the role and its schema from init.sh,
-// then the migrations.
-func startPostgres(repoRoot string, cfg Postgres) (*postgresStand, error) {
+// then the migrations. Then it starts PgBouncer in front of it, with the
+// configuration of the stand and the alias of the databases of the tests,
+// which pg_hba.conf of the tests opens to the role of the service.
+func startPostgres(repoRoot string, cfg Postgres) (s *postgresStand, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
 
-	s := &postgresStand{
+	s = &postgresStand{
 		service:         cfg.Service,
 		adminPassword:   uuid.NewString(),
 		servicePassword: uuid.NewString(),
+		statsPassword:   uuid.NewString(),
 	}
-	var err error
+	// Whatever has started is removed when a later step fails.
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, s.terminate())
+			s = nil
+		}
+	}()
+
+	if s.network, err = network.New(ctx); err != nil {
+		return s, fmt.Errorf("create the network of the containers: %w", err)
+	}
 	s.container, err = postgres.Run(ctx, PostgresImage,
 		// Said here and not left to the default of the module, which
 		// happens to be the same today.
@@ -147,25 +166,57 @@ func startPostgres(repoRoot string, cfg Postgres) (*postgresStand, error) {
 		testcontainers.WithEnv(map[string]string{
 			strings.ToUpper(cfg.Service) + "_POSTGRES_PASSWORD": s.servicePassword,
 		}),
+		network.WithNetwork([]string{postgresHost}, s.network),
 		postgres.BasicWaitStrategies(),
 	)
 	if err != nil {
-		// A container that started and then failed a later step is
-		// removed here; Run returns it together with the error.
-		return nil, errors.Join(err, testcontainers.TerminateContainer(s.container))
+		return s, err
 	}
 
 	if err := s.prepareTemplate(ctx, repoRoot, cfg.Histories); err != nil {
-		return nil, errors.Join(err, testcontainers.TerminateContainer(s.container))
+		return s, err
 	}
-	return s, nil
+
+	config, err := testConfig(repoRoot, TestDatabaseServerConns, testDatabaseClients)
+	if err != nil {
+		return s, err
+	}
+	hba, err := testHBA(repoRoot, s.service)
+	if err != nil {
+		return s, err
+	}
+	s.pgbouncer, err = startStandPgBouncer(ctx, s.network, repoRoot, config, hba, s.pgbouncerPasswords())
+	return s, err
 }
 
-func (s *postgresStand) terminate() error {
-	if err := testcontainers.TerminateContainer(s.container); err != nil {
-		return fmt.Errorf("remove the PostgreSQL container: %w", err)
+// pgbouncerPasswords is the environment start.sh takes the passwords from:
+// the variables compose.yaml gives the PgBouncer of the stand.
+func (s *postgresStand) pgbouncerPasswords() map[string]string {
+	return map[string]string{
+		strings.ToUpper(s.service) + "_POSTGRES_PASSWORD": s.servicePassword,
+		"PGBOUNCER_STATS_PASSWORD":                        s.statsPassword,
 	}
-	return nil
+}
+
+// terminate removes what was started, the latest first. A container that
+// started and then failed a later step is removed too: Run returns it
+// together with the error.
+func (s *postgresStand) terminate() error {
+	var err error
+	if s.pgbouncer != nil {
+		err = errors.Join(err, s.pgbouncer.terminate())
+	}
+	if terminateErr := testcontainers.TerminateContainer(s.container); terminateErr != nil {
+		err = errors.Join(err, fmt.Errorf("remove the PostgreSQL container: %w", terminateErr))
+	}
+	if s.network != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+		defer cancel()
+		if removeErr := s.network.Remove(ctx); removeErr != nil {
+			err = errors.Join(err, fmt.Errorf("remove the network of the containers: %w", removeErr))
+		}
+	}
+	return err
 }
 
 // prepareTemplate finds the address of the server and applies the
@@ -215,10 +266,16 @@ func applyHistory(ctx context.Context, db *sql.DB, repoRoot string, history Hist
 
 // dsn builds a connection string for the server of the stand.
 func (s *postgresStand) dsn(user, password, database string) string {
+	return connString(s.address, user, password, database)
+}
+
+// connString builds a connection string for a server at address: PostgreSQL
+// or PgBouncer, where the database is the name of an alias.
+func connString(address, user, password, database string) string {
 	u := url.URL{
 		Scheme:   "postgres",
 		User:     url.UserPassword(user, password),
-		Host:     s.address,
+		Host:     address,
 		Path:     "/" + database,
 		RawQuery: "sslmode=disable",
 	}
@@ -241,10 +298,12 @@ func (s *Stand) Admin(ctx context.Context, database, statement string) error {
 
 // NewDatabase gives the test a database of its own, a copy of the migrated
 // template, and returns the connection string to it under the role of the
-// service: what WALLET_POSTGRES_DSN is on the stand. The database is dropped
-// when the test ends, with the sessions still connected to it: a test may
-// have cut its connections off, or dropped the database itself, to see what
-// the service does then.
+// service, through PgBouncer in transaction mode: what WALLET_POSTGRES_DSN
+// is on the stand. PgBouncer opens up to TestDatabaseServerConns server
+// connections to the database. The database is dropped when the test ends,
+// with the sessions still connected to it: a test may have cut its
+// connections off, or dropped the database itself, to see what the service
+// does then.
 func (s *Stand) NewDatabase(ctx context.Context, t testing.TB) string {
 	t.Helper()
 	if s.postgres == nil {
@@ -265,5 +324,5 @@ func (s *Stand) NewDatabase(ctx context.Context, t testing.TB) string {
 			t.Errorf("drop the database of the test: %v", err)
 		}
 	})
-	return s.postgres.dsn(s.postgres.service, s.postgres.servicePassword, name)
+	return connString(s.postgres.pgbouncer.address, s.postgres.service, s.postgres.servicePassword, name)
 }
