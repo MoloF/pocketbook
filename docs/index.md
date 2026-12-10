@@ -137,6 +137,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100082](records/DEC/DEC-100082.md) Поднять до 20 мс сейчас · docs · accepted
 - [DEC-100083](records/DEC/DEC-100083.md) Срок — отдельная переменная WALLET_RECONCILE_TIMEOUT, по умолчанию 30s, рядом с п… · docs · accepted
 - [DEC-100084](records/DEC/DEC-100084.md) Обвязка вынесена сейчас в пакет internal/wallet/pgtest: его импортируют только… · docs · accepted
+- [DEC-100085](records/DEC/DEC-100085.md) Проверять и бренд · docs · accepted
 
 ## Specs
 
