@@ -20,10 +20,16 @@ enum MarketStatus {
 // holds the last state of every selection. Written by line-service; read by
 // every instance of wallet-service and of realtime-service with a consumer
 // group of its own, to keep the line in memory.
+//
+// A selection that has left the line is a tombstone: a message with the key
+// of the selection, the header event-type of this message and no value.
+// Compaction then removes the selection from the topic.
 message LineUpdated {
-  // entity_version is the version of the selection in the line. A consumer
-  // applies a state only when its version is greater than the one it has; a
-  // bet keeps the version of its odds as odds_version.
+  // entity_version is the version of the selection in the line: line-service
+  // counts it up with every state it publishes, a change of the odds or of
+  // the status alike. A consumer applies a state only when its version is
+  // greater than the one it has; a bet keeps the version of its odds as
+  // odds_version.
   pocketbook.common.v1.Envelope envelope = 1;
   string selection_id = 2;
   // The match. NOT the identifier of the message, which is
@@ -32,5 +38,12 @@ message LineUpdated {
   string market_id = 4;
   // The odds with the margin, a decimal string such as "1.85".
   string odds = 5;
+  // Decided by line-service, not by the feed: OPEN with fresh odds,
+  // SUSPENDED while the feed is silent about the match, CLOSED once the
+  // market has its result.
   MarketStatus market_status = 6;
+  // The version of the feed, OddsReceived.envelope.entity_version, of the
+  // odds in this state. line-service reads it back from the topic when it
+  // starts, and drops an update of the feed that is not newer.
+  int64 feed_version = 7;
 }
