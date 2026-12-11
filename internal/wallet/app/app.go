@@ -8,11 +8,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"slices"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/MoloF/pocketbook/internal/wallet/betting"
+	"github.com/MoloF/pocketbook/pkg/money"
 	"github.com/MoloF/pocketbook/pkg/obs"
 )
 
@@ -38,31 +37,98 @@ const (
 // the value the field gets when the variable is unset or empty. The defaults
 // are the values of .env.example.
 //
-// One field has no default: the connection string holds a password, and a
+// Two fields have no default: the connection strings hold a password, and a
 // password is not written in the code, not even the one of the local stand.
-// Without that variable the service does not start.
+// Without either variable the service does not start.
 type Config struct {
 	// HTTPAddr is the address /healthz and /metrics are served on.
 	HTTPAddr string `env:"WALLET_HTTP_ADDR" envDefault:"127.0.0.1:8081"`
+	// GRPCAddr is the address the gRPC API, WalletService, is served on,
+	// with the gRPC health service beside it.
+	GRPCAddr string `env:"WALLET_GRPC_ADDR" envDefault:"127.0.0.1:9081"`
 	// TracesEndpoint is the URL of the Collector's OTLP/HTTP traces receiver.
 	TracesEndpoint string `env:"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" envDefault:"http://localhost:4318/v1/traces"`
 	// ShutdownTimeout is the time the service has to stop: to finish the
 	// requests in flight and to export the spans still queued.
 	ShutdownTimeout time.Duration `env:"WALLET_SHUTDOWN_TIMEOUT" envDefault:"10s"`
-	// PostgresDSN is the connection string of the service: a URL or the
+	// PostgresDSN is the connection string of the requests: a URL or the
 	// key=value form, under the role that owns the schemas of the service,
 	// to its alias of PgBouncer. The value never reaches a log line, a span
 	// or an error.
 	PostgresDSN string `env:"WALLET_POSTGRES_DSN,notEmpty"`
-	// PostgresPoolMaxConns is the most connections the pool of the service
+	// PostgresPoolMaxConns is the most connections the pool of the requests
 	// opens: its share of the clients PgBouncer lets in under its alias.
 	PostgresPoolMaxConns int32 `env:"WALLET_POSTGRES_POOL_MAX_CONNS" envDefault:"10"`
+	// WorkerPostgresDSN is the connection string of the background work:
+	// the relay of the outbox, the check of the ledger, the handlers of
+	// player.events and the cleanup of the idempotency keys. It leads to an
+	// alias of PgBouncer of its own, so the background cannot take the
+	// connections bets are placed with (DEC-100110). Kept like PostgresDSN.
+	WorkerPostgresDSN string `env:"WALLET_WORKER_POSTGRES_DSN,notEmpty"`
+	// WorkerPostgresPoolMaxConns is the most connections the pool of the
+	// background opens.
+	WorkerPostgresPoolMaxConns int32 `env:"WALLET_WORKER_POSTGRES_POOL_MAX_CONNS" envDefault:"4"`
 	// ReconcileInterval is how often the invariants of the ledger are
 	// checked.
 	ReconcileInterval time.Duration `env:"WALLET_RECONCILE_INTERVAL" envDefault:"1m"`
 	// ReconcileTimeout is how long one such check may take before it is
 	// given up.
 	ReconcileTimeout time.Duration `env:"WALLET_RECONCILE_TIMEOUT" envDefault:"30s"`
+	// KafkaBrokers are the addresses the clients of Kafka first connect to,
+	// separated by commas.
+	KafkaBrokers []string `env:"WALLET_KAFKA_BROKERS" envDefault:"localhost:9092"`
+	// Currencies are the currencies the service takes, separated by commas;
+	// a request in another one is refused.
+	Currencies []string `env:"WALLET_CURRENCIES" envDefault:"USD,EUR,USDT"`
+	// StakeMin and StakeMax bound a stake, as decimal numbers: the same
+	// numbers in every currency.
+	StakeMin string `env:"WALLET_STAKE_MIN" envDefault:"1"`
+	StakeMax string `env:"WALLET_STAKE_MAX" envDefault:"1000"`
+	// LineStaleAfter is how far behind the copy of the line may be before
+	// the bets on a selection are refused with LINE_STALE.
+	LineStaleAfter time.Duration `env:"WALLET_LINE_STALE_AFTER" envDefault:"5s"`
+	// IdempotencyWait is how long PlaceBet waits for another request with
+	// the same key before it answers ABORTED.
+	IdempotencyWait time.Duration `env:"WALLET_IDEMPOTENCY_WAIT" envDefault:"100ms"`
+	// IdempotencyTTL is how long the key of a PlaceBet is kept.
+	IdempotencyTTL time.Duration `env:"WALLET_IDEMPOTENCY_TTL" envDefault:"24h"`
+	// GRPCDefaultTimeout is the deadline of a gRPC call whose caller set
+	// none: no call waits for ever.
+	GRPCDefaultTimeout time.Duration `env:"WALLET_GRPC_DEFAULT_TIMEOUT" envDefault:"5s"`
+
+	// topics are the topics of the stand when the zero value; a test puts
+	// topics of its own here. No variable sets them.
+	topics topics
+	// keyCleanup is the interval of the cleanup of the idempotency keys,
+	// keyCleanupInterval when zero; a test that waits for the cleanup sets
+	// a short one. No variable sets it.
+	keyCleanup time.Duration
+}
+
+// keyCleanupEvery is the interval of the cleanup of the idempotency keys.
+func (c Config) keyCleanupEvery() time.Duration {
+	if c.keyCleanup > 0 {
+		return c.keyCleanup
+	}
+	return keyCleanupInterval
+}
+
+// topics are the Kafka topics the service reads and writes, and the
+// consumer group of player.events.
+type topics struct {
+	bets, wallet, line, players, playersGroup string
+}
+
+// standTopics are the topics of MEC-KAFKA.
+func standTopics() topics {
+	defaults := betting.DefaultTopics()
+	return topics{
+		bets:         defaults.Bets,
+		wallet:       defaults.Wallet,
+		line:         "line.odds",
+		players:      "player.events",
+		playersGroup: "wallet-player",
+	}
 }
 
 // Validate checks the rules a value has to hold beyond having the type of its
@@ -86,36 +152,90 @@ func (c Config) Validate() error {
 	if c.PostgresPoolMaxConns <= 0 {
 		return errors.New("WALLET_POSTGRES_POOL_MAX_CONNS: must be positive")
 	}
-	return nil
+	if c.WorkerPostgresPoolMaxConns <= 0 {
+		return errors.New("WALLET_WORKER_POSTGRES_POOL_MAX_CONNS: must be positive")
+	}
+	if len(c.KafkaBrokers) == 0 {
+		return errors.New("WALLET_KAFKA_BROKERS: at least one address is needed")
+	}
+	if c.LineStaleAfter <= 0 {
+		return errors.New("WALLET_LINE_STALE_AFTER: must be positive")
+	}
+	if c.GRPCDefaultTimeout <= 0 {
+		return errors.New("WALLET_GRPC_DEFAULT_TIMEOUT: must be positive")
+	}
+	_, err := c.betting()
+	return err
+}
+
+// betting returns the configuration of the bets, with each broken rule under
+// the name of its variable.
+func (c Config) betting() (betting.Config, error) {
+	stakeMin, err := money.Parse(c.StakeMin)
+	if err != nil {
+		return betting.Config{}, fmt.Errorf("WALLET_STAKE_MIN: %w", err)
+	}
+	stakeMax, err := money.Parse(c.StakeMax)
+	if err != nil {
+		return betting.Config{}, fmt.Errorf("WALLET_STAKE_MAX: %w", err)
+	}
+	cfg := betting.Config{
+		Currencies: c.Currencies,
+		StakeMin:   stakeMin,
+		StakeMax:   stakeMax,
+		Topics:     betting.Topics{Bets: c.topicsOrStand().bets, Wallet: c.topicsOrStand().wallet},
+	}
+	cfg.Keys.TTL, cfg.Keys.Wait = c.IdempotencyTTL, c.IdempotencyWait
+	if err := cfg.Validate(); err != nil {
+		return betting.Config{}, fmt.Errorf("WALLET_CURRENCIES, WALLET_STAKE_MIN, WALLET_STAKE_MAX, WALLET_IDEMPOTENCY_TTL or WALLET_IDEMPOTENCY_WAIT: %w", err)
+	}
+	return cfg, nil
+}
+
+func (c Config) topicsOrStand() topics {
+	if c.topics == (topics{}) {
+		return standTopics()
+	}
+	return c.topics
 }
 
 // Run serves until ctx is cancelled, then stops within cfg.ShutdownTimeout;
 // a database that hangs can add poolCloseTimeout to that.
 func Run(ctx context.Context, cfg Config) error {
 	var listenConfig net.ListenConfig
-	listener, err := listenConfig.Listen(ctx, "tcp", cfg.HTTPAddr)
+	httpListener, err := listenConfig.Listen(ctx, "tcp", cfg.HTTPAddr)
 	if err != nil {
 		return fmt.Errorf("listen on %q: %w", cfg.HTTPAddr, err)
 	}
-	return serve(ctx, cfg, listener)
+	grpcListener, err := listenConfig.Listen(ctx, "tcp", cfg.GRPCAddr)
+	if err != nil {
+		_ = httpListener.Close()
+		return fmt.Errorf("listen on %q: %w", cfg.GRPCAddr, err)
+	}
+	return serve(ctx, cfg, httpListener, grpcListener)
 }
 
-// serve runs the service on listener and closes it before returning. Run is
-// split in two so that a test can listen on a free port and know its number.
-func serve(ctx context.Context, cfg Config, listener net.Listener) error {
+// serve runs the service on the two listeners and closes them before
+// returning. Run is split in two so that a test can listen on free ports and
+// know their numbers.
+func serve(ctx context.Context, cfg Config, httpListener, grpcListener net.Listener) error {
+	closeListeners := func() {
+		_ = httpListener.Close()
+		_ = grpcListener.Close()
+	}
 	telemetry, stopTelemetry, err := obs.Setup(ctx, obs.Config{
 		ServiceName:    serviceName,
 		TracesEndpoint: cfg.TracesEndpoint,
 	})
 	if err != nil {
-		_ = listener.Close()
+		closeListeners()
 		return fmt.Errorf("set up telemetry: %w", err)
 	}
 	logger := telemetry.Logger
 
-	pool, checks, err := openLedger(ctx, cfg, telemetry)
+	parts, err := open(ctx, cfg, telemetry)
 	if err != nil {
-		_ = listener.Close()
+		closeListeners()
 		// No request was traced: there is nothing to export, only the
 		// exporter to stop.
 		stopCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
@@ -124,14 +244,10 @@ func serve(ctx context.Context, cfg Config, listener net.Listener) error {
 		return err
 	}
 
-	// The loop has a context of its own: it also has to stop when the HTTP
+	// The background has a context of its own: it also has to stop when a
 	// server fails and ctx is never cancelled.
-	checksCtx, stopChecks := context.WithCancel(ctx)
-	checksDone := make(chan struct{})
-	go func() {
-		defer close(checksDone)
-		checks.run(checksCtx)
-	}()
+	backgroundCtx, stopBackground := context.WithCancel(ctx)
+	backgroundDone := parts.startBackground(backgroundCtx)
 
 	mux := http.NewServeMux()
 	mux.Handle("GET /healthz", telemetry.Middleware("GET /healthz", http.HandlerFunc(healthz)))
@@ -147,30 +263,36 @@ func serve(ctx context.Context, cfg Config, listener net.Listener) error {
 		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}
 
-	// serveErr is written by the goroutine below and read only after served
-	// is closed.
-	var serveErr error
-	served := make(chan struct{})
+	// serveErr and grpcErr are written by the goroutines below and read only
+	// after served and grpcServed are closed.
+	var serveErr, grpcErr error
+	served, grpcServed := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(served)
-		serveErr = server.Serve(listener)
+		serveErr = server.Serve(httpListener)
 	}()
-	logger.Info("wallet-service started", "addr", listener.Addr().String())
+	go func() {
+		defer close(grpcServed)
+		grpcErr = parts.grpc.Serve(grpcListener)
+	}()
+	logger.Info("wallet-service started", "addr", httpListener.Addr().String(), "grpc_addr", grpcListener.Addr().String())
 
 	select {
 	case <-served:
 		// Serve returns before ctx is cancelled only if it has failed.
+	case <-grpcServed:
 	case <-ctx.Done():
 	}
 	logger.Info("wallet-service stopping")
 
 	// ctx is already cancelled, so the shutdown runs on a deadline of its
-	// own, shared by the HTTP server and the telemetry.
+	// own, shared by the servers and the telemetry.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 
-	// What was started last stops first: the requests, then the loop, then
-	// the pool they both read through.
+	// What was started last stops first: the requests, then the background,
+	// then the pools they read through.
+	grpcStopped := stopGRPC(shutdownCtx, parts.grpc, parts.health)
 	shutdownErr := server.Shutdown(shutdownCtx)
 	if shutdownErr != nil {
 		// The deadline passed with requests still in flight. Their
@@ -178,14 +300,13 @@ func serve(ctx context.Context, cfg Config, listener net.Listener) error {
 		_ = server.Close()
 	}
 	<-served
+	<-grpcServed
 
-	// A check in flight is cancelled with its query and returns at once.
-	// The pool closes only after it: every connection has to be back.
-	stopChecks()
-	<-checksDone
-	if !closePool(pool) {
-		logger.Warn("PostgreSQL connections not closed before shutdown", "waited", poolCloseTimeout.String())
-	}
+	// A piece of work in flight is cancelled with its query and returns at
+	// once. The pools close only after it: every connection has to be back.
+	stopBackground()
+	<-backgroundDone
+	parts.close(logger)
 
 	// Spans that could not be exported in time are lost. That is reported
 	// but is not a failure of the service: it has stopped as asked.
@@ -193,36 +314,21 @@ func serve(ctx context.Context, cfg Config, listener net.Listener) error {
 		logger.Warn("spans not exported before shutdown", "error", err.Error())
 	}
 
-	// Serve returns http.ErrServerClosed when it is stopped by Shutdown.
+	// Serve returns http.ErrServerClosed when it is stopped by Shutdown, and
+	// the gRPC server nil when it is stopped.
 	if !errors.Is(serveErr, http.ErrServerClosed) {
 		return fmt.Errorf("serve http: %w", serveErr)
+	}
+	if grpcErr != nil {
+		return fmt.Errorf("serve grpc: %w", grpcErr)
 	}
 	if shutdownErr != nil {
 		return fmt.Errorf("stop http server: %w", shutdownErr)
 	}
+	if !grpcStopped {
+		return errors.New("stop grpc server: requests still in flight at the deadline")
+	}
 	return nil
-}
-
-// openLedger connects the service to its database and prepares the checks of
-// the ledger that run on it, with their metrics on /metrics and a watchdog
-// over every check. On an error nothing is left open.
-func openLedger(ctx context.Context, cfg Config, telemetry *obs.Telemetry) (*pgxpool.Pool, *reconciler, error) {
-	pool, err := openPool(ctx, cfg.PostgresDSN, cfg.PostgresPoolMaxConns)
-	if err != nil {
-		return nil, nil, err
-	}
-	watchdog, err := obs.NewWatchdog(telemetry.Logger, obs.DefaultWatchdogConfig())
-	if err != nil {
-		pool.Close()
-		return nil, nil, err
-	}
-	checks := newReconciler(pool, cfg.ReconcileInterval, cfg.ReconcileTimeout, telemetry.Logger, watchdog)
-	metrics := slices.Concat(checks.metrics(), poolMetrics(pool), watchdog.Collectors())
-	if err := telemetry.Register(metrics...); err != nil {
-		pool.Close()
-		return nil, nil, err
-	}
-	return pool, checks, nil
 }
 
 func healthz(w http.ResponseWriter, _ *http.Request) {

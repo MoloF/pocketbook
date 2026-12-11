@@ -154,14 +154,15 @@ func TestServiceChecksItsLedger(t *testing.T) {
 	dsn := theStand.NewDatabase(ctx, t)
 	pool := testPool(ctx, t, dsn)
 
-	// A size that is not the default: the pool gets the one it is given.
-	const poolSize = 7
+	// Sizes that are not the defaults: each pool gets the one it is given.
+	const poolSize, workerPoolSize = 7, 3
 	service := startService(t, Config{
-		TracesEndpoint:       "http://" + closedAddr(t) + "/v1/traces",
-		ShutdownTimeout:      10 * time.Second,
-		PostgresDSN:          dsn,
-		PostgresPoolMaxConns: poolSize,
-		ReconcileInterval:    20 * time.Millisecond,
+		TracesEndpoint:             "http://" + closedAddr(t) + "/v1/traces",
+		ShutdownTimeout:            10 * time.Second,
+		PostgresDSN:                dsn,
+		PostgresPoolMaxConns:       poolSize,
+		WorkerPostgresPoolMaxConns: workerPoolSize,
+		ReconcileInterval:          20 * time.Millisecond,
 	})
 
 	const lastSuccess = "ledger_reconcile_last_success_timestamp_seconds"
@@ -183,11 +184,16 @@ func TestServiceChecksItsLedger(t *testing.T) {
 		t.Errorf("watchdog_stalls_total{loop=%q} = %v (served: %v), want 0", watchdogLoop, stalls, found)
 	}
 
-	if size, found := service.gauge(t, "db_pool_max_connections"); !found || size != poolSize {
-		t.Errorf("db_pool_max_connections = %v (served: %v), want the size of the pool, %d", size, found, poolSize)
-	}
-	if _, found := service.gauge(t, "db_pool_acquired_connections"); !found {
-		t.Error("db_pool_acquired_connections is not served")
+	for _, pool := range []struct {
+		name string
+		size float64
+	}{{requestsPool, poolSize}, {workerPool, workerPoolSize}} {
+		if size, found := service.labeledGauge(t, "db_pool_max_connections", "pool", pool.name); !found || size != pool.size {
+			t.Errorf("db_pool_max_connections{pool=%q} = %v (served: %v), want the size of the pool, %v", pool.name, size, found, pool.size)
+		}
+		if _, found := service.labeledGauge(t, "db_pool_acquired_connections", "pool", pool.name); !found {
+			t.Errorf("db_pool_acquired_connections{pool=%q} is not served", pool.name)
+		}
 	}
 	if status, _ := service.do(t, http.MethodGet, "/healthz"); status != http.StatusOK {
 		t.Errorf("GET /healthz = %d, want 200", status)

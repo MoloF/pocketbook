@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/MoloF/pocketbook/pkg/idem/idemtest"
 	"github.com/MoloF/pocketbook/pkg/inbox/inboxtest"
 	"github.com/MoloF/pocketbook/pkg/outbox/outboxtest"
 )
@@ -23,6 +24,12 @@ func TestOutboxContract(t *testing.T) {
 
 func TestInboxContract(t *testing.T) {
 	inboxtest.Run(t, newServiceDatabase)
+}
+
+// The keys of PlaceBet: among the set, every wrong row of the table of the
+// keys is refused by the database in the schema of the service.
+func TestIdemContract(t *testing.T) {
+	idemtest.Run(t, newServiceDatabase)
 }
 
 // newServiceDatabase gives a test a database of its own and returns a pool

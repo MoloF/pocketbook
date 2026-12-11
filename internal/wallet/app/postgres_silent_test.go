@@ -34,7 +34,7 @@ func TestServiceGivesUpOnADatabaseThatNeverAnswers(t *testing.T) {
 	})
 
 	started := time.Now()
-	err = serve(ctx, cfg, listener)
+	err = serve(ctx, cfg, listener, listen(t))
 	elapsed := time.Since(started)
 
 	if err == nil {

@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net"
@@ -20,26 +21,30 @@ import (
 	"go.uber.org/goleak"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
 // repoRoot is the root of the repository from the directory of this package.
 const repoRoot = "../../.."
 
-// theStand is the PostgreSQL of the package: the service does not start
-// without its database. It is set by TestMain before the first test.
+// theStand is the PostgreSQL and the Kafka of the package: the service does
+// not start without its database, and reads and writes its topics. It is set
+// by TestMain before the first test.
 var theStand *standtest.Stand
 
 // TestMain fails the package if a test leaves a goroutine running: a service
 // that has returned from Run must have stopped everything it started, the
-// pool of connections and the checks of the ledger among it.
+// pools of connections, the clients of Kafka and the loops of the
+// background among it.
 func TestMain(m *testing.M) {
 	os.Exit(standtest.Run(m, standtest.Config{
 		RepoRoot: repoRoot,
 		Postgres: &standtest.Postgres{
 			Service:   "wallet",
-			Histories: standtest.ServiceHistories("wallet", "inbox", "outbox"),
+			Histories: standtest.ServiceHistories("wallet", "idem", "inbox", "outbox"),
 		},
+		Kafka:  true,
 		Ignore: []goleak.Option{closedConnOnItsWayOut},
 	}, func(stand *standtest.Stand) { theStand = stand }))
 }
@@ -330,7 +335,7 @@ func TestServeClosesListenerWhenTelemetryFails(t *testing.T) {
 	}
 
 	cfg := withDatabase(t, Config{TracesEndpoint: "localhost:4318", ShutdownTimeout: time.Second})
-	err = serve(context.Background(), cfg, listener)
+	err = serve(context.Background(), cfg, listener, listen(t))
 	if err == nil {
 		t.Fatal("serve succeeded with an unusable traces endpoint, want an error")
 	}
@@ -354,7 +359,7 @@ func TestServeReturnsWhenTheServerFails(t *testing.T) {
 
 	// The context is never cancelled: serve has to return on its own.
 	returned := make(chan error, 1)
-	go func() { returned <- serve(context.Background(), cfg, listener) }()
+	go func() { returned <- serve(context.Background(), cfg, listener, listen(t)) }()
 
 	if err := listener.Close(); err != nil {
 		t.Fatalf("close listener: %v", err)
@@ -372,7 +377,7 @@ func TestServeReturnsWhenTheServerFails(t *testing.T) {
 // A broken rule is reported under the name of the environment variable: that
 // is the name the value was set by.
 func TestConfigValidate(t *testing.T) {
-	valid := Config{ShutdownTimeout: 10 * time.Second, ReconcileInterval: time.Minute, ReconcileTimeout: 30 * time.Second, PostgresPoolMaxConns: 10}
+	valid := withDefaults(Config{ShutdownTimeout: 10 * time.Second, ReconcileInterval: time.Minute, ReconcileTimeout: 30 * time.Second, PostgresPoolMaxConns: 10})
 
 	tests := []struct {
 		name string
@@ -395,6 +400,14 @@ func TestConfigValidate(t *testing.T) {
 		{name: "zero pool size", change: func(cfg *Config) { cfg.PostgresPoolMaxConns = 0 }, wantErr: "WALLET_POSTGRES_POOL_MAX_CONNS: must be positive"},
 		{name: "negative pool size", change: func(cfg *Config) { cfg.PostgresPoolMaxConns = -1 }, wantErr: "WALLET_POSTGRES_POOL_MAX_CONNS: must be positive"},
 		{name: "pool of one connection", change: func(cfg *Config) { cfg.PostgresPoolMaxConns = 1 }},
+		{name: "zero pool size of the background", change: func(cfg *Config) { cfg.WorkerPostgresPoolMaxConns = 0 }, wantErr: "WALLET_WORKER_POSTGRES_POOL_MAX_CONNS: must be positive"},
+		{name: "no Kafka", change: func(cfg *Config) { cfg.KafkaBrokers = nil }, wantErr: "WALLET_KAFKA_BROKERS: at least one address is needed"},
+		{name: "zero line staleness", change: func(cfg *Config) { cfg.LineStaleAfter = 0 }, wantErr: "WALLET_LINE_STALE_AFTER: must be positive"},
+		{name: "no currency", change: func(cfg *Config) { cfg.Currencies = nil }, wantErr: "WALLET_CURRENCIES, WALLET_STAKE_MIN, WALLET_STAKE_MAX, WALLET_IDEMPOTENCY_TTL or WALLET_IDEMPOTENCY_WAIT: currencies: at least one is needed"},
+		{name: "a stake bound that is no number", change: func(cfg *Config) { cfg.StakeMax = "a lot" }, wantErr: `WALLET_STAKE_MAX: money: "a lot" is not a decimal number`},
+		{name: "a zero stake bound", change: func(cfg *Config) { cfg.StakeMin = "0" }, wantErr: "WALLET_CURRENCIES, WALLET_STAKE_MIN, WALLET_STAKE_MAX, WALLET_IDEMPOTENCY_TTL or WALLET_IDEMPOTENCY_WAIT: stake min: must be positive"},
+		{name: "no time to keep a key", change: func(cfg *Config) { cfg.IdempotencyTTL = 0 }, wantErr: "WALLET_CURRENCIES, WALLET_STAKE_MIN, WALLET_STAKE_MAX, WALLET_IDEMPOTENCY_TTL or WALLET_IDEMPOTENCY_WAIT: idempotency key TTL: must be positive"},
+		{name: "no default deadline of a call", change: func(cfg *Config) { cfg.GRPCDefaultTimeout = 0 }, wantErr: "WALLET_GRPC_DEFAULT_TIMEOUT: must be positive"},
 	}
 
 	for _, tt := range tests {
@@ -413,10 +426,11 @@ func TestConfigValidate(t *testing.T) {
 	}
 }
 
-// runningService is a wallet-service started by a test on a free port.
+// runningService is a wallet-service started by a test on free ports.
 type runningService struct {
-	addr   string
-	client *http.Client
+	addr     string
+	grpcAddr string
+	client   *http.Client
 
 	cancel  context.CancelFunc
 	served  chan error
@@ -424,8 +438,9 @@ type runningService struct {
 }
 
 // withDatabase fills in what every test of the service needs and few are
-// about: a database of its own, unless the test names one, the default size
-// of the pool and the default pace of the checks of the ledger.
+// about: a database of its own, unless the test names one, the same database
+// for the background, the broker of the package and the topics of the
+// stand, and the defaults of everything else.
 func withDatabase(t *testing.T, cfg Config) Config {
 	t.Helper()
 	if cfg.PostgresDSN == "" {
@@ -433,8 +448,29 @@ func withDatabase(t *testing.T, cfg Config) Config {
 		defer cancel()
 		cfg.PostgresDSN = theStand.NewDatabase(ctx, t)
 	}
+	if cfg.WorkerPostgresDSN == "" {
+		cfg.WorkerPostgresDSN = cfg.PostgresDSN
+	}
+	if cfg.KafkaBrokers == nil {
+		cfg.KafkaBrokers = theStand.KafkaBrokers(t)
+	}
+	if cfg.topics == (topics{}) {
+		cfg.topics = sharedTopics(t)
+	}
+	return withDefaults(cfg)
+}
+
+// withDefaults gives every field the test leaves unset the default of the
+// service, the free ports and the connection strings aside.
+func withDefaults(cfg Config) Config {
+	if cfg.GRPCAddr == "" {
+		cfg.GRPCAddr = "127.0.0.1:0"
+	}
 	if cfg.PostgresPoolMaxConns == 0 {
 		cfg.PostgresPoolMaxConns = 10
+	}
+	if cfg.WorkerPostgresPoolMaxConns == 0 {
+		cfg.WorkerPostgresPoolMaxConns = 4
 	}
 	if cfg.ReconcileInterval == 0 {
 		cfg.ReconcileInterval = time.Minute
@@ -442,7 +478,76 @@ func withDatabase(t *testing.T, cfg Config) Config {
 	if cfg.ReconcileTimeout == 0 {
 		cfg.ReconcileTimeout = 30 * time.Second
 	}
+	if cfg.KafkaBrokers == nil {
+		cfg.KafkaBrokers = []string{"localhost:9092"}
+	}
+	if cfg.Currencies == nil {
+		cfg.Currencies = []string{"USD", "EUR", "USDT"}
+	}
+	if cfg.StakeMin == "" {
+		cfg.StakeMin = "1"
+	}
+	if cfg.StakeMax == "" {
+		cfg.StakeMax = "1000"
+	}
+	if cfg.LineStaleAfter == 0 {
+		cfg.LineStaleAfter = 5 * time.Second
+	}
+	if cfg.IdempotencyWait == 0 {
+		cfg.IdempotencyWait = 100 * time.Millisecond
+	}
+	if cfg.IdempotencyTTL == 0 {
+		cfg.IdempotencyTTL = 24 * time.Hour
+	}
+	if cfg.GRPCDefaultTimeout == 0 {
+		cfg.GRPCDefaultTimeout = 5 * time.Second
+	}
 	return cfg
+}
+
+// The topics of the tests that read and write nothing in Kafka of their
+// own: made once for the package and shared. A test that publishes to a
+// topic the service reads, or reads what it writes, makes topics of its own
+// with newTopics.
+var (
+	sharedTopicsOnce sync.Once
+	theSharedTopics  topics
+)
+
+func sharedTopics(t *testing.T) topics {
+	t.Helper()
+	sharedTopicsOnce.Do(func() { theSharedTopics = newTopics(t) })
+	return theSharedTopics
+}
+
+// newTopics makes the topics of a service for one test, with their
+// dead-letter topics, and a consumer group of its own.
+func newTopics(t *testing.T) topics {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	const partitions = 3
+	made := topics{
+		bets:    theStand.NewTopic(ctx, t, partitions),
+		wallet:  theStand.NewTopic(ctx, t, partitions),
+		line:    theStand.NewTopic(ctx, t, partitions),
+		players: theStand.NewTopic(ctx, t, partitions),
+	}
+	made.playersGroup = "wallet-player-" + made.players
+	theStand.CreateTopic(ctx, t, made.line+kafkax.DLQSuffix, partitions)
+	theStand.CreateTopic(ctx, t, made.players+kafkax.DLQSuffix, partitions)
+	return made
+}
+
+// listen returns a listener on a free port of the loopback.
+func listen(t *testing.T) net.Listener {
+	t.Helper()
+	var listenConfig net.ListenConfig
+	listener, err := listenConfig.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	return listener
 }
 
 // startService starts the service with cfg, completed by withDatabase, and
@@ -450,15 +555,12 @@ func withDatabase(t *testing.T, cfg Config) Config {
 func startService(t *testing.T, cfg Config) *runningService {
 	t.Helper()
 	cfg = withDatabase(t, cfg)
-	var listenConfig net.ListenConfig
-	listener, err := listenConfig.Listen(context.Background(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
+	listener, grpcListener := listen(t), listen(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	service := &runningService{
-		addr: listener.Addr().String(),
+		addr:     listener.Addr().String(),
+		grpcAddr: grpcListener.Addr().String(),
 		// No keep-alive: an idle connection would hold goroutines on both
 		// sides after the test.
 		client: &http.Client{
@@ -468,7 +570,7 @@ func startService(t *testing.T, cfg Config) *runningService {
 		cancel: cancel,
 		served: make(chan error, 1),
 	}
-	go func() { service.served <- serve(ctx, cfg, listener) }()
+	go func() { service.served <- serve(ctx, cfg, listener, grpcListener) }()
 
 	t.Cleanup(func() {
 		if !service.stopped {
@@ -562,6 +664,42 @@ func (s *runningService) gauge(t *testing.T, name string) (float64, bool) {
 	return family.GetMetric()[0].GetGauge().GetValue(), true
 }
 
+// labeledGauge returns the value of the series of a gauge on /metrics of the
+// service whose label has the value, and false when there is none.
+func (s *runningService) labeledGauge(t *testing.T, name, label, value string) (float64, bool) {
+	t.Helper()
+	status, body := s.do(t, http.MethodGet, "/metrics")
+	if status != http.StatusOK {
+		t.Fatalf("GET /metrics = %d, want 200", status)
+	}
+	for _, series := range parseMetrics(t, body)[name].GetMetric() {
+		for _, pair := range series.GetLabel() {
+			if pair.GetName() == label && pair.GetValue() == value && series.GetGauge() != nil {
+				return series.GetGauge().GetValue(), true
+			}
+		}
+	}
+	return 0, false
+}
+
+// labeledCounter returns the value of the series of a counter on /metrics of
+// the service whose label has the value, and false when there is none.
+func (s *runningService) labeledCounter(t *testing.T, name, label, value string) (float64, bool) {
+	t.Helper()
+	status, body := s.do(t, http.MethodGet, "/metrics")
+	if status != http.StatusOK {
+		t.Fatalf("GET /metrics = %d, want 200", status)
+	}
+	for _, series := range parseMetrics(t, body)[name].GetMetric() {
+		for _, pair := range series.GetLabel() {
+			if pair.GetName() == label && pair.GetValue() == value && series.GetCounter() != nil {
+				return series.GetCounter().GetValue(), true
+			}
+		}
+	}
+	return 0, false
+}
+
 // waitForGauge reads the gauge until its value is what the test waits for,
 // and returns that value.
 func (s *runningService) waitForGauge(t *testing.T, name string, reached func(value float64) bool) float64 {
@@ -613,6 +751,7 @@ type fakeCollector struct {
 
 	mu       sync.Mutex
 	names    []string
+	traceIDs []string // of the span of the same index in names, in hex
 	problems []string
 }
 
@@ -638,6 +777,7 @@ func newFakeCollector(t *testing.T) *fakeCollector {
 			for _, scopeSpans := range resourceSpans.GetScopeSpans() {
 				for _, span := range scopeSpans.GetSpans() {
 					c.names = append(c.names, span.GetName())
+					c.traceIDs = append(c.traceIDs, hex.EncodeToString(span.GetTraceId()))
 				}
 			}
 		}
@@ -659,6 +799,19 @@ func (c *fakeCollector) spanNames(t *testing.T) []string {
 		t.Errorf("collector: %s", problem)
 	}
 	return append([]string(nil), c.names...)
+}
+
+// traceIDsOf returns the trace ids of the spans of the name received so far.
+func (c *fakeCollector) traceIDsOf(name string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var found []string
+	for i, received := range c.names {
+		if received == name {
+			found = append(found, c.traceIDs[i])
+		}
+	}
+	return found
 }
 
 // newHungCollector starts a Collector that accepts an export and never

@@ -73,7 +73,7 @@ func TestServiceDoesNotStartWithoutItsDatabase(t *testing.T) {
 			})
 
 			started := time.Now()
-			err = serve(ctx, cfg, listener)
+			err = serve(ctx, cfg, listener, listen(t))
 
 			if err == nil {
 				t.Fatal("serve returned nil, want the error of a service that did not start")
