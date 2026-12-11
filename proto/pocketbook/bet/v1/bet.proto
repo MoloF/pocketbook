@@ -34,7 +34,7 @@ message Bet {
   // Exactly one: only single bets are accepted.
   repeated BetSelection selections = 3;
   string stake = 4;
-  // The one currency of the player.
+  // The currency of the stake; the bet is settled in it.
   string currency = 5;
   BetStatus status = 6;
 

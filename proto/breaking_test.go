@@ -130,7 +130,7 @@ func TestBufRejectsBreakingChanges(t *testing.T) {
 			name: "the number of a field changes",
 			file: "pocketbook/wallet/v1/wallet_service.proto",
 			edits: []edit{
-				{old: "string amount = 4;", new: "string amount = 5;"},
+				{old: "string amount = 4;", new: "string amount = 6;"},
 			},
 			wantCode: bufReportedFindings,
 			wantRule: "FIELD_NO_DELETE",

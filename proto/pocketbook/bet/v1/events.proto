@@ -11,9 +11,10 @@ import "pocketbook/common/v1/outcome.proto";
 // read by settlement-service, which keeps the accepted bets to settle, and
 // by realtime-service, which shows the status of a bet to its player.
 //
-// A bet has no version of its own yet. The stages that write these events
-// (RM-0005, RM-0009) define the entity_version of their envelope, and no
-// consumer relies on it before.
+// The entity_version of the envelope is the version of the bet. BetAccepted
+// carries 1, the first state of the bet. The stage that writes the other two
+// (RM-0009) continues the count, and no consumer relies on their versions
+// before.
 //
 // Amounts and odds are decimal strings such as "12.50".
 
