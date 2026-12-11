@@ -1,3 +1,4 @@
 -- Read by sqlc only (sqlc.yaml), never applied to a database: the stand
--- creates the schema, deploy/compose/postgres/init.sh.
+-- creates the schemas, deploy/compose/postgres/init.sh.
 CREATE SCHEMA wallet;
+CREATE SCHEMA bet;
