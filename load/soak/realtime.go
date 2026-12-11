@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -68,20 +69,38 @@ const (
 	// probeTopics is how many topics the slow probe subscribes to: as many
 	// as fit in one message of 4 KB.
 	probeTopics = 80
-	// probeRounds is how many times the slow probe stops reading before it
-	// gives up: a round sends probeCommands commands at probeCommandRate a
-	// second, below the limit of the service, without reading.
+	// A round of the slow probe asks for its topics again and again without
+	// reading: probeBurst commands at once, then probePaced more at
+	// probeCommandRate a second, which keeps within the 20 commands at once
+	// and the 10 a second the service takes (REALTIME_COMMAND_BURST and
+	// REALTIME_COMMANDS_PER_SECOND of .env.example). Half of them are
+	// subscriptions, each a snapshot of every topic: some 1.5 MB in all
+	// with the line of the stand, far above what the sockets hold (see
+	// probeSegment), so the queue of 256 messages fills. The round lasts
+	// 2.5 s: a write of the service waits for the client no longer, well
+	// within its 5 s, and the close comes as 1013 and not as a write that
+	// timed out. A round that did not fill the queue is followed by another,
+	// probeRounds in all, probeRefill after the reading, when the bucket of
+	// the commands is full again.
 	probeRounds      = 3
-	probeCommands    = 24
+	probeBurst       = 18
+	probePaced       = 20
 	probeCommandRate = 8
+	probeRefill      = 2 * time.Second
 	// probeQuiet is how long the slow probe waits for the next message once
 	// it reads again before it decides that the round did not overflow the
 	// queue.
 	probeQuiet = time.Second
-	// smallReceiveBuffer is the receive buffer of the socket of the slow
-	// probe, so that its queue in the service fills before the buffers of
-	// the sockets have taken it all.
+	// smallReceiveBuffer and probeSegment make the socket of the slow probe
+	// hold little, so that its queue in the service fills before the
+	// buffers of the sockets have taken everything it asked for. Linux
+	// sizes the send buffer of the service by the segment of the peer: on
+	// the loopback, with segments of 64 KB, it held 1.6 MB for a client that
+	// had stopped reading, and the queue of the probe never filled on the
+	// runner of CI; with segments of 1 KB it holds about 50 KB. macOS holds
+	// about 600 KB with the small receive buffer alone.
 	smallReceiveBuffer = 4 << 10
+	probeSegment       = 1 << 10
 )
 
 // realtimeRun is realtime-service in a run and its clients.
@@ -458,10 +477,15 @@ func (rt *realtimeRun) slowProbe(ctx context.Context) {
 		rt.tally.probe(ctx, "slow client", err)
 		return
 	}
-	for range probeRounds {
-		ticker := time.NewTicker(time.Second / probeCommandRate)
-		for i := range probeCommands {
-			<-ticker.C
+	for round := range probeRounds {
+		if round > 0 && !sleep(ctx, probeRefill) {
+			return
+		}
+		started := time.Now()
+		for i, at := range probeSchedule() {
+			if !sleep(ctx, time.Until(started.Add(at))) {
+				return
+			}
 			command := subscribe
 			if i%2 == 0 {
 				command = unsubscribe
@@ -470,7 +494,6 @@ func (rt *realtimeRun) slowProbe(ctx context.Context) {
 				break
 			}
 		}
-		ticker.Stop()
 		code, closed := readUntilQuiet(ctx, conn, probeQuiet, 3*hangAfter)
 		if !closed {
 			continue
@@ -482,7 +505,21 @@ func (rt *realtimeRun) slowProbe(ctx context.Context) {
 		rt.tally.probed(&rt.tally.slowClients)
 		return
 	}
-	rt.tally.probe(ctx, "slow client", fmt.Errorf("not closed after %d rounds of %d commands without reading", probeRounds, probeCommands))
+	rt.tally.probe(ctx, "slow client", fmt.Errorf("not closed after %d rounds of %d commands without reading", probeRounds, probeBurst+probePaced))
+}
+
+// probeSchedule is when the commands of a round of the slow probe go, from
+// its start: probeBurst at once, then probePaced at probeCommandRate a
+// second.
+func probeSchedule() []time.Duration {
+	schedule := make([]time.Duration, 0, probeBurst+probePaced)
+	for range probeBurst {
+		schedule = append(schedule, 0)
+	}
+	for i := 1; i <= probePaced; i++ {
+		schedule = append(schedule, time.Duration(i)*time.Second/probeCommandRate)
+	}
+	return schedule
 }
 
 // dialProbe connects as the probe user; small asks for the small receive
@@ -502,15 +539,7 @@ func dialRealtime(ctx context.Context, wsURL, signed string, small bool) (*webso
 	defer cancel()
 	dialer := &net.Dialer{}
 	if small {
-		dialer.Control = func(_, _ string, raw syscall.RawConn) error {
-			var setErr error
-			if err := raw.Control(func(fd uintptr) {
-				setErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, smallReceiveBuffer)
-			}); err != nil {
-				return err
-			}
-			return setErr
-		}
+		dialer.Control = smallSocket
 	}
 	// A transport of its own for every connection: it is handed over to the
 	// WebSocket and closed with it.
@@ -527,6 +556,22 @@ func dialRealtime(ctx context.Context, wsURL, signed string, small bool) (*webso
 	}
 	conn.SetReadLimit(maxAnswerBytes)
 	return conn, nil
+}
+
+// smallSocket gives the socket of the slow probe its small receive buffer
+// and, on Linux, its small segments, before it connects. macOS refuses a
+// segment set before the connection, and holds little without it.
+func smallSocket(_, _ string, raw syscall.RawConn) error {
+	var setErr error
+	if err := raw.Control(func(fd uintptr) {
+		setErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, smallReceiveBuffer)
+		if setErr == nil && runtime.GOOS == "linux" {
+			setErr = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_TCP, syscall.TCP_MAXSEG, probeSegment)
+		}
+	}); err != nil {
+		return err
+	}
+	return setErr
 }
 
 func write(ctx context.Context, conn *websocket.Conn, text string) error {

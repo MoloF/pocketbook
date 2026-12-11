@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
+	"io"
+	"net"
 	"net/url"
 	"strings"
 	"testing"
@@ -179,5 +182,105 @@ func TestTheClientsComeToTheirNumbers(t *testing.T) {
 	}
 	if o.GoroutinesEndExcess != 4 {
 		t.Errorf("goroutines end excess = %v, want 4", o.GoroutinesEndExcess)
+	}
+}
+
+// The slow probe keeps within the limit of the commands of the service, 10
+// a second and 20 at once: a command above it would close the probe with
+// 1008, not 1013. Three rounds as close together as the probe sends them,
+// the first right after its subscription.
+func TestTheSlowProbeKeepsToTheLimitOfCommands(t *testing.T) {
+	const perSecond, burst = 10.0, 20.0
+	tokens := burst - 1
+	var last time.Duration
+	take := func(at time.Duration) {
+		t.Helper()
+		tokens = min(burst, tokens+(at-last).Seconds()*perSecond)
+		last = at
+		if tokens < 1 {
+			t.Fatalf("a command at %s finds no token: the service would close the probe with 1008", at)
+		}
+		tokens--
+	}
+	var start time.Duration
+	for round := range probeRounds {
+		if round > 0 {
+			// The reading of a round ends after probeQuiet without a
+			// message at the least.
+			start = last + probeQuiet + probeRefill
+		}
+		schedule := probeSchedule()
+		if len(schedule) != probeBurst+probePaced {
+			t.Fatalf("a round sends %d commands, want %d", len(schedule), probeBurst+probePaced)
+		}
+		if end := schedule[len(schedule)-1]; end > 3*time.Second {
+			t.Errorf("a round goes without reading for %s: a write of the service waits 5 s at most, and the close would come as a timeout", end)
+		}
+		for _, at := range schedule {
+			take(start + at)
+		}
+	}
+}
+
+// The socket of the slow probe holds little: a server that writes to it
+// once it has stopped reading is held up within 1 MB, far below the 1.5 MB
+// a round of the probe asks for, so the queue of the service fills behind
+// it. A write held up for a second counts as held up.
+func TestTheSocketOfTheSlowProbeHoldsLittle(t *testing.T) {
+	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			accepted <- conn
+		}
+		close(accepted)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client, err := (&net.Dialer{Control: smallSocket}).DialContext(ctx, "tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatalf("dial with the socket of the slow probe: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+	server := <-accepted
+	if server == nil {
+		t.Fatal("no connection was accepted")
+	}
+	defer func() { _ = server.Close() }()
+
+	// The probe reads its first snapshots at once before it stops.
+	chunk := make([]byte, 1400)
+	read := make(chan error, 1)
+	go func() {
+		_, err := io.CopyN(io.Discard, client, 128*1400)
+		read <- err
+	}()
+	for range 128 {
+		if _, err := server.Write(chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := <-read; err != nil {
+		t.Fatal(err)
+	}
+	held := 0
+	for held < 8<<20 {
+		if err := server.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		n, err := server.Write(chunk)
+		held += n
+		if err != nil {
+			break
+		}
+	}
+	t.Logf("the socket of the probe held %d KB before a write was held up", held>>10)
+	if held >= 1<<20 {
+		t.Errorf("the socket of the probe held %d KB before a write was held up, want less than 1 MB", held>>10)
 	}
 }
