@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
-	"strconv"
 	"time"
 
 	otelcodes "go.opentelemetry.io/otel/codes"
@@ -22,11 +21,17 @@ import (
 	"github.com/MoloF/pocketbook/pkg/obs"
 )
 
-// newGRPCServer returns the gRPC server of the API with the health service
+// NewGRPCServer returns the gRPC server of the API with the health service
 // beside it. The health service answers NOT_SERVING until the copy of the
-// line has caught up with its topic.
-func newGRPCServer(api walletv1.WalletServiceServer, logger *slog.Logger, tracer trace.Tracer, defaultTimeout time.Duration) (*grpc.Server, *health.Server) {
-	server := grpc.NewServer(grpc.ChainUnaryInterceptor(unaryInterceptor(logger, tracer, defaultTimeout)))
+// line has caught up with its topic. A connection runs maxStreams calls at
+// once at the most. The tests of e2e/ serve the API with it, so that the
+// path of a request through BFF and this service is the one the service
+// runs.
+func NewGRPCServer(api walletv1.WalletServiceServer, logger *slog.Logger, tracer trace.Tracer, defaultTimeout time.Duration, maxStreams uint32) (*grpc.Server, *health.Server) {
+	server := grpc.NewServer(
+		grpc.MaxConcurrentStreams(maxStreams),
+		grpc.ChainUnaryInterceptor(unaryInterceptor(logger, tracer, defaultTimeout)),
+	)
 	walletv1.RegisterWalletServiceServer(server, api)
 	healthServer := health.NewServer()
 	setServing(healthServer, false)
@@ -83,9 +88,9 @@ func unaryInterceptor(logger *slog.Logger, tracer trace.Tracer, defaultTimeout t
 			code := status.Code(err)
 			// The span has one attribute, the code of the answer
 			// (MEC-OBSERVABILITY): the method is its name.
-			span.SetAttributes(semconv.RPCStatusCode(codeName(code)))
-			if serverFailed(code) {
-				span.SetStatus(otelcodes.Error, codeName(code))
+			span.SetAttributes(semconv.RPCStatusCode(obs.GRPCCodeName(code)))
+			if obs.GRPCServerFailed(code) {
+				span.SetStatus(otelcodes.Error, obs.GRPCCodeName(code))
 			}
 			span.End()
 			logger.InfoContext(ctx, "grpc request",
@@ -96,52 +101,6 @@ func unaryInterceptor(logger *slog.Logger, tracer trace.Tracer, defaultTimeout t
 		}()
 		return handler(ctx, req)
 	}
-}
-
-// serverFailed tells the codes by which the server failed a call: they mark
-// its span as an error, as a 5xx does over HTTP, and the Collector keeps the
-// trace. The other codes answer a request the client got wrong or sent at a
-// bad time, a key in use or reused among them, and are no error of the
-// server, as the conventions of OpenTelemetry for a gRPC server have it: a
-// refusal by a rule is not even a code but an answer.
-func serverFailed(code codes.Code) bool {
-	switch code {
-	case codes.Unknown, codes.DeadlineExceeded, codes.Unimplemented, codes.Internal, codes.Unavailable, codes.DataLoss:
-		return true
-	default:
-		return false
-	}
-}
-
-// codeNames are the names gRPC gives its codes, which rpc.status_code
-// carries; Code.String of grpc-go spells them its own way.
-var codeNames = map[codes.Code]string{
-	codes.OK:                 "OK",
-	codes.Canceled:           "CANCELLED",
-	codes.Unknown:            "UNKNOWN",
-	codes.InvalidArgument:    "INVALID_ARGUMENT",
-	codes.DeadlineExceeded:   "DEADLINE_EXCEEDED",
-	codes.NotFound:           "NOT_FOUND",
-	codes.AlreadyExists:      "ALREADY_EXISTS",
-	codes.PermissionDenied:   "PERMISSION_DENIED",
-	codes.ResourceExhausted:  "RESOURCE_EXHAUSTED",
-	codes.FailedPrecondition: "FAILED_PRECONDITION",
-	codes.Aborted:            "ABORTED",
-	codes.OutOfRange:         "OUT_OF_RANGE",
-	codes.Unimplemented:      "UNIMPLEMENTED",
-	codes.Internal:           "INTERNAL",
-	codes.Unavailable:        "UNAVAILABLE",
-	codes.DataLoss:           "DATA_LOSS",
-	codes.Unauthenticated:    "UNAUTHENTICATED",
-}
-
-// codeName is the name of the code, its number for a code gRPC does not
-// name.
-func codeName(code codes.Code) string {
-	if name, found := codeNames[code]; found {
-		return name
-	}
-	return strconv.Itoa(int(code))
 }
 
 // stopGRPC stops the server: it takes no new calls and waits for the calls

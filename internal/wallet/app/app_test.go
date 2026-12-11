@@ -408,6 +408,8 @@ func TestConfigValidate(t *testing.T) {
 		{name: "a zero stake bound", change: func(cfg *Config) { cfg.StakeMin = "0" }, wantErr: "WALLET_CURRENCIES, WALLET_STAKE_MIN, WALLET_STAKE_MAX, WALLET_IDEMPOTENCY_TTL or WALLET_IDEMPOTENCY_WAIT: stake min: must be positive"},
 		{name: "no time to keep a key", change: func(cfg *Config) { cfg.IdempotencyTTL = 0 }, wantErr: "WALLET_CURRENCIES, WALLET_STAKE_MIN, WALLET_STAKE_MAX, WALLET_IDEMPOTENCY_TTL or WALLET_IDEMPOTENCY_WAIT: idempotency key TTL: must be positive"},
 		{name: "no default deadline of a call", change: func(cfg *Config) { cfg.GRPCDefaultTimeout = 0 }, wantErr: "WALLET_GRPC_DEFAULT_TIMEOUT: must be positive"},
+		{name: "no limit of concurrent calls", change: func(cfg *Config) { cfg.GRPCMaxConcurrentStreams = 0 }, wantErr: "WALLET_GRPC_MAX_CONCURRENT_STREAMS: must be positive"},
+		{name: "one call at a time", change: func(cfg *Config) { cfg.GRPCMaxConcurrentStreams = 1 }},
 	}
 
 	for _, tt := range tests {
@@ -501,6 +503,9 @@ func withDefaults(cfg Config) Config {
 	}
 	if cfg.GRPCDefaultTimeout == 0 {
 		cfg.GRPCDefaultTimeout = 5 * time.Second
+	}
+	if cfg.GRPCMaxConcurrentStreams == 0 {
+		cfg.GRPCMaxConcurrentStreams = 64
 	}
 	return cfg
 }
