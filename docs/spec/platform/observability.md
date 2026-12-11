@@ -1,6 +1,6 @@
 ---
 id: MEC-OBSERVABILITY
-rev: 6
+rev: 7
 class: canon
 tier: 2
 title: "Observability"
@@ -27,6 +27,14 @@ reviewed: 2026-12-09
 
 Каждый вызов gRPC получает серверный спан. Если в метаданных вызова пришёл `traceparent`, спан становится дочерним к трейсу вызывающего; строки лога вызова и события, которые он пишет в outbox, несут этот спан дальше. Имя спана — метод, атрибут один — код ответа `rpc.status_code`. Ошибкой спан помечается только на кодах, которыми не справился сервер: `UNKNOWN`, `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`, `INTERNAL`, `UNAVAILABLE`, `DATA_LOSS` — как 5xx у HTTP, и такой трейс Collector сохраняет. Остальные коды значат, что запрос клиента неверен или пришёл не ко времени (ключ занят или переиспользован): по соглашениям OpenTelemetry для gRPC-сервера это не ошибка сервера. Отказ по правилу — вовсе не код, а ответ. Каждый вызов оставляет строку лога: метод, код, длительность. Обработчик, который запаниковал, отвечает `INTERNAL` и пишет строку уровня error со стеком; сервер работает дальше (DEC-100113).
 
+BFF начинает трейс на входе: `traceparent` и `tracestate` запроса клиента он удаляет до middleware `pkg/obs`, и каждый запрос к API — новый трейс. Иначе клиент выбирал бы `trace_id` BFF и сервисов за ним, а с ним и трейсы, которые сохраняет Collector. Middleware `pkg/obs` входящий `traceparent` по-прежнему продолжает: так должен поступать сервис внутри стенда. Каждый вызов wallet-service из BFF — клиентский спан трейса запроса. Имя спана — метод, атрибут один — `rpc.status_code`, ошибкой спан помечается на тех же кодах, что и серверный. Контекст спана едет в метаданных вызова как `traceparent`, где его читает перехватчик кошелька. Ошибку кошелька BFF пишет в лог строкой с методом и кодом: на ответы 4xx уровнем info, на 5xx — warn и ещё с текстом статуса. Текст 4xx в лог не идёт: в `INVALID_ARGUMENT` кошелёк цитирует ввод клиента. Токена, заголовка `Authorization` и тел запросов в логах и трейсах BFF нет.
+
+Каждая операция ledger — свой спан `ledger.<вид>` (`ledger.hold`, `ledger.deposit` и так далее), дочерний к спану вызова или обработчика, который её делает. Атрибут у спана один — `ledger.operation`, вид операции; игрока и сумм в нём нет. Отказ ledger — один из пяти его отказов, например «недостаточно средств» (MEC-LEDGER), — это ответ, а не сбой: спан им ошибкой не помечается. Ошибкой спан помечает любая другая ошибка операции. Своей телеметрии у ledger нет: спан создаёт провайдер трейсов родителя, и вызов без спана — так ledger зовут его тесты — спана не оставляет.
+
+Что ставка проходит одним трейсом от REST до ledger, проверяет тест `e2e/trace_test.go` (stage-07-bff/AC-02). BFF и wallet-service работают в нём в одном процессе с одним провайдером трейсов. У серверного спана запроса в BFF, клиентского спана вызова, серверного спана вызова в кошельке и спана холда в ledger один `trace_id`, и цепочка родителей от ledger до запроса не рвётся. Тест идёт в обычном `make test`, без тега сборки.
+
+realtime-service в трейс ставки не входит: Kafka он читает без спанов, сообщения соединения спанов не создают. Спан есть только у рукопожатия: серверный `GET /ws`, корень нового трейса, атрибут один — код ответа: 101 при апгрейде, 401, 403 или 503 при отказе; ошибкой он помечается, только если не удался сам апгрейд. Билета и адреса с ним нет ни в спане, ни в логах. Соединение, закрытое кодом 1008 или 1013, оставляет строку с кодом и причиной; пропущенное сообщение Kafka — строку уровня error с топиком, партицией, offset, `event-type` и причиной, без тела (MEC-REALTIME).
+
 ## Выборка трейсов
 
 - Сервисы отправляют все спаны. Решение, сохранять ли трейс, принимает OpenTelemetry Collector после его завершения ([tail sampling](https://grafana.com/docs/agent/latest/flow/reference/components/otelcol.processor.tail_sampling/)). Решить это в самом сервисе нельзя: в начале запроса ещё неизвестно, будет ли ошибка.
@@ -45,7 +53,8 @@ reviewed: 2026-12-09
 | Outbox и Kafka | `outbox_pending_rows`, `outbox_oldest_age_seconds`, lag по consumer group, `inbox_duplicates_total`, `dlq_messages_total{group,topic}`, `projection_lag_seconds{projection}` |
 | Расчёт | `settlement_duration_seconds` от результата до последней проводки, `settlement_batch_size`, `resettlements_total` |
 | Фид и линия в памяти | `feed_published_total{topic}`, `line_selections`, `line_stale_updates_total`, `line_late_updates_total`, `catalog_synced_timestamp_seconds` |
-| Доставка линии | `odds_propagation_seconds` от метки времени фида до отправки клиенту, `ws_clients`, `ws_subscriptions`, `ws_conflated_total`, `ws_dropped_clients_total` |
+| BFF | `bff_rate_limited_total`, `bff_rate_limit_failures_total`, `bff_requests_overloaded_total`, `bff_redis_pool_in_use_connections`, `bff_redis_pool_max_connections`, `bff_redis_pool_timeouts_total`, `bff_jwks_loaded_timestamp_seconds`, `bff_jwks_refresh_failures_total` |
+| realtime-service | `realtime_connections`, `realtime_closes_total{code}`, `realtime_handshakes_refused_total{status}`, `realtime_messages_skipped_total{topic,reason}`; копия линии — `line_selections`, `projection_lag_seconds{projection="line"}` |
 | Рантайм и база | Горутины, паузы GC, heap; пул pgx: `db_pool_acquired_connections{pool}`, `db_pool_max_connections{pool}`; длительность запросов |
 
 В метках метрик нет `player_id` и `bet_id`: высокая кардинальность положит Prometheus. Идентификаторы живут в трейсах и логах.
@@ -59,17 +68,35 @@ reviewed: 2026-12-09
 Метрики фида и линии в памяти (RM-0006, MEC-LINE):
 
 - `feed_published_total{topic}` у feed-simulator — сообщения фида, которые подтвердили брокеры, по топику. Обе серии, `feed.odds` и `feed.results`, есть с первой секунды: топик, куда ещё ничего не записано, показывает ноль, а не пропадает.
-- `line_selections` — исходы в памяти. У line-service это линия: живые исходы, исходы закрытых рынков в паузе и молчащих событий до забвения; у wallet-service — его копия линии. Её ограничивают tombstone-записи, выдержка судит её пик (PRA-STAB-SOAK).
+- `line_selections` — исходы в памяти. У line-service это линия: живые исходы, исходы закрытых рынков в паузе и молчащих событий до забвения; у wallet-service и realtime-service — их копии линии. Её ограничивают tombstone-записи, выдержка судит её пик (PRA-STAB-SOAK).
 - `line_stale_updates_total` — обновления фида, которые ничего не изменили: не новее того, что у исхода в линии, или для закрытого рынка. Повторы и устаревшие версии сценария растят её штатно.
 - `line_late_updates_total` — обновления, которые отвергла защита по возрасту: исхода в линии нет, а фид отправил коэффициент больше чем за `LINE_REMOVE_AFTER` до обработки. Это отдельный счётчик, а не причина в предыдущем: его рост значит, что line-service отстал от фида или простоял дольше паузы.
 - `catalog_synced_timestamp_seconds` — когда каталог в Redis последний раз оказался или стал в ладу с линией, время Unix. Синхронизация, которая упала или не уложилась в срок, её не меняет, и время перестаёт расти: возраст каталога — текущее время минус эта метрика, как у сверки ledger. Худший возраст за прогон судит выдержка (PRA-STAB-SOAK).
+
+Метрики BFF (RM-0007, MEC-BFF):
+
+- `bff_rate_limited_total` — запросы с ответом 429: игрок превысил свой лимит в секунду.
+- `bff_rate_limit_failures_total` — запросы, которые лимит пропустил несосчитанными, потому что Redis не ответил; запрос, брошенный самим клиентом, сюда не входит. `bff_redis_pool_timeouts_total` — сколько раз запрос ждал соединения пула Redis весь срок ожидания, половину `BFF_REDIS_TIMEOUT`, и не получил его; счётчик берётся из статистики пула клиента. В обоих случаях лимит открыт, а больше этого ничто не показывает. Выдержка судит оба счётчика бюджетом 0 (PRA-STAB-SOAK).
+- `bff_requests_overloaded_total` — запросы с ответом 503 сверх `BFF_MAX_IN_FLIGHT`.
+- Занятость пула Redis — отношение `bff_redis_pool_in_use_connections` к `bff_redis_pool_max_connections`, как у пулов pgx.
+- `bff_jwks_loaded_timestamp_seconds` — когда ключи realm последний раз прочитаны, время Unix; `bff_jwks_refresh_failures_total` — неудачные обновления ключей, после которых в ходу остались прежние.
+
+Метрики realtime-service (RM-0008, MEC-REALTIME):
+
+- `realtime_connections` — открытые соединения экземпляра. Когда клиенты прогона ушли, выдержка ждёт его нуля.
+- `realtime_closes_total{code}` — закончившиеся соединения: по коду, которым их закрыл сервис (`1000`, `1001`, `1008`, `1013`), `client` — закрыл клиент, `lost` — соединение порвалось или не успело записать сообщение или ping.
+- `realtime_handshakes_refused_total{status}` — рукопожатия, отвергнутые до апгрейда: `401` — билет, `403` — источник, `503` — линия ещё не прочитана, экземпляр полон или останавливается.
+- `realtime_messages_skipped_total{topic,reason}` — сообщения Kafka, пропущенные как негодные, с причиной `no_event_type`, `undecodable` или `invalid`. DLQ у realtime-service нет (MEC-KAFKA), и этот счётчик стоит у него вместо `dlq_messages_total`; выдержка судит его бюджетом 0.
+- `line_selections` и `projection_lag_seconds{projection="line"}` — размер и отставание его копии линии, как у wallet-service; `watchdog_stalls_total{loop}` — его циклы `realtime-restore`, `realtime-hub` и `realtime-events` (PRA-STAB-WATCHDOG).
+
+Задуманные раньше метрики доставки линии построены не все. Вместо `ws_clients` есть `realtime_connections`, вместо `ws_dropped_clients_total` — `realtime_closes_total{code="1013"}`. `odds_propagation_seconds`, `ws_subscriptions` и `ws_conflated_total` не построены: задержку дельты от записи `LineUpdated` до клиента меряет выдержка со стороны клиентов (PRA-STAB-SOAK), подписок и схлопываний сервис не считает.
 
 ## Дашборды
 
 1. Путь ставки: запросы в секунду, доля отказов по причинам, p50, p95 и p99 приёма.
 2. Деньги: проводки по видам, холды, инварианты ledger.
 3. Конвейер событий: возраст outbox, lag по группам, дубли, DLQ.
-4. Линия: задержка распространения, число клиентов, схлопывание.
+4. Линия и realtime: отставание копий линии, соединения, закрытия по кодам, отказы рукопожатий.
 5. Сервис изнутри: рантайм Go, пул соединений, PostgreSQL.
 
 ## Алерты
