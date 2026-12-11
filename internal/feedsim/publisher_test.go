@@ -19,11 +19,15 @@ import (
 
 // RM-0006 AC-01: the feed holds the rate it is configured with. Five
 // hundred updates a second: ten whole seconds of the run hold five thousand
-// messages, and every one of those seconds about five hundred.
+// messages, and no second of the run holds more than five hundred and a
+// tenth.
 //
 // A feed that published its steps as fast as it could would write them all
-// in the first moments and leave the later seconds empty; one that did not
-// read FEED_RATE would write a fifth of them. Both miss the numbers below.
+// in the first moments: that second breaks the upper bound, and the later
+// seconds leave the total short. One that did not read FEED_RATE misses the
+// total. A single second is judged only from above (C-0009): a slot the
+// publisher was late for is not caught up, so a pause of the scheduler on a
+// loaded runner makes one second short and is not a fault of the feed.
 func TestFeedHoldsItsRate(t *testing.T) {
 	ctx := testContext(t)
 	const (
@@ -39,9 +43,9 @@ func TestFeedHoldsItsRate(t *testing.T) {
 		// A slot the publisher was late for is a shortfall of the run and
 		// never a burst afterwards, so a loaded machine shows up here as
 		// messages that are missing.
-		want            = rate * measured
-		runTolerance    = want * 2 / 100
-		secondTolerance = rate * 10 / 100
+		want         = rate * measured
+		runTolerance = want * 2 / 100
+		secondMost   = rate + rate*10/100
 	)
 
 	writeTo := newTopics(ctx, t)
@@ -62,19 +66,23 @@ func TestFeedHoldsItsRate(t *testing.T) {
 		perSecond[int(r.Timestamp.Sub(first)/time.Second)]++
 	}
 	// The second the run was stopped in is not whole and does not count.
-	if whole := int(last.Sub(first) / time.Second); whole < skipped+measured {
+	whole := int(last.Sub(first) / time.Second)
+	if whole < skipped+measured {
 		t.Fatalf("the records of the run span %s, with %d whole seconds in them, want the %d of the run; the log of the publisher: %s",
 			last.Sub(first), whole, skipped+measured, feed.log.String())
 	}
 
-	var total int
-	for window := skipped; window < skipped+measured; window++ {
-		count := perSecond[window]
-		total += count
-		if count < rate-secondTolerance || count > rate+secondTolerance {
-			t.Errorf("the second %d of the run holds %d updates, want %d ± %d; all its seconds: %v",
-				window, count, rate, secondTolerance, perSecond)
+	// Every whole second, the skipped one too: a burst is a fault wherever
+	// it lands.
+	for second := range whole {
+		if count := perSecond[second]; count > secondMost {
+			t.Errorf("the second %d of the run holds %d updates, want at most %d: the feed sends in bursts; all its seconds: %v",
+				second, count, secondMost, perSecond)
 		}
+	}
+	var total int
+	for second := skipped; second < skipped+measured; second++ {
+		total += perSecond[second]
 	}
 	if total < want-runTolerance || total > want+runTolerance {
 		t.Errorf("%d seconds at the rate %d hold %d updates, want %d ± %d; all the seconds of the run: %v; the log of the publisher: %s",
