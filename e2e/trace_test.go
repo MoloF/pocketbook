@@ -42,10 +42,14 @@ import (
 const repoRoot = ".."
 
 // theStand is PostgreSQL with the tables of wallet-service, behind
-// PgBouncer in transaction mode (DEC-100107), and the Redis of the stand.
+// PgBouncer in transaction mode (DEC-100107), the Redis of the stand and a
+// Kafka, which realtime-service reads.
 var theStand *standtest.Stand
 
 func TestMain(m *testing.M) {
+	if os.Getenv(runRealtimeEnv) != "" {
+		os.Exit(runRealtime())
+	}
 	os.Exit(standtest.Run(m, standtest.Config{
 		RepoRoot: repoRoot,
 		Postgres: &standtest.Postgres{
@@ -53,6 +57,7 @@ func TestMain(m *testing.M) {
 			Histories: standtest.ServiceHistories("wallet", "idem", "inbox", "outbox"),
 		},
 		Redis: true,
+		Kafka: true,
 	}, func(stand *standtest.Stand) { theStand = stand }))
 }
 
@@ -76,7 +81,7 @@ func TestABetIsOneTraceFromRESTToTheLedger(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	brand, player, selection := uuid.New(), uuid.New(), uuid.New()
 
-	walletAddr := startWallet(ctx, t, provider, logger, brand, player, selection)
+	walletAddr, _ := startWallet(ctx, t, provider, logger, brand, player, selection)
 	key := realmKey(t)
 	jwks := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: keyID, Algorithm: string(jose.RS256), Use: "sig"}}})
@@ -168,8 +173,8 @@ func names(spans []sdktrace.ReadOnlySpan) []string {
 // startWallet serves the API of wallet-service with its interceptor on a
 // free port, over a database of the test reached through PgBouncer, with a
 // line that holds the selection and a player who may bet. It returns the
-// address.
-func startWallet(ctx context.Context, t *testing.T, provider trace.TracerProvider, logger *slog.Logger, brand, player, selection uuid.UUID) string {
+// address and the pool of the database.
+func startWallet(ctx context.Context, t *testing.T, provider trace.TracerProvider, logger *slog.Logger, brand, player, selection uuid.UUID) (string, *pgxpool.Pool) {
 	t.Helper()
 	config, err := pgxpool.ParseConfig(theStand.NewDatabase(ctx, t))
 	if err != nil {
@@ -232,7 +237,7 @@ func startWallet(ctx context.Context, t *testing.T, provider trace.TracerProvide
 		server.Stop()
 		<-served
 	})
-	return listener.Addr().String()
+	return listener.Addr().String(), pool
 }
 
 // startBFF runs BFF with the telemetry of the test on free ports and
