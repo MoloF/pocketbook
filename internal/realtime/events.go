@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/protobuf/proto"
 
@@ -44,6 +46,12 @@ func fullName(m proto.Message) string {
 // they ended when it started, with a group of its own that commits nothing.
 // A player who is not connected to the instance at the moment misses the
 // event, and nothing waits for one.
+//
+// Where they ended is taken by offset, not by time (DEC-100132): the reader
+// asks Kafka for the ends of the partitions before any of them is read, and
+// its group starts every partition it gets exactly there. Every message
+// written after the ends were taken is read, however long the group takes
+// to join and whatever clock its producer has.
 type eventReader struct {
 	brokers  []string
 	bets     string
@@ -52,30 +60,63 @@ type eventReader struct {
 	logger   *slog.Logger
 	watchdog *obs.Watchdog
 	skipped  *prometheus.CounterVec
-	// started is when the instance started: the reader begins at the first
-	// message written after it, whenever its group gets its partitions.
-	started time.Time
 	// leaveWithin is the time the reader has to leave its group at the stop.
 	leaveWithin time.Duration
+
+	// ends are the ends of the partitions of the two topics at the start,
+	// set once before ready is closed.
+	ends  map[string]map[int32]int64
+	ready chan struct{}
+	// tookEnds, when set, is called once the ends are taken and before any
+	// partition starts from them: a test writes a message into that moment.
+	tookEnds func()
+	// options are added to those of the client: a test cuts the reader off
+	// Kafka with them.
+	options []kgo.Opt
+
+	// next is, by topic and partition, the offset after the last message
+	// handed on (DEC-100133).
+	mu   sync.Mutex
+	next map[string]map[int32]int64
+}
+
+func newEventReader(brokers []string, bets, wallet string, h *hub, logger *slog.Logger, watchdog *obs.Watchdog, skipped *prometheus.CounterVec, leaveWithin time.Duration) *eventReader {
+	return &eventReader{
+		brokers: brokers, bets: bets, wallet: wallet, hub: h, logger: logger, watchdog: watchdog, skipped: skipped,
+		leaveWithin: leaveWithin, ready: make(chan struct{}), next: map[string]map[int32]int64{},
+	}
+}
+
+// isReady tells whether the reader knows where every partition starts.
+func (r *eventReader) isReady() bool {
+	select {
+	case <-r.ready:
+		return true
+	default:
+		return false
+	}
 }
 
 // run reads until ctx is cancelled.
 func (r *eventReader) run(ctx context.Context) {
-	client, err := kgo.NewClient(
+	client, err := kgo.NewClient(append([]kgo.Opt{
 		kgo.SeedBrokers(r.brokers...),
-		kgo.ConsumerGroup(eventsGroupPrefix+uuid.NewString()),
+		kgo.ConsumerGroup(eventsGroupPrefix + uuid.NewString()),
 		kgo.ConsumeTopics(r.bets, r.wallet),
-		kgo.ConsumeResetOffset(kgo.NewOffset().AfterMilli(r.started.UnixMilli())),
+		kgo.AdjustFetchOffsetsFn(r.startAtTheEnds),
 		kgo.DisableAutoCommit(),
 		kgo.FetchMaxWait(fetchMaxWait),
 		kgo.FetchMaxBytes(fetchMaxBytes),
 		kgo.FetchMaxPartitionBytes(fetchMaxBytes),
-	)
+	}, r.options...)...)
 	if err != nil {
 		r.logger.Error("the reader of the personal events did not start: the players get none", "error", err.Error())
 		return
 	}
 	defer leave(client, r.leaveWithin, r.logger)
+	if !r.takeEnds(ctx, client) {
+		return
+	}
 
 	for {
 		fetches := client.PollFetches(ctx)
@@ -87,8 +128,90 @@ func (r *eventReader) run(ctx context.Context) {
 			r.logger.Error("kafka fetch failed", "topic", topic, "partition", partition, "error", err.Error())
 		})
 		fetches.EachRecord(r.read)
+		fetches.EachPartition(func(fetched kgo.FetchTopicPartition) {
+			if n := len(fetched.Records); n > 0 {
+				r.remember(fetched.Topic, fetched.Partition, fetched.Records[n-1].Offset+1)
+			}
+		})
 		end()
 	}
+}
+
+// remember notes the offset after the last message of a partition handed
+// on.
+func (r *eventReader) remember(topic string, partition int32, next int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.next[topic] == nil {
+		r.next[topic] = map[int32]int64{}
+	}
+	r.next[topic][partition] = next
+}
+
+// takeEnds asks Kafka for the ends of the partitions of the two topics until
+// it answers, and returns false only when ctx is cancelled first.
+func (r *eventReader) takeEnds(ctx context.Context, client *kgo.Client) bool {
+	admin := kadm.NewClient(client)
+	pause := retryMin
+	for {
+		ends, err := admin.ListEndOffsets(ctx, r.bets, r.wallet)
+		if err == nil {
+			err = ends.Error()
+		}
+		if err == nil {
+			r.ends = map[string]map[int32]int64{}
+			ends.Each(func(end kadm.ListedOffset) {
+				if r.ends[end.Topic] == nil {
+					r.ends[end.Topic] = map[int32]int64{}
+				}
+				r.ends[end.Topic][end.Partition] = end.Offset
+			})
+			if r.tookEnds != nil {
+				r.tookEnds()
+			}
+			close(r.ready)
+			return true
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		r.logger.Warn("the ends of the partitions of the personal events are not known yet", "error", err.Error())
+		if !sleep(ctx, pause) {
+			return false
+		}
+		pause = min(2*pause, retryMax)
+	}
+}
+
+// startAtTheEnds starts every partition the group gets at its end at the
+// start, once that is known, or past the last message it handed on when
+// that is further.
+func (r *eventReader) startAtTheEnds(ctx context.Context, assigned map[string]map[int32]kgo.Offset) (map[string]map[int32]kgo.Offset, error) {
+	select {
+	case <-r.ready:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for topic, partitions := range assigned {
+		for partition := range partitions {
+			end, known := r.ends[topic][partition]
+			next, seen := r.next[topic][partition]
+			switch {
+			case seen && (!known || next > end):
+				// A group that lost its membership gets its partitions
+				// again: it goes on where it stopped, not at the start.
+				partitions[partition] = kgo.NewOffset().At(next)
+			case known:
+				partitions[partition] = kgo.NewOffset().At(end)
+			default:
+				// A partition made after the start holds nothing older.
+				partitions[partition] = kgo.NewOffset().AtStart()
+			}
+		}
+	}
+	return assigned, nil
 }
 
 // read hands one event to its player, or passes it by.
