@@ -46,6 +46,7 @@ var defaultConfig = app.Config{
 	IdempotencyWait:            100 * time.Millisecond,
 	IdempotencyTTL:             24 * time.Hour,
 	GRPCDefaultTimeout:         5 * time.Second,
+	GRPCMaxConcurrentStreams:   64,
 }
 
 func TestConfigFromEnv(t *testing.T) {
@@ -82,6 +83,7 @@ func TestConfigFromEnv(t *testing.T) {
 				"WALLET_IDEMPOTENCY_WAIT=",
 				"WALLET_IDEMPOTENCY_TTL=",
 				"WALLET_GRPC_DEFAULT_TIMEOUT=",
+				"WALLET_GRPC_MAX_CONCURRENT_STREAMS=",
 			),
 			want: defaultConfig,
 		},
@@ -106,6 +108,7 @@ func TestConfigFromEnv(t *testing.T) {
 				"WALLET_IDEMPOTENCY_WAIT=250ms",
 				"WALLET_IDEMPOTENCY_TTL=1h",
 				"WALLET_GRPC_DEFAULT_TIMEOUT=2s",
+				"WALLET_GRPC_MAX_CONCURRENT_STREAMS=8",
 			},
 			want: app.Config{
 				HTTPAddr:                   ":9000",
@@ -126,6 +129,7 @@ func TestConfigFromEnv(t *testing.T) {
 				IdempotencyWait:            250 * time.Millisecond,
 				IdempotencyTTL:             time.Hour,
 				GRPCDefaultTimeout:         2 * time.Second,
+				GRPCMaxConcurrentStreams:   8,
 			},
 		},
 		{

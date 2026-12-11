@@ -92,7 +92,7 @@ func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry) (p *parts, 
 	if err != nil {
 		return p, err
 	}
-	p.grpc, p.health = newGRPCServer(api, logger, telemetry.Tracer(), cfg.GRPCDefaultTimeout)
+	p.grpc, p.health = NewGRPCServer(api, logger, telemetry.Tracer(), cfg.GRPCDefaultTimeout, cfg.GRPCMaxConcurrentStreams)
 
 	if p.producer, err = kafkax.NewProducer(kafkax.ProducerConfig{Brokers: cfg.KafkaBrokers}); err != nil {
 		return p, err

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 
@@ -64,6 +65,14 @@ func Setup(ctx context.Context, cfg Config) (*Telemetry, func(context.Context) e
 		return stopTraces(ctx, provider, exporter)
 	}
 	return newTelemetry(logger, newMetrics(), provider), stop, nil
+}
+
+// New returns telemetry that writes its log lines to w and starts its spans
+// with provider, and exports nothing itself: a test that runs a service in
+// its own process reads the lines and the spans of the service this way,
+// and services assembled in one process share one provider and one trace.
+func New(w io.Writer, provider trace.TracerProvider) *Telemetry {
+	return newTelemetry(newLogger(w), newMetrics(), provider)
 }
 
 func newTelemetry(logger *slog.Logger, m *metrics, provider trace.TracerProvider) *Telemetry {

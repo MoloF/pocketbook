@@ -95,6 +95,10 @@ type Config struct {
 	// GRPCDefaultTimeout is the deadline of a gRPC call whose caller set
 	// none: no call waits for ever.
 	GRPCDefaultTimeout time.Duration `env:"WALLET_GRPC_DEFAULT_TIMEOUT" envDefault:"5s"`
+	// GRPCMaxConcurrentStreams is the most calls the gRPC server handles at
+	// once on one connection; a call above it waits at its client, within
+	// its deadline. Without it the server takes every call a client opens.
+	GRPCMaxConcurrentStreams uint32 `env:"WALLET_GRPC_MAX_CONCURRENT_STREAMS" envDefault:"64"`
 
 	// topics are the topics of the stand when the zero value; a test puts
 	// topics of its own here. No variable sets them.
@@ -163,6 +167,10 @@ func (c Config) Validate() error {
 	}
 	if c.GRPCDefaultTimeout <= 0 {
 		return errors.New("WALLET_GRPC_DEFAULT_TIMEOUT: must be positive")
+	}
+	// grpc-go takes zero for "no limit".
+	if c.GRPCMaxConcurrentStreams == 0 {
+		return errors.New("WALLET_GRPC_MAX_CONCURRENT_STREAMS: must be positive")
 	}
 	_, err := c.betting()
 	return err
