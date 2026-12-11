@@ -91,14 +91,15 @@ jobs:
   # The local stand with its topics and its migrations, the two load profiles,
   # the kind cluster through Terraform.
   #
-  # A load profile drives three things at once: the service with requests,
-  # the ledger with operations on the database of the stand, and a pipeline
-  # of events that the load harness carries itself, from the outbox through
-  # a relay, the Kafka of the stand and a consumer with an inbox. The soak
-  # run does so for five minutes and fails on any of its thirty-two budgets:
-  # an event lost, processed twice or out of the order of its key among
-  # them, a stall of the watchdog, and a client that waited too long for a
-  # server connection in PgBouncer.
+  # A load profile drives the service with requests and with bets: the load
+  # harness publishes the line and the players to the Kafka of the stand,
+  # places bets over gRPC, reads the events the service sends through its
+  # relay, and checks every bet in the database at the end. The soak run
+  # does so for five minutes and fails on any of its thirty-one budgets: a
+  # key with two answers, an event lost or with a second effect among them,
+  # a stall of the watchdog, and a client that waited too long for a server
+  # connection in any pool of PgBouncer. It fails too when a rule of
+  # PlaceBet never answered, or PgBouncer restarted.
   stand:
     runs-on: ubuntu-26.04
     timeout-minutes: 40
@@ -165,12 +166,39 @@ jobs:
             echo "PgBouncer has pools after make up: something connected through it, want only its console"
             exit 1
           fi
+          # Every alias of the role wallet with the server connections and
+          # the clients pgbouncer.ini gives it: the requests, the background
+          # and the load harness each have their own (DEC-100110). SHOW
+          # DATABASES names the columns, and they are picked by name.
+          aliases=$(console "SHOW DATABASES" | awk -F '|' '$1 == "wallet" || $1 == "wallet_load" || $1 == "wallet_worker"' | cut -d '|' -f 1)
+          for alias in wallet wallet_load wallet_worker; do
+            if ! echo "$aliases" | grep -qxF "$alias"; then
+              echo "PgBouncer has no alias $alias"
+              exit 1
+            fi
+          done
+          limits=$($compose exec --no-TTY pgbouncer \
+            sh -c 'PGPASSWORD="$PGBOUNCER_STATS_PASSWORD" psql --host 127.0.0.1 --port 6432 --username pgbouncer_stats --dbname pgbouncer --no-align --field-separator "|" --command "SHOW DATABASES"' \
+            | awk -F '|' 'NR == 1 { for (i = 1; i <= NF; i++) column[$i] = i; next }
+                $1 == "wallet_worker" { print $column["pool_size"] "|" $column["max_connections"] "|" $column["max_client_connections"] }')
+          echo "wallet_worker: pool_size|max_connections|max_client_connections = $limits"
+          if [ "$limits" != "4|4|16" ]; then
+            echo "the alias wallet_worker does not have the 4 server connections and 16 clients of pgbouncer.ini"
+            exit 1
+          fi
+          connlimit=$($compose exec --no-TTY postgres \
+            sh -c 'psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --tuples-only --no-align --command "$0"' \
+            "SELECT rolconnlimit FROM pg_roles WHERE rolname = 'wallet'")
+          if [ "$connlimit" != "44" ]; then
+            echo "the role wallet has CONNECTION LIMIT $connlimit, want 44: the 42 server connections of its aliases and 2 for the migrations"
+            exit 1
+          fi
 
       # `make up` has applied the migrations, so goose finds nothing to apply
       # when it is asked again. A `make up` that left the tables out would
       # have them created here, and this step would fail on it.
       #
-      # goose says so once for every history: those of the two shared
+      # goose says so once for every history: those of the three shared
       # packages wallet-service uses, and the one of the service. Fewer
       # lines mean that a history was applied only now, or was not asked
       # for at all.
@@ -178,8 +206,8 @@ jobs:
         run: |
           make migrate 2>&1 | tee "$RUNNER_TEMP/migrate-again.log"
           histories=$(grep -c 'goose: no migrations to run' "$RUNNER_TEMP/migrate-again.log" || true)
-          if [ "$histories" -ne 3 ]; then
-            echo "goose found nothing to apply in $histories histories, want 3: inbox, outbox and wallet"
+          if [ "$histories" -ne 4 ]; then
+            echo "goose found nothing to apply in $histories histories, want 4: idem, inbox, outbox and wallet"
             exit 1
           fi
 
@@ -189,13 +217,15 @@ jobs:
       # path, would leave them in public.
       - name: The tables of the shared packages are in the schema of the service
         run: |
-          query="SELECT schemaname || '.' || tablename FROM pg_tables WHERE schemaname IN ('wallet', 'public') ORDER BY 1"
+          query="SELECT schemaname || '.' || tablename FROM pg_tables WHERE schemaname IN ('wallet', 'bet', 'public') ORDER BY 1"
           tables=$(docker compose --env-file .env --file deploy/compose/compose.yaml exec --no-TTY postgres \
             sh -c 'psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --tuples-only --no-align --command "$0"' "$query")
           echo "$tables"
-          for table in goose_db_version goose_db_version_inbox goose_db_version_outbox inbox outbox_events outbox_relay_lease; do
-            if ! echo "$tables" | grep -qxF "wallet.$table"; then
-              echo "the schema wallet has no table $table"
+          for table in wallet.goose_db_version wallet.goose_db_version_idem wallet.goose_db_version_inbox wallet.goose_db_version_outbox \
+            wallet.idempotency_keys wallet.inbox wallet.outbox_events wallet.outbox_relay_lease \
+            bet.bets bet.bet_selections bet.player_projection bet.player_daily_stakes; do
+            if ! echo "$tables" | grep -qxF "$table"; then
+              echo "the stand has no table $table"
               exit 1
             fi
           done
@@ -259,7 +289,7 @@ jobs:
           path: |
             load/reports/*.md
             load/reports/*.json
-            load/reports/*-pipeline.log
+            load/reports/*-wallet.log
             load/reports/watchdog-*.txt
 
       - run: make down
