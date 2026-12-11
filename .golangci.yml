@@ -137,7 +137,10 @@ linters:
           deny:
             - pkg: github.com/MoloF/pocketbook/internal/
               desc: a service must not import the internal/ of another service
+          # The service is one package, internal/realtime itself: `$`
+          # allows that path exactly, the other entry the packages under it.
           allow:
+            - github.com/MoloF/pocketbook/internal/realtime$
             - github.com/MoloF/pocketbook/internal/realtime/
 
         # 3. ledger does not import betting: money does not depend on bets.
@@ -178,7 +181,31 @@ linters:
             - pkg: github.com/MoloF/pocketbook/pkg/outbox
               desc: the BFF must not reach PostgreSQL
 
-        # 6. internal/ is imported by its own service and by nothing else
+        # 6. realtime-service writes nowhere and calls nobody: no Redis, no
+        #    PostgreSQL, neither a driver nor a shared package that keeps
+        #    tables, and no gRPC (MEC-REALTIME, PR-100255). It reads Kafka
+        #    and serves its clients, and its limits are its own.
+        realtime-no-redis-postgres-grpc:
+          files:
+            - "**/cmd/realtime/**"
+            - "**/internal/realtime/**"
+          deny:
+            - pkg: github.com/redis/go-redis
+              desc: realtime-service has no Redis
+            - pkg: github.com/jackc/pgx
+              desc: realtime-service has no database
+            - pkg: database/sql
+              desc: realtime-service has no database
+            - pkg: github.com/MoloF/pocketbook/pkg/idem
+              desc: realtime-service has no database
+            - pkg: github.com/MoloF/pocketbook/pkg/inbox
+              desc: realtime-service has no database
+            - pkg: github.com/MoloF/pocketbook/pkg/outbox
+              desc: realtime-service has no database
+            - pkg: google.golang.org/grpc
+              desc: realtime-service calls no service
+
+        # 7. internal/ is imported by its own service and by nothing else
         #    but the tests in e2e/, which put the path of a request through
         #    two services in one process. A file there that is not a test is
         #    held to the rule like any other. pkg/ has its own rule, 1.

@@ -139,8 +139,11 @@ test: docker-ready gen-ready $(BUF_STAMP)
 # and feed-simulator. Exit code 1 of golangci-lint means "issues found"; any
 # other code is a failure of the linter itself. BFF has two fixtures more,
 # one for Kafka and one for PostgreSQL (RULE-BFF-NO-KAFKA), and e2e/ one
-# for a file that is not a test and imports internal/ all the same. A rule
-# that denies several packages has a fixture that imports each of them, and
+# for a file that is not a test and imports internal/ all the same.
+# realtime-service has one fixture for both of its rules: it imports a part
+# of another service, and the clients of Redis, PostgreSQL and gRPC and the
+# shared packages that keep tables, none of which it may reach. A rule that
+# denies several packages has a fixture that imports each of them, and
 # the step counts the rejections, BOUNDARY_FIXTURE_IMPORTS in all: a package
 # dropped from a rule leaves one import accepted, and the rule still has its
 # name among the rejections.
@@ -154,8 +157,8 @@ test: docker-ready gen-ready $(BUF_STAMP)
 # The last four steps check the Terraform code: its format, the layer as a
 # whole (`validate` needs the provider, so `init` downloads it first) and the
 # tflint rules in every directory under infra/.
-BOUNDARY_FIXTURE_RULES   := pkg-no-internal ledger-no-betting line-own-internal-only feed-simulator-own-internal-only bff-no-kafka bff-no-postgres internal-in-services-and-e2e-tests-only
-BOUNDARY_FIXTURE_IMPORTS := 12
+BOUNDARY_FIXTURE_RULES   := pkg-no-internal ledger-no-betting line-own-internal-only feed-simulator-own-internal-only bff-no-kafka bff-no-postgres realtime-own-internal-only realtime-no-redis-postgres-grpc internal-in-services-and-e2e-tests-only
+BOUNDARY_FIXTURE_IMPORTS := 20
 FLOAT_FIXTURE_CALLS      := 7
 
 lint: gen-ready $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP)
