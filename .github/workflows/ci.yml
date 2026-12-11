@@ -92,20 +92,25 @@ jobs:
   # the kind cluster through Terraform.
   #
   # A load profile drives the chain feed-simulator, line-service,
-  # wallet-service and BFF with requests and with bets: the load harness
-  # starts the four, makes the brand and the players of the run in Keycloak,
-  # publishes the players to the Kafka of the stand, places bets through BFF
-  # against the line it reads from line.odds, reads the events the service
-  # sends through its relay, and checks every bet in the database at the
-  # end. Then it stops the feed, compares the catalog in Redis with the
-  # line, and waits until both copies of the line are empty. The soak run
-  # does so for five minutes and fails on any of its fifty-eight budgets: a
-  # key with two answers, an event lost or with a second effect, an update
-  # of the feed lost or a version of the line that goes back among them, a
-  # stall of a watchdog, a dead letter of any consumer group, and a client
-  # that waited too long for a server connection in any pool of PgBouncer.
-  # It fails too when a rule of PlaceBet never answered, PgBouncer
-  # restarted, or the line did not empty.
+  # wallet-service, BFF and realtime-service with requests and with bets: the
+  # load harness starts the five, makes the brand and the players of the run
+  # in Keycloak, publishes the players to the Kafka of the stand, places bets
+  # through BFF against the line it reads from line.odds, reads the events
+  # the service sends through its relay, keeps a WebSocket of every player
+  # to realtime-service with its probes, and checks every bet in the
+  # database at the end. Then it stops the feed, compares the catalog in
+  # Redis with the line, waits until every copy of the line is empty, and
+  # stops realtime-service under connected clients. The soak run does so for
+  # five minutes and fails on any of its seventy-three budgets: a key with
+  # two answers, an event lost or with a second effect, an update of the
+  # feed lost or a version of the line that goes back among them, a stall
+  # of a watchdog, a dead letter of any consumer group, a client that waited
+  # too long for a server connection in any pool of PgBouncer, and a delta
+  # out of order, an unexpected close or a goroutine of a connection left
+  # behind in realtime-service. It fails too when a rule of PlaceBet never
+  # answered, PgBouncer restarted, the line did not empty, a probe of
+  # realtime-service never got its close, or a client of its stop did not
+  # get 1001.
   stand:
     runs-on: ubuntu-26.04
     timeout-minutes: 40
@@ -375,7 +380,8 @@ jobs:
       # The smoke profile: half a minute, and only the budgets that are zero,
       # with the end of the chain: no update of the feed lost, no version of
       # the line that goes back, no dead letter, no difference between the
-      # catalog and the line.
+      # catalog and the line, and no event missed, delta out of order,
+      # unexpected close or message skipped in realtime-service.
       - run: make load
 
       # `make load` has built the service. Without its connection string it
@@ -400,7 +406,7 @@ jobs:
       - run: make load PROFILE=soak
 
       # Also after a failed load step: a run that broke a budget is the one
-      # whose report is needed. The logs of the four services and the
+      # whose report is needed. The logs of the five services and the
       # goroutine dumps of the watchdogs, if they wrote any, go with the
       # reports.
       - name: Upload the load reports
@@ -415,6 +421,7 @@ jobs:
             load/reports/*-line.log
             load/reports/*-feed-simulator.log
             load/reports/*-bff.log
+            load/reports/*-realtime.log
             load/reports/watchdog-*.txt
 
       - run: make down
