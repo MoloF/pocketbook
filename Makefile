@@ -97,9 +97,10 @@ export CHECKPOINT_DISABLE := 1
 #
 #   - gen/, the code of the contracts. buf.gen.yaml empties gen/ first, so
 #     the code there is always what the contracts in proto/ say now.
-#   - the code of the SQL queries: internal/wallet/ledger/ledgerdb/ of
-#     wallet-service, pkg/inbox/inboxdb/ and pkg/outbox/outboxdb/ of the two
-#     shared packages that own tables. Each has a sqlc.yaml of its own: sqlc
+#   - the code of the SQL queries: internal/wallet/ledger/ledgerdb/ and
+#     internal/wallet/betting/betdb/ of wallet-service, pkg/idem/idemdb/,
+#     pkg/inbox/inboxdb/ and pkg/outbox/outboxdb/ of the three shared
+#     packages that own tables. Each has a sqlc.yaml of its own: sqlc
 #     checks every query against the tables the migrations next to it
 #     create and writes its files over the ones that are there.
 #
@@ -111,6 +112,7 @@ export CHECKPOINT_DISABLE := 1
 gen-ready: $(BUF_STAMP) $(PROTOC_GEN_GO_STAMP) $(PROTOC_GEN_GO_GRPC_STAMP) $(SQLC_STAMP)
 	$(BUF) generate
 	$(SQLC) generate --file internal/wallet/sqlc.yaml
+	$(SQLC) generate --file pkg/idem/sqlc.yaml
 	$(SQLC) generate --file pkg/inbox/sqlc.yaml
 	$(SQLC) generate --file pkg/outbox/sqlc.yaml
 
@@ -270,7 +272,7 @@ migrate: $(GOOSE_STAMP)
 		service=$$(basename "$$(dirname "$$dir")"); \
 		packages=""; \
 		case "$$service" in \
-			wallet) variable=WALLET_POSTGRES_MIGRATE_DSN; packages="inbox outbox" ;; \
+			wallet) variable=WALLET_POSTGRES_MIGRATE_DSN; packages="idem inbox outbox" ;; \
 			*) echo "migrate: the Makefile names no connection string for the service $$service"; exit 1 ;; \
 		esac; \
 		dsn=$$(printenv "$$variable"); \
@@ -339,24 +341,27 @@ down: docker-ready
 # ------------------------------------------------------------------ load ---
 
 # `make load` is the smoke profile, `make load PROFILE=soak` the soak run.
-# Both need the stand (`make up`), with its migrations applied. The harness
-# starts wallet-service itself and drives it with k6. At the same time it
-# runs operations of the ledger on the database of the stand, and a pipeline
-# of its own: it writes events into the outbox of the stand, and its relay,
-# the Kafka of the stand and its consumer with an inbox carry them to a
-# handler. It judges the run against load/healthz.budgets.json, writes the
-# report to load/reports/ and stops what it started. The exit code is
-# non-zero when a budget is exceeded.
+# Both need the stand (`make up`), with its topics and its migrations. The
+# harness starts wallet-service itself and drives it with k6. At the same
+# time it places bets: it publishes the line and the players to the topics
+# of the stand in place of their owners, calls the gRPC API of the service
+# in place of the BFF, reads the events the service sends after its answers,
+# and checks the bets in the database at the end (DEC-100112). It judges the
+# run against load/healthz.budgets.json, writes the report to load/reports/
+# and stops what it started. The exit code is non-zero when a budget is
+# exceeded.
 #
-# The service and the harness both import the generated code of the ledger
-# and of the shared packages, so the command starts with the generation.
+# The service and the harness both import the generated code of the
+# contracts and of the queries, so the command starts with the generation.
 #
-# Three connection strings reach the harness through its environment: the
-# one of the service, which the harness hands to the service it starts; its
-# own, to the alias of PgBouncer kept for the load; and the one of the
-# console of statistics of PgBouncer, where it reads the waits of the pools.
-# A value on the command line would be printed by make with the recipe.
+# Four connection strings reach the harness through its environment: the
+# two of the service, which the harness hands to the service it starts, to
+# the aliases of PgBouncer of its requests and of its background; its own,
+# to the alias kept for the load; and the one of the console of statistics
+# of PgBouncer, where it reads the waits of the pools. A value on the command
+# line would be printed by make with the recipe.
 load: export WALLET_POSTGRES_DSN := $(WALLET_POSTGRES_DSN)
+load: export WALLET_WORKER_POSTGRES_DSN := $(WALLET_WORKER_POSTGRES_DSN)
 load: export WALLET_LOAD_POSTGRES_DSN := $(WALLET_LOAD_POSTGRES_DSN)
 load: export PGBOUNCER_STATS_DSN := $(PGBOUNCER_STATS_DSN)
 load: gen-ready $(K6_STAMP)
@@ -365,6 +370,7 @@ load: gen-ready $(K6_STAMP)
 	$(BIN)/soak \
 		-profile $(PROFILE) \
 		-service $(BIN)/wallet \
+		-service-grpc-addr "$(WALLET_GRPC_ADDR)" \
 		-k6 $(K6) \
 		-traces-endpoint "$(OTEL_EXPORTER_OTLP_TRACES_ENDPOINT)" \
 		-collector-health "http://127.0.0.1:$(OTELCOL_HEALTH_PORT)/" \
