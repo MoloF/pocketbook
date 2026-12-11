@@ -1,6 +1,6 @@
 ---
 id: MEC-OBSERVABILITY
-rev: 7
+rev: 8
 class: canon
 tier: 2
 title: "Observability"
@@ -85,7 +85,7 @@ realtime-service в трейс ставки не входит: Kafka он чит
 
 - `realtime_connections` — открытые соединения экземпляра. Когда клиенты прогона ушли, выдержка ждёт его нуля.
 - `realtime_closes_total{code}` — закончившиеся соединения: по коду, которым их закрыл сервис (`1000`, `1001`, `1008`, `1013`), `client` — закрыл клиент, `lost` — соединение порвалось или не успело записать сообщение или ping.
-- `realtime_handshakes_refused_total{status}` — рукопожатия, отвергнутые до апгрейда: `401` — билет, `403` — источник, `503` — линия ещё не прочитана, экземпляр полон или останавливается.
+- `realtime_handshakes_refused_total{status}` — рукопожатия, отвергнутые до апгрейда: `401` — билет, `403` — источник, `503` — экземпляр ещё не готов (линия не прочитана или концы личных топиков не взяты, MEC-REALTIME), полон или останавливается.
 - `realtime_messages_skipped_total{topic,reason}` — сообщения Kafka, пропущенные как негодные, с причиной `no_event_type`, `undecodable` или `invalid`. DLQ у realtime-service нет (MEC-KAFKA), и этот счётчик стоит у него вместо `dlq_messages_total`; выдержка судит его бюджетом 0.
 - `line_selections` и `projection_lag_seconds{projection="line"}` — размер и отставание его копии линии, как у wallet-service; `watchdog_stalls_total{loop}` — его циклы `realtime-restore`, `realtime-hub` и `realtime-events` (PRA-STAB-WATCHDOG).
 
