@@ -3,10 +3,12 @@
 A bet acceptance and settlement core in Go. The project rests on one rule: money and
 events are neither lost nor duplicated, whatever fails.
 
-**Status: stage 6 of 11, the feed and the line.** `feed-simulator` publishes a reproducible
-feed of odds and results, `line-service` turns it into the line in memory, writes it to
-`line.odds` and keeps a catalog of the matches in Redis, and `wallet-service` takes a bet
-over gRPC against its copy of that line: it checks the bet against its copies of the line
+**Status: stage 7 of 11, BFF.** A bet goes from a REST request to a posting in the ledger:
+`bff` takes the request with a token of Keycloak, checks the role and the limit of the
+player and calls `wallet-service` over gRPC in one trace. `feed-simulator` publishes a
+reproducible feed of odds and results, `line-service` turns it into the line in memory,
+writes it to `line.odds` and keeps a catalog of the matches in Redis, which BFF serves,
+and `wallet-service` takes a bet against its copy of that line: it checks the bet against its copies of the line
 and of the player, and writes the idempotency key, the bet, the hold of its stake and the
 events `BetAccepted` and `BalanceChanged` in one transaction; Kafka starts after the
 answer. What works:
@@ -14,7 +16,12 @@ answer. What works:
 - a local stand in one command: PostgreSQL with the schemas, the role and the tables of
   `wallet-service`, PgBouncer in transaction mode, Kafka with the seven topics of the
   services and the dead-letter topics of their consumers, Redis with a user and a pool
-  of its own for every program, Keycloak and the observability stack;
+  of its own for every program, Keycloak with the realm `pocketbook` and the
+  observability stack;
+- BFF, `internal/bff`: the REST API of the stage, tokens of Keycloak checked by keys
+  held in memory, the table of the rights of the four roles, a limit of requests per
+  player in Redis, the catalog from Redis, the calls of `wallet-service` and the tickets
+  of realtime-service in `pkg/ticket` (see [BFF](#bff));
 - the ledger, `internal/wallet/ledger`: double-entry accounts in `numeric(36,18)`, six
   operations, each idempotent by its key, a balance per player and currency, and the
   money type `pkg/money` that has no float in it;
@@ -39,13 +46,14 @@ answer. What works:
 - the contracts the services talk through, in `proto/`: the gRPC API of
   `wallet-service` and `player-service` and the nine Kafka events, with the Go code
   generated from them and a check that rejects a breaking change;
-- a smoke and a soak load profile that run the chain feed-simulator, line-service and
-  wallet-service and place bets through it while k6 sends requests: the harness
-  publishes the players in place of their owner, calls the gRPC API in place of the BFF,
-  reads the line, the feed and the events the services send, checks every bet in the
-  database and the catalog in Redis at the end, and waits until the line is empty; the
-  soak run writes a report and fails when a recorded budget is exceeded, a key gets two
-  answers, an event or an update of the feed is lost;
+- a smoke and a soak load profile that run the chain feed-simulator, line-service,
+  wallet-service and BFF and place bets through BFF with the tokens of players it makes
+  in Keycloak, while k6 reads the catalog through BFF: the harness publishes the players
+  in place of their owner, reads the line, the feed and the events the services send,
+  checks every bet in the database and the catalog in Redis at the end, and waits until
+  the line is empty; the soak run writes a report and fails when a recorded budget is
+  exceeded, a key gets two answers, an event or an update of the feed is lost, or BFF
+  never answers 401, 403 or 429 where it must;
 - a kind cluster created through Terraform, the first layer of the full stand;
 - CI that runs all of the above on every pull request.
 
@@ -104,8 +112,8 @@ something already answers there, so a service started by hand has to be stopped 
 | `make lint` | Generates the same code; then golangci-lint with the import boundaries, a proof that every fixture breaking a boundary is rejected, and a proof that every call that builds money from a float or turns it into one is rejected; then `terraform fmt -check`, `terraform validate` and tflint for `infra/`. |
 | `make proto` | Generates the same code, then `buf lint` and `buf breaking` against the local branch `main`. See [Contracts](#contracts). |
 | `make migrate` | For every `internal/<service>/migrations/`: applies with goose the migrations of the shared packages the service uses, then those of the service, each as a history of its own in the schema of the service, by the connection string of the migrations, to PostgreSQL directly. With nothing new to apply it says so, once a history, and returns 0. Needs `make up`, which also calls it. See [Migrations](#migrations). |
-| `make load` | Smoke profile: starts line-service, feed-simulator at 20 updates/s and wallet-service; 30 s of `GET /healthz` at 20 requests/s and 10 bets a second over gRPC against the line the harness reads from `line.odds`, with the players it publishes; then 6 s until the last sample, the end of the feed, the comparison of the catalog and the wait for an empty line, about two minutes in all. Thirteen budgets: zero errors of the requests and of the calls of the API, no key with two answers, no event lost or with a second effect, zero violations of the ledger invariants, a last successful check of them no older than 15 s, no stall of a watchdog, no message sent to a dead-letter topic by any consumer group, no client waiting over 100 ms for a server connection in any pool of PgBouncer, no update of the feed lost, no version of the line that goes back, no difference between the catalog and the line; and every rule of `PlaceBet` but `LINE_STALE` has to answer once. Generates the code first. Needs `make up`. |
-| `make load PROFILE=soak` | Soak run: the same chain, 5 minutes of 100 requests/s, 50 bets and 100 updates of the feed a second; a report in `load/reports/`, a non-zero exit code when one of the fifty-one budgets is exceeded. Needs `make up`. See [Soak numbers](#soak-numbers). |
+| `make load` | Smoke profile: starts line-service, feed-simulator at 20 updates/s, wallet-service and BFF, and makes the brand and the players of the run in Keycloak; 30 s of `GET /catalog/events` through BFF at 20 requests/s and 10 bets a second as `POST /bets` through BFF against the line the harness reads from `line.odds`, with the players it publishes; then 6 s until the last sample, the end of the feed, the comparison of the catalog and the wait for an empty line, about two minutes in all. Sixteen budgets: zero errors of the requests and of the calls of the API, no key with two answers, no event lost or with a second effect, zero violations of the ledger invariants, a last successful check of them no older than 15 s, no stall of a watchdog, no message sent to a dead-letter topic by any consumer group, no client waiting over 100 ms for a server connection in any pool of PgBouncer, no update of the feed lost, no version of the line that goes back, no difference between the catalog and the line, no 429 to a player of the scenario, no request the limit of BFF let through uncounted because Redis did not answer or no connection of its pool was free in time; and every rule of `PlaceBet` but `LINE_STALE` has to answer once, and BFF has to answer 401, 403 and 429 where the scenario asks for them. Generates the code first. Needs `make up`. |
+| `make load PROFILE=soak` | Soak run: the same chain, 5 minutes of 100 requests/s, 50 bets and 100 updates of the feed a second; a report in `load/reports/`, a non-zero exit code when one of the fifty-eight budgets is exceeded. Needs `make up`. See [Soak numbers](#soak-numbers). |
 | `make infra-up` | Creates the kind cluster `pocketbook` through Terraform and returns 0 only when its node is Ready. |
 | `make infra-down` | Removes the cluster. |
 
@@ -396,6 +404,8 @@ service has taken its port, and the database after the endpoint: the service wai
 | 8082 | `line` service, on the host | `LINE_HTTP_ADDR` |
 | 8083 | `feed-simulator`, on the host | `FEED_HTTP_ADDR` |
 | 9081 | `wallet` service, gRPC, on the host | `WALLET_GRPC_ADDR`; `make load` gives it to the harness and the service |
+| 8084 | `bff`, the REST API, on the host | `BFF_HTTP_ADDR` |
+| 8085 | `bff`, `/healthz` and `/metrics`, on the host | `BFF_ADMIN_ADDR`; `0.0.0.0:8085` under `make load`, for Prometheus |
 | 5432 | PostgreSQL | `POSTGRES_PORT`, and the port inside `WALLET_POSTGRES_MIGRATE_DSN` |
 | 6432 | PgBouncer | `PGBOUNCER_PORT`, and the port inside `WALLET_POSTGRES_DSN`, `WALLET_WORKER_POSTGRES_DSN`, `WALLET_LOAD_POSTGRES_DSN` and `PGBOUNCER_STATS_DSN` |
 | 9092 | Kafka | `KAFKA_PORT`; `make load` tells the harness to reach Kafka at `localhost:<KAFKA_PORT>` |
@@ -909,6 +919,111 @@ handlers (`kafka-consumer`), the pass over the line that suspends and forgets
 (`line-pass`, once a second), the syncs of the catalog (`catalog-sync`) and every batch
 of feed-simulator (`feed-publisher`).
 
+## BFF
+
+BFF is the one entry of the clients (MEC-BFF). It checks who asks and whether the role
+may, takes the player and the brand from the token and passes the request to the service
+that answers it. It holds no business rule, no balance and no Kafka client; the linter
+holds the last two (`bff-no-kafka`, `bff-no-postgres` in `.golangci.yml`).
+
+| Route | Who | What |
+| --- | --- | --- |
+| `GET /catalog/events`, `GET /catalog/events/{id}` | any valid token | The catalog line-service keeps in Redis |
+| `POST /bets` | player | `PlaceBet`; the header `Idempotency-Key` is required |
+| `GET /bets`, `GET /bets/{id}` | player its own, support any of its brand | `ListBets`, `GetBet` |
+| `GET /balance` | player | `GetBalance` |
+| `POST /deposits` | player, `BFF_PROFILE=dev` only | `Deposit`, the test top-up of the stand |
+| `POST /realtime/ticket` | player | A ticket of realtime-service for 30 s |
+
+The rest of the table of MEC-BFF comes with its stages: `/me` with player-service, the void
+of a bet with settlement.
+
+**Access.** BFF reads the keys of the realm (`BFF_JWKS_URL`) when it starts and again every
+`BFF_JWKS_REFRESH_INTERVAL`, under the watchdog (`jwks-refresh`); a realm it cannot read
+stops the start. A token is checked by the keys in memory: its signature (RS256), its
+issuer, its audience `pocketbook-bff` and its expiry. A token signed with a key BFF does
+not hold is refused, and BFF does not ask Keycloak on the way of a request. The player is
+the `sub` of the token, and a token without one gets 401; the brand is the id of its one
+organization, and a token with none or two gets 403 on every route but the catalog, which
+any valid token reads. The checks run in a fixed order: no valid token 401, a role
+without the right 403, the 21st request of a player in one second 429.
+
+**Answers.** An accepted bet is 201 with the bet and the balance; a refusal by a rule 422
+with its code (`ODDS_CHANGED` with `current_odds` as well). The errors of the service:
+`FAILED_PRECONDITION` 422 `IDEMPOTENCY_KEY_REUSED`, `ABORTED` 409, `INVALID_ARGUMENT` 400,
+`NOT_FOUND` 404, `UNAVAILABLE` 503, `DEADLINE_EXCEEDED` 504, anything else 500. The message
+of each is fixed: the text of the status may be that of the transport, with an address
+inside the cluster, and goes to the log only. Amounts and odds are strings in both
+directions: a number in a body is 400, and so is a body without `Idempotency-Key` where it
+is needed. An error BFF answers has a body `{"code", "message"}`; three come from Go and
+are plain text: 404 for a path that is no route, 405 for a method a route does not take,
+and 431 for headers above 16 KiB.
+
+**Limits.** Each is written out in `.env.example` and a zero is refused at the start: the
+HTTP server has 2 s for the headers, 5 s for the request, 10 s for the answer, headers and
+body of 16 KiB each (larger headers are 431, a larger body 413), and serves 256 requests
+at once (`BFF_MAX_IN_FLIGHT`; one more is 503 at once). A request runs under a deadline
+500 ms shorter than the answer has: the limit in Redis, the body and the call of the
+wallet all end within it, so an answer, a 504 too, is written before the server cuts it
+off. Every call of the wallet has 5 s at the most (`BFF_WALLET_TIMEOUT`, which must be
+shorter than that deadline); the server of the wallet runs 64 calls of a connection at once
+(`WALLET_GRPC_MAX_CONCURRENT_STREAMS`). BFF reaches Redis as the user `bff`, which may
+read `catalog:*` and nothing else of it, and count under `ratelimit:*`
+(`deploy/compose/redis/users.acl`), with a pool of 8 and 1 s for every use. Redis away
+lets every request through the limit, counted in `bff_rate_limit_failures_total`, and
+the catalog answers 503; bets still pass, because taking money does not depend on Redis.
+A request that finds no connection of the pool within its second is counted in
+`bff_redis_pool_timeouts_total`. The soak holds both counters at zero.
+
+**Logs and traces.** The token, the header `Authorization` and the bodies never reach a
+log line. A request starts a trace of its own: BFF faces the clients and drops a
+`traceparent` one sends, which would let it choose the trace_id of BFF and of the services
+behind it. A request is a server span; a call of the wallet a client span whose
+`traceparent` the interceptor of the wallet continues, down to the span of the operation
+in the ledger (`ledger.hold` and the others), so `POST /bets` is one trace
+(`e2e/trace_test.go`).
+
+**The realm of the stand** is `deploy/compose/keycloak/pocketbook-realm.json`, which
+Keycloak imports when it starts: the client `pocketbook-bff` (the audience, nobody signs in
+with it), `pocketbook-dev` (a public client of the stand, sign-in by password), and
+`pocketbook-load`, the service account of the load harness. The organizations `brand-a`
+(`aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`) and `brand-b` (`bbbbbbbb-…`) have a user of every
+role each: `player-a`, `support-a`, `finance-a`, `admin-a` and the same of `b`. The file
+holds no password and no secret, only `${KEYCLOAK_TEST_USER_PASSWORD}` and
+`${KEYCLOAK_LOAD_CLIENT_SECRET}`, whose values are in `.env`; a test of `pkg/standtest`
+holds that. A token carries the roles, `sub`, the audience and the organization with its
+id, and no name or email.
+
+Started by hand, with the stand up and wallet-service running:
+
+```bash
+(set -a; . ./.env; go run ./cmd/bff)    # the API on 127.0.0.1:8084, /healthz on 127.0.0.1:8085
+token=$(curl -s -d grant_type=password -d client_id=pocketbook-dev -d username=player-a \
+  -d password=pocketbook http://localhost:8080/realms/pocketbook/protocol/openid-connect/token | jq -r .access_token)
+curl -s -H "Authorization: Bearer $token" -H 'Idempotency-Key: 1f2e…' \
+  -d '{"amount":"300","currency":"USD"}' http://127.0.0.1:8084/deposits
+```
+
+wallet-service knows a player only from `player.events`, which player-service will
+publish; until then a bet of `player-a` is refused with `PLAYER_BLOCKED`.
+
+### Keycloak, verified for this stage
+
+- The image is `quay.io/keycloak/keycloak:26.8.2`. Its organization mapper puts the id
+  into the token, as `organization: {"brand-a": {"id": "…"}}`, when `addOrganizationId`
+  is set and the scope `organization` is in the token. A realm that names its client
+  scopes gets no default ones, so the realm writes the three it needs: `basic` (`sub`),
+  `roles` and `organization`.
+- The admin API of 26.8 takes a token only with the scope `kc-admin-api` in it, and the
+  realm writes that scope too: Keycloak makes it after the clients of an import, and a
+  client of the file could not name it otherwise. The service account of the load harness
+  has `manage-users`, `view-users` and `manage-organizations` of `realm-management`, and
+  no more: it gives a role by the groups `players` and `supports`, because naming a role
+  takes `view-realm`.
+- On this laptop Keycloak answers `/health/ready` about 11 s after its start and holds
+  about 790 MiB idle; 100 users with their membership take about 4 s to make, and 100
+  sign-ins about 3 s.
+
 ## Shared packages
 
 Three packages carry an event from the service that writes it to the service that
@@ -1210,27 +1325,38 @@ in your terminal.
 
 ## Soak numbers
 
-`make load PROFILE=soak` runs the chain feed-simulator, line-service and wallet-service
-for 5 minutes and samples the three of them, the Redis of the stand and the pools of
-PgBouncer every 5 seconds. Player-service and the BFF do not exist yet, so the harness
-stands in for both (DEC-100112):
+`make load PROFILE=soak` runs the chain feed-simulator, line-service, wallet-service and
+BFF for 5 minutes and samples the four of them, the Redis of the stand and the pools of
+PgBouncer every 5 seconds. Every request goes through BFF as a client sends it (RM-0007);
+player-service does not exist yet, so the harness stands in for it (DEC-100112):
 
 - the harness starts line-service and waits for its `/healthz`, notes where `feed.odds`
   and `line.odds` end and reads both from there, starts feed-simulator at 100 updates a
-  second with a new seed, which the report names, and then wallet-service;
-- k6 sends `GET /healthz` at 100 requests/s;
-- the harness places 50 bets a second over gRPC, straight to the service, for a brand of
-  its own: 100 players in USD, EUR and USDT, 300 each to start with and 5 for one player
+  second with a new seed, which the report names, then wallet-service, and BFF once
+  wallet-service takes bets; it makes an organization of the run in Keycloak with 100
+  players, two players the service is never told of, a noisy player, a support user and
+  the users of k6, signs them in through `pocketbook-dev` and renews their tokens before
+  they expire, and removes them all at the end;
+- k6 reads the catalog through BFF at 100 requests/s, half of them the list and half one
+  event of it, as ten users in turn, so that none of them comes near its limit;
+- the harness places 50 bets a second as `POST /bets` through BFF, with the token of the
+  player, for the brand of the run: 100 players in USD, EUR and USDT, 300 each to start with and 5 for one player
   in ten, a top-up of 300 whenever a bet is refused for its money. A bet takes a
   selection of the line as the harness reads it from `line.odds`, with its odds and
   version, whatever its status: suspended, closed and forgotten selections answer
   `MARKET_SUSPENDED`. The harness publishes one state of a player a second to
   `player.events`, as player-service will: a fifth of the players blocked, three in ten
   with a daily limit of 150; one state in twenty sent again and one in twenty older than
-  the one before it. It reads 20 balances and bets a second beside the bets;
+  the one before it. It reads 20 balances and bets a second beside the bets, a bet as the
+  support user of the brand;
+- once a second a request without a token must get 401 and one of the support user to a
+  route of players 403, and every 5 s the noisy player sends 30 requests, four at a time, of
+  which the ones over 20 in that second must get 429. A run in which one of the three
+  never came fails; a 429 to anyone else counts against `rate_limited_unexpected`;
 - the scenario makes every rule answer: a bet in twenty asks for odds 0.05 above the
   line, a bet in fifty has a stake out of the bounds, one in a hundred names a selection
-  or a player the service does not know. A run in which a rule never answered fails, but
+  the service does not know and one in a hundred comes from a player of the run the
+  service was never told of. A run in which a rule never answered fails, but
   `LINE_STALE`: a stand that works never falls five seconds behind its line, and the
   tests of the module get that code. One key in ten is sent again, half of them after
   the answer and half at the same time as the first request: it must get the same
@@ -1341,8 +1467,24 @@ a stall. The SSD of the laptop took 1.1 GB and 0.8 GB during the two runs.
   over a run of four minutes, and the scenario keeps a fixed number of matches.
 
 The budgets are in `load/healthz.budgets.json`; a soak profile without any one of the
-fifty-one is refused before it starts. Reports go to `load/reports/`, which git does not
-track, with the logs of the three services next to them; CI attaches them to the run as
+fifty-eight is refused before it starts. RM-0007 added seven: the slope and the peak of
+the memory and of the goroutines of BFF, 1 MiB/min, 150 MiB, 1 a minute and 300
+goroutines, `rate_limited_unexpected` 0, and two counters of BFF at zero,
+`bff_rate_limit_failures` and `bff_redis_pool_timeouts`: a request its limit let through
+uncounted, because Redis did not answer or no connection of the pool was free in time; `watchdog_stalls` counts the watchdog of BFF with the
+others, and `pool_in_use_share` judges its pool of Redis with the pools of the service.
+The latencies and the errors of the requests are now those of the catalog through BFF,
+and those of the bets the time of `POST /bets`. The numbers of BFF follow the rule "the
+worst measured, times two to three" (DEC-100104) over the two soaks of the stage on the
+laptop: a peak of 54.6 MiB and 118 goroutines, so the 100 MiB of the plan, less than
+twice the worst, became 150, and 300 goroutines stayed; the slopes stay at 1, as for
+every process. Through BFF the catalog answered in 1.6 ms at the median and 5.8 ms at
+p99 at worst, `POST /bets` in 7.1 and 16.2 ms, so the budgets of the requests and of the
+bets kept their numbers. In the first of the two soaks the noisy player sent its thirty
+requests all at once, and in the samples that met a burst all eight connections of BFF
+to Redis were in use; it now sends them four at a time, which is a client over its
+rate and not one that opens thirty connections, and the pool stayed at a quarter. Reports go to `load/reports/`, which git
+does not track, with the logs of the four services next to them; CI attaches them to the run as
 the artifact `load-reports`.
 
 ### The laptop under the pipeline
@@ -1423,7 +1565,7 @@ installs nothing itself except Go.
   step that looks for the tables of the shared packages in the schema `wallet`, for the
   tables of the bets in `bet` and for none in `public`; a step that sends to a topic
   nothing declares and fails if the broker created it; `make load`; the soak run, with
-  its reports, the logs of the three services and any goroutine dump of a watchdog
+  its reports, the logs of the four services and any goroutine dump of a watchdog
   attached;
   `make down`, and a step that fails when a container of the stand is left.
   Then, for a pull request, the second pass of the migrations: a new stand gets the
