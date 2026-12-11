@@ -25,14 +25,14 @@ const allBudgets = `{
 	"bet_errors": 0, "bet_rate_share": 0.95, "idempotency_violations": 0,
 	"events_lost": 0, "events_duplicate_effects": 0, "event_latency_p50_ms": 150, "event_latency_p99_ms": 500,
 	"pgbouncer_wait_worst_ms": 100, "pgbouncer_wait_per_xact_ms": 5,
-	"feed_rate_share": 0.95, "line_latency_p50_ms": 50, "line_latency_p99_ms": 200,
-	"line_updates_lost": 0, "line_version_regressions": 0, "line_consumer_lag_worst": 100,
-	"line_selections_peak": 1500, "line_restore_worst_s": 10,
-	"catalog_age_worst_s": 5, "catalog_mismatches": 0, "redis_used_memory_peak_mib": 32,
+	"feed_rate_share": 0.95, "line_latency_p50_ms": 3, "line_latency_p99_ms": 9,
+	"line_updates_lost": 0, "line_version_regressions": 0, "line_consumer_lag_worst": 10,
+	"line_selections_peak": 1500, "line_restore_worst_s": 1,
+	"catalog_age_worst_s": 3, "catalog_mismatches": 0, "redis_used_memory_peak_mib": 5,
 	"line_rss_slope_mib_per_min": 1, "line_rss_peak_mib": 100,
 	"line_goroutines_slope_per_min": 1, "line_goroutines_peak": 300,
 	"feed_rss_slope_mib_per_min": 1, "feed_rss_peak_mib": 80,
-	"feed_goroutines_slope_per_min": 1, "feed_goroutines_peak": 50
+	"feed_goroutines_slope_per_min": 1, "feed_goroutines_peak": 40
 }`
 
 // smokeRates is the five rates of a smoke that places bets.
