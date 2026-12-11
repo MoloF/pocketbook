@@ -342,29 +342,49 @@ func (s *isolationStand) run(ctx context.Context, t *testing.T, config, hba stri
 		breaks("PostgreSQL has %d sessions of role a, its CONNECTION LIMIT is %d", sessions, roleConnLimit)
 	}
 
-	// A new client of role b logs in and is answered at once, and neither
-	// its login nor its query waits for a server connection: PgBouncer adds
-	// to total_wait_time of an alias what a client of it waited.
+	// Role b holds the server connection it warmed up in a transaction, and
+	// a second client of b logs in and runs a query: PgBouncer has no idle
+	// server connection of b to lend it and opens a new one to PostgreSQL,
+	// while a holds every connection it may have there. The second client
+	// is answered at once: PostgreSQL has kept room for b, not only
+	// PgBouncer. It waits only for the login of that server connection,
+	// which PgBouncer adds to total_wait_time of the alias.
 	waitedBefore := waitedOn(ctx, t, console, "b")
-	started := time.Now()
-	b, err := pgx.Connect(ctx, through("b", "b"))
+	holder, err := pgx.Connect(ctx, through("b", "b"))
+	if err == nil {
+		_, err = holder.Exec(ctx, "BEGIN")
+	}
 	if err != nil {
-		breaks("role b cannot connect: %v", err)
+		breaks("the first client of role b cannot begin a transaction: %v", err)
 	} else {
-		_, err := b.Exec(ctx, "SELECT 1")
-		took := time.Since(started)
-		waited := waitedOn(ctx, t, console, "b") - waitedBefore
-		_ = b.Close(ctx)
-		switch {
-		case err != nil:
-			breaks("the query of role b failed: %v", err)
-		case took >= bLatency:
-			breaks("the login and the query of role b took %s, want under %s", took, bLatency)
-		default:
-			t.Logf("the login and the query of role b took %s", took)
+		defer func() { _ = holder.Close(context.Background()) }()
+		started := time.Now()
+		b, err := pgx.Connect(ctx, through("b", "b"))
+		if err != nil {
+			breaks("the second client of role b cannot connect: %v", err)
+		} else {
+			_, err := b.Exec(ctx, "SELECT 1")
+			took := time.Since(started)
+			waited := waitedOn(ctx, t, console, "b") - waitedBefore
+			_ = b.Close(ctx)
+			switch {
+			case err != nil:
+				breaks("the query of the second client of role b failed: %v", err)
+			case took >= bLatency:
+				breaks("the login and the query of the second client of role b took %s, want under %s", took, bLatency)
+			default:
+				t.Logf("the login and the query of the second client of role b took %s, of it %s waiting for the new server connection", took, waited)
+			}
+			if waited >= bLatency {
+				breaks("role b waited %s for a server connection, want under %s", waited, bLatency)
+			}
 		}
-		if waited != 0 {
-			breaks("role b waited %s for a server connection, want no wait", waited)
+		pools, err := showPools(ctx, console)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if servers := pools[poolName{"b", "b"}].servers; servers != 2 {
+			breaks("role b has %d server connections, want 2: the second client did not get a server connection of its own", servers)
 		}
 	}
 
@@ -554,7 +574,8 @@ func showPools(ctx context.Context, console *pgx.Conn) (map[poolName]poolState, 
 
 // waitedOn reads how long the clients of an alias have waited for a server
 // connection in all, total_wait_time of SHOW STATS. SHOW STATS lists the
-// aliases that have a pool; one that has none has had no client to wait.
+// aliases that have a pool, and every alias the test asks about has had a
+// client by then: a missing row fails the test, it is not read as no wait.
 func waitedOn(ctx context.Context, t *testing.T, console *pgx.Conn, alias string) time.Duration {
 	t.Helper()
 	rows, err := consoleRows(ctx, console, "SHOW STATS")
@@ -575,6 +596,7 @@ func waitedOn(ctx context.Context, t *testing.T, console *pgx.Conn, alias string
 			return time.Duration(micros.Int64) * time.Microsecond
 		}
 	}
+	t.Fatalf("SHOW STATS has no row of the alias %s", alias)
 	return 0
 }
 
