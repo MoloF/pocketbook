@@ -1,7 +1,7 @@
 // Package standtest gives the tests of a package the real things the code
-// runs against: PostgreSQL and Kafka in containers of their own, from the
-// images of the stand and set up the way `make up` and `make migrate` set the
-// stand up. Every test gets a database of its own and topics of its own.
+// runs against: PostgreSQL, Kafka and Redis in containers of their own, from
+// the images of the stand and set up the way `make up` and `make migrate` set
+// the stand up. Every test gets a database of its own and topics of its own.
 //
 // Only tests import it. It knows the stand, deploy/compose, and nothing of
 // the services: the migrations to apply are named by the test package, as
@@ -28,6 +28,10 @@ type Config struct {
 	Postgres *Postgres
 	// Kafka asks for a Kafka broker.
 	Kafka bool
+	// Redis asks for the Redis of the stand, with its users and their
+	// rights. The tests of the package share it, as the services share the
+	// one server of the stand; a test clears it with FlushRedis.
+	Redis bool
 	// Ignore names the goroutines the leak check does not count.
 	Ignore []goleak.Option
 }
@@ -36,6 +40,7 @@ type Config struct {
 type Stand struct {
 	postgres *postgresStand // nil unless the package asked for PostgreSQL
 	kafka    *kafkaStand    // nil unless the package asked for Kafka
+	redis    *redisStand    // nil unless the package asked for Redis
 }
 
 // Run is the TestMain of a package whose tests need the stand. It starts
@@ -48,7 +53,7 @@ type Stand struct {
 func Run(m *testing.M, cfg Config, use func(*Stand)) int {
 	stand, err := start(cfg)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "standtest: the tests of this package need Docker: they run against PostgreSQL and Kafka in containers.")
+		fmt.Fprintln(os.Stderr, "standtest: the tests of this package need Docker: they run against PostgreSQL, Kafka and Redis in containers.")
 		fmt.Fprintf(os.Stderr, "standtest: the containers could not be prepared: %v\n", err)
 		return 1
 	}
@@ -99,6 +104,11 @@ func start(cfg Config) (stand *Stand, err error) {
 			return stand, fmt.Errorf("start Kafka: %w", err)
 		}
 	}
+	if cfg.Redis {
+		if stand.redis, err = startRedis(cfg.RepoRoot); err != nil {
+			return stand, fmt.Errorf("start Redis: %w", err)
+		}
+	}
 	return stand, nil
 }
 
@@ -110,6 +120,9 @@ func (s *Stand) terminate() error {
 	}
 	if s.kafka != nil {
 		err = errors.Join(err, s.kafka.terminate())
+	}
+	if s.redis != nil {
+		err = errors.Join(err, s.redis.terminate())
 	}
 	return err
 }

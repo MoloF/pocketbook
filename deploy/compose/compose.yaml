@@ -137,11 +137,32 @@ services:
       start_period: 60s
       start_interval: 2s
 
+  # One Redis for the whole stand, with limits held in common (DEC-100116).
+  # Its users, the keys each may touch and the commands each may run are in
+  # redis/users.acl; line-service is its first writer and keeps the catalog
+  # of the line under catalog:*. Until RM-0007 a service can take the memory
+  # or the connections of another, and that risk is accepted.
   redis:
     image: redis:8.12.2
+    # The script renders the file of users with the passwords from the
+    # environment, then becomes the entrypoint of the image, which drops
+    # root as it always does. The template and the script are not in the
+    # directory of the configuration: that entrypoint expects the
+    # configuration file to be alone there.
+    entrypoint: ["sh", "/opt/pocketbook/start.sh"]
+    environment:
+      LINE_REDIS_PASSWORD: ${LINE_REDIS_PASSWORD:?}
+      LINE_LOAD_REDIS_PASSWORD: ${LINE_LOAD_REDIS_PASSWORD:?}
+      ADMIN_REDIS_PASSWORD: ${ADMIN_REDIS_PASSWORD:?}
+    volumes:
+      - ./redis/redis.conf:/etc/redis/redis.conf:ro
+      - ./redis/users.acl:/opt/pocketbook/users.acl:ro
+      - ./redis/start.sh:/opt/pocketbook/start.sh:ro
     ports:
       - "127.0.0.1:${REDIS_PORT:?}:6379"
     healthcheck:
+      # Without a user, so as the default user, which may run PING and
+      # nothing else.
       test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 10s
       timeout: 5s

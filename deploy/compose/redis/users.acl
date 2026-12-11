@@ -1,0 +1,34 @@
+# The users of the Redis of the stand: what each of them may do, and nothing
+# more. One shared server carries every service (DEC-100116), so a user is
+# the only line between them: it names the keys the program may touch and
+# the commands it may run.
+#
+# This file is a template. start.sh renders it into the aclfile of
+# redis.conf: the password of a user is written as >@NAME@ and becomes the
+# value of the environment variable NAME, which compose.yaml takes from
+# .env. Nobody reads this file as it stands, and no password is in it.
+#
+# Pub/sub is open to nobody: no program of the project uses it, and a user
+# that may not subscribe cannot be told to listen to another one's channels.
+# A test of pkg/standtest fails a user without a pattern of keys, a user
+# with every key or every command, and admin is the one exception to both.
+
+# The healthcheck of compose.yaml, which pings without a password: the
+# default user is the one a client that sends no name logs in as. It reads
+# and writes no key, and PING is the only command it has.
+user default on nopass resetkeys resetchannels -@all +ping
+
+# line-service, which keeps the catalog of the line under catalog:* and is
+# the first writer of this server. It replaces several keys of the catalog in
+# one transaction, hence MULTI, EXEC and DISCARD.
+user line on >@LINE_REDIS_PASSWORD@ resetkeys ~catalog:* resetchannels -@all +ping +get +set +del +multi +exec +discard
+
+# The load harness, which reads the catalog the service wrote and checks it.
+# It also reads used_memory out of INFO on every sample, for the budget of
+# the memory of the server: INFO tells about the server and touches no key.
+user line_load on >@LINE_LOAD_REDIS_PASSWORD@ resetkeys ~catalog:* resetchannels -@all +ping +get +mget +info
+
+# The job stand of CI and the tests of the packages: they read the
+# configuration of the server and clear the keys between tests, which no
+# service may do.
+user admin on >@ADMIN_REDIS_PASSWORD@ ~* &* +@all
