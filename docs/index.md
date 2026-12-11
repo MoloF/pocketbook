@@ -174,6 +174,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100111](records/DEC/DEC-100111.md) Как в рабочем ответе · docs · accepted
 - [DEC-100112](records/DEC/DEC-100112.md) Как в рабочем ответе · docs · accepted
 - [DEC-100113](records/DEC/DEC-100113.md) 1) lock_timeout = WALLET_IDEMPOTENCY_WAIT только на INSERT ключа, затем TO DEFAULT. · docs · accepted
+- [DEC-100114](records/DEC/DEC-100114.md) Статус решает line-service · docs · accepted
 
 ## Specs
 
