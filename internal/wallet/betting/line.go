@@ -105,8 +105,35 @@ func (l *Line) Apply(update *linev1.LineUpdated, at Position) error {
 	return nil
 }
 
+// Remove takes the selection out of the copy: line-service wrote a
+// tombstone for it, a message with no value, once its market had been closed
+// for a while. The copy keeps no trace of it, whatever version it had: a bet
+// on it is then refused as on a selection the copy never had. A state of it
+// that came later would be taken as new, and none comes: the tombstone is the
+// last message of its key, written a while after the market closed, and
+// line-service forgets the selection with it (MEC-PROJECTIONS). The position
+// counts as read whatever selectionID is.
+func (l *Line) Remove(selectionID string, at Position) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.notePosition(at)
+	id, err := uuid.Parse(selectionID)
+	if err != nil {
+		return fmt.Errorf("%w: the tombstone of %q, which is not a UUID", ErrInvalidState, selectionID)
+	}
+	delete(l.selections, id)
+	return nil
+}
+
+// Selections returns how many selections the copy holds.
+func (l *Line) Selections() int {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return len(l.selections)
+}
+
 // Skip counts a message as read that is not a state of the line: one of a
-// type the reader does not know.
+// type the reader does not know, or a control record of a transaction.
 func (l *Line) Skip(at Position) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -140,15 +167,15 @@ func (l *Line) StartFrom(ends map[int32]int64) {
 // markReady closes ready once every partition has been read up to its end
 // at the start. The caller holds mu.
 //
-// The copy counts what it read by the offsets of the records it got: the
-// offset before the end of a partition has to be a record the reader is
-// given. It is with the producers of the platform: none is transactional,
-// so no control record of a transaction ends a partition, and none writes a
-// tombstone to line.odds, so compaction, which keeps the last record of
-// every key, never takes away the last record of a partition. A
-// transactional producer of line.odds would need the reader to go by its
-// position in the partition instead, or the copy would never be ready and
-// the selections of that partition would stay LINE_STALE.
+// The copy goes by the position of its reader in a partition: the offset
+// after the last record it was given, whatever that record was. A state, a
+// tombstone, a message it could not keep and a control record of a
+// transaction all count, so the offset before the end of a partition is
+// always one the reader is given. A control record ends a partition after a
+// transaction, and the reader asks for them (KeepControlRecords); counted by
+// the states it applied, the copy would never be ready there. Compaction
+// does not take the last record of a partition away: it never touches the
+// segment written last, and the last record is in it.
 func (l *Line) markReady() {
 	if !l.started || l.isReady() {
 		return

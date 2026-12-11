@@ -30,6 +30,13 @@ const (
 	// lineFetchMaxWait is how long a broker holds a fetch that has nothing
 	// to return: the default of the consumers (MEC-KAFKA).
 	lineFetchMaxWait = 500 * time.Millisecond
+	// lineFetchMaxBytes bounds what one fetch brings, of all the partitions
+	// and of each: the records of a fetch are in memory at once. With the
+	// defaults of the client, 50 MB a fetch, the reading of line.odds from
+	// its start at every start took twice the memory of the service, which
+	// the process kept; a quarter of a MiB reads as fast, and the memory
+	// does not grow with what the topic holds.
+	lineFetchMaxBytes = 256 << 10
 	// The pauses between two tries to learn the ends of the partitions, and
 	// between two tries of a write to the dead-letter topic.
 	lineRetryMin = 100 * time.Millisecond
@@ -60,9 +67,11 @@ var lineEventType = string((&linev1.LineUpdated{}).ProtoReflect().Descriptor().F
 // far it has come in every partition, which is what the lag of the copy and
 // its readiness are counted from.
 //
-// A message that is no state of the line goes to line.odds.dlq with its
-// reason and is passed by, as the consumers of kafkax do; a message of a
-// type the reader does not know is passed by.
+// A tombstone, a message of the line with no value, takes its selection out
+// of the copy. A message that is no state of the line goes to line.odds.dlq
+// with its reason and is passed by, as the consumers of kafkax do; a message
+// of a type the reader does not know, and a control record of a
+// transaction, is passed by.
 type lineReader struct {
 	brokers  []string
 	topic    string
@@ -100,14 +109,7 @@ func (r *lineReader) collectors() []prometheus.Collector {
 // run reads until ctx is cancelled. Nothing it runs into stops it: a Kafka
 // that is away is asked again.
 func (r *lineReader) run(ctx context.Context) {
-	client, err := kgo.NewClient(
-		kgo.SeedBrokers(r.brokers...),
-		kgo.ConsumerGroup(lineGroupPrefix+uuid.NewString()),
-		kgo.ConsumeTopics(r.topic),
-		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
-		kgo.DisableAutoCommit(),
-		kgo.FetchMaxWait(lineFetchMaxWait),
-	)
+	client, err := kgo.NewClient(lineReaderOptions(r.brokers, r.topic)...)
 	if err != nil {
 		r.logger.Error("the reader of the line did not start: the service takes no bets", "error", err.Error())
 		return
@@ -142,6 +144,25 @@ func (r *lineReader) run(ctx context.Context) {
 			}
 		})
 		end()
+	}
+}
+
+// lineReaderOptions are the options of the client of the reader: a group of
+// its own that commits nothing, from the start of the topic, in fetches of
+// lineFetchMaxBytes.
+func lineReaderOptions(brokers []string, topic string) []kgo.Opt {
+	return []kgo.Opt{
+		kgo.SeedBrokers(brokers...),
+		kgo.ConsumerGroup(lineGroupPrefix + uuid.NewString()),
+		kgo.ConsumeTopics(topic),
+		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
+		kgo.DisableAutoCommit(),
+		kgo.FetchMaxWait(lineFetchMaxWait),
+		kgo.FetchMaxBytes(lineFetchMaxBytes),
+		kgo.FetchMaxPartitionBytes(lineFetchMaxBytes),
+		// The control records of transactions come too: they move the
+		// position of the reader, and the copy is ready by its position.
+		kgo.KeepControlRecords(),
 	}
 }
 
@@ -201,6 +222,10 @@ func partitionsToRead(ctx context.Context, admin *kadm.Client, topic string) (ma
 // read applies one message to the copy, or passes it by.
 func (r *lineReader) read(ctx context.Context, client *kgo.Client, record *kgo.Record, highWatermark int64) {
 	at := betting.Position{Partition: record.Partition, Offset: record.Offset, Written: record.Timestamp, End: highWatermark}
+	if record.Attrs.IsControl() {
+		r.line.Skip(at)
+		return
+	}
 	eventType := header(record, kafkax.HeaderEventType)
 	switch eventType {
 	case lineEventType:
@@ -215,6 +240,12 @@ func (r *lineReader) read(ctx context.Context, client *kgo.Client, record *kgo.R
 		return
 	}
 
+	if record.Value == nil {
+		if err := r.line.Remove(string(record.Key), at); err != nil {
+			r.deadLetter(ctx, client, record, err.Error())
+		}
+		return
+	}
 	update := &linev1.LineUpdated{}
 	if err := proto.Unmarshal(record.Value, update); err != nil {
 		r.line.Skip(at)
