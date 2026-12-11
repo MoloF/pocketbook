@@ -19,7 +19,10 @@
       "pgbouncer_wait_worst_ms": 100,
       "line_updates_lost": 0,
       "line_version_regressions": 0,
-      "catalog_mismatches": 0
+      "catalog_mismatches": 0,
+      "rate_limited_unexpected": 0,
+      "bff_rate_limit_failures": 0,
+      "bff_redis_pool_timeouts": 0
     }
   },
   "soak": {
@@ -60,6 +63,13 @@
       "events_duplicate_effects": 0,
       "event_latency_p50_ms": 150,
       "event_latency_p99_ms": 500,
+      "rate_limited_unexpected": 0,
+      "bff_rss_slope_mib_per_min": 1,
+      "bff_rss_peak_mib": 150,
+      "bff_goroutines_slope_per_min": 1,
+      "bff_goroutines_peak": 300,
+      "bff_rate_limit_failures": 0,
+      "bff_redis_pool_timeouts": 0,
       "pgbouncer_wait_worst_ms": 100,
       "pgbouncer_wait_per_xact_ms": 5,
       "feed_rate_share": 0.95,

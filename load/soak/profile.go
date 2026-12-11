@@ -59,11 +59,11 @@ type profile struct {
 // service. The next three are about what the service says of its ledger and
 // of its pools of connections, then the stalls of its watchdog, the age of
 // its outbox and the lag of its consumer, the lag of its copy of the line.
-// Eleven are about the bets and their events, and are set only by a profile
-// that places bets. Two are about the waits in PgBouncer. The last
-// nineteen are about the chain the feed drives — feed-simulator,
-// line-service and the catalog in Redis — and are set only by a profile
-// with a feed.
+// Eighteen are about the bets, their events and BFF, which they go through,
+// and are set only by a profile that places bets. Two are about the waits
+// in PgBouncer. The last nineteen are about the chain the feed drives —
+// feed-simulator, line-service and the catalog in Redis — and are set only
+// by a profile with a feed.
 type budgets struct {
 	LatencyP50Ms   *float64 `json:"latency_p50_ms,omitempty"`
 	LatencyP95Ms   *float64 `json:"latency_p95_ms,omitempty"`
@@ -139,6 +139,21 @@ type budgets struct {
 	// the harness reads the event from bet.events.
 	EventLatencyP50Ms *float64 `json:"event_latency_p50_ms,omitempty"`
 	EventLatencyP99Ms *float64 `json:"event_latency_p99_ms,omitempty"`
+	// RateLimitedUnexpected is the number of requests of the scenario that
+	// may get 429 from BFF: only the noisy player is meant to.
+	RateLimitedUnexpected *float64 `json:"rate_limited_unexpected,omitempty"`
+	// The memory and the goroutines of BFF, as those of the service: the
+	// slopes over the last two thirds of the run, the peaks over all of it.
+	BFFRSSSlopeMiBPerMin     *float64 `json:"bff_rss_slope_mib_per_min,omitempty"`
+	BFFRSSPeakMiB            *float64 `json:"bff_rss_peak_mib,omitempty"`
+	BFFGoroutinesSlopePerMin *float64 `json:"bff_goroutines_slope_per_min,omitempty"`
+	BFFGoroutinesPeak        *float64 `json:"bff_goroutines_peak,omitempty"`
+	// BFFRateLimitFailures is the number of requests the limit of BFF may
+	// let through because Redis did not answer, and BFFRedisPoolTimeouts
+	// the number that may find no connection of its pool of Redis in time:
+	// either way the limit is open, and nothing else shows it.
+	BFFRateLimitFailures *float64 `json:"bff_rate_limit_failures,omitempty"`
+	BFFRedisPoolTimeouts *float64 `json:"bff_redis_pool_timeouts,omitempty"`
 
 	// PgBouncerWaitWorstMs is how long, in milliseconds, a client may wait
 	// for a server connection in PgBouncer, in every pool on its own: the
@@ -233,6 +248,13 @@ func (b budgets) named() []namedBudget {
 		{"events_duplicate_effects", b.EventsDuplicateEffects},
 		{"event_latency_p50_ms", b.EventLatencyP50Ms},
 		{"event_latency_p99_ms", b.EventLatencyP99Ms},
+		{"rate_limited_unexpected", b.RateLimitedUnexpected},
+		{"bff_rss_slope_mib_per_min", b.BFFRSSSlopeMiBPerMin},
+		{"bff_rss_peak_mib", b.BFFRSSPeakMiB},
+		{"bff_goroutines_slope_per_min", b.BFFGoroutinesSlopePerMin},
+		{"bff_goroutines_peak", b.BFFGoroutinesPeak},
+		{"bff_rate_limit_failures", b.BFFRateLimitFailures},
+		{"bff_redis_pool_timeouts", b.BFFRedisPoolTimeouts},
 		{"pgbouncer_wait_worst_ms", b.PgBouncerWaitWorstMs},
 		{"pgbouncer_wait_per_xact_ms", b.PgBouncerWaitPerXactMs},
 		{"feed_rate_share", b.FeedRateShare},
@@ -298,6 +320,14 @@ func (b budgets) ofBets() []namedBudget {
 		{"events_duplicate_effects", b.EventsDuplicateEffects},
 		{"event_latency_p50_ms", b.EventLatencyP50Ms},
 		{"event_latency_p99_ms", b.EventLatencyP99Ms},
+		// BFF runs with the bets: every request of them goes through it.
+		{"rate_limited_unexpected", b.RateLimitedUnexpected},
+		{"bff_rss_slope_mib_per_min", b.BFFRSSSlopeMiBPerMin},
+		{"bff_rss_peak_mib", b.BFFRSSPeakMiB},
+		{"bff_goroutines_slope_per_min", b.BFFGoroutinesSlopePerMin},
+		{"bff_goroutines_peak", b.BFFGoroutinesPeak},
+		{"bff_rate_limit_failures", b.BFFRateLimitFailures},
+		{"bff_redis_pool_timeouts", b.BFFRedisPoolTimeouts},
 	}
 }
 

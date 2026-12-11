@@ -10,8 +10,8 @@ import (
 )
 
 // allBudgets is the budgets object of a profile that sets every budget.
-// Eleven of them are about the bets and nineteen about the chain of the
-// feed, so the profile has to place bets and have a feed: soakRates, in the
+// Eighteen of them are about the bets, with BFF they go through, and
+// nineteen about the chain of the feed, so the profile has to place bets and have a feed: soakRates, in the
 // place of the rate, makes it.
 const allBudgets = `{
 	"latency_p50_ms": 5, "latency_p95_ms": 20, "latency_p99_ms": 50, "latency_worst_ms": 1000,
@@ -24,6 +24,9 @@ const allBudgets = `{
 	"bet_latency_p50_ms": 20, "bet_latency_p95_ms": 50, "bet_latency_p99_ms": 100, "bet_latency_worst_ms": 2000,
 	"bet_errors": 0, "bet_rate_share": 0.95, "idempotency_violations": 0,
 	"events_lost": 0, "events_duplicate_effects": 0, "event_latency_p50_ms": 150, "event_latency_p99_ms": 500,
+	"rate_limited_unexpected": 0, "bff_rss_slope_mib_per_min": 1, "bff_rss_peak_mib": 150,
+	"bff_goroutines_slope_per_min": 1, "bff_goroutines_peak": 300,
+	"bff_rate_limit_failures": 0, "bff_redis_pool_timeouts": 0,
 	"pgbouncer_wait_worst_ms": 100, "pgbouncer_wait_per_xact_ms": 5,
 	"feed_rate_share": 0.95, "line_latency_p50_ms": 3, "line_latency_p99_ms": 9,
 	"line_updates_lost": 0, "line_version_regressions": 0, "line_consumer_lag_worst": 10,
@@ -365,8 +368,8 @@ func TestLoadProfile(t *testing.T) {
 	}
 }
 
-// RM-0001 AC-06, DEC-100005, DEC-100107, RM-0005, RM-0006: a soak checks
-// every one of the fifty-one budgets written down for it. The names are listed
+// RM-0001 AC-06, DEC-100005, DEC-100107, RM-0005, RM-0006, RM-0007: a soak
+// checks every one of the fifty-eight budgets written down for it. The names are listed
 // here and not taken from the code, so a budget the code stopped asking for
 // is noticed.
 func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
@@ -394,7 +397,7 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 	// With nothing left out the profile is accepted: each refusal below is
 	// about the one missing budget and nothing else in the file.
 	if _, err := loadProfile(soakWithout(t, ""), "soak"); err != nil {
-		t.Fatalf("soak with all fifty-one budgets: %v", err)
+		t.Fatalf("soak with all fifty-eight budgets: %v", err)
 	}
 
 	tests := []struct {
@@ -430,6 +433,13 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "events_duplicate_effects"},
 		{missing: "event_latency_p50_ms"},
 		{missing: "event_latency_p99_ms"},
+		{missing: "rate_limited_unexpected"},
+		{missing: "bff_rss_slope_mib_per_min"},
+		{missing: "bff_rss_peak_mib"},
+		{missing: "bff_goroutines_slope_per_min"},
+		{missing: "bff_goroutines_peak"},
+		{missing: "bff_rate_limit_failures"},
+		{missing: "bff_redis_pool_timeouts"},
 		{missing: "pgbouncer_wait_worst_ms"},
 		{missing: "pgbouncer_wait_per_xact_ms"},
 		{missing: "feed_rate_share"},
@@ -452,7 +462,7 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "feed_goroutines_slope_per_min"},
 		{missing: "feed_goroutines_peak"},
 	}
-	if len(tests) != len(limits) || len(tests) != 51 || len(tests) != len(budgets{}.named()) {
+	if len(tests) != len(limits) || len(tests) != 58 || len(tests) != len(budgets{}.named()) {
 		t.Fatalf("%d budgets are left out in turn, want each of the %d", len(tests), len(limits))
 	}
 
@@ -483,7 +493,7 @@ func TestTheBudgetsOfTheBetsAndOfTheChain(t *testing.T) {
 		of    []namedBudget
 		count int
 	}{
-		{name: "the bets", of: (budgets{}).ofBets(), count: 11},
+		{name: "the bets", of: (budgets{}).ofBets(), count: 18},
 		{name: "the chain", of: (budgets{}).ofChain(), count: 19},
 	}
 	for _, tt := range tests {

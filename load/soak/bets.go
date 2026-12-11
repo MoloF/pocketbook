@@ -22,14 +22,15 @@ import (
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 )
 
-// The bets of a run. The line comes from the chain now: feed-simulator
+// The bets of a run. The line comes from the chain: feed-simulator
 // publishes the odds, line-service makes the line of them, and the harness
-// places its bets against the line it has read from line.odds itself.
-// Player-service and the BFF do not exist yet, so the harness still stands
-// in for both (DEC-100112): it publishes the states of the players to
-// player.events, as player-service will, and calls the gRPC API of the
-// service straight. It places bets at the rate of the profile and reads
-// balances and bets beside them; a run is a brand of its own, with its
+// places its bets against the line it has read from line.odds itself. The
+// bets, the reads and the top-ups go through BFF as REST, with the tokens
+// of the players of the run (RM-0007). Player-service does not exist yet,
+// so the harness stands in for it (DEC-100112): it publishes the states of
+// the players to player.events, with the ids Keycloak gave them. It places
+// bets at the rate of the profile and reads balances and bets beside them;
+// a run is a brand of its own, an organization of the realm, with its
 // players.
 //
 // The scenario makes every rule of PlaceBet answer, but LINE_STALE: a copy
@@ -50,6 +51,9 @@ const (
 	// poorTopUp is what one player in poorPlayers gets at the start.
 	poorTopUp   = "5"
 	poorPlayers = 10
+	// strangerCount is the number of players of the run the service is
+	// never told of: a bet of one is refused with PLAYER_BLOCKED.
+	strangerCount = 2
 )
 
 // The shares of the scenario, in percent.
@@ -108,6 +112,14 @@ type betLoad struct {
 	// against, with its odds, its version and its status.
 	line *lineWatch
 
+	// strangers are players the service is never told of.
+	strangers []uuid.UUID
+	// wallet and probes are set when the bets go through BFF: the REST
+	// client counts the 429 no player of the scenario should get, and the
+	// probes ask for the other answers of access.
+	wallet *restWallet
+	probes *probes
+
 	// mu guards the players. They change by the states the harness
 	// publishes, and are read by every bet.
 	mu        sync.Mutex
@@ -115,17 +127,21 @@ type betLoad struct {
 	published struct{ players int }
 }
 
-func newBetLoad(api walletv1.WalletServiceClient, publisher *kafkax.Producer, brand uuid.UUID, line *lineWatch) *betLoad {
-	return &betLoad{api: api, publisher: publisher, brand: brand, tally: newBetTally(), line: line}
+// newBetLoad returns the bets of a run of the players with the given ids.
+func newBetLoad(api walletv1.WalletServiceClient, publisher *kafkax.Producer, brand uuid.UUID, line *lineWatch, players, strangers []uuid.UUID) *betLoad {
+	l := &betLoad{api: api, publisher: publisher, brand: brand, tally: newBetTally(), line: line, strangers: strangers}
+	l.players = make([]playerState, len(players))
+	for i, id := range players {
+		l.players[i] = playerState{id: id, currency: scenarioCurrencies[i%len(scenarioCurrencies)], version: 1}
+	}
+	return l
 }
 
 // seed publishes the players in their first states, active, and gives every
 // player its money. The line is not seeded: it is the one line-service
 // writes.
 func (l *betLoad) seed(ctx context.Context) error {
-	l.players = make([]playerState, playerCount)
 	for i := range l.players {
-		l.players[i] = playerState{id: uuid.New(), currency: scenarioCurrencies[i%len(scenarioCurrencies)], version: 1}
 		if err := l.publishPlayer(ctx, l.players[i]); err != nil {
 			return err
 		}
@@ -159,6 +175,9 @@ func (l *betLoad) run(ctx context.Context, p profile, length time.Duration) {
 	group.Go(func() { l.placeBets(ctx, ticking, p.BetRate) })
 	group.Go(func() { every(ticking, p.ReadRate, func() { l.read(ctx) }) })
 	group.Go(func() { every(ticking, p.PlayerRate, func() { l.changePlayer(ctx) }) })
+	if l.probes != nil {
+		group.Go(func() { every(ticking, 1, func() { l.probes.tick(ctx) }) })
+	}
 	group.Wait()
 }
 
@@ -309,9 +328,18 @@ func (l *betLoad) nextBet() (*walletv1.PlaceBetRequest, *playerState) {
 	case roll < oddsAbovePercent+outOfBoundsPercent+unknownPercent:
 		req.Selections[0].SelectionId = uuid.NewString()
 	case roll < oddsAbovePercent+outOfBoundsPercent+2*unknownPercent:
-		req.PlayerId, known = uuid.NewString(), nil
+		req.PlayerId, known = l.stranger(), nil
 	}
 	return req, known
+}
+
+// stranger returns a player the service does not know: one of the run that
+// was never published, whose token BFF takes; without BFF any new id.
+func (l *betLoad) stranger() string {
+	if len(l.strangers) == 0 {
+		return uuid.NewString()
+	}
+	return pick(l.strangers).String()
 }
 
 // aboveTheLine returns odds a step above the ones given, as a decimal string
@@ -653,6 +681,14 @@ type betsOutcome struct {
 	EventsDuplicateEffects int     `json:"events_duplicate_effects"`
 	FirstEventProblem      string  `json:"first_event_problem,omitempty"`
 	EventLatencyMs         latency `json:"event_latency_ms"`
+	// The answers of access, when the bets go through BFF: the probes
+	// answered 401 and 403, the requests of the noisy player answered 429,
+	// and the 429 any other request of the scenario got.
+	ThroughBFF            bool `json:"through_bff"`
+	Unauthorized          int  `json:"unauthorized"`
+	Forbidden             int  `json:"forbidden"`
+	RateLimited           int  `json:"rate_limited"`
+	RateLimitedUnexpected int  `json:"rate_limited_unexpected"`
 }
 
 // outcome is what the bets came to, with what the events and the check of
@@ -663,7 +699,7 @@ func (l *betLoad) outcome(events eventsVerdict) betsOutcome {
 	defer t.mu.Unlock()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return betsOutcome{
+	measured := betsOutcome{
 		Bets:                   t.bets,
 		Dropped:                t.dropped,
 		Answers:                t.answers,
@@ -682,6 +718,20 @@ func (l *betLoad) outcome(events eventsVerdict) betsOutcome {
 		FirstEventProblem:      events.firstProblem,
 		EventLatencyMs:         percentiles(events.latencies),
 	}
+	if l.probes != nil {
+		l.probes.mu.Lock()
+		defer l.probes.mu.Unlock()
+		measured.ThroughBFF = true
+		measured.Unauthorized, measured.Forbidden, measured.RateLimited = l.probes.unauthorized, l.probes.forbidden, l.probes.limited
+		measured.Errors += l.probes.errors
+		if measured.FirstError == "" {
+			measured.FirstError = l.probes.firstError
+		}
+	}
+	if l.wallet != nil {
+		measured.RateLimitedUnexpected = l.wallet.rateLimitedUnexpected()
+	}
+	return measured
 }
 
 // failures are the reasons the bets fail a run beyond their budgets: an
@@ -691,6 +741,20 @@ func (o betsOutcome) failures() []string {
 	for _, code := range codesOfTheScenario {
 		if o.Answers[code] == 0 {
 			failures = append(failures, fmt.Sprintf("no bet was answered %s: the scenario did not reach that rule", code))
+		}
+	}
+	if o.ThroughBFF {
+		for _, answer := range []struct {
+			count int
+			what  string
+		}{
+			{o.Unauthorized, "401 to a request without a token"},
+			{o.Forbidden, "403 to a role without the right"},
+			{o.RateLimited, "429 to the noisy player"},
+		} {
+			if answer.count == 0 {
+				failures = append(failures, fmt.Sprintf("BFF never answered %s: the scenario did not reach that check", answer.what))
+			}
 		}
 	}
 	return failures

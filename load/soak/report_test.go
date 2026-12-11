@@ -150,6 +150,17 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 		{path: "outcome.chain.feed_watchdog_stalls", want: 0.0},
 		{path: "outcome.chain.catalog_mismatches", want: 0.0},
 		{path: "outcome.chain.catalog_settling", want: 0.0},
+		{path: "outcome.bets.unauthorized", want: 300.0},
+		{path: "outcome.bets.forbidden", want: 300.0},
+		{path: "outcome.bets.rate_limited", want: 600.0},
+		{path: "outcome.bets.rate_limited_unexpected", want: 0.0},
+		{path: "outcome.bff.rss_peak_mib", want: 30.0},
+		{path: "outcome.bff.goroutines_peak", want: 25.0},
+		{path: "outcome.bff.watchdog_stalls", want: 0.0},
+		{path: "outcome.bff.redis_pool_peak_share", want: 0.25},
+		{path: "outcome.bff.rate_limit_failures", want: 0.0},
+		{path: "outcome.bff.redis_pool_timeouts", want: 0.0},
+		{path: "outcome.pool_in_use_peak_share.bff redis", want: 0.25},
 	}
 	for _, tt := range fields {
 		t.Run(tt.path, func(t *testing.T) {
@@ -173,11 +184,12 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 
 	t.Run("one check for each budget, for each pool where a budget holds per pool", func(t *testing.T) {
 		checks, _ := document["checks"].([]any)
-		// The budget of the pools of the service, the two of PgBouncer, the
-		// two of the chain that hold per process and the one of the dead
-		// letters are a check each: two pools, two pools, two copies of the
-		// line and two services that open, and three consumer groups.
-		if want := len(soakOfFiveMinutes().Budgets.named()) - 6 + 2 + 2*2 + 2*2 + 3; len(checks) != want {
+		// The budget of the pools, the two of PgBouncer, the two of the
+		// chain that hold per process and the one of the dead letters are a
+		// check each: the two pools of the service and the one of Redis of
+		// BFF, two pools, two copies of the line and two services that
+		// open, and three consumer groups.
+		if want := len(soakOfFiveMinutes().Budgets.named()) - 6 + 3 + 2*2 + 2*2 + 3; len(checks) != want {
 			t.Fatalf("the report has %d checks, want %d", len(checks), want)
 		}
 		for _, entry := range checks {
@@ -226,6 +238,8 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 			"line_watchdog_stalls": 0.0, "line_consumer_lag": 2.0, "catalog_age_seconds": 1.0,
 			"feed_rss_mib": 20.0, "feed_goroutines": 20.0, "feed_watchdog_stalls": 0.0,
 			"redis_used_memory_mib": 4.0,
+			"bff_rss_mib":           30.0, "bff_goroutines": 25.0, "bff_watchdog_stalls": 0.0, "bff_redis_in_use": 2.0,
+			"bff_rate_limit_failures": 0.0, "bff_redis_pool_timeouts": 0.0,
 		}
 		if len(last) != len(want) {
 			t.Errorf("last sample of the chain = %v, want exactly the fields of %v", last, want)
@@ -321,8 +335,8 @@ func TestMarkdownReport(t *testing.T) {
 			report: passing,
 			want: []string{
 				"# Load report: soak, PASS",
-				"- Load: GET /healthz at 100 requests/s for 5m0s",
-				"- Bets: 50 PlaceBet/s over gRPC against the line of line-service, 100 players in USD, EUR, USDT; the harness publishes the players",
+				"- Load: GET /catalog/events of BFF at 100 requests/s for 5m0s",
+				"- Bets: 50 POST /bets/s through BFF against the line of line-service, 100 players of Keycloak in USD, EUR, USDT; the harness publishes the players",
 				"- Chain: feed-simulator at 100 updates of odds/s with the seed 4242, line-service, wallet-service",
 				"| Requests | 30000, 100 per second, 100% of the target rate |",
 				"| Pool requests of wallet-service in use, highest in a sample | 10% |",
@@ -480,6 +494,9 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"line_updates_lost":           0,
 				"line_version_regressions":    0,
 				"catalog_mismatches":          0,
+				"rate_limited_unexpected":     0,
+				"bff_rate_limit_failures":     0,
+				"bff_redis_pool_timeouts":     0,
 			},
 		},
 		{
@@ -517,8 +534,16 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"events_duplicate_effects":    0,
 				"event_latency_p50_ms":        150,
 				"event_latency_p99_ms":        500,
-				"pgbouncer_wait_worst_ms":     100,
-				"pgbouncer_wait_per_xact_ms":  5,
+				// BFF, RM-0007.
+				"rate_limited_unexpected":      0,
+				"bff_rss_slope_mib_per_min":    1,
+				"bff_rss_peak_mib":             150,
+				"bff_goroutines_slope_per_min": 1,
+				"bff_goroutines_peak":          300,
+				"bff_rate_limit_failures":      0,
+				"bff_redis_pool_timeouts":      0,
+				"pgbouncer_wait_worst_ms":      100,
+				"pgbouncer_wait_per_xact_ms":   5,
 				// The chain of the feed, RM-0006.
 				"feed_rate_share":               0.95,
 				"line_latency_p50_ms":           3,

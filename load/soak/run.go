@@ -139,6 +139,22 @@ type config struct {
 	// reads and writes its topics there, and the harness publishes the
 	// line and the players and reads the events of the bets.
 	KafkaBroker string
+	// BFFPath is the binary of BFF, BFFAddr the address of its API and
+	// BFFAdminAddr the one of its /healthz and /metrics. A profile with bets
+	// starts it, and every request of the scenario goes through it.
+	BFFPath      string
+	BFFAddr      string
+	BFFAdminAddr string
+	// KeycloakURL is the Keycloak of the stand, where a run makes the brand
+	// and the users it signs in with.
+	KeycloakURL string
+	// The secrets of BFF come from the environment too: the secret of the
+	// service account of the realm, which the harness keeps to itself, and
+	// the password of the user of Redis of BFF and the key of the tickets,
+	// which only BFF is given.
+	KeycloakSecret   string
+	BFFRedisPassword string
+	TicketKey        string
 }
 
 // run does one load run: it starts the chain of the feed when the profile
@@ -229,8 +245,12 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		return false, err
 	}
 
-	logger.Printf("profile %s: GET /healthz at %d requests/s; %d bets/s, %d reads/s, %d updates of the feed/s and %d states of the players/s for %s",
-		p.Name, p.Rate, p.BetRate, p.ReadRate, p.FeedRate, p.PlayerRate, time.Duration(p.Duration))
+	target := "GET /healthz"
+	if placesBets {
+		target = "the catalog through BFF"
+	}
+	logger.Printf("profile %s: %s at %d requests/s; %d bets/s, %d reads/s, %d updates of the feed/s and %d states of the players/s for %s",
+		p.Name, target, p.Rate, p.BetRate, p.ReadRate, p.FeedRate, p.PlayerRate, time.Duration(p.Duration))
 
 	// What the harness needs of the stand itself, before it starts anything:
 	// its own pool of connections and its user of Redis. A password or an
@@ -281,7 +301,7 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	if placesBets {
 		// The rates of a profile are all set or all zero, so the chain of
 		// the feed is up by now and the line has a reader.
-		bets, err = prepareBets(ctx, cfg, service, pool, chain.watch, serviceStarted, logger)
+		bets, err = prepareBets(ctx, cfg, p, client, base, service, pool, chain, serviceStarted, logger)
 		if err != nil {
 			return false, fmt.Errorf("%w; the log of the service is %s", err, serviceLog)
 		}
@@ -300,7 +320,14 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	}
 	defer stopLoads()
 
-	k6, err := startChild(k6Log, stopGrace, k6Env(os.Environ()), cfg.K6Path, k6Args(cfg, p, serviceURL, summaryPath)...)
+	// With bets k6 asks BFF for the catalog, as users of the run; without,
+	// it asks the service for /healthz.
+	k6Base, environ := serviceURL, k6Env(os.Environ())
+	if bets != nil {
+		k6Base = bets.bffURL
+		environ = append(environ, catalogUsersVariable+"="+catalogUsers(bets.realm, bets.catalogUsers))
+	}
+	k6, err := startChild(k6Log, stopGrace, environ, cfg.K6Path, k6Args(cfg, p, k6Base, summaryPath)...)
 	if err != nil {
 		return false, err
 	}
@@ -324,6 +351,8 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		abandoned = errInterrupted.Error()
 	case serviceDied:
 		abandoned = "the service exited during the run: " + service.ending()
+	case bets != nil && bets.bff.hasExited():
+		abandoned = "BFF exited during the run: " + bets.bff.ending()
 	}
 
 	k6.halt()
@@ -388,6 +417,10 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 			abandoned, loadEnded = errInterrupted.Error(), false
 		}
 	}
+	// BFF stops before the service it calls.
+	if bets != nil {
+		bets.stopBFF()
+	}
 	service.halt()
 	if chain != nil {
 		chain.halt()
@@ -429,6 +462,11 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	if !serviceDied && service.exitCode() != 0 {
 		fail("the service did not stop cleanly within %s: %s; its log is %s",
 			stopGrace, service.ending(), serviceLog)
+	}
+	if bets != nil {
+		for _, failure := range bets.bffFailures() {
+			fail("%s", failure)
+		}
 	}
 	if chain != nil {
 		if chain.failed > 0 {
@@ -487,15 +525,33 @@ type betRun struct {
 	// restore is how long the service took to open to bets: from its start
 	// to SERVING on its gRPC health service.
 	restore time.Duration
+
+	// realm has the brand and the users of the run in Keycloak, and keeps
+	// their tokens fresh until stopRenew.
+	realm      *realm
+	stopRenew  context.CancelFunc
+	renewDone  chan struct{}
+	renewError error
+	// bff is the process of BFF, bffURL its API and bffLog its log.
+	bff    *child
+	bffURL string
+	bffLog string
+	// catalogUsers are the users k6 asks for the catalog as.
+	catalogUsers []string
+	// bffClient sends the requests of the scenario to BFF. It keeps a
+	// connection for every request that may run at once, so that the
+	// requests do not open a connection each.
+	bffClient *http.Client
 }
 
-// prepareBets waits for the service to take bets, connects to it and to
-// Kafka, begins to read the events, seeds the players of the run and waits
-// for a line to place a bet against. pool is the harness's own pool of
-// connections and line its view of line.odds. On an error nothing is left
-// open.
-func prepareBets(ctx context.Context, cfg config, service *child, pool *pgxpool.Pool, line *lineWatch, serviceStarted time.Time, logger *log.Logger) (prepared *betRun, err error) {
-	b := &betRun{pool: pool}
+// prepareBets waits for the service to take bets, makes the brand and the
+// users of the run in Keycloak, starts BFF, connects to Kafka, begins to
+// read the events, seeds the players of the run and waits for a line to
+// place a bet against. pool is the harness's own pool of connections and
+// chain the chain of the feed, which samples BFF from then on. On an error
+// nothing is left open.
+func prepareBets(ctx context.Context, cfg config, p profile, client *http.Client, base string, service *child, pool *pgxpool.Pool, chain *chainRun, serviceStarted time.Time, logger *log.Logger) (prepared *betRun, err error) {
+	b := &betRun{pool: pool, bffLog: base + "-bff.log"}
 	defer func() {
 		if err != nil {
 			b.close()
@@ -508,10 +564,73 @@ func prepareBets(ctx context.Context, cfg config, service *child, pool *pgxpool.
 		return nil, err
 	}
 	b.restore = time.Since(serviceStarted)
+	for _, needed := range []struct{ value, variable string }{
+		{cfg.KeycloakSecret, keycloakSecretVariable},
+		{cfg.BFFRedisPassword, bffRedisPasswordVariable},
+		{cfg.TicketKey, ticketKeyVariable},
+	} {
+		if needed.value == "" {
+			return nil, fmt.Errorf("profile %s places bets through BFF and %s is not set: `make load` takes it from .env", p.Name, needed.variable)
+		}
+	}
+
+	// The brand of the run is an organization of the realm, and its players
+	// are users of it: BFF takes the player from the token and the brand
+	// from its organization. Two players are never published, so that the
+	// service does not know them; one player is the noisy one, one user
+	// reads as support, and k6 asks for the catalog as its own users.
+	b.realm = newRealm(cfg.KeycloakURL, cfg.KeycloakSecret, client)
+	name := "run-" + time.Now().UTC().Format("20060102t150405")
+	users, err := b.realm.open(ctx, name, []userGroup{
+		{count: playerCount, path: playersGroup, prefix: "player"},
+		{count: strangerCount, path: playersGroup, prefix: "stranger"},
+		{count: 1, path: playersGroup, prefix: "noisy"},
+		{count: 1, path: supportsGroup, prefix: "support"},
+		{count: catalogUserCount(p.Rate), path: playersGroup, prefix: "catalog"},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("the users of the run in Keycloak: %w", err)
+	}
+	players, strangers, noisy, support := users[0], users[1], users[2][0], users[3][0]
+	b.catalogUsers = users[4]
+	var renewCtx context.Context
+	renewCtx, b.stopRenew = context.WithCancel(context.Background())
+	b.renewDone = make(chan struct{})
+	go func() {
+		defer close(b.renewDone)
+		b.realm.renew(renewCtx, func(err error) {
+			if b.renewError == nil {
+				b.renewError = err
+			}
+		})
+	}()
+	logger.Printf("the brand %s of the run in Keycloak: %d users", b.realm.brand, len(b.realm.users))
+
+	bffURL, err := localURL(cfg.BFFAddr)
+	if err != nil {
+		return nil, err
+	}
+	adminURL, err := localURL(cfg.BFFAdminAddr)
+	if err != nil {
+		return nil, err
+	}
+	if b.bff, err = startChild(b.bffLog, stopGrace, bffEnv(cfg), cfg.BFFPath); err != nil {
+		return nil, err
+	}
+	if err := waitReady(ctx, client, b.bff, bffProcess, adminURL+"/healthz", bffStartTimeout); err != nil {
+		return nil, fmt.Errorf("%w; its log is %s", err, b.bffLog)
+	}
+	b.bffURL = bffURL
+	chain.bffMetricsURL = adminURL + "/metrics"
+	logger.Printf("BFF is up on %s, its log is %s", cfg.BFFAddr, b.bffLog)
+
 	if b.publisher, err = kafkax.NewProducer(kafkax.ProducerConfig{Brokers: []string{cfg.KafkaBroker}}); err != nil {
 		return nil, err
 	}
-	brand := uuid.New()
+	brand, err := uuid.Parse(b.realm.brand)
+	if err != nil {
+		return nil, fmt.Errorf("the organization of the run: %w", err)
+	}
 	if b.events, err = startEventWatch(ctx, cfg.KafkaBroker, brand.String()); err != nil {
 		return nil, err
 	}
@@ -523,7 +642,11 @@ func prepareBets(ctx context.Context, cfg config, service *child, pool *pgxpool.
 		b.events.run(watchCtx)
 	}()
 
-	b.load = newBetLoad(walletv1.NewWalletServiceClient(b.conn), b.publisher, brand, line)
+	b.bffClient = &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 2*betWorkers + noisyBurst}, Timeout: hangAfter}
+	api := &restWallet{url: bffURL, client: b.bffClient, realm: b.realm, support: support}
+	access := &probes{url: bffURL, client: b.bffClient, realm: b.realm, support: support, noisy: noisy}
+	b.load = newBetLoad(api, b.publisher, brand, chain.watch, uuids(players), uuids(strangers))
+	b.load.wallet, b.load.probes = api, access
 	if err := b.load.seed(ctx); err != nil {
 		return nil, fmt.Errorf("seed the players of the run: %w", err)
 	}
@@ -536,8 +659,44 @@ func prepareBets(ctx context.Context, cfg config, service *child, pool *pgxpool.
 		return nil, err
 	}
 	logger.Printf("the bets of the brand %s: %d selections of the line, %d players in %v",
-		brand, line.selections(), playerCount, scenarioCurrencies)
+		brand, chain.watch.selections(), playerCount, scenarioCurrencies)
 	return b, nil
+}
+
+// uuids reads the ids of the users of the run: Keycloak makes them UUIDs.
+func uuids(ids []string) []uuid.UUID {
+	parsed := make([]uuid.UUID, len(ids))
+	for i, id := range ids {
+		parsed[i] = uuid.MustParse(id)
+	}
+	return parsed
+}
+
+// stopBFF stops BFF; the run judges how it stopped.
+func (b *betRun) stopBFF() {
+	if b.bff != nil {
+		b.bff.halt()
+	}
+}
+
+// bffFailures are the reasons BFF and the realm fail the run: BFF that did
+// not stop cleanly, a token that could not be renewed.
+func (b *betRun) bffFailures() []string {
+	var failures []string
+	if b.bff != nil && !b.bff.hasExited() {
+		b.bff.halt()
+	}
+	if b.bff != nil && b.bff.exitCode() != 0 {
+		failures = append(failures, fmt.Sprintf("BFF did not stop cleanly within %s: %s; its log is %s", stopGrace, b.bff.ending(), b.bffLog))
+	}
+	if b.stopRenew != nil {
+		b.stopRenew()
+		<-b.renewDone
+	}
+	if b.renewError != nil {
+		failures = append(failures, b.renewError.Error())
+	}
+	return failures
 }
 
 // judge measures the bets once the load and the events have ended, and
@@ -555,8 +714,24 @@ func (b *betRun) judge(ctx context.Context) (betsOutcome, []string) {
 
 // close stops what prepareBets started; what it did not get to is skipped.
 // The pool of connections is not its own and stays open: the run opened it
-// and closes it.
+// and closes it. The users and the brand of the run leave the realm.
 func (b *betRun) close() {
+	if b.bffClient != nil {
+		b.bffClient.CloseIdleConnections()
+	}
+	b.stopBFF()
+	if b.stopRenew != nil {
+		b.stopRenew()
+		<-b.renewDone
+		b.stopRenew = nil
+	}
+	if b.realm != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := b.realm.close(ctx); err != nil {
+			fmt.Fprintf(os.Stderr, "load: the users of the run were not all removed from Keycloak: %v\n", err)
+		}
+	}
 	if b.stopWatch != nil {
 		b.stopWatch()
 		<-b.watchDone
@@ -873,6 +1048,7 @@ const (
 var secretVariables = []string{
 	serviceDSNVariable, workerDSNVariable, loadDSNVariable, statsDSNVariable,
 	lineRedisPasswordVariable, redisPasswordVariable,
+	keycloakSecretVariable, bffRedisPasswordVariable, ticketKeyVariable,
 }
 
 // poolsToWatch returns the pools of PgBouncer the connection strings of the
@@ -912,7 +1088,8 @@ func poolsToWatch(cfg config, p profile) ([]poolKey, error) {
 // password of Redis, which it does not touch, and with the service's own
 // variables set. Of two values for one variable the later wins.
 func serviceEnv(cfg config) []string {
-	env := append(withoutVariables(os.Environ(), loadDSNVariable, statsDSNVariable, lineRedisPasswordVariable, redisPasswordVariable),
+	env := append(withoutVariables(os.Environ(), loadDSNVariable, statsDSNVariable, lineRedisPasswordVariable, redisPasswordVariable,
+		keycloakSecretVariable, bffRedisPasswordVariable, ticketKeyVariable),
 		"WALLET_HTTP_ADDR="+cfg.ServiceAddr,
 		"WALLET_GRPC_ADDR="+cfg.ServiceGRPCAddr,
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="+cfg.TracesEndpoint,
@@ -948,14 +1125,18 @@ func withoutVariables(environ []string, variables ...string) []string {
 	return kept
 }
 
-func k6Args(cfg config, p profile, serviceURL, summaryPath string) []string {
+// k6Args is the command line of k6: baseURL is the service without bets,
+// BFF with them. The users k6 signs in with reach it in its environment.
+func k6Args(cfg config, p profile, baseURL, summaryPath string) []string {
 	return []string{
 		"run",
 		// No progress bar: the output goes to a file.
 		"--quiet",
 		// k6 otherwise sends usage statistics to its vendor.
 		"--no-usage-report",
-		"--env", "BASE_URL=" + serviceURL,
+		"--env", "BASE_URL=" + baseURL,
+		"--env", "TOKEN_URL=" + cfg.KeycloakURL + "/realms/" + realmName + "/protocol/openid-connect/token",
+		"--env", "CLIENT_ID=" + signInClient,
 		"--env", "RATE=" + strconv.Itoa(p.Rate),
 		"--env", "DURATION=" + time.Duration(p.Duration).String(),
 		"--env", "HANG_TIMEOUT=" + hangAfter.String(),
