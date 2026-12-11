@@ -197,6 +197,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100129](records/DEC/DEC-100129.md) Как в рабочем ответе · docs · accepted
 - [DEC-100130](records/DEC/DEC-100130.md) Новый документ бюджетов · docs · accepted
 - [DEC-100131](records/DEC/DEC-100131.md) 1) Кадр >4 КБ библиотека закрывает 1009; сервис читает на байт больше и з… · docs · accepted
+- [DEC-100132](records/DEC/DEC-100132.md) Брать концы партиций на старте · docs · accepted
 
 ## Specs
 
