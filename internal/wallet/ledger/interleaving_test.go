@@ -135,12 +135,6 @@ func lockWaiters(t *testing.T, p *player) int {
 	return waiting
 }
 
-// isRefusal reports whether err is one of the five refusals of the ledger.
-func isRefusal(err error) bool {
-	return errors.Is(err, ErrInsufficientFunds) || errors.Is(err, ErrKeyReused) ||
-		errors.Is(err, ErrNotHeld) || errors.Is(err, ErrHoldClosed) || errors.Is(err, ErrNotSettled)
-}
-
 // end waits for the answer and ends the transaction of the call. It commits
 // after an accepted call and after a refusal alike: a refusal must leave the
 // transaction usable. After any other error it rolls back.

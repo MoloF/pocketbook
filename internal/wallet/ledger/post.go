@@ -87,7 +87,10 @@ type operation struct {
 //
 // balances holds the balances of the accounts the caller has locked. Every
 // account that can refuse a debit must be among them.
-func post(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, op operation, transfers []transfer, balances map[int64]money.Amount) (Operation, error) {
+func post(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, op operation, transfers []transfer, balances map[int64]money.Amount) (_ Operation, err error) {
+	ctx, span := startSpan(ctx, op.kind)
+	defer func() { endSpan(span, err) }()
+
 	// A refusal has to come before the operation is inserted: operations
 	// are only added, so a row that is in cannot be taken out again, and a
 	// refusal must leave nothing behind. The balances were read under the
