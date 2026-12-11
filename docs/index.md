@@ -184,6 +184,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100119](records/DEC/DEC-100119.md) 1) Исход, которого нет в линии, входит только с коэффициентом моложе LI… · docs · accepted
 - [DEC-100120](records/DEC/DEC-100120.md) 1) DEC-100118: матч, о котором фид молчит дольше LINE_FORGET_AFTER (10 мин), проход за… · docs · accepted
 - [DEC-100121](records/DEC/DEC-100121.md) 1) player_id = sub токена; brand_id = id единственной организации Keycloak в токене (не… · docs · accepted
+- [DEC-100122](records/DEC/DEC-100122.md) 1) Redis: пользователь bff — %R~catalog:* (только чтение) и ~ratelimit:*, команды PING GET… · docs · accepted
 
 ## Specs
 
