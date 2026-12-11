@@ -1275,15 +1275,15 @@ a stall. The SSD of the laptop took 1.1 GB and 0.8 GB during the two runs.
 | Errors of the calls, idempotency violations, events lost, duplicate effects | 0, 0, 0, 0 | 0, 0, 0, 0 | 0, 0, 0, 0 |
 | BetAccepted latency p50 / p99, ms | 51.5 / 100.9 | 51.8 / 100.6 | 150 / 500 |
 | Updates of the feed, rate % of the target | 29988, 99.96 | 29998, 99.99 | at least 95 |
-| Line latency p50 / p99, ms | 1 / 3 | 1 / 2 | 50 / 200 |
+| Line latency p50 / p99, ms | 1 / 3 | 1 / 2 | 3 / 9 |
 | Updates lost, excused by a close; regressions | 0, 0; 0 | 0, 1; 0 | 0; 0 |
-| Lag of the consumer of line-service, messages | 1 | 0 | 100 |
+| Lag of the consumer of line-service, messages | 1 | 0 | 10 |
 | Selections, peak: line-service / wallet-service | 615 / 615 | 618 / 618 | 1500 |
-| Reading the line back at the start, s: line-service / wallet-service | 0.11 / 0.11 | 0.10 / 0.10 | 10 |
-| Catalog: oldest sync, s; mismatches | 0.66; 0 | 0.62; 0 | 5; 0 |
-| Memory of Redis, peak MiB | 1.6 | 1.6 | 32 |
+| Reading the line back at the start, s: line-service / wallet-service | 0.11 / 0.11 | 0.10 / 0.10 | 1 |
+| Catalog: oldest sync, s; mismatches | 0.66; 0 | 0.62; 0 | 3; 0 |
+| Memory of Redis, peak MiB | 1.6 | 1.6 | 5 |
 | line-service: RSS slope MiB/min, peak MiB; goroutines slope, peak | 0.37, 38.5; 0, 126 | 0.07, 42.1; 0, 123 | 1, 100; 1, 300 |
-| feed-simulator: RSS slope MiB/min, peak MiB; goroutines slope, peak | 0.43, 32.9; 0, 17 | 0.12, 32.8; 0, 18 | 1, 80; 1, 50 |
+| feed-simulator: RSS slope MiB/min, peak MiB; goroutines slope, peak | 0.43, 32.9; 0, 17 | 0.12, 32.8; 0, 18 | 1, 80; 1, 40 |
 | Ledger invariant violations; oldest ledger check, s | 0; 1.4 | 0; 1.4 | 0; 15 |
 | Pools of the service in use, peak: requests / worker | 30 % / 50 % | 20 % / 50 % | 90 % |
 | Oldest event in the outbox, s; lag of its consumer; lag of its line, s | 0.10; 1; 0 | 0.10; 1; 0 | 1; 100; 5 |
@@ -1295,13 +1295,29 @@ a stall. The SSD of the laptop took 1.1 GB and 0.8 GB during the two runs.
   feed stopped.
 - line-service runs about 120 goroutines whatever the load: four workers for each of
   the 24 partitions of `feed.odds` and `feed.results`.
-- Three budgets of the plan were below twice the worst of these runs, and DEC-100104
-  asks for two to three times it: the peaks of the selections (800), of the goroutines
-  of line-service (150) and of the memory of feed-simulator (64 MiB) are now 1500, 300
-  and 80. The rest of the new budgets are three times the worst or more; the rule takes
-  the worst of the laptop and of the runner of CI, so they are set anew once CI has run
-  the chain. The empty line at the end, not the peak, is the proof that the memory of
-  the line is bounded.
+- The budgets of the chain are the worst of six soaks on the laptop and of the first
+  soak of the runner of CI, times two to three (DEC-100104); the plan had started them
+  far above it. Three of the plan were below twice the worst: the peaks of the
+  selections (800), of the goroutines of line-service (150) and of the memory of
+  feed-simulator (64 MiB) are 1500, 300 and 80. Seven were far above it, and are now:
+  - the latency of the line, p50 3 ms and p99 9 ms, from 50 and 200: the worst was
+    1 ms and 3 ms; Kafka counts its timestamps in whole milliseconds;
+  - the lag of the consumer of line-service, 10 messages, from 100: the worst was 1,
+    and three times that would fail on one pause of the consumer, because a sample is
+    an instant and at 100 updates a second a tenth of a second of pause leaves 10
+    behind;
+  - reading the line back at the start, 1 s, from 10: the worst was 0.106 s, but the
+    stand can hold ten minutes of feed that is not compacted yet, 60 000 states, and
+    32 596 of them took 65 ms to read, with a consumer group to join first;
+  - the oldest sync of the catalog, 3 s, from 5: the worst was 0.9 s on the runner, and
+    the age runs up to one interval of sync, 1 s, between two syncs, so 3 s lets one
+    sync come late and not two;
+  - the memory of Redis, 5 MiB, from 32: the worst was 1.65 MiB, 1.5 of it an empty
+    server, the catalog a few tens of KiB;
+  - the goroutines of feed-simulator, 40, from 50: the worst was 18.
+
+  The empty line at the end, not the peak, is the proof that the memory of the line is
+  bounded.
 
 - A dead letter of any consumer fails a run, under its group: `wallet-line` and
   `wallet-player` of wallet-service, `line` of line-service (`dlq_messages`, the
