@@ -20,3 +20,8 @@ scrape_configs:
   - job_name: bff
     static_configs:
       - targets: ["host.docker.internal:8085"]
+  # realtime-service serves /metrics apart from its WebSocket, on
+  # REALTIME_ADMIN_ADDR.
+  - job_name: realtime
+    static_configs:
+      - targets: ["host.docker.internal:8087"]
