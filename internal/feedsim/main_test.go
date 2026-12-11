@@ -13,6 +13,7 @@ import (
 
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel/trace/noop"
 	"google.golang.org/protobuf/proto"
 
 	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
@@ -165,26 +166,22 @@ type runningPublisher struct {
 }
 
 // startPublisher runs the publisher of a configuration against the broker
-// of the stand, with a producer and a client of its own. It is stopped when
-// the test ends, unless the test has stopped it.
+// of the stand, with a producer and a client of its own. The feed is made
+// by open, as the service makes it, so FEED_RATE and the rest of the
+// configuration reach the publisher the way they do in the service. It is
+// stopped when the test ends, unless the test has stopped it.
 func startPublisher(t *testing.T, cfg Config) *runningPublisher {
 	t.Helper()
-	p, err := cfg.params()
-	if err != nil {
-		t.Fatal(err)
-	}
-	producer, err := kafkax.NewProducer(kafkax.ProducerConfig{Brokers: cfg.KafkaBrokers})
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeTo := cfg.topicsOrStand()
 	log := &lockedBuffer{}
+	f, err := open(cfg, obs.New(log, noop.NewTracerProvider()))
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := &runningPublisher{
-		publisher: newPublisher(newScenario(cfg.Seed, p, writeTo), producer, writeTo, cfg.Rate,
-			slog.New(slog.NewJSONHandler(log, nil)), newTestWatchdog(t, log)),
-		producer: producer,
-		log:      log,
-		done:     make(chan struct{}),
+		publisher: f.publisher,
+		producer:  f.producer,
+		log:       log,
+		done:      make(chan struct{}),
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

@@ -17,17 +17,21 @@ import (
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 )
 
-// RM-0006 AC-01: the feed holds the rate it is configured with. Five
-// hundred updates a second: ten whole seconds of the run hold five thousand
-// messages, and no second of the run holds more than five hundred and a
-// tenth.
+// RM-0006 AC-01: the feed holds the rate it is configured with, through a
+// real broker. Five hundred updates a second: ten whole seconds of the run
+// hold no more than five thousand and two percent, and no less than nine
+// tenths of them; no second holds more than five hundred and a tenth.
 //
-// A feed that published its steps as fast as it could would write them all
-// in the first moments: that second breaks the upper bound, and the later
-// seconds leave the total short. One that did not read FEED_RATE misses the
-// total. A single second is judged only from above (C-0009): a slot the
-// publisher was late for is not caught up, so a pause of the scheduler on a
-// loaded runner makes one second short and is not a fault of the feed.
+// This test proves the wiring: FEED_RATE reaches the publisher, and the
+// feed comes in slots and not in bursts. The exact count of a rate is
+// proved without a broker and without the clock, in
+// TestEverySlotSendsTheQuotaOfTheRate. Here the total is judged mostly from
+// above (C-0009): every slot waits for the broker to confirm its batch, a
+// slot the publisher was late for is dropped and never caught up, so a
+// loaded runner, with the race detector and other containers beside this
+// one, loses whole slots to slow confirmations. That is a shortfall, no
+// fault of the feed; nine tenths still tells a feed that ignored FEED_RATE,
+// or sent everything at once, from one that kept it.
 func TestFeedHoldsItsRate(t *testing.T) {
 	ctx := testContext(t)
 	const (
@@ -43,9 +47,10 @@ func TestFeedHoldsItsRate(t *testing.T) {
 		// A slot the publisher was late for is a shortfall of the run and
 		// never a burst afterwards, so a loaded machine shows up here as
 		// messages that are missing.
-		want         = rate * measured
-		runTolerance = want * 2 / 100
-		secondMost   = rate + rate*10/100
+		want       = rate * measured
+		totalLeast = want * 90 / 100
+		totalMost  = want * 102 / 100
+		secondMost = rate + rate*10/100
 	)
 
 	writeTo := newTopics(ctx, t)
@@ -84,9 +89,9 @@ func TestFeedHoldsItsRate(t *testing.T) {
 	for second := skipped; second < skipped+measured; second++ {
 		total += perSecond[second]
 	}
-	if total < want-runTolerance || total > want+runTolerance {
-		t.Errorf("%d seconds at the rate %d hold %d updates, want %d ± %d; all the seconds of the run: %v; the log of the publisher: %s",
-			measured, rate, total, want, runTolerance, perSecond, feed.log.String())
+	if total < totalLeast || total > totalMost {
+		t.Errorf("%d seconds at the rate %d hold %d updates, want from %d to %d; all the seconds of the run: %v; the log of the publisher: %s",
+			measured, rate, total, totalLeast, totalMost, perSecond, feed.log.String())
 	}
 }
 
@@ -314,6 +319,153 @@ func TestPublisherDoesNotCatchUpMissedSlots(t *testing.T) {
 	if got := fake.updatesFrom(1); got != rate/slotsPerSecond {
 		t.Errorf("after thirty missed slots the publisher sent %d updates of odds, want the %d of one slot: missed slots are not caught up", got, rate/slotsPerSecond)
 	}
+}
+
+// RM-0006 AC-01, the arithmetic of the rate, without Kafka and without the
+// clock: every tick is a slot, and N slots send exactly floor(N × rate /
+// slotsPerSecond) updates of odds, a rate that is not a multiple of the
+// slots of a second included. Every slot sends what the slot before left
+// unconfirmed first, then exactly the new steps its quota leaves for:
+// max(0, due − the messages left), due by acc += rate, due = acc /
+// slotsPerSecond, acc %= slotsPerSecond. A step is one update of odds. The
+// rate against a real broker is TestFeedHoldsItsRate's.
+func TestEverySlotSendsTheQuotaOfTheRate(t *testing.T) {
+	writeTo := topics{odds: "odds-of-the-test", results: "results-of-the-test"}
+	const slots = 250 // two and a half seconds: the remainders of the quota show
+	tests := []struct {
+		name string
+		rate int
+		// keep is how many messages of every second batch the broker leaves
+		// unconfirmed: they go first in the next slot.
+		keep int
+	}{
+		{name: "500 a second", rate: 500},
+		{name: "333 a second", rate: 333},
+		{name: "7 a second", rate: 7},
+		{name: "the highest rate", rate: maxRate},
+		{name: "333 a second with a broker that leaves a tail", rate: 333, keep: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			broker := &tailingProducer{odds: writeTo.odds, keep: tt.keep}
+			log := &lockedBuffer{}
+			p := newPublisher(newScenario(17, testParams(), writeTo), broker, writeTo, tt.rate,
+				slog.New(slog.NewJSONHandler(log, nil)), newTestWatchdog(t, log))
+
+			// An unbuffered channel: a tick is taken only once the slot
+			// before it has ended, so when the last tick has been taken and
+			// the context is cancelled, exactly the slots of the ticks ran.
+			ctx, cancel := context.WithCancel(context.Background())
+			ticks := make(chan time.Time)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				p.every(ctx, ticks)
+			}()
+			at := time.Now()
+			for range slots {
+				ticks <- at
+				at = at.Add(slotInterval)
+			}
+			cancel()
+			<-done
+
+			// A slot that owes no step and has nothing left over sends no
+			// batch; every other slot sends one.
+			batches := broker.batches()
+			acc, left, next := 0, 0, 0
+			for slot := range slots {
+				acc += tt.rate
+				due := acc / slotsPerSecond
+				acc %= slotsPerSecond
+				if due == 0 && left == 0 {
+					continue
+				}
+				if next == len(batches) {
+					t.Fatalf("slot %d sent no batch, want one: %d steps owed, %d messages left before it", slot, due, left)
+				}
+				b := batches[next]
+				next++
+				if want := max(0, due-left); b.newUpdates != want {
+					t.Fatalf("slot %d sent %d new steps after the %d messages left before it, want %d: a quota of %d",
+						slot, b.newUpdates, left, want, due)
+				}
+				left = b.unconfirmed
+			}
+			if next != len(batches) {
+				t.Fatalf("%d slots that owed something sent %d batches, want one each", next, len(batches))
+			}
+			if tt.keep > 0 {
+				return
+			}
+			if want := slots * tt.rate / slotsPerSecond; broker.confirmedUpdates() != want {
+				t.Errorf("%d slots at the rate %d sent %d updates of odds, want %d", slots, tt.rate, broker.confirmedUpdates(), want)
+			}
+		})
+	}
+}
+
+// tailingProducer confirms the batches of the publisher, but for the last
+// keep messages of every second one, and remembers what each batch held.
+// It never makes the publisher wait.
+type tailingProducer struct {
+	odds string
+	keep int
+	mu   sync.Mutex
+	sent []sentBatch
+}
+
+// sentBatch is one batch: the updates of odds among its new messages, the
+// ones after what the batch before left unconfirmed, the updates the broker
+// confirmed, and how many of its messages the broker did not confirm.
+type sentBatch struct {
+	newUpdates, confirmedUpdates, unconfirmed int
+}
+
+func (f *tailingProducer) Send(_ context.Context, messages []kafkax.Message) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	left := 0
+	if len(f.sent) > 0 {
+		left = f.sent[len(f.sent)-1].unconfirmed
+	}
+	confirmed := len(messages)
+	if len(f.sent)%2 == 1 {
+		confirmed = max(0, len(messages)-f.keep)
+	}
+	b := sentBatch{unconfirmed: len(messages) - confirmed}
+	for i, message := range messages {
+		if message.Topic != f.odds {
+			continue
+		}
+		if i >= left {
+			b.newUpdates++
+		}
+		if i < confirmed {
+			b.confirmedUpdates++
+		}
+	}
+	f.sent = append(f.sent, b)
+	if confirmed < len(messages) {
+		return confirmed, errors.New("the broker confirmed only a part of the batch")
+	}
+	return confirmed, nil
+}
+
+func (f *tailingProducer) batches() []sentBatch {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.sent)
+}
+
+func (f *tailingProducer) confirmedUpdates() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	sum := 0
+	for _, b := range f.sent {
+		sum += b.confirmedUpdates
+	}
+	return sum
 }
 
 // countingProducer confirms every batch and counts the updates of odds in
