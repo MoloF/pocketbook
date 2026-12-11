@@ -3,7 +3,9 @@
 A bet acceptance and settlement core in Go. The project rests on one rule: money and
 events are neither lost nor duplicated, whatever fails.
 
-**Status: stage 7 of 11, BFF.** A bet goes from a REST request to a posting in the ledger:
+**Status: stage 8 of 11, realtime.** A client sees the line and its own events over
+WebSocket from `realtime`, which the core neither calls nor waits for. A bet goes from a
+REST request to a posting in the ledger:
 `bff` takes the request with a token of Keycloak, checks the role and the limit of the
 player and calls `wallet-service` over gRPC in one trace. `feed-simulator` publishes a
 reproducible feed of odds and results, `line-service` turns it into the line in memory,
@@ -22,6 +24,12 @@ answer. What works:
   held in memory, the table of the rights of the four roles, a limit of requests per
   player in Redis, the catalog from Redis, the calls of `wallet-service` and the tickets
   of realtime-service in `pkg/ticket` (see [BFF](#bff));
+- realtime-service, `internal/realtime`: a WebSocket entered with a ticket of BFF, three
+  commands, snapshots and deltas of the line with a `seq` per topic, a bounded queue per
+  client in which a new delta of a selection replaces the waiting one, a slow client
+  closed with 1013, the personal events of `bet.events` and `wallet.events` for their
+  player and brand only, and a stop that closes every client with 1001; no database, no
+  Redis, no gRPC (see [Realtime](#realtime));
 - the ledger, `internal/wallet/ledger`: double-entry accounts in `numeric(36,18)`, six
   operations, each idempotent by its key, a balance per player and currency, and the
   money type `pkg/money` that has no float in it;
@@ -47,13 +55,15 @@ answer. What works:
   `wallet-service` and `player-service` and the nine Kafka events, with the Go code
   generated from them and a check that rejects a breaking change;
 - a smoke and a soak load profile that run the chain feed-simulator, line-service,
-  wallet-service and BFF and place bets through BFF with the tokens of players it makes
-  in Keycloak, while k6 reads the catalog through BFF: the harness publishes the players
-  in place of their owner, reads the line, the feed and the events the services send,
-  checks every bet in the database and the catalog in Redis at the end, and waits until
-  the line is empty; the soak run writes a report and fails when a recorded budget is
-  exceeded, a key gets two answers, an event or an update of the feed is lost, or BFF
-  never answers 401, 403 or 429 where it must;
+  wallet-service, BFF and realtime-service and place bets through BFF with the tokens of
+  players it makes in Keycloak, while k6 reads the catalog through BFF and every player
+  keeps a WebSocket to realtime-service: the harness publishes the players in place of
+  their owner, reads the line, the feed and the events the services send, checks every
+  bet in the database and the catalog in Redis at the end, waits until the line is empty
+  and stops realtime-service under connected clients; the soak run writes a report and
+  fails when a recorded budget is exceeded, a key gets two answers, an event or an update
+  of the feed is lost, BFF never answers 401, 403 or 429 where it must, or a probe of
+  realtime-service never gets its 1013 or its 1008;
 - a kind cluster created through Terraform, the first layer of the full stand;
 - CI that runs all of the above on every pull request.
 
@@ -406,6 +416,8 @@ service has taken its port, and the database after the endpoint: the service wai
 | 9081 | `wallet` service, gRPC, on the host | `WALLET_GRPC_ADDR`; `make load` gives it to the harness and the service |
 | 8084 | `bff`, the REST API, on the host | `BFF_HTTP_ADDR` |
 | 8085 | `bff`, `/healthz` and `/metrics`, on the host | `BFF_ADMIN_ADDR`; `0.0.0.0:8085` under `make load`, for Prometheus |
+| 8086 | `realtime`, the WebSocket `GET /ws`, on the host | `REALTIME_HTTP_ADDR` |
+| 8087 | `realtime`, `/healthz` and `/metrics`, on the host | `REALTIME_ADMIN_ADDR`; `0.0.0.0:8087` under `make load`, for Prometheus |
 | 5432 | PostgreSQL | `POSTGRES_PORT`, and the port inside `WALLET_POSTGRES_MIGRATE_DSN` |
 | 6432 | PgBouncer | `PGBOUNCER_PORT`, and the port inside `WALLET_POSTGRES_DSN`, `WALLET_WORKER_POSTGRES_DSN`, `WALLET_LOAD_POSTGRES_DSN` and `PGBOUNCER_STATS_DSN` |
 | 9092 | Kafka | `KAFKA_PORT`; `make load` tells the harness to reach Kafka at `localhost:<KAFKA_PORT>` |
@@ -1024,6 +1036,148 @@ publish; until then a bet of `player-a` is refused with `PLAYER_BLOCKED`.
   about 790 MiB idle; 100 users with their membership take about 4 s to make, and 100
   sign-ins about 3 s.
 
+## Realtime
+
+realtime-service is the one service of the outer contour (MEC-CONTOURS, MEC-REALTIME): it
+shows a client the line and the client's own events over WebSocket, and takes the three
+commands of a subscription and nothing else. Every action still goes to BFF as REST. The
+core neither calls it nor waits for it, and a bet is taken while it is down (see
+[When realtime-service is down](#when-realtime-service-is-down)). It has no database, no
+Redis and no gRPC, and writes nowhere; the linter holds it (`realtime-own-internal-only`
+and `realtime-no-redis-postgres-grpc` in `.golangci.yml`, with a fixture in
+`testdata/boundaries/internal/realtime`).
+
+**Address.** `GET ws://127.0.0.1:8086/ws?ticket=<ticket>`, and `/healthz` and `/metrics`
+apart on `127.0.0.1:8087`. A client takes its ticket from BFF, `POST /realtime/ticket`,
+good for 30 s and signed with `REALTIME_TICKET_KEY`, which the two services share
+(`pkg/ticket`). The handshake is refused before the upgrade: a ticket of another key or
+of another version, an expired one, or one whose session is over gets 401; an `Origin`
+that is not in `REALTIME_ALLOWED_ORIGINS` 403 (a handshake without `Origin` comes from no
+browser and is let in); a handshake before the instance has read its line back, or
+beyond its `REALTIME_MAX_CONNECTIONS`, 503. A handshake is the one request of its
+connection: the server keeps no connection alive after a refusal.
+The session is the token the ticket was issued for: when it expires, the service closes
+the connection with 1000, and the client takes a new ticket through BFF. A ticket is not
+single-use: the service keeps nothing to remember it by, and its 30 s are the guard.
+
+**Commands.** One JSON object in one text frame each way.
+
+| Client sends | Server answers |
+| --- | --- |
+| `{"id":7,"op":"subscribe","topics":["event:8841","market:9120","live"]}` | `{"id":7,"type":"ack"}`, then a `snapshot` of every topic the connection did not have |
+| `{"id":8,"op":"unsubscribe","topics":["market:9120"]}` | `{"id":8,"type":"ack"}` |
+| `{"id":9,"op":"ping"}` | `{"id":9,"type":"pong"}` |
+
+- `event:<id>` carries every market of a match, `market:<id>` one market, `live` the
+  matches with a market open or suspended. The personal events of the player of the
+  ticket come by themselves, with no subscription.
+- `{"type":"snapshot","topic":"event:8841","seq":120,"data":{"event_id":"8841","markets":[{"market_id":"9120","selections":[{"selection_id":"…","odds":"1.85","status":"open","version":3}]}]}}`;
+  `live` has `{"events":[…]}`. A topic the line does not know gets an empty snapshot
+  with `seq` 0.
+- `{"type":"delta","topic":"event:8841","seq":121,"data":{"selections":[{"selection_id":"…","market_id":"9120","odds":"1.90","status":"open","version":4}]}}`;
+  a selection that left the line comes with `"removed":true`, and `live` gets
+  `{"added":[…]}` or `{"removed":[…]}`.
+- `{"type":"event","data":{"kind":"bet","bet_id":"…","status":"accepted"}}` (or `settled`,
+  `voided`) and `{"type":"event","data":{"kind":"balance","currency":"USD","available":"290","held":"10","version":7}}`,
+  only to the connections whose ticket has the player and the brand of the event. An
+  event is a hint to read the state again through BFF, not a record: a player who is not
+  connected at the moment does not get it.
+- `seq` counts the deltas of a topic in the instance. A delta carries the whole state of
+  the selections it names, with their version. While a client is busy, a new delta of a
+  selection replaces the one still waiting in its queue and moves to its end (DEC-100090),
+  so the `seq` of a topic may jump: the client takes any delta whose `seq` is above the
+  last one it had, and never gets a smaller one. Every delta is encoded once and the same
+  bytes go to every subscriber.
+- `{"id":7,"type":"error","code":"TOO_MANY_TOPICS"}` refuses a subscription that would
+  take the connection beyond 200 topics, and `BAD_TOPIC` one that names something else
+  than the three kinds of topics; the command changes nothing and the connection stays.
+
+| Close code | When | What the client does |
+| --- | --- | --- |
+| 1000 | The session of the ticket is over | Takes a new ticket and connects again |
+| 1001 | The instance stops | Connects again after a random pause, with a new ticket, and subscribes again: every topic gets a fresh snapshot |
+| 1008 | A message that is not one of the three commands, a binary frame, a message above 4 KB, or more than 10 commands a second (20 at once) | Nothing: it is a bug of the client |
+| 1013 | The client did not keep up with what it subscribed to: its queue of 256 messages was full | Connects again, to fewer topics |
+
+**Kafka.** The service reads and writes nothing else. Every instance reads `line.odds`
+from its start at every start, with a consumer group of its own made up then
+(`realtime-line-<uuid>`) that commits nothing, in fetches of 256 KiB at the most, and
+`/healthz` answers 200 once it has read up to the ends the partitions had at its start.
+It reads `bet.events` and `wallet.events` with another such group (`realtime-events-<uuid>`)
+from where they ended at its start. A message it cannot use is skipped and counted in
+`realtime_messages_skipped_total{topic,reason}` (`no_event_type`, `undecodable`,
+`invalid`), with a log line that names where it was and not what it held; there is no
+dead-letter topic, which every instance would write again. An event of a type it does
+not know is passed by uncounted.
+
+**Limits**, each of its own and written out in `.env.example`:
+
+| Layer | Limit |
+| --- | --- |
+| WebSocket, per instance | `REALTIME_MAX_CONNECTIONS` 1000; one more gets 503 |
+| A connection | 200 topics, a message of 4 KB, 10 commands a second and 20 at once, a queue of 256 messages, 5 s to write one, a ping every 30 s; two goroutines, one that reads and one that writes |
+| Kafka | two clients, 256 KiB a fetch of a request and of a partition, 500 ms of wait, no producer and no commit |
+| Redis, PostgreSQL | none: no user, no role, no pool; the pools of the shared Redis still add up to 15 of its 28 clients |
+| Stop | `REALTIME_SHUTDOWN_TIMEOUT` 10 s |
+
+**Stop.** On SIGTERM the service takes no new connection and closes every one with 1001
+at once (DEC-100090), while its server stops beside it: a handshake still sending its
+headers does not hold the 1001 of the others. The clients have eight tenths of
+`REALTIME_SHUTDOWN_TIMEOUT` to answer the close, and the readers of Kafka the shorter of
+that and 5 s to leave their groups; a connection, a handshake or a scrape still open then
+is cut. The process exits with 0 within the timeout, however many clients it had. The
+timeout is 3 s at least: the client of Kafka pauses about a second twice on its way out
+when the brokers are gone.
+
+**Logs, metrics and traces.** The ticket and the address that carries it never reach a log
+line or a span: the span of a handshake has its route and its status only. Amounts and
+balances go to the client and nowhere else. A connection closed with 1008 or 1013 leaves
+a line with the code. The metrics are `realtime_connections`, `realtime_closes_total{code}`,
+`realtime_handshakes_refused_total{status}`, `realtime_messages_skipped_total{topic,reason}`,
+`line_selections` and `projection_lag_seconds{projection="line"}` of its copy of the line,
+and `watchdog_stalls_total` of its three loops: `realtime-restore` while it reads the line
+back, `realtime-hub` for one message of the line applied and sent, `realtime-events` for
+one fetch of the personal events.
+
+| Variable | Value in `.env.example` | Meaning |
+| --- | --- | --- |
+| `REALTIME_HTTP_ADDR` | `127.0.0.1:8086` | Address of `GET /ws`. |
+| `REALTIME_ADMIN_ADDR` | `127.0.0.1:8087` | Address of `/healthz` and `/metrics`. |
+| `REALTIME_SHUTDOWN_TIMEOUT` | `10s` | Time the service has to close every connection with 1001 and exit; 3 s at least. |
+| `REALTIME_KAFKA_BROKERS` | `localhost:9092` | The brokers of Kafka, separated by commas. |
+| `REALTIME_TICKET_KEY` | `pocketbook-realtime-ticket-key-of-the-stand` | **Required, no default in the code.** The key BFF signs the tickets with, 32 bytes at least. |
+| `REALTIME_ALLOWED_ORIGINS` | `http://localhost:5173` | **Required, no default in the code.** The origins a browser page may connect from, separated by commas. The stand has no web client; the harness and the tests send no `Origin`. |
+| `REALTIME_MAX_CONNECTIONS` | `1000` | Connections of the instance. |
+| `REALTIME_MAX_TOPICS` | `200` | Topics of a connection. |
+| `REALTIME_MAX_FRAME_BYTES` | `4096` | The largest message of a client. |
+| `REALTIME_COMMANDS_PER_SECOND`, `REALTIME_COMMAND_BURST` | `10`, `20` | Commands of a client a second, and at once. |
+| `REALTIME_QUEUE_FRAMES` | `256` | Messages waiting for a client. |
+| `REALTIME_WRITE_TIMEOUT` | `5s` | Time one message, or a ping and its pong, has to reach the client. |
+| `REALTIME_PING_INTERVAL` | `30s` | How often a connection is pinged. |
+| `REALTIME_READ_HEADER_TIMEOUT`, `REALTIME_MAX_HEADER_BYTES` | `2s`, `8192` | Time a handshake has for its whole request, a body it declares included, and the size of its headers. |
+
+Started by hand, with the stand up, line-service running and BFF on its port, and any
+WebSocket client, `websocat` here:
+
+```bash
+(set -a; . ./.env; go run ./cmd/realtime)   # GET /ws on 127.0.0.1:8086, /healthz on 127.0.0.1:8087
+ticket=$(curl -s -X POST -H "Authorization: Bearer $token" http://127.0.0.1:8084/realtime/ticket | jq -r .ticket)
+echo '{"id":1,"op":"subscribe","topics":["live"]}' | websocat "ws://127.0.0.1:8086/ws?ticket=$ticket"
+```
+
+### When realtime-service is down
+
+The odds on the screens of its clients stop changing and grow old; nothing else does. A
+bet goes to BFF and wallet-service as before: one whose odds have left the line is
+refused with `ODDS_CHANGED`, and the answer carries the odds of now. Acceptance and
+settlement do not know the service, and its personal events are hints, so nothing is lost
+with it: once it is back, a client takes a new ticket, subscribes again, gets a fresh
+snapshot of every topic and reads its bets and its balance through BFF. A killed instance
+reads the line back from `line.odds` when it starts again. `e2e/realtime_test.go` kills
+the service under a connected client, takes a bet through BFF with a 201, reads its
+`BetAccepted` from `bet.events`, where the relay of the outbox of wallet-service carries
+it, starts the service again and gets a snapshot (RM-0008 AC-04).
+
 ## Shared packages
 
 Three packages carry an event from the service that writes it to the service that
@@ -1325,9 +1479,9 @@ in your terminal.
 
 ## Soak numbers
 
-`make load PROFILE=soak` runs the chain feed-simulator, line-service, wallet-service and
-BFF for 5 minutes and samples the four of them, the Redis of the stand and the pools of
-PgBouncer every 5 seconds. Every request goes through BFF as a client sends it (RM-0007);
+`make load PROFILE=soak` runs the chain feed-simulator, line-service, wallet-service,
+BFF and realtime-service for 5 minutes and samples the five of them, the Redis of the
+stand and the pools of PgBouncer every 5 seconds. Every request goes through BFF as a client sends it (RM-0007);
 player-service does not exist yet, so the harness stands in for it (DEC-100112):
 
 - the harness starts line-service and waits for its `/healthz`, notes where `feed.odds`
@@ -1377,9 +1531,25 @@ player-service does not exist yet, so the harness stands in for it (DEC-100112):
   match still live, waits until no selection it read is open or suspended, and compares
   the catalog in Redis, read as `line_load`, with the line, match by match and market by
   market; a match it has just read a message about is left to settle, one sync at the
-  most. Then it waits until `line_selections` of line-service and of wallet-service are
-  both zero: the tombstones are what bounds the memory of the line, and the next run
-  starts on an empty line. A line that does not empty fails the run.
+  most. Then it waits until `line_selections` of line-service, wallet-service and
+  realtime-service are all zero: the tombstones are what bounds the memory of the line,
+  and the next run starts on an empty line. A line that does not empty fails the run;
+- realtime-service starts once BFF runs, and every one of the 100 players connects to it
+  with a ticket of BFF before the load starts (RM-0008, PR-100256): subscribed to `live`,
+  five events and five markets of the line; every 20 s a player swaps one topic for
+  another, and once a minute it connects again with a new ticket and closes its old
+  connection a second after the new one is subscribed. Every message is checked against
+  what was asked: a snapshot first, then deltas with a growing `seq`. Two probes run as a
+  user of their own: every 5 s a client sends an unknown command and must be closed with
+  1008, and every 30 s a client with a receive buffer of 4 KB subscribes to the events of
+  the line and asks for them again and again without reading, and must be closed with
+  1013; a run in which either never got its close fails. A delta is timed from the Kafka
+  time of its `LineUpdated` to the client, the event of a bet from the answer to
+  `POST /bets` to a connection of its player, which has to get it unless it had no
+  connection within 5 s after the bet. After the line has emptied every client closes,
+  and the service must come back to no connection and to the goroutines it had before
+  them; then 20 clients connect, the service gets SIGTERM, and each of them must get
+  1001.
 
 The two runs below were made on one build to set the budgets of the chain, on
 darwin/arm64 with 14 CPUs and the stand in Docker (OrbStack), PostgreSQL with
@@ -1467,7 +1637,7 @@ a stall. The SSD of the laptop took 1.1 GB and 0.8 GB during the two runs.
   over a run of four minutes, and the scenario keeps a fixed number of matches.
 
 The budgets are in `load/healthz.budgets.json`; a soak profile without any one of the
-fifty-eight is refused before it starts. RM-0007 added seven: the slope and the peak of
+seventy-three is refused before it starts. RM-0007 added seven: the slope and the peak of
 the memory and of the goroutines of BFF, 1 MiB/min, 150 MiB, 1 a minute and 300
 goroutines, `rate_limited_unexpected` 0, and two counters of BFF at zero,
 `bff_rate_limit_failures` and `bff_redis_pool_timeouts`: a request its limit let through
@@ -1484,8 +1654,55 @@ bets kept their numbers. In the first of the two soaks the noisy player sent its
 requests all at once, and in the samples that met a burst all eight connections of BFF
 to Redis were in use; it now sends them four at a time, which is a client over its
 rate and not one that opens thirty connections, and the pool stayed at a quarter. Reports go to `load/reports/`, which git
-does not track, with the logs of the four services next to them; CI attaches them to the run as
+does not track, with the logs of the five services next to them; CI attaches them to the run as
 the artifact `load-reports`.
+
+RM-0008 added fifteen budgets of realtime-service (PR-100256), and three earlier ones judge
+it with the other services: `line_selections_peak` its copy of the line, `line_restore_worst_s`
+its reading of the line back, and `watchdog_stalls` its three loops. The two soaks below
+are the acceptance runs of stage 8 on its final build, back to back on the laptop above
+(`soak-20261211T171936Z` and `soak-20261211T172529Z`, with the smoke
+`smoke-20261211T173120Z`), and passed all seventy-three budgets. The budgets were set
+from the five soaks of the stage made before them on its first build: the worst of those
+times two to three (DEC-100104), rounded up to a whole unit, but the excess of the
+goroutines at the end (below). One of the five failed, on one sample in which the pool of
+the background of wallet-service had 4 of its 4 connections in use (`pool_in_use_share`,
+which no stage before had seen above 3), with no wait in PgBouncer; every soak of the
+stage since has passed. No run of CI has the budgets yet.
+
+| Measure of realtime-service | Acceptance run of 2026-12-11 17:19 UTC | Acceptance run of 2026-12-11 17:25 UTC | Worst of the five that set the budgets | Budget |
+| --- | --- | --- | --- | --- |
+| RSS: slope MiB/min, peak MiB | 0.08, 41.8 | 0.27, 42.9 | 0.45, 43.6 | 1, 100 |
+| Goroutines: slope per minute, peak | 0, 239 | 0, 239 | 0, 243 | 1, 600 |
+| Goroutines before the clients, once they had gone; excess | 29, 29; 0 | 29, 29; 0 | 1 | 1 |
+| Connections, peak and once the clients had gone | 105, 0 | 105, 0 | 0 at the end | 0 |
+| Delta latency p50 / p99, ms | 1.33 / 2.77 | 1.39 / 2.80 | 1.45 / 3.01 | 5 / 10 |
+| Bet event latency p99, ms | 100.6 | 100.75 | 101.0 | 300 |
+| Bet events: came, missed | 7218, 0 | 7009, 0 | 0 missed | 0 |
+| Seq and protocol violations, unexpected closes, messages skipped | 0, 0, 0 | 0, 0, 0 | 0, 0, 0 | 0, 0, 0 |
+| Probes closed: slow client 1013, unknown command 1008 | 10, 61 | 10, 61 | | each at least once |
+| Lag of its line, s; reading it back, s; selections, peak | 0; 0.10; 619 | 0; 0.10; 615 | 0; 0.10; 616 | 5; 1; 1500 |
+| Stop with 20 clients, SIGTERM to exit, s | 0.007 | 0.021 | 0.024 | 1 |
+
+- A connection costs two goroutines, the one that reads and the one that writes: about
+  240 with the 100 players, the probes and the reconnections that overlap, and 30 with
+  none. In the five soaks that set the budgets the service had one goroutine more once
+  the clients had gone than before them: the connection Prometheus of the stand
+  kept open to `/metrics` between two scrapes, which came after the count before the
+  clients was taken. `/healthz` and `/metrics` now close the connection after every
+  request, and the acceptance runs ended with the goroutines they started with. The
+  budget is 1: a connection whose goroutines do not end leaves two, and one scrape may be
+  in flight at the moment of the count.
+- A delta reaches its client 1.3 ms after line-service wrote its state, at the median,
+  and 3 ms at p99. Kafka counts its timestamps in whole milliseconds. The event of a bet
+  comes 50 ms after the answer at the median and 100 ms at p99, which is the relay of the
+  outbox of wallet-service, as for `BetAccepted` read from `bet.events` by the harness.
+- The stop takes 10 to 20 ms: every client answers 1001 at once. Its budget, 1 s, is far
+  above three times the worst, 0.07 s: a stop that waits for a client that does not answer,
+  or for Kafka to let its groups go, takes 5 s or more, and 1 s still catches it; below
+  it the budget would judge the scheduler.
+- The projection lag stays at the budget of the line of wallet-service, 5 s: no sample
+  of either has shown a lag.
 
 ### The laptop under the pipeline
 
@@ -1615,6 +1832,9 @@ judges such a file by its modification time and a checkout makes it new.
 | `internal/wallet/migrations/`, `internal/wallet/sqlc.yaml` | The migrations of the service, and how sqlc turns its queries into Go code. |
 | `cmd/line/`, `internal/line/` | The `line` service: the line in memory and its rules, the reading back of `line.odds`, the consumer of the feed, the pass that suspends and forgets, the catalog in Redis. |
 | `cmd/feed-simulator/`, `internal/feedsim/` | The feed simulator: the scenario of a seed and the publisher at its rate. |
+| `cmd/bff/`, `internal/bff/` | BFF: the REST API, the tokens and the rights of the roles, the limit of requests, the catalog, the calls of the wallet and the tickets. |
+| `cmd/realtime/`, `internal/realtime/` | realtime-service: the handshake by ticket, the two goroutines of a connection, the hub with its topics, the copy of the line and the readers of `line.odds` and of the personal events. |
+| `e2e/` | The tests that put a request through more than one service: a bet as one trace from REST to the ledger, and a bet taken while realtime-service is down. |
 | `pkg/outbox/` | The outbox: `Add`, the relay, the migrations of its tables, and its contract as tests in `outboxtest/`. |
 | `pkg/inbox/` | The inbox: `Record`, the migration of its table, and its contract as tests in `inboxtest/`. |
 | `pkg/idem/` | The idempotency keys of an API, the migration of their table, and its contract as tests in `idemtest/`. |
