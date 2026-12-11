@@ -141,13 +141,16 @@ func startRedis(repoRoot string) (s *redisStand, err error) {
 // newRedisClient builds a client the way a service of the project builds
 // one: the user and its password travel in the HELLO of the handshake, and
 // neither CLIENT SETINFO nor the maintenance notifications of Redis Cloud
-// are sent, which no user of the stand has the permission for.
+// are sent, which no user of the stand has the permission for. A pipeline
+// runs on its pool, as in the services: go-redis would otherwise keep a
+// second pool for pipelines, ten connections outside the pool.
 func newRedisClient(address, user, password string, poolSize int) *redis.Client {
 	return redis.NewClient(&redis.Options{
 		Addr:                     address,
 		Username:                 user,
 		Password:                 password,
 		PoolSize:                 poolSize,
+		PipelinePoolSize:         -1,
 		DisableIdentity:          true,
 		MaintNotificationsConfig: &maintnotifications.Config{Mode: maintnotifications.ModeDisabled},
 	})
@@ -177,7 +180,7 @@ func (s *Stand) RedisAddr(t testing.TB) string {
 }
 
 // RedisPassword returns the password of a user of users.acl: line,
-// line_load or admin. The password is made up for the container of the
+// line_load, bff or admin. The password is made up for the container of the
 // package and is gone with it.
 func (s *Stand) RedisPassword(t testing.TB, user string) string {
 	t.Helper()
