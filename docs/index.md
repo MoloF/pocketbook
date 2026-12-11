@@ -187,6 +187,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100122](records/DEC/DEC-100122.md) 1) Redis: пользователь bff — %R~catalog:* (только чтение) и ~ratelimit:*, команды PING GET… · docs · accepted
 - [DEC-100123](records/DEC/DEC-100123.md) 1) Ставки, чтения и пополнения идут REST через BFF. На старте прогона прог… · docs · accepted
 - [DEC-100124](records/DEC/DEC-100124.md) 1) Realm сам задаёт client scopes basic, roles, organization (addOrganizationId) и kc-admin-api: в 26.8 без н… · docs · accepted
+- [DEC-100125](records/DEC/DEC-100125.md) 1) Ошибки кошелька отвечают постоянным сообщением по коду; текст ста… · docs · accepted
 
 ## Specs
 
