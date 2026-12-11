@@ -133,9 +133,11 @@ test: docker-ready gen-ready $(BUF_STAMP)
 # The second step proves that the import boundaries are guarded: every
 # fixture in testdata/boundaries breaks one, and a linter that accepts it
 # guards nothing. Each rule named in BOUNDARY_FIXTURE_RULES has to reject its
-# fixture by name: with two fixtures, a rule that stopped working would
-# otherwise hide behind the other one. Exit code 1 of golangci-lint means
-# "issues found"; any other code is a failure of the linter itself.
+# fixture by name: with several fixtures, a rule that stopped working would
+# otherwise hide behind the others. Every service with code of its own
+# under internal/ has a fixture: wallet-service (its ledger), line-service
+# and feed-simulator. Exit code 1 of golangci-lint means "issues found"; any
+# other code is a failure of the linter itself.
 #
 # The third step proves the same way that money is kept away from float: the
 # fixture in testdata/moneyfloat calls every function of the decimal library
@@ -146,7 +148,7 @@ test: docker-ready gen-ready $(BUF_STAMP)
 # The last four steps check the Terraform code: its format, the layer as a
 # whole (`validate` needs the provider, so `init` downloads it first) and the
 # tflint rules in every directory under infra/.
-BOUNDARY_FIXTURE_RULES := pkg-no-internal ledger-no-betting
+BOUNDARY_FIXTURE_RULES := pkg-no-internal ledger-no-betting line-own-internal-only feed-simulator-own-internal-only
 FLOAT_FIXTURE_CALLS    := 7
 
 lint: gen-ready $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP)
@@ -341,36 +343,58 @@ down: docker-ready
 # ------------------------------------------------------------------ load ---
 
 # `make load` is the smoke profile, `make load PROFILE=soak` the soak run.
-# Both need the stand (`make up`), with its topics and its migrations. The
-# harness starts wallet-service itself and drives it with k6. At the same
-# time it places bets: it publishes the line and the players to the topics
-# of the stand in place of their owners, calls the gRPC API of the service
-# in place of the BFF, reads the events the service sends after its answers,
-# and checks the bets in the database at the end (DEC-100112). It judges the
-# run against load/healthz.budgets.json, writes the report to load/reports/
-# and stops what it started. The exit code is non-zero when a budget is
-# exceeded.
+# Both need the stand (`make up`), with its topics and its migrations.
 #
-# The service and the harness both import the generated code of the
+# The harness starts the chain of a run itself: line-service, then
+# feed-simulator on a scenario of its own, then wallet-service, which it
+# drives with k6. At the same time it places bets against the line it reads
+# from line.odds, calls the gRPC API of the service in place of the BFF,
+# publishes the players in place of player-service (DEC-100112), reads the
+# events the service sends after its answers, and checks the bets in the
+# database at the end. When the load has ended it stops the feed, watches the
+# line close and empty, and compares the catalog of matches in Redis with the
+# line. It judges the run against load/healthz.budgets.json, writes the
+# report to load/reports/ and stops what it started. The exit code is
+# non-zero when a budget is exceeded.
+#
+# The services and the harness all import the generated code of the
 # contracts and of the queries, so the command starts with the generation.
 #
-# Four connection strings reach the harness through its environment: the
-# two of the service, which the harness hands to the service it starts, to
-# the aliases of PgBouncer of its requests and of its background; its own,
-# to the alias kept for the load; and the one of the console of statistics
-# of PgBouncer, where it reads the waits of the pools. A value on the command
-# line would be printed by make with the recipe.
+# The secrets of a run reach the harness through its environment, never on
+# the command line, which make prints with the recipe and ps shows: four
+# connection strings — the two of the service, which the harness hands to the
+# service it starts, to the aliases of PgBouncer of its requests and of its
+# background; its own, to the alias kept for the load; and the one of the
+# console of statistics of PgBouncer, where it reads the waits of the pools —
+# and two passwords of Redis: that of line-service, which only the service it
+# starts is given, and that of the user kept for the load, which the harness
+# keeps to itself.
+#
+# line-service and feed-simulator are started on every interface, as
+# wallet-service is: the Prometheus of the stand runs in a container and
+# scrapes both of them on the host (deploy/compose/prometheus.yaml), where a
+# service bound to the loopback does not listen.
 load: export WALLET_POSTGRES_DSN := $(WALLET_POSTGRES_DSN)
 load: export WALLET_WORKER_POSTGRES_DSN := $(WALLET_WORKER_POSTGRES_DSN)
 load: export WALLET_LOAD_POSTGRES_DSN := $(WALLET_LOAD_POSTGRES_DSN)
 load: export PGBOUNCER_STATS_DSN := $(PGBOUNCER_STATS_DSN)
+load: export LINE_REDIS_PASSWORD := $(LINE_REDIS_PASSWORD)
+load: export LINE_LOAD_REDIS_PASSWORD := $(LINE_LOAD_REDIS_PASSWORD)
 load: gen-ready $(K6_STAMP)
 	go build -o $(BIN)/wallet ./cmd/wallet
+	go build -o $(BIN)/line ./cmd/line
+	go build -o $(BIN)/feed-simulator ./cmd/feed-simulator
 	go build -o $(BIN)/soak ./load/soak
 	$(BIN)/soak \
 		-profile $(PROFILE) \
 		-service $(BIN)/wallet \
 		-service-grpc-addr "$(WALLET_GRPC_ADDR)" \
+		-line $(BIN)/line \
+		-line-addr "0.0.0.0:8082" \
+		-feed $(BIN)/feed-simulator \
+		-feed-addr "0.0.0.0:8083" \
+		-redis "localhost:$(REDIS_PORT)" \
+		-redis-pool $(LINE_LOAD_REDIS_POOL_SIZE) \
 		-k6 $(K6) \
 		-traces-endpoint "$(OTEL_EXPORTER_OTLP_TRACES_ENDPOINT)" \
 		-collector-health "http://127.0.0.1:$(OTELCOL_HEALTH_PORT)/" \

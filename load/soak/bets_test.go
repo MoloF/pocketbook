@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -172,4 +173,75 @@ func TestEventsAreJudgedByTheirEffects(t *testing.T) {
 			t.Errorf("lost %d, want the one deposit of two without its BalanceChanged (%s)", verdict.lost, verdict.firstProblem)
 		}
 	})
+}
+
+// RM-0006: a bet is placed against the line the harness has read from
+// line.odds — its odds and the version of those odds, whatever the status of
+// the selection. Now and then it asks for odds above the line, or names a
+// selection the service does not know.
+func TestBetsTakeTheLineFromTheView(t *testing.T) {
+	watch := &lineWatch{view: newLineView()}
+	line := []lineRecord{
+		{Selection: "s1", Event: "e1", Market: "m1", Odds: "1.85", Status: open, Version: 3},
+		{Selection: "s2", Event: "e1", Market: "m1", Odds: "2.40", Status: suspended, Version: 7},
+		{Selection: "s3", Event: "e2", Market: "m1", Odds: "9.99", Status: closed, Version: 2},
+	}
+	for _, record := range line {
+		watch.view.apply(record, time.Now())
+	}
+	load := newBetLoad(nil, nil, uuid.New(), watch)
+	load.players = []playerState{{id: uuid.New(), currency: "USD", version: 1}}
+
+	var asked, above, unknown int
+	for range 2000 {
+		req, _ := load.nextBet()
+		selection := req.GetSelections()[0]
+		state, inTheLine := watch.view.states[selection.GetSelectionId()]
+		switch {
+		case !inTheLine:
+			unknown++
+			continue
+		case selection.GetOdds() == state.Odds:
+			asked++
+		case selection.GetOdds() == aboveTheLine(state.Odds):
+			above++
+		default:
+			t.Fatalf("a bet on %s asks for the odds %s, which the line has as %s",
+				state.Selection, selection.GetOdds(), state.Odds)
+		}
+		if selection.GetOddsVersion() != state.Version {
+			t.Fatalf("a bet on %s names the version %d, which the line has as %d",
+				state.Selection, selection.GetOddsVersion(), state.Version)
+		}
+	}
+	// 5% of the bets ask for odds above the line and 1% name a selection
+	// nobody knows: both shares are far enough from zero to show in 2000
+	// bets, and the rest take the line as it is.
+	if asked == 0 || above == 0 || unknown == 0 {
+		t.Errorf("2000 bets: %d at the odds of the line, %d above them, %d on a selection nobody knows; want some of each",
+			asked, above, unknown)
+	}
+}
+
+// The odds a bet asks for above the line are a decimal number with two
+// places, never a float.
+func TestAboveTheLine(t *testing.T) {
+	tests := []struct{ odds, want string }{
+		{odds: "1.85", want: "1.90"},
+		{odds: "1.95", want: "2.00"},
+		{odds: "2", want: "2.05"},
+		{odds: "10.00", want: "10.05"},
+		{odds: "1.10", want: "1.15"},
+		// Odds the harness could not read go out as they came, and the
+		// service answers them.
+		{odds: "", want: ""},
+		{odds: "what", want: "what"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.odds, func(t *testing.T) {
+			if got := aboveTheLine(tt.odds); got != tt.want {
+				t.Errorf("aboveTheLine(%q) = %q, want %q", tt.odds, got, tt.want)
+			}
+		})
+	}
 }

@@ -55,6 +55,37 @@ type scraped struct {
 	ConsumerLag float64
 	// ProjectionLag is projection_lag_seconds of the copy of the line.
 	ProjectionLag float64
+	// LineSelections is line_selections: the selections the copy of the line
+	// holds in memory, which the tombstones of line-service keep bounded.
+	LineSelections float64
+	// DeadLetters is dlq_messages_total of the service by its consumer
+	// group: the reader of the line and the consumer of the players.
+	DeadLetters map[string]float64
+}
+
+// lineScraped is what one reading of the /metrics of line-service says.
+type lineScraped struct {
+	RSSBytes   float64
+	Goroutines float64
+	// Selections is line_selections: what the line holds in memory.
+	Selections float64
+	// WatchdogStalls is watchdog_stalls_total, summed over the loops.
+	WatchdogStalls float64
+	// ConsumerLag is kafka_consumer_lag summed over the partitions: how far
+	// the consumer of the feed is behind its topics.
+	ConsumerLag float64
+	// CatalogSynced is catalog_synced_timestamp_seconds: the Unix time of
+	// the last sync of the catalog in Redis, zero before the first one.
+	CatalogSynced float64
+	// DeadLetters is dlq_messages_total of the consumer of the feed.
+	DeadLetters float64
+}
+
+// feedScraped is what one reading of the /metrics of feed-simulator says.
+type feedScraped struct {
+	RSSBytes       float64
+	Goroutines     float64
+	WatchdogStalls float64
 }
 
 // poolUse is one pool of connections of the service in a sample: its
@@ -72,6 +103,32 @@ var servicePools = []string{"requests", "worker"}
 // the service and in the harness alike.
 const watchdogStallsMetric = "watchdog_stalls_total"
 
+// deadLettersMetric is the counter every consumer keeps of the messages it
+// sent to a dead-letter topic, with its consumer group in the label group.
+// A series comes with the first such message: none is none sent.
+const deadLettersMetric = "dlq_messages_total"
+
+// The consumer groups whose dead letters a run judges: the two readers of
+// wallet-service and the consumer of the feed of line-service.
+const (
+	walletLineGroup    = "wallet-line"
+	walletPlayersGroup = "wallet-player"
+	lineGroup          = "line"
+)
+
+// byGroup adds up the series of a counter by their label group.
+func byGroup(family *dto.MetricFamily) map[string]float64 {
+	groups := map[string]float64{}
+	for _, metric := range family.GetMetric() {
+		for _, pair := range metric.GetLabel() {
+			if pair.GetName() == "group" {
+				groups[pair.GetValue()] += metric.GetCounter().GetValue()
+			}
+		}
+	}
+	return groups
+}
+
 // scrape reads the state of the service from its /metrics.
 func scrape(ctx context.Context, client *http.Client, metricsURL string) (scraped, error) {
 	response, err := get(ctx, client, metricsURL)
@@ -80,6 +137,26 @@ func scrape(ctx context.Context, client *http.Client, metricsURL string) (scrape
 	}
 	defer func() { _ = response.Body.Close() }()
 	return parseMetrics(response.Body)
+}
+
+// scrapeLine reads the state of line-service from its /metrics.
+func scrapeLine(ctx context.Context, client *http.Client, metricsURL string) (lineScraped, error) {
+	response, err := get(ctx, client, metricsURL)
+	if err != nil {
+		return lineScraped{}, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	return parseLineMetrics(response.Body)
+}
+
+// scrapeFeed reads the state of feed-simulator from its /metrics.
+func scrapeFeed(ctx context.Context, client *http.Client, metricsURL string) (feedScraped, error) {
+	response, err := get(ctx, client, metricsURL)
+	if err != nil {
+		return feedScraped{}, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	return parseFeedMetrics(response.Body)
 }
 
 // get returns the response to a GET of url if its status is 200. The caller
@@ -104,10 +181,9 @@ func get(ctx context.Context, client *http.Client, url string) (*http.Response, 
 // the Prometheus text format. Every one of them must be there: a service
 // that stopped publishing a gauge would otherwise pass the budget on it.
 func parseMetrics(body io.Reader) (scraped, error) {
-	parser := expfmt.NewTextParser(model.UTF8Validation)
-	families, err := parser.TextToMetricFamilies(body)
+	families, err := metricFamilies(body)
 	if err != nil {
-		return scraped{}, fmt.Errorf("parse /metrics: %w", err)
+		return scraped{}, err
 	}
 
 	var state scraped
@@ -121,6 +197,7 @@ func parseMetrics(body io.Reader) (scraped, error) {
 		{"ledger_reconcile_last_success_timestamp_seconds", &state.LastReconcile},
 		{"outbox_pending_rows", &state.OutboxPending},
 		{"outbox_oldest_age_seconds", &state.OutboxAge},
+		{"line_selections", &state.LineSelections},
 	} {
 		*read.into, err = gauge(families, read.name)
 		if err != nil {
@@ -147,7 +224,71 @@ func parseMetrics(body io.Reader) (scraped, error) {
 	// holds, and none before it holds one.
 	state.WatchdogStalls = sum(families[watchdogStallsMetric])
 	state.ConsumerLag = sum(families["kafka_consumer_lag"])
+	state.DeadLetters = byGroup(families[deadLettersMetric])
 	return state, nil
+}
+
+// parseLineMetrics takes what the harness follows of line-service out of a
+// response in the Prometheus text format. Every gauge must be there, as with
+// the service: one that is gone would otherwise pass its budget.
+func parseLineMetrics(body io.Reader) (lineScraped, error) {
+	families, err := metricFamilies(body)
+	if err != nil {
+		return lineScraped{}, err
+	}
+	var state lineScraped
+	for _, read := range []struct {
+		name string
+		into *float64
+	}{
+		{"process_resident_memory_bytes", &state.RSSBytes},
+		{"go_goroutines", &state.Goroutines},
+		{"line_selections", &state.Selections},
+		{"catalog_synced_timestamp_seconds", &state.CatalogSynced},
+	} {
+		if *read.into, err = gauge(families, read.name); err != nil {
+			return lineScraped{}, err
+		}
+	}
+	// A loop has its count of stalls from its first piece of work on, and
+	// the lag of the consumer a series for every partition it holds: what is
+	// there is added up, and nothing there is no stall and no lag.
+	state.WatchdogStalls = sum(families[watchdogStallsMetric])
+	state.ConsumerLag = sum(families["kafka_consumer_lag"])
+	state.DeadLetters = sum(families[deadLettersMetric])
+	return state, nil
+}
+
+// parseFeedMetrics does the same for feed-simulator: its process and the
+// stalls of its watchdog.
+func parseFeedMetrics(body io.Reader) (feedScraped, error) {
+	families, err := metricFamilies(body)
+	if err != nil {
+		return feedScraped{}, err
+	}
+	var state feedScraped
+	for _, read := range []struct {
+		name string
+		into *float64
+	}{
+		{"process_resident_memory_bytes", &state.RSSBytes},
+		{"go_goroutines", &state.Goroutines},
+	} {
+		if *read.into, err = gauge(families, read.name); err != nil {
+			return feedScraped{}, err
+		}
+	}
+	state.WatchdogStalls = sum(families[watchdogStallsMetric])
+	return state, nil
+}
+
+func metricFamilies(body io.Reader) (map[string]*dto.MetricFamily, error) {
+	parser := expfmt.NewTextParser(model.UTF8Validation)
+	families, err := parser.TextToMetricFamilies(body)
+	if err != nil {
+		return nil, fmt.Errorf("parse /metrics: %w", err)
+	}
+	return families, nil
 }
 
 // sum adds up the series of a gauge or of a counter; a metric that has none

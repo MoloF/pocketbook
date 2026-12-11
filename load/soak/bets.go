@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -16,27 +17,28 @@ import (
 
 	betv1 "github.com/MoloF/pocketbook/gen/pocketbook/bet/v1"
 	commonv1 "github.com/MoloF/pocketbook/gen/pocketbook/common/v1"
-	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
 	playerv1 "github.com/MoloF/pocketbook/gen/pocketbook/player/v1"
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 )
 
-// The bets of a run. Line-service, player-service and the BFF do not exist
-// yet, so the harness stands in for all three (DEC-100112): it publishes the
-// states of the line to line.odds and of the players to player.events, as
-// their owners will, and calls the gRPC API of the service straight. It
-// places bets at the rate of the profile and reads balances and bets beside
-// them; a run is a brand of its own, with its players.
+// The bets of a run. The line comes from the chain now: feed-simulator
+// publishes the odds, line-service makes the line of them, and the harness
+// places its bets against the line it has read from line.odds itself.
+// Player-service and the BFF do not exist yet, so the harness still stands
+// in for both (DEC-100112): it publishes the states of the players to
+// player.events, as player-service will, and calls the gRPC API of the
+// service straight. It places bets at the rate of the profile and reads
+// balances and bets beside them; a run is a brand of its own, with its
+// players.
 //
 // The scenario makes every rule of PlaceBet answer, but LINE_STALE: a copy
 // of the line that falls five seconds behind its topic is a failure of the
 // stand, not something a healthy one shows. That code is proved by the
 // tests of the module (internal/wallet/betting).
 const (
-	// The size of the line and of the players of a run.
-	selectionCount = 500
-	playerCount    = 100
+	// playerCount is the number of players of a run.
+	playerCount = 100
 	// betWorkers is the most PlaceBet calls in flight at once. A tick that
 	// finds them all busy places no bet, and is counted as dropped.
 	betWorkers = 32
@@ -58,12 +60,12 @@ const (
 	// Of the bets: asking for odds above the ones the line has, which gives
 	// ODDS_CHANGED; with a stake out of the bounds, LIMIT_EXCEEDED; on a
 	// selection or by a player the service does not know, MARKET_SUSPENDED
-	// and PLAYER_BLOCKED.
+	// and PLAYER_BLOCKED. A suspended or closed selection of the line gives
+	// MARKET_SUSPENDED as well: the feed goes silent about a match now and
+	// then, and every match ends.
 	oddsAbovePercent   = 5
 	outOfBoundsPercent = 2
 	unknownPercent     = 1
-	// Of the states of the line: a suspended market.
-	suspendedPercent = 10
 	// Of the states of the players: a blocked player, a daily limit.
 	blockedPercent = 20
 	limitPercent   = 30
@@ -76,20 +78,16 @@ const (
 // scenarioCurrencies are the currencies of the players, one each.
 var scenarioCurrencies = []string{"USD", "EUR", "USDT"}
 
-// The topics of the stand the harness publishes to (MEC-KAFKA).
-const (
-	lineTopic    = "line.odds"
-	playersTopic = "player.events"
-)
+// playersTopic is the topic of the stand the harness publishes the states of
+// the players to (MEC-KAFKA).
+const playersTopic = "player.events"
 
-// selectionState is the last state of a selection the harness published:
-// the odds in hundredths.
-type selectionState struct {
-	id      uuid.UUID
-	cents   int
-	status  linev1.MarketStatus
-	version int64
-}
+// oddsStep is what a bet that asks for odds above the line adds to them.
+var oddsStep = decimal.New(5, -2)
+
+// oddsOfTheUnknown are the odds a bet names on a selection the service does
+// not know: it is refused for the market, whatever they are.
+const oddsOfTheUnknown = "1.85"
 
 // playerState is the last state of a player the harness published.
 type playerState struct {
@@ -106,29 +104,25 @@ type betLoad struct {
 	publisher *kafkax.Producer
 	brand     uuid.UUID
 	tally     *betTally
+	// line is the harness's view of line.odds: the line a bet is placed
+	// against, with its odds, its version and its status.
+	line *lineWatch
 
-	// mu guards the line and the players. They change by the states the
-	// harness publishes, and are read by every bet.
+	// mu guards the players. They change by the states the harness
+	// publishes, and are read by every bet.
 	mu        sync.Mutex
-	line      []selectionState
 	players   []playerState
-	published struct{ line, players int }
+	published struct{ players int }
 }
 
-func newBetLoad(api walletv1.WalletServiceClient, publisher *kafkax.Producer, brand uuid.UUID) *betLoad {
-	return &betLoad{api: api, publisher: publisher, brand: brand, tally: newBetTally()}
+func newBetLoad(api walletv1.WalletServiceClient, publisher *kafkax.Producer, brand uuid.UUID, line *lineWatch) *betLoad {
+	return &betLoad{api: api, publisher: publisher, brand: brand, tally: newBetTally(), line: line}
 }
 
-// seed publishes the line and the players in their first states, open and
-// active, and gives every player its money.
+// seed publishes the players in their first states, active, and gives every
+// player its money. The line is not seeded: it is the one line-service
+// writes.
 func (l *betLoad) seed(ctx context.Context) error {
-	l.line = make([]selectionState, selectionCount)
-	for i := range l.line {
-		l.line[i] = selectionState{id: uuid.New(), cents: 120 + rand.IntN(380), status: linev1.MarketStatus_MARKET_STATUS_OPEN, version: 1}
-		if err := l.publishSelection(ctx, l.line[i]); err != nil {
-			return err
-		}
-	}
 	l.players = make([]playerState, playerCount)
 	for i := range l.players {
 		l.players[i] = playerState{id: uuid.New(), currency: scenarioCurrencies[i%len(scenarioCurrencies)], version: 1}
@@ -164,7 +158,6 @@ func (l *betLoad) run(ctx context.Context, p profile, length time.Duration) {
 	var group sync.WaitGroup
 	group.Go(func() { l.placeBets(ctx, ticking, p.BetRate) })
 	group.Go(func() { every(ticking, p.ReadRate, func() { l.read(ctx) }) })
-	group.Go(func() { every(ticking, p.LineRate, func() { l.changeLine(ctx) }) })
 	group.Go(func() { every(ticking, p.PlayerRate, func() { l.changePlayer(ctx) }) })
 	group.Wait()
 }
@@ -277,13 +270,21 @@ func (l *betLoad) place(ctx context.Context, req *walletv1.PlaceBetRequest, whic
 	return placed{response: response, err: err}
 }
 
-// nextBet makes the next bet of the scenario: a player and a selection of
-// the run, the odds the harness last published, a stake within the bounds;
-// now and then one of them made to be refused. player is nil for a player
-// the service does not know.
+// nextBet makes the next bet of the scenario: a player of the run and a
+// selection of the line as the harness last read it, with its odds and the
+// version of those odds, and a stake within the bounds; now and then one of
+// them made to be refused. player is nil for a player the service does not
+// know; a selection the line no longer has leaves the request without one,
+// and the bet is answered MARKET_SUSPENDED.
 func (l *betLoad) nextBet() (*walletv1.PlaceBetRequest, *playerState) {
+	selection, found := l.line.pick()
+	if !found {
+		// A line with nothing in it: the bet goes out on a selection nobody
+		// knows and is answered MARKET_SUSPENDED, as a bet on one the line
+		// has forgotten is.
+		selection = lineState{Selection: uuid.NewString(), Odds: oddsOfTheUnknown, Version: 1}
+	}
 	l.mu.Lock()
-	selection := l.line[rand.IntN(len(l.line))]
 	player := l.players[rand.IntN(len(l.players))]
 	l.mu.Unlock()
 
@@ -292,9 +293,9 @@ func (l *betLoad) nextBet() (*walletv1.PlaceBetRequest, *playerState) {
 		PlayerId:       player.id.String(),
 		IdempotencyKey: uuid.NewString(),
 		Selections: []*betv1.BetSelection{{
-			SelectionId: selection.id.String(),
-			Odds:        odds(selection.cents),
-			OddsVersion: selection.version,
+			SelectionId: selection.Selection,
+			Odds:        selection.Odds,
+			OddsVersion: selection.Version,
 		}},
 		Stake:    fmt.Sprint(1 + rand.IntN(20)),
 		Currency: player.currency,
@@ -302,7 +303,7 @@ func (l *betLoad) nextBet() (*walletv1.PlaceBetRequest, *playerState) {
 	known := &player
 	switch roll := rand.IntN(100); {
 	case roll < oddsAbovePercent:
-		req.Selections[0].Odds = odds(selection.cents + 5)
+		req.Selections[0].Odds = aboveTheLine(selection.Odds)
 	case roll < oddsAbovePercent+outOfBoundsPercent:
 		req.Stake = pick([]string{"0.5", "1500"})
 	case roll < oddsAbovePercent+outOfBoundsPercent+unknownPercent:
@@ -313,9 +314,16 @@ func (l *betLoad) nextBet() (*walletv1.PlaceBetRequest, *playerState) {
 	return req, known
 }
 
-// odds writes odds in hundredths as a decimal string: 185 is "1.85".
-func odds(cents int) string {
-	return fmt.Sprintf("%d.%02d", cents/100, cents%100)
+// aboveTheLine returns odds a step above the ones given, as a decimal string
+// with two places: the line does not offer them, so the bet is answered
+// ODDS_CHANGED. Odds the harness cannot read are passed on as they came, and
+// the service answers them.
+func aboveTheLine(odds string) string {
+	value, err := decimal.NewFromString(odds)
+	if err != nil {
+		return odds
+	}
+	return value.Add(oddsStep).StringFixed(2)
 }
 
 func pick[T any](from []T) T {
@@ -364,33 +372,6 @@ func (l *betLoad) deposit(ctx context.Context, player playerState, amount string
 	return nil
 }
 
-// changeLine publishes a new state of a selection, or, now and then, its
-// state again or an older one.
-func (l *betLoad) changeLine(ctx context.Context) {
-	l.mu.Lock()
-	i := rand.IntN(len(l.line))
-	state := l.line[i]
-	switch roll := rand.IntN(100); {
-	case roll < repeatedStatePercent:
-	case roll < repeatedStatePercent+staleStatePercent && state.version > 1:
-		state.version--
-		state.cents = 120 + rand.IntN(380)
-	default:
-		state.version++
-		state.cents = 120 + rand.IntN(380)
-		state.status = linev1.MarketStatus_MARKET_STATUS_OPEN
-		if rand.IntN(100) < suspendedPercent {
-			state.status = linev1.MarketStatus_MARKET_STATUS_SUSPENDED
-		}
-		l.line[i] = state
-	}
-	l.published.line++
-	l.mu.Unlock()
-	if err := l.publishSelection(ctx, state); err != nil && ctx.Err() == nil {
-		l.tally.fail("publish LineUpdated", err)
-	}
-}
-
 // changePlayer publishes a new state of a player, or, now and then, its
 // state again or an older one.
 func (l *betLoad) changePlayer(ctx context.Context) {
@@ -418,15 +399,6 @@ func (l *betLoad) changePlayer(ctx context.Context) {
 	}
 }
 
-func (l *betLoad) publishSelection(ctx context.Context, state selectionState) error {
-	return l.publish(ctx, lineTopic, state.id.String(), &linev1.LineUpdated{
-		Envelope:     l.envelope(state.version, ""),
-		SelectionId:  state.id.String(),
-		Odds:         odds(state.cents),
-		MarketStatus: state.status,
-	})
-}
-
 func (l *betLoad) publishPlayer(ctx context.Context, state playerState) error {
 	status := playerv1.PlayerStatus_PLAYER_STATUS_ACTIVE
 	if state.blocked {
@@ -441,8 +413,7 @@ func (l *betLoad) publishPlayer(ctx context.Context, state playerState) error {
 	})
 }
 
-// envelope is the envelope of a state the harness publishes; the line is
-// one for all brands, and its states name none.
+// envelope is the envelope of a state the harness publishes.
 func (l *betLoad) envelope(version int64, brand string) *commonv1.Envelope {
 	return &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: version, BrandId: brand, OccurredAt: timestamppb.Now()}
 }
@@ -670,7 +641,6 @@ type betsOutcome struct {
 	Aborted      int `json:"aborted"`
 	Reads        int `json:"reads"`
 	Deposits     int `json:"deposits"`
-	LineStates   int `json:"line_states"`
 	PlayerStates int `json:"player_states"`
 	// Errors counts the calls of the API that failed, and the publishes.
 	Errors                int     `json:"errors"`
@@ -701,7 +671,6 @@ func (l *betLoad) outcome(events eventsVerdict) betsOutcome {
 		Aborted:                t.aborted,
 		Reads:                  t.reads,
 		Deposits:               t.deposits,
-		LineStates:             l.published.line,
 		PlayerStates:           l.published.players,
 		Errors:                 t.errors,
 		FirstError:             t.firstError,

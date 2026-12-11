@@ -25,9 +25,12 @@ type report struct {
 	Rate int `json:"rate"`
 	// BetRate is the target rate of the bets, in PlaceBet calls per second;
 	// zero when the run places none.
-	BetRate int  `json:"bet_rate"`
-	Host    host `json:"host"`
-	Passed  bool `json:"passed"`
+	BetRate int `json:"bet_rate"`
+	// FeedRate is the target rate of the feed, in updates of odds per
+	// second; zero when the run has no feed.
+	FeedRate int  `json:"feed_rate"`
+	Host     host `json:"host"`
+	Passed   bool `json:"passed"`
 	// Failures are the reasons the run failed other than a budget: the
 	// service crashed, a sample got no answer, the load did not end, an
 	// answer of the scenario never came.
@@ -36,6 +39,9 @@ type report struct {
 	// Outcome is nil when the load did not run to its end.
 	Outcome *outcome `json:"outcome"`
 	Samples []sample `json:"samples"`
+	// ChainSamples are the samples of line-service, of feed-simulator and of
+	// the Redis of the stand; none when the run has no feed.
+	ChainSamples []chainSample `json:"chain_samples,omitempty"`
 	// PgBouncerSamples are the samples of the pools of PgBouncer; none when
 	// the run does not judge the waits there.
 	PgBouncerSamples []pgbouncerSample `json:"pgbouncer_samples,omitempty"`
@@ -66,6 +72,7 @@ func (s sample) MarshalJSON() ([]byte, error) {
 		OutboxAgeSeconds     float64            `json:"outbox_oldest_age_seconds"`
 		ConsumerLag          float64            `json:"consumer_lag"`
 		ProjectionLagSeconds float64            `json:"projection_lag_seconds"`
+		LineSelections       float64            `json:"line_selections"`
 	}{
 		AtSeconds:            rounded(s.At.Seconds()),
 		RSSMiB:               rounded(s.RSSBytes / bytesInMiB),
@@ -78,6 +85,38 @@ func (s sample) MarshalJSON() ([]byte, error) {
 		OutboxAgeSeconds:     rounded(s.OutboxAge.Seconds()),
 		ConsumerLag:          s.ConsumerLag,
 		ProjectionLagSeconds: rounded(s.ProjectionLag.Seconds()),
+		LineSelections:       s.LineSelections,
+	})
+}
+
+func (s chainSample) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		AtSeconds float64 `json:"at_seconds"`
+		// line-service.
+		LineRSSMiB         float64 `json:"line_rss_mib"`
+		LineGoroutines     float64 `json:"line_goroutines"`
+		LineSelections     float64 `json:"line_selections"`
+		LineWatchdogStalls float64 `json:"line_watchdog_stalls"`
+		LineConsumerLag    float64 `json:"line_consumer_lag"`
+		CatalogAgeSeconds  float64 `json:"catalog_age_seconds"`
+		// feed-simulator.
+		FeedRSSMiB         float64 `json:"feed_rss_mib"`
+		FeedGoroutines     float64 `json:"feed_goroutines"`
+		FeedWatchdogStalls float64 `json:"feed_watchdog_stalls"`
+		// The shared Redis of the stand.
+		RedisUsedMemoryMiB float64 `json:"redis_used_memory_mib"`
+	}{
+		AtSeconds:          rounded(s.At.Seconds()),
+		LineRSSMiB:         rounded(s.Line.RSSBytes / bytesInMiB),
+		LineGoroutines:     s.Line.Goroutines,
+		LineSelections:     s.Line.Selections,
+		LineWatchdogStalls: s.Line.WatchdogStalls,
+		LineConsumerLag:    s.Line.ConsumerLag,
+		CatalogAgeSeconds:  rounded(s.CatalogAge.Seconds()),
+		FeedRSSMiB:         rounded(s.Feed.RSSBytes / bytesInMiB),
+		FeedGoroutines:     s.Feed.Goroutines,
+		FeedWatchdogStalls: s.Feed.WatchdogStalls,
+		RedisUsedMemoryMiB: rounded(s.RedisUsedMemoryBytes / bytesInMiB),
 	})
 }
 
@@ -120,6 +159,15 @@ func (r report) write(base string) error {
 	return nil
 }
 
+// chain is what the chain of the feed measured, nil when the run had none or
+// there was nothing to measure.
+func (r report) chain() *chainOutcome {
+	if r.Outcome == nil {
+		return nil
+	}
+	return r.Outcome.Chain
+}
+
 func (r report) verdict() string {
 	if r.Passed {
 		return "PASS"
@@ -133,8 +181,11 @@ func (r report) markdown() string {
 	fmt.Fprintf(&b, "- Started: %s\n", r.StartedAt.Format(time.RFC3339))
 	fmt.Fprintf(&b, "- Load: GET /healthz at %d requests/s for %s\n", r.Rate, time.Duration(r.Duration))
 	if r.BetRate > 0 {
-		fmt.Fprintf(&b, "- Bets: %d PlaceBet/s over gRPC, %d selections, %d players in %s; the harness publishes the line and the players\n",
-			r.BetRate, selectionCount, playerCount, strings.Join(scenarioCurrencies, ", "))
+		fmt.Fprintf(&b, "- Bets: %d PlaceBet/s over gRPC against the line of line-service, %d players in %s; the harness publishes the players\n",
+			r.BetRate, playerCount, strings.Join(scenarioCurrencies, ", "))
+	}
+	if chain := r.chain(); chain != nil {
+		fmt.Fprintf(&b, "- Chain: feed-simulator at %d updates of odds/s with the seed %d, line-service, wallet-service\n", r.FeedRate, chain.Seed)
 	}
 	fmt.Fprintf(&b, "- Host: %s/%s, %d CPUs\n", r.Host.OS, r.Host.Arch, r.Host.CPUs)
 
@@ -169,6 +220,7 @@ func (r report) markdown() string {
 		fmt.Fprintf(&b, "| Events waiting in the outbox, highest in a sample | %s |\n", number(o.OutboxPendingPeak))
 		fmt.Fprintf(&b, "| Lag of the consumer of player.events, highest in a sample | %s |\n", number(o.ConsumerLagWorst))
 		fmt.Fprintf(&b, "| Lag of the copy of the line, highest in a sample | %s s |\n", number(o.ProjectionLagWorstS))
+		fmt.Fprintf(&b, "| Selections of the copy of the line of wallet-service, highest in a sample | %s |\n", number(o.LineSelectionsPeak))
 		b.WriteString("\nA slope is the median of the slopes between all pairs of samples (Theil-Sen)\n")
 		b.WriteString("over the last two thirds of the run; a peak is taken over the whole run.\n")
 
@@ -184,7 +236,7 @@ func (r report) markdown() string {
 			fmt.Fprintf(&b, "| Calls answered ABORTED while another call of their key ran | %d |\n", bets.Aborted)
 			fmt.Fprintf(&b, "| Bets the harness could not start | %d |\n", bets.Dropped)
 			fmt.Fprintf(&b, "| Reads, deposits | %d, %d |\n", bets.Reads, bets.Deposits)
-			fmt.Fprintf(&b, "| States published: line, players | %d, %d |\n", bets.LineStates, bets.PlayerStates)
+			fmt.Fprintf(&b, "| States of the players published | %d |\n", bets.PlayerStates)
 			fmt.Fprintf(&b, "| Errors | %d |\n", bets.Errors)
 			if bets.FirstError != "" {
 				fmt.Fprintf(&b, "| First error | %s |\n", bets.FirstError)
@@ -210,6 +262,57 @@ func (r report) markdown() string {
 			b.WriteString("from the database: one row, one hold and one key for every accepted bet,\n")
 			b.WriteString("and no other. LINE_STALE is not expected: a stand that works never falls\n")
 			b.WriteString("five seconds behind its line.\n")
+		}
+
+		if chain := o.Chain; chain != nil {
+			b.WriteString("\n## Chain\n\n")
+			b.WriteString("| What | Value |\n| --- | --- |\n")
+			fmt.Fprintf(&b, "| Seed of the feed | %d |\n", chain.Seed)
+			fmt.Fprintf(&b, "| Updates of odds read from feed.odds | %d, %d inside the load, %s%% of the target rate |\n",
+				chain.UpdatesSeen, chain.UpdatesInWindow, number(chain.FeedRateShare*100))
+			fmt.Fprintf(&b, "| States of the line read from line.odds | %d, and %d tombstones |\n", chain.StatesSeen, chain.Tombstones)
+			fmt.Fprintf(&b, "| Feed to line latency p50 / p95 / p99 / worst, ms | %s / %s / %s / %s |\n",
+				number(chain.LatencyMs.P50), number(chain.LatencyMs.P95), number(chain.LatencyMs.P99), number(chain.LatencyMs.Worst))
+			fmt.Fprintf(&b, "| Updates lost | %d, %d excused by the close of their market, %d still on their way |\n",
+				chain.UpdatesLost, chain.UpdatesExcused, chain.UpdatesInFlight)
+			fmt.Fprintf(&b, "| Versions of the line that did not count up | %d |\n", chain.VersionRegressions)
+			if chain.FirstProblem != "" {
+				fmt.Fprintf(&b, "| First problem of the chain | %s |\n", chain.FirstProblem)
+			}
+			for _, name := range slices.Sorted(maps.Keys(chain.LineSelectionsPeak)) {
+				fmt.Fprintf(&b, "| Selections of the line of %s, highest in a sample | %s |\n", name, number(chain.LineSelectionsPeak[name]))
+			}
+			for _, name := range slices.Sorted(maps.Keys(chain.RestoreS)) {
+				fmt.Fprintf(&b, "| Time %s took to open | %s s |\n", name, number(chain.RestoreS[name]))
+			}
+			fmt.Fprintf(&b, "| Lag of the consumer of the feed, highest in a sample | %s |\n", number(chain.LineConsumerLagWorst))
+			fmt.Fprintf(&b, "| Age of the last sync of the catalog, oldest in a sample | %s s |\n", number(chain.CatalogAgeWorstS))
+			fmt.Fprintf(&b, "| Mismatches of the catalog in Redis | %d, %d matches still settling |\n", chain.CatalogMismatches, chain.CatalogSettling)
+			if len(chain.Mismatches) > 0 {
+				fmt.Fprintf(&b, "| First mismatch | %s |\n", chain.Mismatches[0])
+			}
+			fmt.Fprintf(&b, "| Memory of the Redis of the stand, highest in a sample | %s MiB |\n", number(chain.RedisUsedMemoryPeakMiB))
+			fmt.Fprintf(&b, "| RSS of line-service | slope %s MiB/min, peak %s MiB |\n",
+				number(chain.LineRSSSlopeMiBPerMin), number(chain.LineRSSPeakMiB))
+			fmt.Fprintf(&b, "| Goroutines of line-service | slope %s per minute, peak %s |\n",
+				number(chain.LineGoroutinesSlopePerMin), number(chain.LineGoroutinesPeak))
+			fmt.Fprintf(&b, "| RSS of feed-simulator | slope %s MiB/min, peak %s MiB |\n",
+				number(chain.FeedRSSSlopeMiBPerMin), number(chain.FeedRSSPeakMiB))
+			fmt.Fprintf(&b, "| Goroutines of feed-simulator | slope %s per minute, peak %s |\n",
+				number(chain.FeedGoroutinesSlopePerMin), number(chain.FeedGoroutinesPeak))
+			fmt.Fprintf(&b, "| Watchdog stalls of line-service, of feed-simulator | %s, %s |\n",
+				number(chain.LineWatchdogStalls), number(chain.FeedWatchdogStalls))
+			b.WriteString("\nThe latency of the line runs from the timestamp of an OddsReceived to that of\n")
+			b.WriteString("the first LineUpdated which carries its version of the feed; only the updates\n")
+			b.WriteString("sent during the load are counted. An update of a version newer than every\n")
+			b.WriteString("earlier one of its selection that reaches no state within 30 s is lost, unless\n")
+			b.WriteString("its market was closed less than 5 s after it was sent: the line drops the odds\n")
+			b.WriteString("of a closed market, and the odds and the results travel on two topics. At the\n")
+			b.WriteString("end the feed is stopped, the markets it kept live close, and the catalog in\n")
+			b.WriteString("Redis is compared with the line, match by match and market by market; a match\n")
+			b.WriteString("the harness has just read a message about is left to settle, because the\n")
+			b.WriteString("catalog follows the line by up to one sync. Then both copies of the line have\n")
+			b.WriteString("to empty: the tombstones of the closed markets are what bounds their memory.\n")
 		}
 
 		if len(o.PgBouncer) > 0 {
@@ -238,17 +341,31 @@ func (r report) markdown() string {
 	}
 
 	b.WriteString("\n## Service over time\n\n")
-	b.WriteString("| Time, s | RSS, MiB | Goroutines | Violations | Last ledger check, s ago | Pools in use | Outbox pending | Oldest pending, s | Consumer lag | Line lag, s |\n")
-	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("| Time, s | RSS, MiB | Goroutines | Violations | Last ledger check, s ago | Pools in use | Outbox pending | Oldest pending, s | Consumer lag | Line lag, s | Selections |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, s := range r.Samples {
 		var pools []string
 		for _, name := range slices.Sorted(maps.Keys(s.Pools)) {
 			pools = append(pools, fmt.Sprintf("%s %s of %s", name, number(s.Pools[name].Acquired), number(s.Pools[name].Max)))
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n",
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n",
 			number(math.Round(s.At.Seconds())), number(s.RSSBytes/bytesInMiB), number(s.Goroutines),
 			number(s.Violations), number(s.ReconcileAge.Seconds()), strings.Join(pools, ", "),
-			number(s.OutboxPending), number(s.OutboxAge.Seconds()), number(s.ConsumerLag), number(s.ProjectionLag.Seconds()))
+			number(s.OutboxPending), number(s.OutboxAge.Seconds()), number(s.ConsumerLag), number(s.ProjectionLag.Seconds()),
+			number(s.LineSelections))
+	}
+
+	if len(r.ChainSamples) > 0 {
+		b.WriteString("\n## Chain over time\n\n")
+		b.WriteString("| Time, s | Line RSS, MiB | Line goroutines | Selections | Consumer lag | Catalog age, s | Line stalls | Feed RSS, MiB | Feed goroutines | Feed stalls | Redis, MiB |\n")
+		b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+		for _, s := range r.ChainSamples {
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n",
+				number(math.Round(s.At.Seconds())), number(s.Line.RSSBytes/bytesInMiB), number(s.Line.Goroutines),
+				number(s.Line.Selections), number(s.Line.ConsumerLag), number(s.CatalogAge.Seconds()), number(s.Line.WatchdogStalls),
+				number(s.Feed.RSSBytes/bytesInMiB), number(s.Feed.Goroutines), number(s.Feed.WatchdogStalls),
+				number(s.RedisUsedMemoryBytes/bytesInMiB))
+		}
 	}
 	return b.String()
 }
