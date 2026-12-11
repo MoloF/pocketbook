@@ -1,6 +1,6 @@
 ---
 id: MEC-OBSERVABILITY
-rev: 4
+rev: 5
 class: canon
 tier: 2
 title: "Observability"
@@ -25,6 +25,8 @@ reviewed: 2026-12-09
 
 Запрос, обработчик которого запаниковал, получает завершённый спан с ошибкой, отметку 500 в счётчике по статусам и строку уровня error с `trace_id`. Статус в телеметрии — 500 при любой панике, в том числе когда обработчик уже начал ответ. У спана, как и у любого запроса, один атрибут — код ответа; событий с текстом паники в нём нет. Строку о панике пишет сам middleware `pkg/obs`: сверх обычных полей строки о запросе (маршрут, код ответа, длительность, `trace_id`, `span_id`) в ней два поля — текст паники и стек. Текст паники задаёт код сервиса: данные игрока, положенные в него, попадут в лог. Записав телеметрию, middleware обрывает ответ стандартным сигналом (`http.ErrAbortHandler`), при котором net/http закрывает соединение молча и своей строки с адресом клиента не пишет. Клиент видит обрыв соединения, ответа 500 он не получает.
 
+Каждый вызов gRPC получает серверный спан. Если в метаданных вызова пришёл `traceparent`, спан становится дочерним к трейсу вызывающего; строки лога вызова и события, которые он пишет в outbox, несут этот спан дальше. Имя спана — метод, атрибут один — код ответа `rpc.status_code`. Ошибкой спан помечается только на кодах, которыми не справился сервер: `UNKNOWN`, `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`, `INTERNAL`, `UNAVAILABLE`, `DATA_LOSS` — как 5xx у HTTP, и такой трейс Collector сохраняет. Остальные коды значат, что запрос клиента неверен или пришёл не ко времени (ключ занят или переиспользован): по соглашениям OpenTelemetry для gRPC-сервера это не ошибка сервера. Отказ по правилу — вовсе не код, а ответ. Каждый вызов оставляет строку лога: метод, код, длительность. Обработчик, который запаниковал, отвечает `INTERNAL` и пишет строку уровня error со стеком; сервер работает дальше (PR-100196).
+
 ## Выборка трейсов
 
 - Сервисы отправляют все спаны. Решение, сохранять ли трейс, принимает OpenTelemetry Collector после его завершения ([tail sampling](https://grafana.com/docs/agent/latest/flow/reference/components/otelcol.processor.tail_sampling/)). Решить это в самом сервисе нельзя: в начале запроса ещё неизвестно, будет ли ошибка.
@@ -40,14 +42,16 @@ reviewed: 2026-12-09
 | --- | --- |
 | Приём ставок | `bets_total{result}`, `bet_rejections_total{reason}`, `bet_placement_duration_seconds`, `idempotency_replays_total` |
 | Деньги | `ledger_tx_total{kind}`, `wallet_hold_duration_seconds`, `insufficient_funds_total`, `ledger_invariant_violations`, `ledger_reconcile_last_success_timestamp_seconds` |
-| Outbox и Kafka | `outbox_pending_rows`, `outbox_oldest_age_seconds`, lag по consumer group, `inbox_duplicates_total`, `dlq_messages_total` |
+| Outbox и Kafka | `outbox_pending_rows`, `outbox_oldest_age_seconds`, lag по consumer group, `inbox_duplicates_total`, `dlq_messages_total`, `projection_lag_seconds{projection}` |
 | Расчёт | `settlement_duration_seconds` от результата до последней проводки, `settlement_batch_size`, `resettlements_total` |
 | Линия | `odds_propagation_seconds` от метки времени фида до отправки клиенту, `ws_clients`, `ws_subscriptions`, `ws_conflated_total`, `ws_dropped_clients_total` |
-| Рантайм и база | Горутины, паузы GC, heap; пул pgx: `db_pool_acquired_connections`, `db_pool_max_connections`; длительность запросов |
+| Рантайм и база | Горутины, паузы GC, heap; пул pgx: `db_pool_acquired_connections{pool}`, `db_pool_max_connections{pool}`; длительность запросов |
 
 В метках метрик нет `player_id` и `bet_id`: высокая кардинальность положит Prometheus. Идентификаторы живут в трейсах и логах.
 
-`ledger_invariant_violations` — сумма трёх счётчиков сверки ledger, без меток: значение последнего прохода, дошедшего до конца. Одна эта метрика не отличает «нарушений нет» от «сверка не идёт», поэтому рядом стоит `ledger_reconcile_last_success_timestamp_seconds`: проход, который упал или не уложился в срок, не меняет ни одной из двух, и время перестаёт расти (MEC-LEDGER, DEC-100062). Занятость пула — отношение `db_pool_acquired_connections` к `db_pool_max_connections` (DEC-100081).
+`bets_total{result}`: `result` — `accepted` или код отказа, как его называет контракт (`PLACE_BET_REJECTION_CODE_…`); повтор запроса по ключу второй раз не считается. Из метрик приёма RM-0005 построил только её, и отказы считает она же, меткой. `bet_rejections_total{reason}`, `bet_placement_duration_seconds` и `idempotency_replays_total` пока не построены.
+
+`ledger_invariant_violations` — сумма трёх счётчиков сверки ledger, без меток: значение последнего прохода, дошедшего до конца. Одна эта метрика не отличает «нарушений нет» от «сверка не идёт», поэтому рядом стоит `ledger_reconcile_last_success_timestamp_seconds`: проход, который упал или не уложился в срок, не меняет ни одной из двух, и время перестаёт расти (MEC-LEDGER, DEC-100062). Занятость пула — отношение `db_pool_acquired_connections` к `db_pool_max_connections` (DEC-100081), для каждого пула отдельно: метка `pool` у wallet-service — `requests` для запросов и `worker` для фона.
 
 ## Дашборды
 
