@@ -40,14 +40,33 @@ type scraped struct {
 	// LastReconcile is ledger_reconcile_last_success_timestamp_seconds:
 	// Unix time, and zero when no check of the ledger has succeeded yet.
 	LastReconcile float64
-	// PoolAcquired and PoolMax are the connections of the pool in use and
-	// the size of the pool.
-	PoolAcquired float64
-	PoolMax      float64
+	// Pools are the pools of connections of the service by their name, the
+	// label pool: the requests and the background.
+	Pools map[string]poolUse
 	// WatchdogStalls is watchdog_stalls_total of the service, summed over
 	// its loops: the pieces of work that outlived their deadline.
 	WatchdogStalls float64
+	// OutboxPending and OutboxAge are outbox_pending_rows and
+	// outbox_oldest_age_seconds of the relay of the service.
+	OutboxPending float64
+	OutboxAge     float64
+	// ConsumerLag is kafka_consumer_lag summed over the partitions: how far
+	// the consumer of player.events is behind its topic.
+	ConsumerLag float64
+	// ProjectionLag is projection_lag_seconds of the copy of the line.
+	ProjectionLag float64
 }
+
+// poolUse is one pool of connections of the service in a sample: its
+// connections in use and its size.
+type poolUse struct {
+	Acquired float64 `json:"acquired"`
+	Max      float64 `json:"max"`
+}
+
+// servicePools are the names of the pools of the service in the label pool
+// of its metrics; every sample has to have both.
+var servicePools = []string{"requests", "worker"}
 
 // watchdogStallsMetric is the counter a watchdog of package obs keeps, in
 // the service and in the harness alike.
@@ -100,18 +119,34 @@ func parseMetrics(body io.Reader) (scraped, error) {
 		{"go_goroutines", &state.Goroutines},
 		{"ledger_invariant_violations", &state.Violations},
 		{"ledger_reconcile_last_success_timestamp_seconds", &state.LastReconcile},
-		{"db_pool_acquired_connections", &state.PoolAcquired},
-		{"db_pool_max_connections", &state.PoolMax},
+		{"outbox_pending_rows", &state.OutboxPending},
+		{"outbox_oldest_age_seconds", &state.OutboxAge},
 	} {
 		*read.into, err = gauge(families, read.name)
 		if err != nil {
 			return scraped{}, err
 		}
 	}
+	state.Pools = map[string]poolUse{}
+	for _, pool := range servicePools {
+		var use poolUse
+		if use.Acquired, err = labeledGauge(families, "db_pool_acquired_connections", "pool", pool); err != nil {
+			return scraped{}, err
+		}
+		if use.Max, err = labeledGauge(families, "db_pool_max_connections", "pool", pool); err != nil {
+			return scraped{}, err
+		}
+		state.Pools[pool] = use
+	}
+	if state.ProjectionLag, err = labeledGauge(families, "projection_lag_seconds", "projection", "line"); err != nil {
+		return scraped{}, err
+	}
 	// A loop has its count of stalls from its first piece of work on: a
 	// service that has not checked its ledger yet has no series, and no
-	// stall.
+	// stall. The lag of a consumer has a series for every partition it
+	// holds, and none before it holds one.
 	state.WatchdogStalls = sum(families[watchdogStallsMetric])
+	state.ConsumerLag = sum(families["kafka_consumer_lag"])
 	return state, nil
 }
 
@@ -131,4 +166,17 @@ func gauge(families map[string]*dto.MetricFamily, name string) (float64, error) 
 		return 0, fmt.Errorf("/metrics has no gauge %s", name)
 	}
 	return family.GetMetric()[0].GetGauge().GetValue(), nil
+}
+
+// labeledGauge returns the value of the one series of a gauge whose label
+// has the given value.
+func labeledGauge(families map[string]*dto.MetricFamily, name, label, value string) (float64, error) {
+	for _, metric := range families[name].GetMetric() {
+		for _, pair := range metric.GetLabel() {
+			if pair.GetName() == label && pair.GetValue() == value && metric.GetGauge() != nil {
+				return metric.GetGauge().GetValue(), nil
+			}
+		}
+	}
+	return 0, fmt.Errorf("/metrics has no gauge %s{%s=%q}", name, label, value)
 }

@@ -16,7 +16,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+
+	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
+	"github.com/MoloF/pocketbook/pkg/kafkax"
 )
 
 const (
@@ -64,27 +71,34 @@ type config struct {
 	// ReconcileEvery is how often the service is told to check its ledger
 	// under the load.
 	ReconcileEvery time.Duration
+	// ServiceGRPCAddr is the address the gRPC API of the service is started
+	// on: the harness places its bets there.
+	ServiceGRPCAddr string
 	// The connection strings come from the environment, not from flags: a
 	// command line is printed by make and shown by ps.
 	//
-	// ServiceDSN is the one of wallet-service on the stand, through
-	// PgBouncer: the service is given it.
+	// ServiceDSN and WorkerDSN are the two of wallet-service on the stand,
+	// through PgBouncer, to its aliases wallet and wallet_worker: the
+	// service is given them.
 	ServiceDSN string
+	WorkerDSN  string
 	// LoadDSN is the one of the harness, through PgBouncer to an alias of
-	// its own: the operations of the ledger and the pipeline run by it, on
-	// the database of the service, and cannot take the connections of the
-	// service.
+	// its own: it waits by it for the players of the run to reach the
+	// service, and checks the bets of the run at its end, and cannot take
+	// the connections of the service.
 	LoadDSN string
 	// StatsDSN is the one of the console of statistics of PgBouncer, where
 	// the harness reads the waits of the pools.
 	StatsDSN string
-	// KafkaBroker is the address of the Kafka of the stand, which the
-	// pipeline of the harness sends its events through.
+	// KafkaBroker is the address of the Kafka of the stand: the service
+	// reads and writes its topics there, and the harness publishes the
+	// line and the players and reads the events of the bets.
 	KafkaBroker string
 }
 
-// run does one load run: it starts the service, drives it with k6, samples
-// it, judges the result, writes the report and stops everything it started.
+// run does one load run: it starts the service, drives it with k6 and, when
+// the profile says so, with bets, samples it, judges the result, writes the
+// report and stops everything it started.
 //
 // passed tells whether the run held its budgets. An error means there was no
 // run to judge: the profile was refused, the stand is down or the service did
@@ -98,19 +112,27 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	if err != nil {
 		return false, err
 	}
-	if (p.LedgerRate > 0 || p.PipelineRate > 0) && cfg.LoadDSN == "" {
-		return false, fmt.Errorf("profile %s works on the database of the stand and %s is not set: `make load` takes it from .env", p.Name, loadDSNVariable)
+	placesBets := p.BetRate > 0
+	if placesBets {
+		for _, needed := range []struct{ value, variable string }{
+			{cfg.WorkerDSN, workerDSNVariable},
+			{cfg.LoadDSN, loadDSNVariable},
+		} {
+			if needed.value == "" {
+				return false, fmt.Errorf("profile %s places bets and %s is not set: `make load` takes it from .env", p.Name, needed.variable)
+			}
+		}
+		if cfg.KafkaBroker == "" {
+			return false, fmt.Errorf("profile %s places bets and the address of Kafka is not given: `make load` takes it from .env", p.Name)
+		}
 	}
 	// The pools of PgBouncer whose waits are judged: nil when the profile
 	// does not judge them.
 	var pools []poolKey
-	if p.Budgets.PgBouncerWaitWorstMs != nil {
+	if p.Budgets.PgBouncerWaitWorstMs != nil || p.Budgets.PgBouncerWaitPerXactMs != nil {
 		if pools, err = poolsToWatch(cfg, p); err != nil {
 			return false, err
 		}
-	}
-	if p.PipelineRate > 0 && cfg.KafkaBroker == "" {
-		return false, fmt.Errorf("profile %s runs the pipeline and the address of Kafka is not given: `make load` takes it from .env", p.Name)
 	}
 
 	client := newClient()
@@ -130,7 +152,7 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	}
 	started := time.Now().UTC()
 	base := filepath.Join(cfg.ReportsDir, p.Name+"-"+started.Format("20060102T150405Z"))
-	serviceLog, k6Log, pipelineLog := base+"-wallet.log", base+"-k6.log", base+"-pipeline.log"
+	serviceLog, k6Log := base+"-wallet.log", base+"-k6.log"
 	// k6 resolves a relative path against its own idea of the working
 	// directory, so it gets an absolute one.
 	summaryPath, err := filepath.Abs(base + "-k6.json")
@@ -138,8 +160,8 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		return false, err
 	}
 
-	logger.Printf("profile %s: GET /healthz at %d requests/s, %d ledger operations/s and %d pipeline events/s for %s",
-		p.Name, p.Rate, p.LedgerRate, p.PipelineRate, time.Duration(p.Duration))
+	logger.Printf("profile %s: GET /healthz at %d requests/s; %d bets/s, %d reads/s, %d states of the line/s and %d of the players/s for %s",
+		p.Name, p.Rate, p.BetRate, p.ReadRate, p.LineRate, p.PlayerRate, time.Duration(p.Duration))
 
 	serviceStarted := time.Now()
 	service, err := startChild(serviceLog, stopGrace, serviceEnv(cfg), cfg.ServicePath)
@@ -151,55 +173,29 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	if err := waitReady(ctx, client, service, serviceURL+"/healthz"); err != nil {
 		return false, fmt.Errorf("%w; its log is %s", err, serviceLog)
 	}
-	logger.Printf("wallet-service is up on %s, its log is %s", cfg.ServiceAddr, serviceLog)
+	logger.Printf("wallet-service is up on %s and %s, its log is %s", cfg.ServiceAddr, cfg.ServiceGRPCAddr, serviceLog)
 
-	// What the two loads of the harness need is made ready before either
-	// starts, so that they start together and with the requests: the pool
-	// of the ledger load, then the relay and the consumer of the pipeline.
-	var ledgerPool *pgxpool.Pool
-	if p.LedgerRate > 0 {
-		ledgerPool, err = openLedgerPool(ctx, cfg.LoadDSN)
+	// What the bets need is made ready before the load starts, so that
+	// they start together with the requests: the service open to bets, the
+	// pool of the harness, the reader of the events, the line and the
+	// players with their money.
+	var bets *betRun
+	if placesBets {
+		bets, err = prepareBets(ctx, cfg, service, logger)
 		if err != nil {
-			return false, err
+			return false, fmt.Errorf("%w; the log of the service is %s", err, serviceLog)
 		}
-		defer ledgerPool.Close()
-	}
-	var line *pipeline
-	if p.PipelineRate > 0 {
-		line, err = startPipeline(ctx, pipelineConfig{
-			DSN: cfg.LoadDSN, Broker: cfg.KafkaBroker, Length: time.Duration(p.Duration),
-			LogPath: pipelineLog, DumpDir: cfg.ReportsDir,
-		})
-		if err != nil {
-			return false, err
-		}
-		defer line.stop()
-		logger.Printf("the pipeline is up on the topic %s, its log is %s", pipelineTopic, pipelineLog)
+		defer bets.close()
 	}
 
-	// The operations of the ledger and the events of the pipeline run beside
-	// the requests, for as long. Deferred calls run last first: both loads
-	// are stopped and waited for before what they work on is closed.
 	loadCtx, stopLoads := context.WithCancel(ctx)
-	var ledgerEnded chan ledgerResult
-	if ledgerPool != nil {
-		ledgerEnded = make(chan ledgerResult, 1)
-		defer func() { <-ledgerEnded }()
+	var betsEnded chan struct{}
+	if bets != nil {
+		betsEnded = make(chan struct{})
+		defer func() { <-betsEnded }()
 		go func() {
-			result := runLedgerLoad(loadCtx, ledgerPool, p.LedgerRate, time.Duration(p.Duration))
-			ledgerEnded <- result
-			// For the deferred wait, which may come after the result was
-			// taken.
-			close(ledgerEnded)
-		}()
-	}
-	var writersEnded chan struct{}
-	if line != nil {
-		writersEnded = make(chan struct{})
-		defer func() { <-writersEnded }()
-		go func() {
-			defer close(writersEnded)
-			line.write(loadCtx, p.PipelineRate, time.Duration(p.Duration))
+			defer close(betsEnded)
+			bets.load.run(loadCtx, p, time.Duration(p.Duration))
 		}()
 	}
 	defer stopLoads()
@@ -214,8 +210,8 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	if pools != nil {
 		logger.Printf("the waits in PgBouncer are read from its console, the pools %s are watched", poolNames(pools))
 	}
-	seen := watch(ctx, client, cfg, p, service, k6, line, pools, loadStarted, serviceStarted, serviceURL+"/metrics", logger)
-	samples, pipelineSamples, abandoned := seen.samples, seen.pipeline, seen.abandoned
+	seen := watch(ctx, client, cfg, p, service, k6, pools, loadStarted, serviceStarted, serviceURL+"/metrics", logger)
+	samples, abandoned := seen.samples, seen.abandoned
 	// Nothing has asked the service to stop yet: if it is gone, it crashed.
 	// This is checked here and not only inside watch, so that a crash in the
 	// last moment of the load, when k6 exits too, is not missed.
@@ -233,64 +229,51 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	k6.halt()
 	loadEnded := abandoned == "" && k6.exitCode() == 0
 
-	// The operations and the events end with the requests: they were
-	// started first and run for the same time. A run that was cut short
-	// stops them where they are. The service is stopped only after them:
-	// until the last operation it goes on checking the ledger.
+	// The bets end with the requests: they were started first and run for
+	// the same time. A run that was cut short stops them where they are.
 	if !loadEnded {
 		stopLoads()
 	}
-	var ledgerLoad *ledgerResult
-	if ledgerEnded != nil {
-		result := <-ledgerEnded
-		ledgerLoad = &result
-	}
-	if writersEnded != nil {
-		<-writersEnded
-		// The last events are still on their way to the handler.
-		if loadEnded && line.drain(ctx, pipelineDrain) != nil {
+	if betsEnded != nil {
+		<-betsEnded
+		// The events of the last bets are still on their way.
+		if loadEnded && bets.events.drain(ctx, bets.load.tally.acceptedBets(), bets.load.tally.depositCount()) != nil {
 			abandoned, loadEnded = "the run was interrupted", false
 		}
 	}
 
 	// The samples so far show the ledger as the service last checked it
-	// before the load ended: what the last operations left, no sample has
-	// seen. So one more is taken, after the service has had the time for
-	// another check.
+	// before the load ended: what the last bets left, no sample has seen.
+	// So one more is taken, after the service has had the time for another
+	// check.
 	failedSamples := seen.failed
-	if ledgerLoad != nil && loadEnded {
+	if bets != nil && loadEnded {
 		last, err := lastSample(ctx, client, checkWait(cfg.ReconcileEvery), loadStarted, serviceStarted, serviceURL+"/metrics")
 		switch {
 		case ctx.Err() != nil:
 			abandoned, loadEnded = "the run was interrupted", false
 		case err != nil:
 			failedSamples++
-			logger.Printf("the sample after the ledger load failed: %v", err)
+			logger.Printf("the sample after the bets failed: %v", err)
 		default:
 			samples = append(samples, last)
 		}
 	}
 
-	// The pipeline gets its last sample too, taken when it has nothing left
-	// to carry, and is then judged and stopped.
-	failedPipelineSamples, firstPipelineSampleError := seen.failedPipeline, seen.firstPipelineError
-	var pipelineRun *pipelineResult
-	if line != nil && loadEnded {
-		last, err := line.sample(loadStarted)
-		if err != nil {
-			failedPipelineSamples++
-			if firstPipelineSampleError == "" {
-				firstPipelineSampleError = err.Error()
-			}
-			logger.Printf("the sample after the pipeline had drained failed: %v", err)
-		} else {
-			pipelineSamples = append(pipelineSamples, last)
+	// The bets are judged against the events and the database once the
+	// load has ended; the service is stopped after the check, which reads
+	// its database.
+	var betsMeasured *betsOutcome
+	var betFailures []string
+	if bets != nil && loadEnded {
+		measured, failures := bets.judge(ctx)
+		betsMeasured, betFailures = &measured, failures
+		// The check of the database is the work of the harness through
+		// wallet_load, and it came after the last sample of watch: one more
+		// sample of PgBouncer counts its transactions and its waits.
+		if pools != nil && ctx.Err() == nil {
+			seen.takeOfPgBouncer(ctx, cfg.StatsDSN, pools, loadStarted, logger)
 		}
-		result := line.result()
-		pipelineRun = &result
-	}
-	if line != nil {
-		line.stop()
 	}
 	service.halt()
 
@@ -299,12 +282,10 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		StartedAt:        started,
 		Duration:         p.Duration,
 		Rate:             p.Rate,
-		LedgerRate:       p.LedgerRate,
-		PipelineRate:     p.PipelineRate,
+		BetRate:          p.BetRate,
 		Host:             thisHost(),
 		Failures:         []string{},
 		Samples:          samples,
-		PipelineSamples:  pipelineSamples,
 		PgBouncerSamples: seen.pgbouncer,
 	}
 	fail := func(format string, args ...any) {
@@ -321,10 +302,6 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		fail("%d of %d samples failed: the service did not give its /metrics within %s",
 			failedSamples, failedSamples+len(samples), hangAfter)
 	}
-	if failedPipelineSamples > 0 {
-		fail("%d of %d samples of the pipeline failed, the first: %s; its log is %s",
-			failedPipelineSamples, failedPipelineSamples+len(pipelineSamples), firstPipelineSampleError, pipelineLog)
-	}
 	if seen.failedPgBouncer > 0 {
 		fail("%d of %d samples of PgBouncer failed, the first: %s",
 			seen.failedPgBouncer, seen.failedPgBouncer+len(seen.pgbouncer), seen.firstPgBouncerError)
@@ -333,19 +310,12 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		fail("the service did not stop cleanly within %s: %s; its log is %s",
 			stopGrace, service.ending(), serviceLog)
 	}
-	if pipelineRun != nil {
-		for _, failure := range pipelineRun.failures() {
-			fail("%s", failure)
-		}
+	for _, failure := range betFailures {
+		fail("%s", failure)
 	}
 
 	if loadEnded {
-		measured, err := readAndMeasure(p, summaryPath, samples, ledgerLoad)
-		if err == nil && pipelineRun != nil {
-			var pipelineMeasured pipelineOutcome
-			pipelineMeasured, err = measurePipeline(p, *pipelineRun, pipelineSamples)
-			measured.Pipeline = &pipelineMeasured
-		}
+		measured, err := readAndMeasure(p, summaryPath, samples, betsMeasured)
 		if err == nil && pools != nil {
 			measured.PgBouncer, err = measurePgBouncer(seen.pgbouncer)
 		}
@@ -366,16 +336,157 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	return rep.Passed, nil
 }
 
+// betRun is what the bets of a run work with.
+type betRun struct {
+	load      *betLoad
+	events    *eventWatch
+	pool      *pgxpool.Pool
+	conn      *grpc.ClientConn
+	publisher *kafkax.Producer
+	stopWatch context.CancelFunc
+	watchDone chan struct{}
+}
+
+// prepareBets connects the harness to the database, waits for the service
+// to take bets, connects to it and to Kafka, begins to read the events, and
+// seeds the line and the players of the run. On an error nothing is left
+// open.
+func prepareBets(ctx context.Context, cfg config, service *child, logger *log.Logger) (prepared *betRun, err error) {
+	b := &betRun{}
+	defer func() {
+		if err != nil {
+			b.close()
+		}
+	}()
+	if b.pool, err = openPool(ctx, cfg.LoadDSN, loadPoolSize); err != nil {
+		return nil, err
+	}
+	if b.conn, err = grpc.NewClient(cfg.ServiceGRPCAddr, grpc.WithTransportCredentials(insecure.NewCredentials())); err != nil {
+		return nil, fmt.Errorf("the gRPC client of the service: %w", err)
+	}
+	if err := waitServing(ctx, healthpb.NewHealthClient(b.conn), service); err != nil {
+		return nil, err
+	}
+	if b.publisher, err = kafkax.NewProducer(kafkax.ProducerConfig{Brokers: []string{cfg.KafkaBroker}}); err != nil {
+		return nil, err
+	}
+	brand := uuid.New()
+	if b.events, err = startEventWatch(ctx, cfg.KafkaBroker, brand.String()); err != nil {
+		return nil, err
+	}
+	var watchCtx context.Context
+	watchCtx, b.stopWatch = context.WithCancel(context.Background())
+	b.watchDone = make(chan struct{})
+	go func() {
+		defer close(b.watchDone)
+		b.events.run(watchCtx)
+	}()
+
+	b.load = newBetLoad(walletv1.NewWalletServiceClient(b.conn), b.publisher, brand)
+	if err := b.load.seed(ctx); err != nil {
+		return nil, fmt.Errorf("seed the line and the players of the run: %w", err)
+	}
+	if err := waitForPlayers(ctx, b.pool, brand, playerCount); err != nil {
+		return nil, err
+	}
+	logger.Printf("the bets of the brand %s: %d selections, %d players in %v", brand, selectionCount, playerCount, scenarioCurrencies)
+	return b, nil
+}
+
+// judge measures the bets once the load and the events have ended, and
+// checks the database.
+func (b *betRun) judge(ctx context.Context) (betsOutcome, []string) {
+	accepted := b.load.tally.acceptedBets()
+	violations, first, err := checkBets(ctx, b.pool, b.load.brand, accepted)
+	if err != nil {
+		return b.load.outcome(b.events.judge(accepted, b.load.tally.depositCount())), []string{err.Error()}
+	}
+	b.load.tally.violations(violations, first)
+	measured := b.load.outcome(b.events.judge(accepted, b.load.tally.depositCount()))
+	return measured, measured.failures()
+}
+
+// close stops what prepareBets started; what it did not get to is skipped.
+func (b *betRun) close() {
+	if b.stopWatch != nil {
+		b.stopWatch()
+		<-b.watchDone
+	}
+	if b.events != nil {
+		b.events.stop()
+	}
+	if b.publisher != nil {
+		b.publisher.Close()
+	}
+	if b.pool != nil {
+		b.pool.Close()
+	}
+	if b.conn != nil {
+		_ = b.conn.Close()
+	}
+}
+
+// loadPoolSize is the size of the pool of the harness: it waits for the
+// players and checks the bets, one query at a time.
+const loadPoolSize = 2
+
+// openPool connects the harness to the database of the stand with a pool of
+// the given size, and returns once the database has answered. The pool goes
+// through the alias of PgBouncer kept for the harness
+// (deploy/compose/pgbouncer/pgbouncer.ini).
+func openPool(ctx context.Context, dsn string, size int32) (*pgxpool.Pool, error) {
+	config, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		// The error of the driver would quote the connection string.
+		return nil, errors.New(loadDSNVariable + " is not a connection string of PostgreSQL")
+	}
+	config.MaxConns = size
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		return nil, fmt.Errorf("create the pool of the harness: %w", err)
+	}
+	pingCtx, cancel := context.WithTimeout(ctx, hangAfter)
+	defer cancel()
+	if err := pool.Ping(pingCtx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("the database of the stand does not answer: %w", err)
+	}
+	return pool, nil
+}
+
+// waitServing returns nil once the health service of the service says it
+// takes bets: it has read the line of the stand.
+func waitServing(ctx context.Context, health healthpb.HealthClient, service *child) error {
+	limit := time.NewTimer(startTimeout)
+	defer limit.Stop()
+	retry := time.NewTicker(100 * time.Millisecond)
+	defer retry.Stop()
+	for {
+		checkCtx, cancel := context.WithTimeout(ctx, time.Second)
+		response, err := health.Check(checkCtx, &healthpb.HealthCheckRequest{Service: walletv1.WalletService_ServiceDesc.ServiceName})
+		cancel()
+		if err == nil && response.GetStatus() == healthpb.HealthCheckResponse_SERVING {
+			return nil
+		}
+		select {
+		case <-retry.C:
+		case <-service.exited:
+			return fmt.Errorf("the service exited before it took bets: %s", service.ending())
+		case <-limit.C:
+			return fmt.Errorf("the service did not take bets within %s: its gRPC health says %s", startTimeout, response.GetStatus())
+		case <-ctx.Done():
+			return errors.New("interrupted while the service was starting")
+		}
+	}
+}
+
 // watched is what watch saw of a run.
 type watched struct {
-	// samples are those of the service, pipeline those of the pipeline,
-	// pgbouncer those of the pools of PgBouncer; failed, failedPipeline and
-	// failedPgBouncer count the samples that could not be taken.
+	// samples are those of the service, pgbouncer those of the pools of
+	// PgBouncer; failed and failedPgBouncer count the samples that could
+	// not be taken.
 	samples             []sample
 	failed              int
-	pipeline            []pipelineSample
-	failedPipeline      int
-	firstPipelineError  string
 	pgbouncer           []pgbouncerSample
 	failedPgBouncer     int
 	firstPgBouncerError string
@@ -384,15 +495,29 @@ type watched struct {
 	abandoned string
 }
 
-// watch samples the service, the pipeline when the run has one and the
-// pools of PgBouncer when the run judges them, while k6 runs. It returns
-// when k6 or the service has exited, with abandoned empty, or when the run
-// cannot go on for another reason, with that reason. line is nil when the
-// profile runs no pipeline, pools when it does not judge the waits in
-// PgBouncer.
+// takeOfPgBouncer takes a sample of the pools of PgBouncer, or counts it
+// failed.
+func (seen *watched) takeOfPgBouncer(ctx context.Context, statsDSN string, pools []poolKey, loadStarted time.Time, logger *log.Logger) {
+	taken, err := takePgBouncerSample(ctx, statsDSN, pools, loadStarted)
+	if err != nil {
+		seen.failedPgBouncer++
+		if seen.firstPgBouncerError == "" {
+			seen.firstPgBouncerError = err.Error()
+		}
+		logger.Printf("%s: sample of PgBouncer failed: %v", time.Since(loadStarted).Round(time.Second), err)
+		return
+	}
+	seen.pgbouncer = append(seen.pgbouncer, taken)
+}
+
+// watch samples the service, and the pools of PgBouncer when the run
+// judges them, while k6 runs. It returns when k6 or the service has exited,
+// with abandoned empty, or when the run cannot go on for another reason,
+// with that reason. pools is nil when the profile does not judge the waits
+// in PgBouncer.
 func watch(
 	ctx context.Context, client *http.Client, cfg config, p profile,
-	service, k6 *child, line *pipeline, pools []poolKey, loadStarted, serviceStarted time.Time, metricsURL string, logger *log.Logger,
+	service, k6 *child, pools []poolKey, loadStarted, serviceStarted time.Time, metricsURL string, logger *log.Logger,
 ) (seen watched) {
 	ticker := time.NewTicker(cfg.SampleEvery)
 	defer ticker.Stop()
@@ -407,51 +532,20 @@ func watch(
 			return
 		}
 		if len(seen.samples)%progressEvery == 0 {
-			logger.Printf("%s: RSS %s MiB, %s goroutines, %s ledger violations, last ledger check %s s ago",
+			logger.Printf("%s: RSS %s MiB, %s goroutines, %s ledger violations, last ledger check %s s ago, outbox %s waiting for %s s, line %s s behind",
 				taken.At.Round(time.Second), number(taken.RSSBytes/bytesInMiB), number(taken.Goroutines),
-				number(taken.Violations), number(taken.ReconcileAge.Seconds()))
+				number(taken.Violations), number(taken.ReconcileAge.Seconds()),
+				number(taken.OutboxPending), number(taken.OutboxAge.Seconds()), number(taken.ProjectionLag.Seconds()))
 		}
 		seen.samples = append(seen.samples, taken)
-	}
-	takeOfPipeline := func() {
-		taken, err := line.sample(loadStarted)
-		if err != nil {
-			seen.failedPipeline++
-			if seen.firstPipelineError == "" {
-				seen.firstPipelineError = err.Error()
-			}
-			logger.Printf("%s: sample of the pipeline failed: %v", time.Since(loadStarted).Round(time.Second), err)
-			return
-		}
-		if len(seen.pipeline)%progressEvery == 0 {
-			logger.Printf("%s: pipeline: %s events wait in the outbox, the oldest for %s s, the consumer is %s behind; harness RSS %s MiB, %s goroutines",
-				taken.At.Round(time.Second), number(taken.OutboxPending), number(taken.OutboxAge.Seconds()),
-				number(taken.ConsumerLag), number(taken.RSSBytes/bytesInMiB), number(taken.Goroutines))
-		}
-		seen.pipeline = append(seen.pipeline, taken)
-	}
-	takeOfPgBouncer := func() {
-		taken, err := takePgBouncerSample(ctx, cfg.StatsDSN, pools, loadStarted)
-		if err != nil {
-			seen.failedPgBouncer++
-			if seen.firstPgBouncerError == "" {
-				seen.firstPgBouncerError = err.Error()
-			}
-			logger.Printf("%s: sample of PgBouncer failed: %v", time.Since(loadStarted).Round(time.Second), err)
-			return
-		}
-		seen.pgbouncer = append(seen.pgbouncer, taken)
 	}
 	take := func() {
 		if ctx.Err() != nil {
 			return
 		}
 		takeOfService()
-		if line != nil {
-			takeOfPipeline()
-		}
 		if pools != nil {
-			takeOfPgBouncer()
+			seen.takeOfPgBouncer(ctx, cfg.StatsDSN, pools, loadStarted, logger)
 		}
 	}
 
@@ -488,14 +582,22 @@ func takeSample(ctx context.Context, client *http.Client, metricsURL string, loa
 		Goroutines:     state.Goroutines,
 		Violations:     state.Violations,
 		ReconcileAge:   reconcileAge(time.Now(), state.LastReconcile, serviceStarted),
-		PoolAcquired:   state.PoolAcquired,
-		PoolMax:        state.PoolMax,
+		Pools:          state.Pools,
 		WatchdogStalls: state.WatchdogStalls,
+		OutboxPending:  state.OutboxPending,
+		OutboxAge:      seconds(state.OutboxAge),
+		ConsumerLag:    state.ConsumerLag,
+		ProjectionLag:  seconds(state.ProjectionLag),
 	}, nil
 }
 
-// checkWait is how long after the last operation of the ledger the service
-// has surely checked the ledger again: the interval between two checks, and
+// seconds turns a gauge in seconds into a duration.
+func seconds(value float64) time.Duration {
+	return time.Duration(value * float64(time.Second))
+}
+
+// checkWait is how long after the last bet the service has surely checked
+// the ledger again: the interval between two checks, and
 // a fifth of it for the check itself.
 func checkWait(reconcileEvery time.Duration) time.Duration {
 	return reconcileEvery + reconcileEvery/5
@@ -551,8 +653,8 @@ func waitReady(ctx context.Context, client *http.Client, service *child, healthz
 }
 
 // readAndMeasure reads the summary k6 has written and turns it, with the
-// samples, into the outcome of the run.
-func readAndMeasure(p profile, summaryPath string, samples []sample, ledgerLoad *ledgerResult) (outcome, error) {
+// samples and the bets, into the outcome of the run.
+func readAndMeasure(p profile, summaryPath string, samples []sample, bets *betsOutcome) (outcome, error) {
 	data, err := os.ReadFile(summaryPath)
 	if err != nil {
 		return outcome{}, fmt.Errorf("read the summary of k6: %w", err)
@@ -561,7 +663,7 @@ func readAndMeasure(p profile, summaryPath string, samples []sample, ledgerLoad 
 	if err := json.Unmarshal(data, &summary); err != nil {
 		return outcome{}, fmt.Errorf("summary of k6 in %s: %w", summaryPath, err)
 	}
-	return measure(p, summary, samples, ledgerLoad)
+	return measure(p, summary, samples, bets)
 }
 
 // localURL returns the URL at which the harness reaches a service that
@@ -580,17 +682,18 @@ func localURL(listenAddr string) (string, error) {
 }
 
 // The environment variables the connection strings come in, to the harness
-// from make: that of the service, which the harness passes on to the
+// from make: the two of the service, which the harness passes on to the
 // service, its own and that of the console of PgBouncer.
 const (
 	serviceDSNVariable = "WALLET_POSTGRES_DSN"
+	workerDSNVariable  = "WALLET_WORKER_POSTGRES_DSN"
 	loadDSNVariable    = "WALLET_LOAD_POSTGRES_DSN"
 	statsDSNVariable   = "PGBOUNCER_STATS_DSN"
 )
 
 // poolsToWatch returns the pools of PgBouncer the connection strings of the
-// run lead to: the one of the service, and the one of the harness when the
-// profile runs a load of its own.
+// run lead to: the two of the service, and the one of the harness when the
+// profile places bets. Two strings that lead to one pool watch it once.
 func poolsToWatch(cfg config, p profile) ([]poolKey, error) {
 	if cfg.StatsDSN == "" {
 		return nil, fmt.Errorf("profile %s judges the waits in PgBouncer and %s is not set: `make load` takes it from .env", p.Name, statsDSNVariable)
@@ -600,16 +703,19 @@ func poolsToWatch(cfg config, p profile) ([]poolKey, error) {
 		dsn, variable string
 	}{
 		{cfg.ServiceDSN, serviceDSNVariable},
+		{cfg.WorkerDSN, workerDSNVariable},
 		{cfg.LoadDSN, loadDSNVariable},
 	} {
-		if use.dsn == "" || (use.variable == loadDSNVariable && p.LedgerRate == 0 && p.PipelineRate == 0) {
+		if use.dsn == "" || (use.variable == loadDSNVariable && p.BetRate == 0) {
 			continue
 		}
 		pool, err := expectedPool(use.dsn, use.variable)
 		if err != nil {
 			return nil, err
 		}
-		pools = append(pools, pool)
+		if !slices.Contains(pools, pool) {
+			pools = append(pools, pool)
+		}
 	}
 	if len(pools) == 0 {
 		return nil, fmt.Errorf("profile %s judges the waits in PgBouncer and no connection string of the run leads there", p.Name)
@@ -621,20 +727,26 @@ func poolsToWatch(cfg config, p profile) ([]poolKey, error) {
 // the connection strings the service has no use for, and with the service's
 // own variables set. Of two values for one variable the later wins.
 func serviceEnv(cfg config) []string {
-	return append(withoutVariables(os.Environ(), loadDSNVariable, statsDSNVariable),
+	env := append(withoutVariables(os.Environ(), loadDSNVariable, statsDSNVariable),
 		"WALLET_HTTP_ADDR="+cfg.ServiceAddr,
+		"WALLET_GRPC_ADDR="+cfg.ServiceGRPCAddr,
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="+cfg.TracesEndpoint,
 		"WALLET_SHUTDOWN_TIMEOUT="+serviceShutdown.String(),
 		serviceDSNVariable+"="+cfg.ServiceDSN,
+		workerDSNVariable+"="+cfg.WorkerDSN,
 		"WALLET_RECONCILE_INTERVAL="+cfg.ReconcileEvery.String(),
 	)
+	if cfg.KafkaBroker != "" {
+		env = append(env, "WALLET_KAFKA_BROKERS="+cfg.KafkaBroker)
+	}
+	return env
 }
 
 // k6Env is the environment of k6: that of the harness without any of the
 // connection strings. k6 only sends requests to the service, and a secret
 // is not handed to a process that has no use for it.
 func k6Env(environ []string) []string {
-	return withoutVariables(environ, serviceDSNVariable, loadDSNVariable, statsDSNVariable)
+	return withoutVariables(environ, serviceDSNVariable, workerDSNVariable, loadDSNVariable, statsDSNVariable)
 }
 
 // withoutVariables returns environ, a list of KEY=value strings, without

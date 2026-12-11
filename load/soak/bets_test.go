@@ -1,0 +1,175 @@
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/twmb/franz-go/pkg/kgo"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+
+	betv1 "github.com/MoloF/pocketbook/gen/pocketbook/bet/v1"
+	commonv1 "github.com/MoloF/pocketbook/gen/pocketbook/common/v1"
+	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
+	"github.com/MoloF/pocketbook/pkg/kafkax"
+)
+
+func acceptedAnswer(betID string) *walletv1.PlaceBetResponse {
+	return &walletv1.PlaceBetResponse{Result: &walletv1.PlaceBetResponse_Accepted{Accepted: &walletv1.PlaceBetAccepted{Bet: &betv1.Bet{BetId: betID}}}}
+}
+
+func refusedAnswer(code walletv1.PlaceBetRejectionCode) *walletv1.PlaceBetResponse {
+	return &walletv1.PlaceBetResponse{Result: &walletv1.PlaceBetResponse_Rejected{Rejected: &walletv1.PlaceBetRejected{Code: code}}}
+}
+
+// A key sent again has to get the answer of its first request: the same
+// bet, or the same refusal. ABORTED while the first one runs is what
+// MEC-IDEMPOTENCY gives it, and no error.
+func TestTallyOfTheBets(t *testing.T) {
+	const insufficient = walletv1.PlaceBetRejectionCode_PLACE_BET_REJECTION_CODE_INSUFFICIENT_FUNDS
+	aborted := placed{err: status.Error(codes.Aborted, "busy")}
+	tests := []struct {
+		name           string
+		first, again   placed
+		raced          bool
+		wantViolations int
+		wantErrors     int
+		wantAborted    int
+	}{
+		{name: "the same bet twice", first: placed{response: acceptedAnswer("b1")}, again: placed{response: acceptedAnswer("b1")}},
+		{name: "the same refusal twice", first: placed{response: refusedAnswer(insufficient)}, again: placed{response: refusedAnswer(insufficient)}},
+		{name: "two bets for one key", first: placed{response: acceptedAnswer("b1")}, again: placed{response: acceptedAnswer("b2")}, wantViolations: 1},
+		{name: "a bet and a refusal for one key", first: placed{response: acceptedAnswer("b1")}, again: placed{response: refusedAnswer(insufficient)}, wantViolations: 1},
+		{name: "another error of the repeat", first: placed{response: acceptedAnswer("b1")}, again: placed{err: status.Error(codes.Internal, "boom")}, wantErrors: 1},
+		// Two calls at once: either may be the one that waits.
+		{name: "ABORTED to the repeat sent at once", first: placed{response: acceptedAnswer("b1")}, again: aborted, raced: true, wantAborted: 1},
+		{name: "ABORTED to the first sent at once", first: aborted, again: placed{response: acceptedAnswer("b1")}, raced: true, wantAborted: 1},
+		// After the answer of the first call there is nothing to wait for.
+		{name: "ABORTED to a repeat after the answer", first: placed{response: acceptedAnswer("b1")}, again: aborted, wantErrors: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tally := newBetTally()
+			req := &walletv1.PlaceBetRequest{IdempotencyKey: "k"}
+			now := time.Now()
+			first, again := firstCall, repeatCall
+			if tt.raced {
+				first, again = racedFirstCall, racedRepeatCall
+			}
+			tally.called(req, tt.first.response, tt.first.err, first, time.Millisecond, now)
+			tally.called(req, tt.again.response, tt.again.err, again, time.Millisecond, now)
+			tally.compare(req, tt.first, tt.again)
+			if tally.violated != tt.wantViolations || tally.errors != tt.wantErrors || tally.aborted != tt.wantAborted {
+				t.Errorf("violations %d, errors %d, ABORTED %d; want %d, %d, %d (%q, %q)",
+					tally.violated, tally.errors, tally.aborted, tt.wantViolations, tt.wantErrors, tt.wantAborted, tally.firstViolation, tally.firstError)
+			}
+			if tally.bets != 1 || tally.repeats != 1 || len(tally.latencies) != 2 {
+				t.Errorf("%d bets, %d repeats, %d latencies; want 1, 1 and 2", tally.bets, tally.repeats, len(tally.latencies))
+			}
+		})
+	}
+
+	t.Run("the bet of a key the first call lost the race for", func(t *testing.T) {
+		tally := newBetTally()
+		req := &walletv1.PlaceBetRequest{IdempotencyKey: "k"}
+		tally.called(req, nil, aborted.err, racedFirstCall, time.Millisecond, time.Now())
+		tally.called(req, acceptedAnswer("b1"), nil, racedRepeatCall, time.Millisecond, time.Now())
+		if _, found := tally.accepted["b1"]; !found || tally.answers["accepted"] != 1 {
+			t.Errorf("accepted %v, answers %v; want the bet of the call that won", tally.accepted, tally.answers)
+		}
+	})
+}
+
+// Every answer of the scenario has to come once, but LINE_STALE.
+func TestEveryAnswerOfTheScenarioHasToCome(t *testing.T) {
+	answers := map[string]int{}
+	for _, code := range codesOfTheScenario {
+		answers[code] = 1
+	}
+	if failures := (betsOutcome{Answers: answers}).failures(); len(failures) != 0 {
+		t.Errorf("failures = %q, want none when every answer came", failures)
+	}
+	delete(answers, "PLACE_BET_REJECTION_CODE_ODDS_CHANGED")
+	failures := betsOutcome{Answers: answers}.failures()
+	if len(failures) != 1 || !strings.Contains(failures[0], "ODDS_CHANGED") {
+		t.Errorf("failures = %q, want the one answer that never came", failures)
+	}
+}
+
+// eventRecord is an event of the topics as the service writes it.
+func eventRecord(t *testing.T, event proto.Message) *kgo.Record {
+	t.Helper()
+	value, err := proto.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &kgo.Record{Value: value, Headers: []kgo.RecordHeader{{Key: kafkax.HeaderEventType, Value: []byte(event.ProtoReflect().Descriptor().FullName())}}}
+}
+
+func betAccepted(eventID, brand, betID string) *betv1.BetAccepted {
+	return &betv1.BetAccepted{Envelope: &commonv1.Envelope{EventId: eventID, BrandId: brand}, BetId: betID}
+}
+
+func balanceChanged(eventID, brand, txID string, reason walletv1.BalanceChangeReason) *walletv1.BalanceChanged {
+	return &walletv1.BalanceChanged{Envelope: &commonv1.Envelope{EventId: eventID, BrandId: brand}, LedgerTxId: txID, Reason: reason}
+}
+
+// The events of the run against the bets and the deposits it made: a
+// delivery twice is one effect, two event_ids for one bet or one operation
+// are two, and an effect that never came is lost.
+func TestEventsAreJudgedByTheirEffects(t *testing.T) {
+	const (
+		brand   = "brand-of-the-run"
+		hold    = walletv1.BalanceChangeReason_BALANCE_CHANGE_REASON_BET_ACCEPTED
+		deposit = walletv1.BalanceChangeReason_BALANCE_CHANGE_REASON_DEPOSIT
+	)
+	answered := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	accepted := map[string]time.Time{"b1": answered, "b2": answered}
+	healthy := []proto.Message{
+		betAccepted("e1", brand, "b1"), betAccepted("e2", brand, "b2"),
+		balanceChanged("e3", brand, "t1", hold), balanceChanged("e4", brand, "t2", hold),
+		balanceChanged("e5", brand, "t3", deposit),
+	}
+	tests := []struct {
+		name           string
+		more           []proto.Message
+		drop           int // how many of healthy to leave out, from the first
+		wantLost       int
+		wantDuplicates int
+	}{
+		{name: "every effect once"},
+		{name: "a delivery twice", more: []proto.Message{betAccepted("e1", brand, "b1"), balanceChanged("e5", brand, "t3", deposit)}},
+		{name: "the events of another run", more: []proto.Message{betAccepted("x", "another brand", "b9")}},
+		{name: "a bet accepted twice", more: []proto.Message{betAccepted("e9", brand, "b1")}, wantDuplicates: 1},
+		{name: "an operation with two events", more: []proto.Message{balanceChanged("e9", brand, "t1", hold)}, wantDuplicates: 1},
+		{name: "a bet the run never got", more: []proto.Message{betAccepted("e9", brand, "b9")}, wantDuplicates: 1},
+		{name: "a BetAccepted that never came", drop: 1, wantLost: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := &eventWatch{brand: brand, betAccepted: map[string]arrived{}, balances: map[string]arrived{}, reasons: map[string]walletv1.BalanceChangeReason{}}
+			for _, event := range append(healthy[tt.drop:], tt.more...) {
+				w.note(eventRecord(t, event), answered.Add(40*time.Millisecond))
+			}
+			verdict := w.judge(accepted, 1)
+			if verdict.lost != tt.wantLost || verdict.duplicates != tt.wantDuplicates {
+				t.Errorf("lost %d, duplicates %d; want %d and %d (%s)", verdict.lost, verdict.duplicates, tt.wantLost, tt.wantDuplicates, verdict.firstProblem)
+			}
+			if want := 2 - tt.wantLost; len(verdict.latencies) != want || verdict.latencies[0] != 40*time.Millisecond {
+				t.Errorf("latencies %v, want %d of 40ms", verdict.latencies, want)
+			}
+		})
+	}
+
+	t.Run("a deposit without its event", func(t *testing.T) {
+		w := &eventWatch{brand: brand, betAccepted: map[string]arrived{}, balances: map[string]arrived{}, reasons: map[string]walletv1.BalanceChangeReason{}}
+		for _, event := range healthy {
+			w.note(eventRecord(t, event), answered)
+		}
+		if verdict := w.judge(accepted, 2); verdict.lost != 1 {
+			t.Errorf("lost %d, want the one deposit of two without its BalanceChanged (%s)", verdict.lost, verdict.firstProblem)
+		}
+	})
+}

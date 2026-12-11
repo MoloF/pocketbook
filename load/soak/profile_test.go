@@ -9,28 +9,28 @@ import (
 	"time"
 )
 
-// allBudgets is the budgets object of a profile that sets every budget. Six
-// of them are about the operations of the ledger and eleven about the
-// pipeline, so the profile has to run both: soakRates, in the place of the
-// rate, makes it.
+// allBudgets is the budgets object of a profile that sets every budget.
+// Eleven of them are about the bets, so the profile has to place them:
+// soakRates, in the place of the rate, makes it.
 const allBudgets = `{
 	"latency_p50_ms": 5, "latency_p95_ms": 20, "latency_p99_ms": 50, "latency_worst_ms": 1000,
 	"errors": 0, "hangs": 0,
 	"rss_slope_mib_per_min": 1, "rss_peak_mib": 200,
-	"goroutines_slope_per_min": 1, "goroutines_peak": 300,
+	"goroutines_slope_per_min": 1, "goroutines_peak": 400,
 	"rate_share": 0.95,
-	"ledger_latency_p50_ms": 10, "ledger_latency_p95_ms": 50, "ledger_latency_p99_ms": 100, "ledger_latency_worst_ms": 2000,
-	"ledger_errors": 0, "ledger_rate_share": 0.95,
 	"ledger_invariant_violations": 0, "reconcile_age_worst_s": 15, "pool_in_use_share": 0.9,
-	"pipeline_lost": 0, "pipeline_duplicates": 0, "pipeline_order_violations": 0, "watchdog_stalls": 0,
-	"outbox_age_worst_s": 5, "consumer_lag_worst": 500,
-	"pipeline_latency_p50_ms": 250, "pipeline_latency_p99_ms": 1000, "pipeline_rate_share": 0.95,
-	"harness_rss_slope_mib_per_min": 1, "harness_goroutines_slope_per_min": 1,
-	"pgbouncer_wait_worst_ms": 100
+	"watchdog_stalls": 0, "outbox_age_worst_s": 1, "consumer_lag_worst": 100, "projection_lag_worst_s": 5,
+	"bet_latency_p50_ms": 20, "bet_latency_p95_ms": 50, "bet_latency_p99_ms": 100, "bet_latency_worst_ms": 2000,
+	"bet_errors": 0, "bet_rate_share": 0.95, "idempotency_violations": 0,
+	"events_lost": 0, "events_duplicate_effects": 0, "event_latency_p50_ms": 150, "event_latency_p99_ms": 500,
+	"pgbouncer_wait_worst_ms": 100, "pgbouncer_wait_per_xact_ms": 5
 }`
 
-// soakRates is the three rates of the soak profile.
-const soakRates = `"rate": 100, "ledger_rate": 50, "pipeline_rate": 100`
+// smokeRates is the five rates of a smoke that places bets.
+const smokeRates = `"rate": 20, "bet_rate": 10, "read_rate": 4, "line_rate": 20, "player_rate": 1`
+
+// soakRates is the five rates of the soak profile.
+const soakRates = `"rate": 100, "bet_rate": 50, "read_rate": 20, "line_rate": 100, "player_rate": 1`
 
 func writeBudgets(t *testing.T, content string) string {
 	t.Helper()
@@ -162,127 +162,92 @@ func TestLoadProfile(t *testing.T) {
 			wantErr: "rate_share is 95",
 		},
 		{
-			name:    "ledger rate share above one",
-			file:    `{"smoke": {"rate": 20, "ledger_rate": 10, "duration": "30s", "budgets": {"ledger_rate_share": 95}}}`,
+			name:    "bet rate share above one",
+			file:    `{"smoke": {` + smokeRates + `, "duration": "30s", "budgets": {"bet_rate_share": 95}}}`,
 			profile: "smoke",
-			wantErr: "ledger_rate_share is 95",
+			wantErr: "bet_rate_share is 95",
+		},
+		{
+			name:    "pool share above one",
+			file:    `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"pool_in_use_share": 90}}}`,
+			profile: "smoke",
+			wantErr: "pool_in_use_share is 90",
+		},
+		{
+			name:         "smoke with bets and budgets on their errors",
+			file:         `{"smoke": {` + smokeRates + `, "duration": "30s", "budgets": {"errors": 0, "bet_errors": 0, "events_lost": 0}}}`,
+			profile:      "smoke",
+			wantDuration: 30 * time.Second,
+		},
+		{
+			// A budget with nothing to measure would hold whatever the bets
+			// do.
+			name:    "a budget on the bets in a profile that places none",
+			file:    `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"errors": 0, "bet_errors": 0}}}`,
+			profile: "smoke",
+			wantErr: "budget bet_errors is set and bet_rate is not",
+		},
+		{
+			name:    "a budget on the events in a profile that places no bets",
+			file:    `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"event_latency_p99_ms": 500}}}`,
+			profile: "smoke",
+			wantErr: "budget event_latency_p99_ms is set and bet_rate is not",
+		},
+		{
+			// What the service says of its ledger, its outbox, its consumer
+			// and its line needs no bets: the service has them all.
+			name:         "budgets on the service in a profile without bets",
+			file:         `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"ledger_invariant_violations": 0, "outbox_age_worst_s": 1, "projection_lag_worst_s": 5, "watchdog_stalls": 0}}}`,
+			profile:      "smoke",
+			wantDuration: 30 * time.Second,
+		},
+		{
+			name:    "a soak that places no bets",
+			file:    `{"soak": {"rate": 100, "duration": "5m", "budgets": ` + allBudgets + `}}`,
+			profile: "soak",
+			wantErr: "budget bet_latency_p50_ms is set and bet_rate is not",
+		},
+		{
+			name:    "bets without the line to place them against",
+			file:    `{"smoke": {"rate": 20, "bet_rate": 10, "read_rate": 4, "player_rate": 1, "duration": "30s", "budgets": {"errors": 0}}}`,
+			profile: "smoke",
+			wantErr: "bet_rate, read_rate, line_rate and player_rate are all set or all zero",
+		},
+		{
+			name:    "states of the players without bets",
+			file:    `{"smoke": {"rate": 20, "player_rate": 1, "duration": "30s", "budgets": {"errors": 0}}}`,
+			profile: "smoke",
+			wantErr: "all set or all zero",
+		},
+		{
+			name:    "negative bet rate",
+			file:    `{"smoke": {"rate": 20, "bet_rate": -1, "read_rate": 4, "line_rate": 20, "player_rate": 1, "duration": "30s", "budgets": {"errors": 0}}}`,
+			profile: "smoke",
+			wantErr: "bet_rate is -1",
+		},
+		{
+			name:    "a line faster than a ticker hands out",
+			file:    `{"smoke": {"rate": 20, "bet_rate": 10, "read_rate": 4, "line_rate": 1001, "player_rate": 1, "duration": "30s", "budgets": {"errors": 0}}}`,
+			profile: "smoke",
+			wantErr: "line_rate is 1001",
+		},
+		{
+			name:    "a budget of the loads that are gone",
+			file:    `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"pipeline_lost": 0}}}`,
+			profile: "smoke",
+			wantErr: "unknown field",
+		},
+		{
+			name:    "a rate of the loads that are gone",
+			file:    `{"smoke": {"rate": 20, "ledger_rate": 50, "duration": "30s", "budgets": {"errors": 0}}}`,
+			profile: "smoke",
+			wantErr: "unknown field",
 		},
 		{
 			name:    "share of the pool above one",
 			file:    `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"pool_in_use_share": 90}}}`,
 			profile: "smoke",
 			wantErr: "pool_in_use_share is 90",
-		},
-		{
-			name:         "smoke with ledger operations and a budget on their errors",
-			file:         `{"smoke": {"rate": 20, "ledger_rate": 10, "duration": "30s", "budgets": {"errors": 0, "ledger_errors": 0}}}`,
-			profile:      "smoke",
-			wantDuration: 30 * time.Second,
-		},
-		{
-			// With no operation to fail, the budget would hold whatever the
-			// ledger does.
-			name:    "a budget on the ledger operations in a profile that runs none",
-			file:    `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"errors": 0, "ledger_errors": 0}}}`,
-			profile: "smoke",
-			wantErr: "budget ledger_errors is set and ledger_rate is not",
-		},
-		{
-			name:    "a budget on the latency of the ledger in a profile that runs no operations",
-			file:    `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"ledger_latency_p99_ms": 100}}}`,
-			profile: "smoke",
-			wantErr: "budget ledger_latency_p99_ms is set and ledger_rate is not",
-		},
-		{
-			// What the service says of its ledger needs no load on it.
-			name:         "a budget on the violations in a profile that runs no operations",
-			file:         `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"ledger_invariant_violations": 0, "reconcile_age_worst_s": 15}}}`,
-			profile:      "smoke",
-			wantDuration: 30 * time.Second,
-		},
-		{
-			name:    "a soak that runs no ledger operations",
-			file:    `{"soak": {"rate": 100, "duration": "5m", "budgets": ` + allBudgets + `}}`,
-			profile: "soak",
-			wantErr: "budget ledger_latency_p50_ms is set and ledger_rate is not",
-		},
-		{
-			name:         "smoke with the pipeline and budgets on its events",
-			file:         `{"smoke": {"rate": 20, "pipeline_rate": 20, "duration": "30s", "budgets": {"errors": 0, "pipeline_lost": 0, "pipeline_order_violations": 0}}}`,
-			profile:      "smoke",
-			wantDuration: 30 * time.Second,
-		},
-		{
-			// With no event to lose, the budget would hold whatever the
-			// relay and the consumer do.
-			name:    "a budget on the lost events in a profile that runs no pipeline",
-			file:    `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"errors": 0, "pipeline_lost": 0}}}`,
-			profile: "smoke",
-			wantErr: "budget pipeline_lost is set and pipeline_rate is not",
-		},
-		{
-			// The service has a watchdog of its own, on the checks of its
-			// ledger: its stalls are counted with or without a pipeline.
-			name:         "a budget on the watchdog in a profile that runs no pipeline",
-			file:         `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"errors": 0, "watchdog_stalls": 0}}}`,
-			profile:      "smoke",
-			wantDuration: 30 * time.Second,
-		},
-		{
-			name:    "a budget on the age of the outbox in a profile that runs no pipeline",
-			file:    `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"errors": 0, "outbox_age_worst_s": 5}}}`,
-			profile: "smoke",
-			wantErr: "budget outbox_age_worst_s is set and pipeline_rate is not",
-		},
-		{
-			name:    "a soak that runs no pipeline",
-			file:    `{"soak": {"rate": 100, "ledger_rate": 50, "duration": "5m", "budgets": ` + allBudgets + `}}`,
-			profile: "soak",
-			wantErr: "budget pipeline_lost is set and pipeline_rate is not",
-		},
-		{
-			name:    "pipeline rate share above one",
-			file:    `{"smoke": {"rate": 20, "pipeline_rate": 20, "duration": "30s", "budgets": {"pipeline_rate_share": 95}}}`,
-			profile: "smoke",
-			wantErr: "pipeline_rate_share is 95",
-		},
-		{
-			name:    "negative pipeline rate",
-			file:    `{"smoke": {"rate": 20, "pipeline_rate": -1, "duration": "30s", "budgets": {"errors": 0}}}`,
-			profile: "smoke",
-			wantErr: "pipeline_rate is -1",
-		},
-		{
-			name:    "pipeline rate the harness cannot keep",
-			file:    `{"smoke": {"rate": 20, "pipeline_rate": 5001, "duration": "30s", "budgets": {"errors": 0}}}`,
-			profile: "smoke",
-			wantErr: "pipeline_rate is 5001",
-		},
-		{
-			// The memory of the harness is judged like that of the service:
-			// not on a run shorter than five minutes.
-			name:    "a profile with the RSS slope budget of the harness a second short of five minutes is refused",
-			file:    `{"stress": {"rate": 100, "pipeline_rate": 100, "duration": "4m59s", "budgets": {"errors": 0, "harness_rss_slope_mib_per_min": 4}}}`,
-			profile: "stress",
-			wantErr: "a run of 4m59s with the budget harness_rss_slope_mib_per_min is refused: memory growth is not judged on a run shorter than 5m0s",
-		},
-		{
-			name:         "the same profile of exactly five minutes is accepted",
-			file:         `{"stress": {"rate": 100, "pipeline_rate": 100, "duration": "5m", "budgets": {"errors": 0, "harness_rss_slope_mib_per_min": 4}}}`,
-			profile:      "stress",
-			wantDuration: 5 * time.Minute,
-		},
-		{
-			name:    "negative ledger rate",
-			file:    `{"smoke": {"rate": 20, "ledger_rate": -1, "duration": "30s", "budgets": {"errors": 0}}}`,
-			profile: "smoke",
-			wantErr: "ledger_rate is -1",
-		},
-		{
-			name:    "ledger rate the harness cannot keep",
-			file:    `{"smoke": {"rate": 20, "ledger_rate": 1001, "duration": "30s", "budgets": {"errors": 0}}}`,
-			profile: "smoke",
-			wantErr: "ledger_rate is 1001",
 		},
 		{
 			name:    "zero rate",
@@ -351,46 +316,14 @@ func TestLoadProfile(t *testing.T) {
 	}
 }
 
-// RM-0001 AC-06, DEC-100005, DEC-100073, DEC-100094, DEC-100107: a soak checks every
-// one of the thirty-two budgets written down for it, the eleven of the
-// first stages, the nine that came with the ledger, the eleven that came
-// with the pipeline and the one that came with PgBouncer. The names are
-// listed here and not taken from the code, so a budget the code stopped
-// asking for is noticed.
+// RM-0001 AC-06, DEC-100005, DEC-100107, RM-0005: a soak checks every one of
+// the thirty-one budgets written down for it. The names are listed here and
+// not taken from the code, so a budget the code stopped asking for is
+// noticed.
 func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
-	limits := map[string]float64{
-		"latency_p50_ms":                   5,
-		"latency_p95_ms":                   20,
-		"latency_p99_ms":                   50,
-		"latency_worst_ms":                 1000,
-		"errors":                           0,
-		"hangs":                            0,
-		"rss_slope_mib_per_min":            1,
-		"rss_peak_mib":                     200,
-		"goroutines_slope_per_min":         1,
-		"goroutines_peak":                  300,
-		"rate_share":                       0.95,
-		"ledger_latency_p50_ms":            10,
-		"ledger_latency_p95_ms":            50,
-		"ledger_latency_p99_ms":            100,
-		"ledger_latency_worst_ms":          2000,
-		"ledger_errors":                    0,
-		"ledger_rate_share":                0.95,
-		"ledger_invariant_violations":      0,
-		"reconcile_age_worst_s":            15,
-		"pool_in_use_share":                0.9,
-		"pipeline_lost":                    0,
-		"pipeline_duplicates":              0,
-		"pipeline_order_violations":        0,
-		"watchdog_stalls":                  0,
-		"outbox_age_worst_s":               5,
-		"consumer_lag_worst":               500,
-		"pipeline_latency_p50_ms":          250,
-		"pipeline_latency_p99_ms":          1000,
-		"pipeline_rate_share":              0.95,
-		"harness_rss_slope_mib_per_min":    1,
-		"harness_goroutines_slope_per_min": 1,
-		"pgbouncer_wait_worst_ms":          100,
+	var limits map[string]float64
+	if err := json.Unmarshal([]byte(allBudgets), &limits); err != nil {
+		t.Fatal(err)
 	}
 	// soakWithout is a budgets file with a soak of five minutes that sets
 	// every budget but the one named.
@@ -412,7 +345,7 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 	// With nothing left out the profile is accepted: each refusal below is
 	// about the one missing budget and nothing else in the file.
 	if _, err := loadProfile(soakWithout(t, ""), "soak"); err != nil {
-		t.Fatalf("soak with all thirty-two budgets: %v", err)
+		t.Fatalf("soak with all thirty-one budgets: %v", err)
 	}
 
 	tests := []struct {
@@ -429,29 +362,28 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "goroutines_slope_per_min"},
 		{missing: "goroutines_peak"},
 		{missing: "rate_share"},
-		{missing: "ledger_latency_p50_ms"},
-		{missing: "ledger_latency_p95_ms"},
-		{missing: "ledger_latency_p99_ms"},
-		{missing: "ledger_latency_worst_ms"},
-		{missing: "ledger_errors"},
-		{missing: "ledger_rate_share"},
 		{missing: "ledger_invariant_violations"},
 		{missing: "reconcile_age_worst_s"},
 		{missing: "pool_in_use_share"},
-		{missing: "pipeline_lost"},
-		{missing: "pipeline_duplicates"},
-		{missing: "pipeline_order_violations"},
 		{missing: "watchdog_stalls"},
 		{missing: "outbox_age_worst_s"},
 		{missing: "consumer_lag_worst"},
-		{missing: "pipeline_latency_p50_ms"},
-		{missing: "pipeline_latency_p99_ms"},
-		{missing: "pipeline_rate_share"},
-		{missing: "harness_rss_slope_mib_per_min"},
-		{missing: "harness_goroutines_slope_per_min"},
+		{missing: "projection_lag_worst_s"},
+		{missing: "bet_latency_p50_ms"},
+		{missing: "bet_latency_p95_ms"},
+		{missing: "bet_latency_p99_ms"},
+		{missing: "bet_latency_worst_ms"},
+		{missing: "bet_errors"},
+		{missing: "bet_rate_share"},
+		{missing: "idempotency_violations"},
+		{missing: "events_lost"},
+		{missing: "events_duplicate_effects"},
+		{missing: "event_latency_p50_ms"},
+		{missing: "event_latency_p99_ms"},
 		{missing: "pgbouncer_wait_worst_ms"},
+		{missing: "pgbouncer_wait_per_xact_ms"},
 	}
-	if len(tests) != len(limits) || len(tests) != 32 {
+	if len(tests) != len(limits) || len(tests) != 31 || len(tests) != len(budgets{}.named()) {
 		t.Fatalf("%d budgets are left out in turn, want each of the %d", len(tests), len(limits))
 	}
 

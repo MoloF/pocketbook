@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,24 +23,19 @@ type report struct {
 	Duration  duration  `json:"duration"`
 	// Rate is the target rate, in requests per second.
 	Rate int `json:"rate"`
-	// LedgerRate is the target rate of the operations of the ledger, in
-	// operations per second; zero when the run has none.
-	LedgerRate int `json:"ledger_rate"`
-	// PipelineRate is the target rate of the events of the pipeline, in
-	// events per second; zero when the run has none.
-	PipelineRate int  `json:"pipeline_rate"`
-	Host         host `json:"host"`
-	Passed       bool `json:"passed"`
+	// BetRate is the target rate of the bets, in PlaceBet calls per second;
+	// zero when the run places none.
+	BetRate int  `json:"bet_rate"`
+	Host    host `json:"host"`
+	Passed  bool `json:"passed"`
 	// Failures are the reasons the run failed other than a budget: the
-	// service crashed, a sample got no answer, the load did not end.
+	// service crashed, a sample got no answer, the load did not end, an
+	// answer of the scenario never came.
 	Failures []string `json:"failures"`
 	Checks   []check  `json:"checks"`
 	// Outcome is nil when the load did not run to its end.
 	Outcome *outcome `json:"outcome"`
 	Samples []sample `json:"samples"`
-	// PipelineSamples are the samples of the pipeline and of the harness
-	// that runs it; none when the run has no pipeline.
-	PipelineSamples []pipelineSample `json:"pipeline_samples,omitempty"`
 	// PgBouncerSamples are the samples of the pools of PgBouncer; none when
 	// the run does not judge the waits there.
 	PgBouncerSamples []pgbouncerSample `json:"pgbouncer_samples,omitempty"`
@@ -58,43 +55,29 @@ func thisHost() host {
 
 func (s sample) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		AtSeconds           float64 `json:"at_seconds"`
-		RSSMiB              float64 `json:"rss_mib"`
-		Goroutines          float64 `json:"goroutines"`
-		InvariantViolations float64 `json:"ledger_invariant_violations"`
-		ReconcileAgeSeconds float64 `json:"reconcile_age_seconds"`
-		PoolAcquired        float64 `json:"pool_acquired"`
-		PoolMax             float64 `json:"pool_max"`
-		WatchdogStalls      float64 `json:"watchdog_stalls"`
+		AtSeconds            float64            `json:"at_seconds"`
+		RSSMiB               float64            `json:"rss_mib"`
+		Goroutines           float64            `json:"goroutines"`
+		InvariantViolations  float64            `json:"ledger_invariant_violations"`
+		ReconcileAgeSeconds  float64            `json:"reconcile_age_seconds"`
+		Pools                map[string]poolUse `json:"pools"`
+		WatchdogStalls       float64            `json:"watchdog_stalls"`
+		OutboxPending        float64            `json:"outbox_pending_rows"`
+		OutboxAgeSeconds     float64            `json:"outbox_oldest_age_seconds"`
+		ConsumerLag          float64            `json:"consumer_lag"`
+		ProjectionLagSeconds float64            `json:"projection_lag_seconds"`
 	}{
-		AtSeconds:           rounded(s.At.Seconds()),
-		RSSMiB:              rounded(s.RSSBytes / bytesInMiB),
-		Goroutines:          s.Goroutines,
-		InvariantViolations: s.Violations,
-		ReconcileAgeSeconds: rounded(s.ReconcileAge.Seconds()),
-		PoolAcquired:        s.PoolAcquired,
-		PoolMax:             s.PoolMax,
-		WatchdogStalls:      s.WatchdogStalls,
-	})
-}
-
-func (s pipelineSample) MarshalJSON() ([]byte, error) {
-	return json.Marshal(struct {
-		AtSeconds         float64 `json:"at_seconds"`
-		HarnessRSSMiB     float64 `json:"harness_rss_mib"`
-		HarnessGoroutines float64 `json:"harness_goroutines"`
-		OutboxPending     float64 `json:"outbox_pending_rows"`
-		OutboxAgeSeconds  float64 `json:"outbox_oldest_age_seconds"`
-		ConsumerLag       float64 `json:"consumer_lag"`
-		WatchdogStalls    float64 `json:"watchdog_stalls"`
-	}{
-		AtSeconds:         rounded(s.At.Seconds()),
-		HarnessRSSMiB:     rounded(s.RSSBytes / bytesInMiB),
-		HarnessGoroutines: s.Goroutines,
-		OutboxPending:     s.OutboxPending,
-		OutboxAgeSeconds:  rounded(s.OutboxAge.Seconds()),
-		ConsumerLag:       s.ConsumerLag,
-		WatchdogStalls:    s.WatchdogStalls,
+		AtSeconds:            rounded(s.At.Seconds()),
+		RSSMiB:               rounded(s.RSSBytes / bytesInMiB),
+		Goroutines:           s.Goroutines,
+		InvariantViolations:  s.Violations,
+		ReconcileAgeSeconds:  rounded(s.ReconcileAge.Seconds()),
+		Pools:                s.Pools,
+		WatchdogStalls:       s.WatchdogStalls,
+		OutboxPending:        s.OutboxPending,
+		OutboxAgeSeconds:     rounded(s.OutboxAge.Seconds()),
+		ConsumerLag:          s.ConsumerLag,
+		ProjectionLagSeconds: rounded(s.ProjectionLag.Seconds()),
 	})
 }
 
@@ -149,13 +132,9 @@ func (r report) markdown() string {
 	fmt.Fprintf(&b, "# Load report: %s, %s\n\n", r.Profile, r.verdict())
 	fmt.Fprintf(&b, "- Started: %s\n", r.StartedAt.Format(time.RFC3339))
 	fmt.Fprintf(&b, "- Load: GET /healthz at %d requests/s for %s\n", r.Rate, time.Duration(r.Duration))
-	if r.LedgerRate > 0 {
-		fmt.Fprintf(&b, "- Ledger load: %d operations/s on the database of the stand, %d players, %s\n",
-			r.LedgerRate, ledgerPlayers, strings.Join(ledgerCurrencies, ", "))
-	}
-	if r.PipelineRate > 0 {
-		fmt.Fprintf(&b, "- Pipeline load: %d events/s over %d keys: outbox, relay, Kafka topic %s, consumer with an inbox\n",
-			r.PipelineRate, pipelineKeys, pipelineTopic)
+	if r.BetRate > 0 {
+		fmt.Fprintf(&b, "- Bets: %d PlaceBet/s over gRPC, %d selections, %d players in %s; the harness publishes the line and the players\n",
+			r.BetRate, selectionCount, playerCount, strings.Join(scenarioCurrencies, ", "))
 	}
 	fmt.Fprintf(&b, "- Host: %s/%s, %d CPUs\n", r.Host.OS, r.Host.Arch, r.Host.CPUs)
 
@@ -182,67 +161,55 @@ func (r report) markdown() string {
 			number(o.GoroutinesSlopePerMin), number(o.GoroutinesPeak))
 		fmt.Fprintf(&b, "| Ledger invariant violations, highest in a sample | %s |\n", number(o.InvariantViolations))
 		fmt.Fprintf(&b, "| Age of the last successful ledger check, oldest in a sample | %s s |\n", number(o.ReconcileAgeWorstS))
-		fmt.Fprintf(&b, "| Pool of wallet-service in use, highest in a sample | %s%% |\n", number(o.PoolInUsePeakShare*100))
+		for _, name := range slices.Sorted(maps.Keys(o.PoolInUsePeakShare)) {
+			fmt.Fprintf(&b, "| Pool %s of wallet-service in use, highest in a sample | %s%% |\n", name, number(o.PoolInUsePeakShare[name]*100))
+		}
 		fmt.Fprintf(&b, "| Watchdog stalls of wallet-service | %s |\n", number(o.ServiceWatchdogStalls))
+		fmt.Fprintf(&b, "| Oldest event waiting in the outbox, worst sample | %s s |\n", number(o.OutboxAgeWorstS))
+		fmt.Fprintf(&b, "| Events waiting in the outbox, highest in a sample | %s |\n", number(o.OutboxPendingPeak))
+		fmt.Fprintf(&b, "| Lag of the consumer of player.events, highest in a sample | %s |\n", number(o.ConsumerLagWorst))
+		fmt.Fprintf(&b, "| Lag of the copy of the line, highest in a sample | %s s |\n", number(o.ProjectionLagWorstS))
 		b.WriteString("\nA slope is the median of the slopes between all pairs of samples (Theil-Sen)\n")
 		b.WriteString("over the last two thirds of the run; a peak is taken over the whole run.\n")
 
-		if l := o.Ledger; l != nil {
-			b.WriteString("\n## Ledger operations\n\n")
+		if bets := o.Bets; bets != nil {
+			b.WriteString("\n## Bets\n\n")
 			b.WriteString("| What | Value |\n| --- | --- |\n")
-			fmt.Fprintf(&b, "| Operations | %d, %s per second, %s%% of the target rate |\n",
-				l.Operations, number(l.RatePerSecond), number(l.RateShare*100))
-			for _, kind := range []string{opDeposit, opHold, opRelease, opLoss, opWin, opResettlement} {
-				fmt.Fprintf(&b, "| Made: %s | %d |\n", kind, l.ByKind[kind])
+			fmt.Fprintf(&b, "| Bets | %d, %s per second, %s%% of the target rate |\n",
+				bets.Bets, number(bets.RatePerSecond), number(bets.RateShare*100))
+			for _, answer := range slices.Sorted(maps.Keys(bets.Answers)) {
+				fmt.Fprintf(&b, "| Answered %s | %d |\n", answer, bets.Answers[answer])
 			}
-			fmt.Fprintf(&b, "| Holds refused for insufficient funds | %d |\n", l.Refused)
-			fmt.Fprintf(&b, "| Errors | %d |\n", l.Errors)
-			if l.FirstError != "" {
-				fmt.Fprintf(&b, "| First error | %s |\n", l.FirstError)
+			fmt.Fprintf(&b, "| Keys sent again | %d |\n", bets.Repeats)
+			fmt.Fprintf(&b, "| Calls answered ABORTED while another call of their key ran | %d |\n", bets.Aborted)
+			fmt.Fprintf(&b, "| Bets the harness could not start | %d |\n", bets.Dropped)
+			fmt.Fprintf(&b, "| Reads, deposits | %d, %d |\n", bets.Reads, bets.Deposits)
+			fmt.Fprintf(&b, "| States published: line, players | %d, %d |\n", bets.LineStates, bets.PlayerStates)
+			fmt.Fprintf(&b, "| Errors | %d |\n", bets.Errors)
+			if bets.FirstError != "" {
+				fmt.Fprintf(&b, "| First error | %s |\n", bets.FirstError)
 			}
-			fmt.Fprintf(&b, "| Operations the harness could not start | %d |\n", l.Dropped)
-			fmt.Fprintf(&b, "| Latency p50 / p95 / p99 / worst, ms | %s / %s / %s / %s |\n",
-				number(l.LatencyMs.P50), number(l.LatencyMs.P95), number(l.LatencyMs.P99), number(l.LatencyMs.Worst))
-			b.WriteString("\nAn operation is one transaction: its latency runs from the begin to the end\n")
-			b.WriteString("of the commit. A refused hold is an answer of the ledger, not an error.\n")
-		}
-
-		if l := o.Pipeline; l != nil {
-			b.WriteString("\n## Pipeline\n\n")
-			b.WriteString("| What | Value |\n| --- | --- |\n")
-			fmt.Fprintf(&b, "| Events written | %d, %s per second, %s%% of the target rate |\n",
-				l.Events, number(l.RatePerSecond), number(l.RateShare*100))
-			fmt.Fprintf(&b, "| Events the harness could not start | %d |\n", l.Dropped)
-			fmt.Fprintf(&b, "| Events whose write failed | %d |\n", l.WriteErrors)
-			if l.FirstWriteError != "" {
-				fmt.Fprintf(&b, "| First failed write | %s |\n", l.FirstWriteError)
+			fmt.Fprintf(&b, "| Idempotency violations | %d |\n", bets.IdempotencyViolations)
+			if bets.FirstViolation != "" {
+				fmt.Fprintf(&b, "| First violation | %s |\n", bets.FirstViolation)
 			}
-			fmt.Fprintf(&b, "| Events lost: no effect %s after the last write | %d |\n", pipelineDrain, l.Lost)
-			fmt.Fprintf(&b, "| Duplicate effects | %d |\n", l.Duplicates)
-			fmt.Fprintf(&b, "| Events processed out of the order of their key | %d |\n", l.OrderViolations)
-			fmt.Fprintf(&b, "| Batches the relay was told to send again | %d |\n", l.Repeated)
-			fmt.Fprintf(&b, "| Deliveries the inbox dropped as repeated | %d |\n", l.Redelivered)
-			fmt.Fprintf(&b, "| Effects taken on the word of the inbox | %d |\n", l.OnTrust)
-			fmt.Fprintf(&b, "| Deliveries of events of an earlier run | %d |\n", l.Foreign)
-			fmt.Fprintf(&b, "| Latency p50 / p95 / p99 / worst, ms | %s / %s / %s / %s |\n",
-				number(l.LatencyMs.P50), number(l.LatencyMs.P95), number(l.LatencyMs.P99), number(l.LatencyMs.Worst))
-			fmt.Fprintf(&b, "| Oldest event waiting in the outbox, worst sample | %s s |\n", number(l.OutboxAgeWorstS))
-			fmt.Fprintf(&b, "| Events waiting in the outbox, highest in a sample | %s |\n", number(l.OutboxPendingPeak))
-			fmt.Fprintf(&b, "| Consumer lag, highest in a sample | %s |\n", number(l.ConsumerLagWorst))
-			fmt.Fprintf(&b, "| Watchdog stalls of the harness | %s |\n", number(l.WatchdogStalls))
-			fmt.Fprintf(&b, "| RSS of the harness | slope %s MiB/min, peak %s MiB |\n",
-				number(l.HarnessRSSSlopeMiBPerMin), number(l.HarnessRSSPeakMiB))
-			fmt.Fprintf(&b, "| Goroutines of the harness | slope %s per minute, peak %s |\n",
-				number(l.HarnessGoroutinesSlopePerMin), number(l.HarnessGoroutinesPeak))
-			b.WriteString("\nThe latency of an event runs from the commit that wrote it into the outbox\n")
-			b.WriteString("to the commit of the handler that processed it. The relay and the consumer\n")
-			b.WriteString("run in the process of the harness, with the defaults of their packages.\n")
-			b.WriteString("A few times a run the harness tells the relay that a batch Kafka has taken\n")
-			b.WriteString("failed: the relay sends it again, and the inbox has to drop the copies.\n")
-			b.WriteString("An effect taken on the word of the inbox is an event the inbox called\n")
-			b.WriteString("processed before the harness saw its handler finish: an attempt that\n")
-			b.WriteString("committed and lost the answer of the database, or an inbox that turned a new\n")
-			b.WriteString("event away. It counts as processed; a run that goes well has none.\n")
+			fmt.Fprintf(&b, "| PlaceBet latency p50 / p95 / p99 / worst, ms | %s / %s / %s / %s |\n",
+				number(bets.LatencyMs.P50), number(bets.LatencyMs.P95), number(bets.LatencyMs.P99), number(bets.LatencyMs.Worst))
+			fmt.Fprintf(&b, "| Events lost, %s after the load | %d |\n", eventsDrain, bets.EventsLost)
+			fmt.Fprintf(&b, "| Duplicate effects | %d |\n", bets.EventsDuplicateEffects)
+			if bets.FirstEventProblem != "" {
+				fmt.Fprintf(&b, "| First problem of the events | %s |\n", bets.FirstEventProblem)
+			}
+			fmt.Fprintf(&b, "| BetAccepted latency p50 / p95 / p99 / worst, ms | %s / %s / %s / %s |\n",
+				number(bets.EventLatencyMs.P50), number(bets.EventLatencyMs.P95), number(bets.EventLatencyMs.P99), number(bets.EventLatencyMs.Worst))
+			b.WriteString("\nA bet is a PlaceBet with a new key; a refusal by a rule is an answer, not an\n")
+			b.WriteString("error. Some keys are sent again, after the answer or at the same time, and\n")
+			b.WriteString("must get the same answer, or ABORTED while the first request runs. The latency\n")
+			b.WriteString("of an event runs from the answer to PlaceBet to the moment the harness reads\n")
+			b.WriteString("BetAccepted from bet.events. At the end the harness reads the bets of the run\n")
+			b.WriteString("from the database: one row, one hold and one key for every accepted bet,\n")
+			b.WriteString("and no other. LINE_STALE is not expected: a stand that works never falls\n")
+			b.WriteString("five seconds behind its line.\n")
 		}
 
 		if len(o.PgBouncer) > 0 {
@@ -256,8 +223,9 @@ func (r report) markdown() string {
 			b.WriteString("\nEvery sample reads SHOW POOLS from the console of PgBouncer: maxwait is how\n")
 			b.WriteString("long the oldest client still waiting for a server connection has waited.\n")
 			b.WriteString("A wait that ended between two samples is not in it, so the last three columns\n")
-			b.WriteString("add up the waits of SHOW STATS from the first sample to the last. The budget\n")
-			b.WriteString("judges the worst sample; the totals are shown, not judged.\n")
+			b.WriteString("add up the waits of SHOW STATS between the samples, from the first to the\n")
+			b.WriteString("last. Two budgets judge every pool: the worst sample, and the wait per\n")
+			b.WriteString("transaction. A total that goes back fails the run: PgBouncer restarted.\n")
 		}
 	}
 
@@ -270,23 +238,17 @@ func (r report) markdown() string {
 	}
 
 	b.WriteString("\n## Service over time\n\n")
-	b.WriteString("| Time, s | RSS, MiB | Goroutines | Violations | Last ledger check, s ago | Pool in use |\n")
-	b.WriteString("| --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("| Time, s | RSS, MiB | Goroutines | Violations | Last ledger check, s ago | Pools in use | Outbox pending | Oldest pending, s | Consumer lag | Line lag, s |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, s := range r.Samples {
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s of %s |\n",
-			number(math.Round(s.At.Seconds())), number(s.RSSBytes/bytesInMiB), number(s.Goroutines),
-			number(s.Violations), number(s.ReconcileAge.Seconds()), number(s.PoolAcquired), number(s.PoolMax))
-	}
-
-	if len(r.PipelineSamples) > 0 {
-		b.WriteString("\n## Pipeline over time\n\n")
-		b.WriteString("| Time, s | Outbox pending | Oldest pending, s | Consumer lag | Watchdog stalls | Harness RSS, MiB | Harness goroutines |\n")
-		b.WriteString("| --- | --- | --- | --- | --- | --- | --- |\n")
-		for _, s := range r.PipelineSamples {
-			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s |\n",
-				number(math.Round(s.At.Seconds())), number(s.OutboxPending), number(s.OutboxAge.Seconds()),
-				number(s.ConsumerLag), number(s.WatchdogStalls), number(s.RSSBytes/bytesInMiB), number(s.Goroutines))
+		var pools []string
+		for _, name := range slices.Sorted(maps.Keys(s.Pools)) {
+			pools = append(pools, fmt.Sprintf("%s %s of %s", name, number(s.Pools[name].Acquired), number(s.Pools[name].Max)))
 		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n",
+			number(math.Round(s.At.Seconds())), number(s.RSSBytes/bytesInMiB), number(s.Goroutines),
+			number(s.Violations), number(s.ReconcileAge.Seconds()), strings.Join(pools, ", "),
+			number(s.OutboxPending), number(s.OutboxAge.Seconds()), number(s.ConsumerLag), number(s.ProjectionLag.Seconds()))
 	}
 	return b.String()
 }
