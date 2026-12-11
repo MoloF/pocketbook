@@ -64,17 +64,30 @@ WHERE t.bet_id = sqlc.arg(bet_id)
   AND e.account_id = ANY(sqlc.arg(account_ids)::bigint[]);
 
 -- The check and the debit are one command, so nothing can change the
--- balance between them.
+-- balance between them. Every change of a balance adds one to the version of
+-- the account.
 -- name: DebitAccount :execrows
 UPDATE wallet.accounts
-SET balance = balance - sqlc.arg(amount)
+SET balance = balance - sqlc.arg(amount), version = version + 1
 WHERE id = sqlc.arg(id)
   AND (allow_negative OR balance >= sqlc.arg(amount));
 
 -- name: CreditAccount :execrows
 UPDATE wallet.accounts
-SET balance = balance + sqlc.arg(amount)
+SET balance = balance + sqlc.arg(amount), version = version + 1
 WHERE id = sqlc.arg(id);
+
+-- The cash and the hold accounts of a player, in every currency or in one,
+-- found through the unique index of the accounts, whose first two columns
+-- are the brand and the owner.
+-- name: ListBalanceAccounts :many
+SELECT kind, currency, balance, version
+FROM wallet.accounts
+WHERE brand_id = sqlc.arg(brand_id)
+  AND owner_id = sqlc.arg(owner_id)
+  AND kind = ANY(sqlc.arg(kinds)::text[])
+  AND (sqlc.narg(currency)::text IS NULL OR currency = sqlc.narg(currency)::text)
+ORDER BY currency, kind;
 
 -- Both entries of a transfer in one command, the same amount with opposite
 -- signs: a transfer cannot get one entry without the other, and its entries
