@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -48,9 +50,25 @@ func TestMain(m *testing.M) {
 		RepoRoot: repoRoot,
 		Postgres: &standtest.Postgres{
 			Service:   "wallet",
-			Histories: standtest.ServiceHistories("wallet", "inbox", "outbox"),
+			Histories: standtest.ServiceHistories("wallet", "idem", "inbox", "outbox"),
 		},
+		Kafka: true,
 	}, func(stand *standtest.Stand) { theStand = stand }))
+}
+
+// topicsCreated makes the topics the service reads, once for the package:
+// the processes of the tests read the topics of the stand by their names.
+var topicsCreated sync.Once
+
+func createTopics(t *testing.T) {
+	t.Helper()
+	topicsCreated.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		for _, topic := range []string{"line.odds", "player.events"} {
+			theStand.CreateTopic(ctx, t, topic, 3)
+		}
+	})
 }
 
 // newDatabase gives the test a database of its own and returns the
@@ -406,9 +424,22 @@ type serviceProcess struct {
 }
 
 // startProcess starts the test binary as wallet-service with env as its
-// configuration.
+// configuration. What env leaves out and the service needs is filled in: a
+// free port for the gRPC API, the broker of the stand, and the connection
+// string of the requests for that of the background.
 func startProcess(t *testing.T, env map[string]string) *serviceProcess {
 	t.Helper()
+	createTopics(t)
+	env = maps.Clone(env)
+	for key, value := range map[string]string{
+		"WALLET_GRPC_ADDR":           "127.0.0.1:0",
+		"WALLET_KAFKA_BROKERS":       strings.Join(theStand.KafkaBrokers(t), ","),
+		"WALLET_WORKER_POSTGRES_DSN": env["WALLET_POSTGRES_DSN"],
+	} {
+		if _, set := env[key]; !set {
+			env[key] = value
+		}
+	}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatalf("path of the test binary: %v", err)
@@ -603,8 +634,8 @@ func (c *testCollector) traceIDs() []string {
 
 // The defaults of the service must be the values of .env.example: the stand
 // is built from that file, and the README starts the service with it as the
-// environment. The connection string is the exception: it has no default in
-// the code, so the file only has to set it.
+// environment. The connection strings are the exception: they have no
+// default in the code, so the file only has to set them.
 func TestDefaultsMatchEnvExample(t *testing.T) {
 	data, err := os.ReadFile("../../.env.example")
 	if err != nil {
@@ -620,9 +651,12 @@ func TestDefaultsMatchEnvExample(t *testing.T) {
 		}
 	}
 
-	defaults, err := configFromEnv([]string{"WALLET_POSTGRES_DSN=" + example["WALLET_POSTGRES_DSN"]})
+	defaults, err := configFromEnv([]string{
+		"WALLET_POSTGRES_DSN=" + example["WALLET_POSTGRES_DSN"],
+		"WALLET_WORKER_POSTGRES_DSN=" + example["WALLET_WORKER_POSTGRES_DSN"],
+	})
 	if err != nil {
-		t.Fatalf("configFromEnv with the connection string of .env.example alone: %v", err)
+		t.Fatalf("configFromEnv with the connection strings of .env.example alone: %v", err)
 	}
 	fromExample, err := configFromEnv(exampleEnviron)
 	if err != nil {
@@ -633,12 +667,23 @@ func TestDefaultsMatchEnvExample(t *testing.T) {
 		variable string
 	}{
 		{variable: "WALLET_HTTP_ADDR"},
+		{variable: "WALLET_GRPC_ADDR"},
 		{variable: "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"},
 		{variable: "WALLET_SHUTDOWN_TIMEOUT"},
 		{variable: "WALLET_POSTGRES_DSN"},
 		{variable: "WALLET_POSTGRES_POOL_MAX_CONNS"},
+		{variable: "WALLET_WORKER_POSTGRES_DSN"},
+		{variable: "WALLET_WORKER_POSTGRES_POOL_MAX_CONNS"},
 		{variable: "WALLET_RECONCILE_INTERVAL"},
 		{variable: "WALLET_RECONCILE_TIMEOUT"},
+		{variable: "WALLET_KAFKA_BROKERS"},
+		{variable: "WALLET_CURRENCIES"},
+		{variable: "WALLET_STAKE_MIN"},
+		{variable: "WALLET_STAKE_MAX"},
+		{variable: "WALLET_LINE_STALE_AFTER"},
+		{variable: "WALLET_IDEMPOTENCY_WAIT"},
+		{variable: "WALLET_IDEMPOTENCY_TTL"},
+		{variable: "WALLET_GRPC_DEFAULT_TIMEOUT"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.variable, func(t *testing.T) {
@@ -647,7 +692,7 @@ func TestDefaultsMatchEnvExample(t *testing.T) {
 			}
 		})
 	}
-	if defaults != fromExample {
+	if !reflect.DeepEqual(defaults, fromExample) {
 		t.Errorf("defaults in the code = %+v, .env.example gives %+v", defaults, fromExample)
 	}
 }

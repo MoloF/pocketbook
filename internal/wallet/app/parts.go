@@ -1,0 +1,216 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+
+	playerv1 "github.com/MoloF/pocketbook/gen/pocketbook/player/v1"
+	"github.com/MoloF/pocketbook/internal/wallet/betting"
+	"github.com/MoloF/pocketbook/pkg/idem"
+	"github.com/MoloF/pocketbook/pkg/kafkax"
+	"github.com/MoloF/pocketbook/pkg/obs"
+	"github.com/MoloF/pocketbook/pkg/outbox"
+)
+
+// playerHandlers is how many handlers of player.events may work on the
+// database at once: two of the four connections of the pool of the
+// background, so that the relay and the checks always find theirs
+// (DEC-100110).
+const playerHandlers = 2
+
+// parts are the pieces of the service that run between its start and its
+// stop.
+type parts struct {
+	// requests is the pool of the gRPC API; worker the pool of everything
+	// in the background. Each leads to an alias of PgBouncer of its own.
+	requests *pgxpool.Pool
+	worker   *pgxpool.Pool
+
+	grpc   *grpc.Server
+	health *health.Server
+
+	line       *betting.Line
+	lineReader *lineReader
+	producer   *kafkax.Producer
+	relay      *outbox.Relay
+	players    *kafkax.Consumer
+	checks     *reconciler
+	keys       *keyCleanup
+	logger     *slog.Logger
+}
+
+// open connects the service to its database, checks that the tables of the
+// shared packages are in its schema, and prepares everything else, with the
+// metrics on /metrics and a watchdog over every loop. Nothing runs yet. On
+// an error nothing is left open.
+func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry) (p *parts, err error) {
+	logger := telemetry.Logger
+	p = &parts{logger: logger}
+	defer func() {
+		if err != nil {
+			p.close(logger)
+			p = nil
+		}
+	}()
+
+	if p.requests, err = openPool(ctx, cfg.PostgresDSN, cfg.PostgresPoolMaxConns, "WALLET_POSTGRES_DSN"); err != nil {
+		return p, err
+	}
+	if p.worker, err = openPool(ctx, cfg.WorkerPostgresDSN, cfg.WorkerPostgresPoolMaxConns, "WALLET_WORKER_POSTGRES_DSN"); err != nil {
+		return p, err
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	if err := errors.Join(idem.Check(checkCtx, p.requests), outbox.Check(checkCtx, p.requests)); err != nil {
+		return p, err
+	}
+
+	watchdog, err := obs.NewWatchdog(logger, obs.DefaultWatchdogConfig())
+	if err != nil {
+		return p, err
+	}
+	topics := cfg.topicsOrStand()
+	bettingConfig, err := cfg.betting()
+	if err != nil {
+		return p, err
+	}
+
+	p.line = betting.NewLine(cfg.LineStaleAfter, time.Now)
+	if p.lineReader, err = newLineReader(cfg.KafkaBrokers, topics.line, p.line, logger, watchdog); err != nil {
+		return p, err
+	}
+	api, err := betting.NewServer(bettingConfig, p.requests, p.line, logger)
+	if err != nil {
+		return p, err
+	}
+	p.grpc, p.health = newGRPCServer(api, logger, telemetry.Tracer(), cfg.GRPCDefaultTimeout)
+
+	if p.producer, err = kafkax.NewProducer(kafkax.ProducerConfig{Brokers: cfg.KafkaBrokers}); err != nil {
+		return p, err
+	}
+	if p.relay, err = outbox.NewRelay(outbox.DefaultRelayConfig(), p.worker, p.producer, logger, watchdog); err != nil {
+		return p, err
+	}
+	if p.players, err = newPlayerConsumer(cfg.KafkaBrokers, topics, p.worker, logger, watchdog); err != nil {
+		return p, err
+	}
+	p.checks = newReconciler(p.worker, cfg.ReconcileInterval, cfg.ReconcileTimeout, logger, watchdog)
+	p.keys = newKeyCleanup(p.worker, cfg.keyCleanupEvery(), logger, watchdog)
+
+	metrics := slices.Concat(
+		p.checks.metrics(),
+		poolMetrics(p.requests, requestsPool),
+		poolMetrics(p.worker, workerPool),
+		api.Collectors(),
+		p.relay.Collectors(),
+		p.players.Collectors(),
+		p.lineReader.collectors(),
+		[]prometheus.Collector{lineLag(p.line)},
+		watchdog.Collectors(),
+	)
+	if err := telemetry.Register(metrics...); err != nil {
+		return p, err
+	}
+	return p, nil
+}
+
+// newPlayerConsumer returns the consumer of player.events: the group of the
+// service, which applies every state of a player to its projection.
+func newPlayerConsumer(brokers []string, topics topics, pool *pgxpool.Pool, logger *slog.Logger, watchdog *obs.Watchdog) (*kafkax.Consumer, error) {
+	cfg := kafkax.DefaultConsumerConfig()
+	cfg.Brokers, cfg.Group, cfg.Topics = brokers, topics.playersGroup, []string{topics.players}
+	consumer, err := kafkax.NewConsumer(cfg, logger, watchdog)
+	if err != nil {
+		return nil, err
+	}
+	turns := make(chan struct{}, playerHandlers)
+	err = kafkax.Handle(consumer, func(ctx context.Context, event *playerv1.PlayerUpdated) error {
+		select {
+		case turns <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		defer func() { <-turns }()
+
+		_, err := betting.ApplyPlayer(ctx, pool, event)
+		if errors.Is(err, betting.ErrInvalidPlayer) {
+			return kafkax.Permanent(err)
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return consumer, nil
+}
+
+// lineLag is projection_lag_seconds of the copy of the line, read from it at
+// every scrape.
+func lineLag(line *betting.Line) prometheus.Collector {
+	return prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name:        "projection_lag_seconds",
+		Help:        "How far behind its topic a projection is: the time since the last message read of the partition furthest behind, zero when the reader is at the end of every partition.",
+		ConstLabels: prometheus.Labels{"projection": "line"},
+	}, func() float64 { return line.Lag().Seconds() })
+}
+
+// startBackground starts the loops of the background, each in a goroutine
+// of its own, and returns a channel that is closed when all of them have
+// returned after ctx is cancelled.
+func (p *parts) startBackground(ctx context.Context) <-chan struct{} {
+	var group sync.WaitGroup
+	group.Go(func() { p.lineReader.run(ctx) })
+	group.Go(func() { p.waitForTheLine(ctx) })
+	group.Go(func() { p.relay.Run(ctx) })
+	group.Go(func() {
+		if err := p.players.Run(ctx); err != nil {
+			p.logger.Error("the consumer of player.events did not start", "error", err.Error())
+		}
+	})
+	group.Go(func() { p.checks.run(ctx) })
+	group.Go(func() { p.keys.run(ctx) })
+
+	done := make(chan struct{})
+	go func() {
+		group.Wait()
+		close(done)
+	}()
+	return done
+}
+
+// waitForTheLine opens the API to bets once the copy of the line has caught
+// up with its topic: until then the gRPC health service answers NOT_SERVING
+// and PlaceBet UNAVAILABLE (DEC-100112).
+func (p *parts) waitForTheLine(ctx context.Context) {
+	select {
+	case <-p.line.Ready():
+		setServing(p.health, true)
+		p.logger.Info("the line is read up to date: the service takes bets")
+	case <-ctx.Done():
+	}
+}
+
+// close closes what open opened, the producer and the pools; what was never
+// opened is skipped.
+func (p *parts) close(logger *slog.Logger) {
+	if p.producer != nil {
+		p.producer.Close()
+	}
+	for _, pool := range []struct {
+		pool *pgxpool.Pool
+		name string
+	}{{p.requests, requestsPool}, {p.worker, workerPool}} {
+		if pool.pool != nil && !closePool(pool.pool) {
+			logger.Warn("PostgreSQL connections not closed before shutdown", "pool", pool.name, "waited", poolCloseTimeout.String())
+		}
+	}
+}
