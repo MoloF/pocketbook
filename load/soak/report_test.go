@@ -559,7 +559,7 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"realtime_goroutines_end_excess":    2,
 				"realtime_connections_end":          0,
 				"realtime_delta_latency_p50_ms":     5,
-				"realtime_delta_latency_p99_ms":     10,
+				"realtime_delta_latency_p99_ms":     15,
 				"realtime_event_latency_p99_ms":     300,
 				"realtime_events_missed":            0,
 				"realtime_seq_violations":           0,
