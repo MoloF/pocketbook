@@ -10,8 +10,9 @@ import (
 )
 
 // allBudgets is the budgets object of a profile that sets every budget.
-// Eleven of them are about the bets, so the profile has to place them:
-// soakRates, in the place of the rate, makes it.
+// Eleven of them are about the bets and nineteen about the chain of the
+// feed, so the profile has to place bets and have a feed: soakRates, in the
+// place of the rate, makes it.
 const allBudgets = `{
 	"latency_p50_ms": 5, "latency_p95_ms": 20, "latency_p99_ms": 50, "latency_worst_ms": 1000,
 	"errors": 0, "hangs": 0,
@@ -19,18 +20,26 @@ const allBudgets = `{
 	"goroutines_slope_per_min": 1, "goroutines_peak": 400,
 	"rate_share": 0.95,
 	"ledger_invariant_violations": 0, "reconcile_age_worst_s": 15, "pool_in_use_share": 0.9,
-	"watchdog_stalls": 0, "outbox_age_worst_s": 1, "consumer_lag_worst": 100, "projection_lag_worst_s": 5,
+	"watchdog_stalls": 0, "dlq_messages": 0, "outbox_age_worst_s": 1, "consumer_lag_worst": 100, "projection_lag_worst_s": 5,
 	"bet_latency_p50_ms": 20, "bet_latency_p95_ms": 50, "bet_latency_p99_ms": 100, "bet_latency_worst_ms": 2000,
 	"bet_errors": 0, "bet_rate_share": 0.95, "idempotency_violations": 0,
 	"events_lost": 0, "events_duplicate_effects": 0, "event_latency_p50_ms": 150, "event_latency_p99_ms": 500,
-	"pgbouncer_wait_worst_ms": 100, "pgbouncer_wait_per_xact_ms": 5
+	"pgbouncer_wait_worst_ms": 100, "pgbouncer_wait_per_xact_ms": 5,
+	"feed_rate_share": 0.95, "line_latency_p50_ms": 50, "line_latency_p99_ms": 200,
+	"line_updates_lost": 0, "line_version_regressions": 0, "line_consumer_lag_worst": 100,
+	"line_selections_peak": 1500, "line_restore_worst_s": 10,
+	"catalog_age_worst_s": 5, "catalog_mismatches": 0, "redis_used_memory_peak_mib": 32,
+	"line_rss_slope_mib_per_min": 1, "line_rss_peak_mib": 100,
+	"line_goroutines_slope_per_min": 1, "line_goroutines_peak": 300,
+	"feed_rss_slope_mib_per_min": 1, "feed_rss_peak_mib": 80,
+	"feed_goroutines_slope_per_min": 1, "feed_goroutines_peak": 50
 }`
 
 // smokeRates is the five rates of a smoke that places bets.
-const smokeRates = `"rate": 20, "bet_rate": 10, "read_rate": 4, "line_rate": 20, "player_rate": 1`
+const smokeRates = `"rate": 20, "bet_rate": 10, "read_rate": 4, "feed_rate": 20, "player_rate": 1`
 
 // soakRates is the five rates of the soak profile.
-const soakRates = `"rate": 100, "bet_rate": 50, "read_rate": 20, "line_rate": 100, "player_rate": 1`
+const soakRates = `"rate": 100, "bet_rate": 50, "read_rate": 20, "feed_rate": 100, "player_rate": 1`
 
 func writeBudgets(t *testing.T, content string) string {
 	t.Helper()
@@ -208,10 +217,50 @@ func TestLoadProfile(t *testing.T) {
 			wantErr: "budget bet_latency_p50_ms is set and bet_rate is not",
 		},
 		{
-			name:    "bets without the line to place them against",
+			name:    "bets without the feed to make the line they are placed against",
 			file:    `{"smoke": {"rate": 20, "bet_rate": 10, "read_rate": 4, "player_rate": 1, "duration": "30s", "budgets": {"errors": 0}}}`,
 			profile: "smoke",
-			wantErr: "bet_rate, read_rate, line_rate and player_rate are all set or all zero",
+			wantErr: "bet_rate, read_rate, feed_rate and player_rate are all set or all zero",
+		},
+		{
+			// The budgets of the chain, like those of the bets, have nothing
+			// to measure without the processes that make it.
+			name:    "a budget of the chain in a profile without a feed",
+			file:    `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"errors": 0, "line_updates_lost": 0}}}`,
+			profile: "smoke",
+			wantErr: "budget line_updates_lost is set and feed_rate is not: the run would have no feed to judge",
+		},
+		{
+			name:    "a budget of the memory of line-service in a profile without a feed",
+			file:    `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"errors": 0, "line_rss_peak_mib": 100}}}`,
+			profile: "smoke",
+			wantErr: "budget line_rss_peak_mib is set and feed_rate is not",
+		},
+		{
+			name:    "a budget of the catalog in a profile without a feed",
+			file:    `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"errors": 0, "catalog_mismatches": 0}}}`,
+			profile: "smoke",
+			wantErr: "budget catalog_mismatches is set and feed_rate is not",
+		},
+		{
+			name:         "the budgets of the chain with a feed",
+			file:         `{"smoke": {` + smokeRates + `, "duration": "30s", "budgets": {"line_updates_lost": 0, "line_version_regressions": 0, "catalog_mismatches": 0}}}`,
+			profile:      "smoke",
+			wantDuration: 30 * time.Second,
+		},
+		{
+			name:    "the share of the feed above one",
+			file:    `{"smoke": {` + smokeRates + `, "duration": "30s", "budgets": {"feed_rate_share": 95}}}`,
+			profile: "smoke",
+			wantErr: "feed_rate_share is 95",
+		},
+		{
+			// The rate of the line the harness published until RM-0006 is
+			// gone: feed-simulator publishes the feed now.
+			name:    "the rate of the line the harness published",
+			file:    `{"smoke": {"rate": 20, "bet_rate": 10, "read_rate": 4, "line_rate": 20, "player_rate": 1, "duration": "30s", "budgets": {"errors": 0}}}`,
+			profile: "smoke",
+			wantErr: `unknown field "line_rate"`,
 		},
 		{
 			name:    "states of the players without bets",
@@ -221,15 +270,15 @@ func TestLoadProfile(t *testing.T) {
 		},
 		{
 			name:    "negative bet rate",
-			file:    `{"smoke": {"rate": 20, "bet_rate": -1, "read_rate": 4, "line_rate": 20, "player_rate": 1, "duration": "30s", "budgets": {"errors": 0}}}`,
+			file:    `{"smoke": {"rate": 20, "bet_rate": -1, "read_rate": 4, "feed_rate": 20, "player_rate": 1, "duration": "30s", "budgets": {"errors": 0}}}`,
 			profile: "smoke",
 			wantErr: "bet_rate is -1",
 		},
 		{
-			name:    "a line faster than a ticker hands out",
-			file:    `{"smoke": {"rate": 20, "bet_rate": 10, "read_rate": 4, "line_rate": 1001, "player_rate": 1, "duration": "30s", "budgets": {"errors": 0}}}`,
+			name:    "a feed faster than the harness takes",
+			file:    `{"smoke": {"rate": 20, "bet_rate": 10, "read_rate": 4, "feed_rate": 1001, "player_rate": 1, "duration": "30s", "budgets": {"errors": 0}}}`,
 			profile: "smoke",
-			wantErr: "line_rate is 1001",
+			wantErr: "feed_rate is 1001",
 		},
 		{
 			name:    "a budget of the loads that are gone",
@@ -316,10 +365,10 @@ func TestLoadProfile(t *testing.T) {
 	}
 }
 
-// RM-0001 AC-06, DEC-100005, DEC-100107, RM-0005: a soak checks every one of
-// the thirty-one budgets written down for it. The names are listed here and
-// not taken from the code, so a budget the code stopped asking for is
-// noticed.
+// RM-0001 AC-06, DEC-100005, DEC-100107, RM-0005, RM-0006: a soak checks
+// every one of the fifty-one budgets written down for it. The names are listed
+// here and not taken from the code, so a budget the code stopped asking for
+// is noticed.
 func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 	var limits map[string]float64
 	if err := json.Unmarshal([]byte(allBudgets), &limits); err != nil {
@@ -345,7 +394,7 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 	// With nothing left out the profile is accepted: each refusal below is
 	// about the one missing budget and nothing else in the file.
 	if _, err := loadProfile(soakWithout(t, ""), "soak"); err != nil {
-		t.Fatalf("soak with all thirty-one budgets: %v", err)
+		t.Fatalf("soak with all fifty-one budgets: %v", err)
 	}
 
 	tests := []struct {
@@ -366,6 +415,7 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "reconcile_age_worst_s"},
 		{missing: "pool_in_use_share"},
 		{missing: "watchdog_stalls"},
+		{missing: "dlq_messages"},
 		{missing: "outbox_age_worst_s"},
 		{missing: "consumer_lag_worst"},
 		{missing: "projection_lag_worst_s"},
@@ -382,8 +432,27 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "event_latency_p99_ms"},
 		{missing: "pgbouncer_wait_worst_ms"},
 		{missing: "pgbouncer_wait_per_xact_ms"},
+		{missing: "feed_rate_share"},
+		{missing: "line_latency_p50_ms"},
+		{missing: "line_latency_p99_ms"},
+		{missing: "line_updates_lost"},
+		{missing: "line_version_regressions"},
+		{missing: "line_consumer_lag_worst"},
+		{missing: "line_selections_peak"},
+		{missing: "line_restore_worst_s"},
+		{missing: "catalog_age_worst_s"},
+		{missing: "catalog_mismatches"},
+		{missing: "redis_used_memory_peak_mib"},
+		{missing: "line_rss_slope_mib_per_min"},
+		{missing: "line_rss_peak_mib"},
+		{missing: "line_goroutines_slope_per_min"},
+		{missing: "line_goroutines_peak"},
+		{missing: "feed_rss_slope_mib_per_min"},
+		{missing: "feed_rss_peak_mib"},
+		{missing: "feed_goroutines_slope_per_min"},
+		{missing: "feed_goroutines_peak"},
 	}
-	if len(tests) != len(limits) || len(tests) != 31 || len(tests) != len(budgets{}.named()) {
+	if len(tests) != len(limits) || len(tests) != 51 || len(tests) != len(budgets{}.named()) {
 		t.Fatalf("%d budgets are left out in turn, want each of the %d", len(tests), len(limits))
 	}
 
@@ -396,6 +465,36 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), want) {
 				t.Fatalf("loadProfile error = %q, want it to contain %q", err, want)
+			}
+		})
+	}
+}
+
+// The budgets that need the bets and those that need the feed are listed
+// apart from the rest, so that a profile without either is refused. Each
+// list must hold budgets the whole list knows.
+func TestTheBudgetsOfTheBetsAndOfTheChain(t *testing.T) {
+	all := map[string]bool{}
+	for _, budget := range (budgets{}).named() {
+		all[budget.name] = true
+	}
+	tests := []struct {
+		name  string
+		of    []namedBudget
+		count int
+	}{
+		{name: "the bets", of: (budgets{}).ofBets(), count: 11},
+		{name: "the chain", of: (budgets{}).ofChain(), count: 19},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if len(tt.of) != tt.count {
+				t.Errorf("%d budgets of %s, want %d", len(tt.of), tt.name, tt.count)
+			}
+			for _, budget := range tt.of {
+				if !all[budget.name] {
+					t.Errorf("the budget %s of %s is in no profile", budget.name, tt.name)
+				}
 			}
 		})
 	}

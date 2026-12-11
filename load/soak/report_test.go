@@ -11,12 +11,14 @@ import (
 
 // soakReport is the report of a healthy five-minute soak: memory that grows
 // by half a MiB a minute from 100 MiB, 60 goroutines, the bets of
-// healthyBets, and the pools of PgBouncer of fiveMinutesOfPgBouncerSamples.
+// healthyBets, the chain of healthyChain and the pools of PgBouncer of
+// fiveMinutesOfPgBouncerSamples.
 func soakReport(t *testing.T) report {
 	t.Helper()
 	p := soakOfFiveMinutes()
 	samples := fiveMinutesOfSamples(growing(100, 0.5), flat(60))
-	measured, err := measure(p, healthySummary(), samples, healthyBets())
+	chainSamples := fiveMinutesOfChainSamples(growing(40, 0.2), flat(20))
+	measured, err := measure(p, healthySummary(), samples, healthyBets(), healthyChain(), chainSamples)
 	if err != nil {
 		t.Fatalf("measure: %v", err)
 	}
@@ -31,12 +33,14 @@ func soakReport(t *testing.T) report {
 		Duration:         p.Duration,
 		Rate:             p.Rate,
 		BetRate:          p.BetRate,
+		FeedRate:         p.FeedRate,
 		Host:             thisHost(),
 		Passed:           allPass(checks),
 		Failures:         []string{},
 		Checks:           checks,
 		Outcome:          &measured,
 		Samples:          samples,
+		ChainSamples:     chainSamples,
 		PgBouncerSamples: pgbouncerSamples,
 	}
 }
@@ -118,6 +122,34 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 		{path: "outcome.bets.events_duplicate_effects", want: 0.0},
 		{path: "outcome.bets.event_latency_ms.p50", want: 40.0},
 		{path: "outcome.bets.event_latency_ms.p99", want: 120.0},
+		{path: "outcome.line_selections_peak", want: 500.0},
+		{path: "outcome.chain.feed_seed", want: 4242.0},
+		{path: "outcome.chain.updates_seen", want: 30100.0},
+		{path: "outcome.chain.updates_in_window", want: 30000.0},
+		{path: "outcome.chain.feed_rate_share", want: 1.0},
+		{path: "outcome.chain.line_updates_seen", want: 27000.0},
+		{path: "outcome.chain.tombstones_seen", want: 600.0},
+		{path: "outcome.chain.line_latency_ms.p50", want: 8.0},
+		{path: "outcome.chain.line_latency_ms.p99", want: 35.0},
+		{path: "outcome.chain.line_updates_lost", want: 0.0},
+		{path: "outcome.chain.line_updates_excused", want: 0.0},
+		{path: "outcome.chain.line_updates_in_flight", want: 0.0},
+		{path: "outcome.chain.line_version_regressions", want: 0.0},
+		{path: "outcome.chain.line_selections_peak.line-service", want: 500.0},
+		{path: "outcome.chain.line_selections_peak.wallet-service", want: 500.0},
+		{path: "outcome.chain.restore_s.line-service", want: 1.5},
+		{path: "outcome.chain.restore_s.wallet-service", want: 0.8},
+		{path: "outcome.chain.line_consumer_lag_worst", want: 2.0},
+		{path: "outcome.chain.catalog_age_worst_s", want: 1.0},
+		{path: "outcome.chain.redis_used_memory_peak_mib", want: 4.0},
+		{path: "outcome.chain.line_rss_peak_mib", want: 41.0},
+		{path: "outcome.chain.line_goroutines_peak", want: 40.0},
+		{path: "outcome.chain.feed_rss_peak_mib", want: 20.0},
+		{path: "outcome.chain.feed_goroutines_peak", want: 20.0},
+		{path: "outcome.chain.line_watchdog_stalls", want: 0.0},
+		{path: "outcome.chain.feed_watchdog_stalls", want: 0.0},
+		{path: "outcome.chain.catalog_mismatches", want: 0.0},
+		{path: "outcome.chain.catalog_settling", want: 0.0},
 	}
 	for _, tt := range fields {
 		t.Run(tt.path, func(t *testing.T) {
@@ -141,9 +173,11 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 
 	t.Run("one check for each budget, for each pool where a budget holds per pool", func(t *testing.T) {
 		checks, _ := document["checks"].([]any)
-		// The budget of the pools of the service and the two of PgBouncer
-		// are a check per pool: two pools of each.
-		if want := len(soakOfFiveMinutes().Budgets.named()) - 3 + 2 + 2*2; len(checks) != want {
+		// The budget of the pools of the service, the two of PgBouncer, the
+		// two of the chain that hold per process and the one of the dead
+		// letters are a check each: two pools, two pools, two copies of the
+		// line and two services that open, and three consumer groups.
+		if want := len(soakOfFiveMinutes().Budgets.named()) - 6 + 2 + 2*2 + 2*2 + 3; len(checks) != want {
 			t.Fatalf("the report has %d checks, want %d", len(checks), want)
 		}
 		for _, entry := range checks {
@@ -166,6 +200,7 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 			"at_seconds": 300.0, "rss_mib": 102.5, "goroutines": 60.0,
 			"ledger_invariant_violations": 0.0, "reconcile_age_seconds": 2.0, "watchdog_stalls": 0.0,
 			"outbox_pending_rows": 0.0, "outbox_oldest_age_seconds": 0.0, "consumer_lag": 0.0, "projection_lag_seconds": 0.0,
+			"line_selections": 500.0,
 		}
 		if len(last) != len(want)+1 {
 			t.Errorf("last sample = %v, want exactly the fields of %v and the pools", last, want)
@@ -177,6 +212,28 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 		}
 		if requests, _ := field(last, "pools.requests.max"); requests != 10.0 {
 			t.Errorf("last sample: the size of the pool of the requests = %v, want 10", requests)
+		}
+	})
+
+	t.Run("the chain over time", func(t *testing.T) {
+		samples, _ := document["chain_samples"].([]any)
+		if len(samples) != 61 {
+			t.Fatalf("the report has %d samples of the chain, want the 61 of the run", len(samples))
+		}
+		last, _ := samples[len(samples)-1].(map[string]any)
+		want := map[string]any{
+			"at_seconds": 300.0, "line_rss_mib": 41.0, "line_goroutines": 40.0, "line_selections": 500.0,
+			"line_watchdog_stalls": 0.0, "line_consumer_lag": 2.0, "catalog_age_seconds": 1.0,
+			"feed_rss_mib": 20.0, "feed_goroutines": 20.0, "feed_watchdog_stalls": 0.0,
+			"redis_used_memory_mib": 4.0,
+		}
+		if len(last) != len(want) {
+			t.Errorf("last sample of the chain = %v, want exactly the fields of %v", last, want)
+		}
+		for key, value := range want {
+			if last[key] != value {
+				t.Errorf("last sample of the chain: %s = %v, want %v", key, last[key], value)
+			}
 		}
 	})
 
@@ -199,6 +256,19 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 	})
 }
 
+// tableRows is the number of rows of the table under the heading, and zero
+// when the report has no such heading.
+func tableRows(t *testing.T, markdown, heading string) int {
+	t.Helper()
+	_, under, found := strings.Cut(markdown, heading+"\n\n")
+	if !found {
+		return 0
+	}
+	table, _, _ := strings.Cut(under, "\n#")
+	// The header and the line under it, then a row a sample.
+	return strings.Count(strings.TrimRight(table, "\n"), "\n") - 1
+}
+
 // The Markdown file is the report a person reads and the pull request quotes.
 func TestMarkdownReport(t *testing.T) {
 	passing := soakReport(t)
@@ -218,9 +288,10 @@ func TestMarkdownReport(t *testing.T) {
 	broken.Checks = judge(soakOfFiveMinutes().Budgets, *broken.Outcome)
 	broken.Passed = false
 
-	// A profile that places no bets.
+	// A profile that places no bets and has no feed.
 	requestsOnly := soakReport(t)
 	requestsOnly.BetRate, requestsOnly.Outcome.Bets = 0, nil
+	requestsOnly.FeedRate, requestsOnly.Outcome.Chain, requestsOnly.ChainSamples = 0, nil, nil
 	requestsOnly.Checks = judge(soakOfFiveMinutes().Budgets, *requestsOnly.Outcome)
 
 	// A profile that does not judge the waits in PgBouncer.
@@ -232,7 +303,7 @@ func TestMarkdownReport(t *testing.T) {
 	crashed := soakReport(t)
 	crashed.Passed, crashed.Outcome, crashed.Checks = false, nil, nil
 	crashed.Failures = []string{"the service exited during the run: exit status 2"}
-	crashed.Samples = crashed.Samples[:7]
+	crashed.Samples, crashed.ChainSamples = crashed.Samples[:7], crashed.ChainSamples[:7]
 
 	tests := []struct {
 		name   string
@@ -241,8 +312,9 @@ func TestMarkdownReport(t *testing.T) {
 		want       []string
 		wantAbsent []string
 		// wantRows is the number of rows in the table of the service over
-		// time.
-		wantRows int
+		// time, wantChainRows in the table of the chain over time.
+		wantRows      int
+		wantChainRows int
 	}{
 		{
 			name:   "a soak within its budgets",
@@ -250,7 +322,8 @@ func TestMarkdownReport(t *testing.T) {
 			want: []string{
 				"# Load report: soak, PASS",
 				"- Load: GET /healthz at 100 requests/s for 5m0s",
-				"- Bets: 50 PlaceBet/s over gRPC, 500 selections, 100 players in USD, EUR, USDT; the harness publishes the line and the players",
+				"- Bets: 50 PlaceBet/s over gRPC against the line of line-service, 100 players in USD, EUR, USDT; the harness publishes the players",
+				"- Chain: feed-simulator at 100 updates of odds/s with the seed 4242, line-service, wallet-service",
 				"| Requests | 30000, 100 per second, 100% of the target rate |",
 				"| Pool requests of wallet-service in use, highest in a sample | 10% |",
 				"| Pool worker of wallet-service in use, highest in a sample | 25% |",
@@ -266,9 +339,28 @@ func TestMarkdownReport(t *testing.T) {
 				"| wallet_load/wallet | 12.25 | 3 | 9000 | 45 | 0.005 |",
 				"| bet p99, ms | 15 | <= 100 | ok |",
 				"| PgBouncer wait per transaction wallet_load/wallet, ms | 0.005 | <= 5 | ok |",
+				"## Chain",
+				"| Seed of the feed | 4242 |",
+				"| Updates of odds read from feed.odds | 30100, 30000 inside the load, 100% of the target rate |",
+				"| States of the line read from line.odds | 27000, and 600 tombstones |",
+				"| Feed to line latency p50 / p95 / p99 / worst, ms | 8 / 20 / 35 / 120 |",
+				"| Updates lost | 0, 0 excused by the close of their market, 0 still on their way |",
+				"| Selections of the line of line-service, highest in a sample | 500 |",
+				"| Selections of the line of wallet-service, highest in a sample | 500 |",
+				"| Time line-service took to open | 1.5 s |",
+				"| Time wallet-service took to open | 0.8 s |",
+				"| Mismatches of the catalog in Redis | 0, 0 matches still settling |",
+				"| RSS of line-service | slope 0.2 MiB/min, peak 41 MiB |",
+				"| RSS of feed-simulator | slope 0 MiB/min, peak 20 MiB |",
+				"| line updates lost, updates | 0 | <= 0 | ok |",
+				"| catalog mismatches, mismatches | 0 | <= 0 | ok |",
+				"| restore line-service, s | 1.5 | <= 10 | ok |",
+				"| line selections peak wallet-service, selections | 500 | <= 800 | ok |",
+				"| feed rate, % of target | 100 | >= 95 | ok |",
 			},
-			wantAbsent: []string{"EXCEEDED", "## Failures", "First error", "First violation"},
-			wantRows:   61,
+			wantAbsent:    []string{"EXCEEDED", "## Failures", "First error", "First violation"},
+			wantRows:      61,
+			wantChainRows: 61,
 		},
 		{
 			name:   "a soak whose bets went wrong",
@@ -284,27 +376,30 @@ func TestMarkdownReport(t *testing.T) {
 				"| idempotency violations, keys | 1 | <= 0 | EXCEEDED |",
 				"| events lost, events | 1 | <= 0 | EXCEEDED |",
 			},
-			wantRows: 61,
+			wantRows:      61,
+			wantChainRows: 61,
 		},
 		{
 			name:       "a run without bets",
 			report:     requestsOnly,
 			want:       []string{"# Load report: soak, PASS"},
-			wantAbsent: []string{"- Bets:", "## Bets", "bet p50"},
+			wantAbsent: []string{"- Bets:", "## Bets", "bet p50", "- Chain:", "## Chain", "line updates lost"},
 			wantRows:   61,
 		},
 		{
-			name:       "a run that does not judge the waits in PgBouncer",
-			report:     withoutPgBouncer,
-			want:       []string{"# Load report: soak, PASS"},
-			wantAbsent: []string{"PgBouncer"},
-			wantRows:   61,
+			name:          "a run that does not judge the waits in PgBouncer",
+			report:        withoutPgBouncer,
+			want:          []string{"# Load report: soak, PASS"},
+			wantAbsent:    []string{"PgBouncer"},
+			wantRows:      61,
+			wantChainRows: 61,
 		},
 		{
-			name:     "a soak with hangs",
-			report:   exceeded,
-			want:     []string{"# Load report: soak, FAIL", "| hangs, requests | 2 | <= 0 | EXCEEDED |"},
-			wantRows: 61,
+			name:          "a soak with hangs",
+			report:        exceeded,
+			want:          []string{"# Load report: soak, FAIL", "| hangs, requests | 2 | <= 0 | EXCEEDED |"},
+			wantRows:      61,
+			wantChainRows: 61,
 		},
 		{
 			name:   "a run the service did not survive",
@@ -314,8 +409,9 @@ func TestMarkdownReport(t *testing.T) {
 				"## Failures",
 				"- the service exited during the run: exit status 2",
 			},
-			wantAbsent: []string{"## Measured", "## Budgets"},
-			wantRows:   7,
+			wantAbsent:    []string{"## Measured", "## Budgets", "## Chain\n"},
+			wantRows:      7,
+			wantChainRows: 7,
 		},
 	}
 
@@ -336,13 +432,11 @@ func TestMarkdownReport(t *testing.T) {
 					t.Errorf("the report contains %q:\n%s", absent, markdown)
 				}
 			}
-			_, series, found := strings.Cut(markdown, "## Service over time\n\n")
-			if !found {
-				t.Fatalf("the report has no table of the service over time:\n%s", markdown)
-			}
-			// The header and the line under it, then a row a sample.
-			if rows := strings.Count(series, "\n") - 2; rows != tt.wantRows {
+			if rows := tableRows(t, markdown, "## Service over time"); rows != tt.wantRows {
 				t.Errorf("the table of the service over time has %d rows, want %d", rows, tt.wantRows)
+			}
+			if rows := tableRows(t, markdown, "## Chain over time"); rows != tt.wantChainRows {
+				t.Errorf("the table of the chain over time has %d rows, want %d", rows, tt.wantChainRows)
 			}
 		})
 	}
@@ -361,7 +455,7 @@ func TestMarkdownReport(t *testing.T) {
 func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 	tests := []struct {
 		profile  string
-		rates    [5]int // rate, bet_rate, read_rate, line_rate, player_rate
+		rates    [5]int // rate, bet_rate, read_rate, feed_rate, player_rate
 		duration time.Duration
 		budgets  map[string]float64
 	}{
@@ -381,7 +475,11 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"ledger_invariant_violations": 0,
 				"reconcile_age_worst_s":       15,
 				"watchdog_stalls":             0,
+				"dlq_messages":                0,
 				"pgbouncer_wait_worst_ms":     100,
+				"line_updates_lost":           0,
+				"line_version_regressions":    0,
+				"catalog_mismatches":          0,
 			},
 		},
 		{
@@ -404,6 +502,7 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"reconcile_age_worst_s":       15,
 				"pool_in_use_share":           0.9,
 				"watchdog_stalls":             0,
+				"dlq_messages":                0,
 				"outbox_age_worst_s":          1,
 				"consumer_lag_worst":          100,
 				"projection_lag_worst_s":      5,
@@ -420,6 +519,26 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"event_latency_p99_ms":        500,
 				"pgbouncer_wait_worst_ms":     100,
 				"pgbouncer_wait_per_xact_ms":  5,
+				// The chain of the feed, RM-0006.
+				"feed_rate_share":               0.95,
+				"line_latency_p50_ms":           50,
+				"line_latency_p99_ms":           200,
+				"line_updates_lost":             0,
+				"line_version_regressions":      0,
+				"line_consumer_lag_worst":       100,
+				"line_selections_peak":          1500,
+				"line_restore_worst_s":          10,
+				"catalog_age_worst_s":           5,
+				"catalog_mismatches":            0,
+				"redis_used_memory_peak_mib":    32,
+				"line_rss_slope_mib_per_min":    1,
+				"line_rss_peak_mib":             100,
+				"line_goroutines_slope_per_min": 1,
+				"line_goroutines_peak":          300,
+				"feed_rss_slope_mib_per_min":    1,
+				"feed_rss_peak_mib":             80,
+				"feed_goroutines_slope_per_min": 1,
+				"feed_goroutines_peak":          50,
 			},
 		},
 	}
@@ -430,7 +549,7 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("loadProfile: %v", err)
 			}
-			if got := [5]int{p.Rate, p.BetRate, p.ReadRate, p.LineRate, p.PlayerRate}; got != tt.rates {
+			if got := [5]int{p.Rate, p.BetRate, p.ReadRate, p.FeedRate, p.PlayerRate}; got != tt.rates {
 				t.Errorf("rates = %v, want %v", got, tt.rates)
 			}
 			if got := time.Duration(p.Duration); got != tt.duration {

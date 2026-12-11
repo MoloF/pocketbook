@@ -10,6 +10,14 @@ import (
 
 const bytesInMiB = 1024 * 1024
 
+// The processes of a run, as the report and the checks per process name
+// them.
+const (
+	walletProcess = "wallet-service"
+	lineProcess   = "line-service"
+	feedProcess   = "feed-simulator"
+)
+
 // k6Summary is the result load/healthz.js writes when the load ends.
 type k6Summary struct {
 	// Requests is the number of requests that ended, with a reply or not.
@@ -51,10 +59,31 @@ type sample struct {
 	// service showed, all its loops together.
 	WatchdogStalls float64
 	// The relay, the consumer and the copy of the line of the service.
-	OutboxPending float64
-	OutboxAge     time.Duration
-	ConsumerLag   float64
-	ProjectionLag time.Duration
+	OutboxPending  float64
+	OutboxAge      time.Duration
+	ConsumerLag    float64
+	ProjectionLag  time.Duration
+	LineSelections float64
+	// DeadLetters is what dlq_messages_total of the service showed, by its
+	// consumer group.
+	DeadLetters map[string]float64
+}
+
+// chainSample is the state of line-service, of feed-simulator and of the
+// Redis of the stand at one moment of the run. The samples of the chain are
+// taken together with those of the service; a run without a feed takes none.
+type chainSample struct {
+	// At is the time since the load started.
+	At   time.Duration
+	Line lineScraped
+	// CatalogAge is how long before the sample the catalog in Redis was last
+	// synced. While it has not been synced once, the age is counted from the
+	// start of line-service.
+	CatalogAge time.Duration
+	Feed       feedScraped
+	// RedisUsedMemoryBytes is used_memory of INFO memory of the shared Redis
+	// of the stand: every service of the stand together.
+	RedisUsedMemoryBytes float64
 }
 
 // outcome is what a run measured, in the units of the budgets.
@@ -87,18 +116,77 @@ type outcome struct {
 	OutboxPendingPeak     float64 `json:"outbox_pending_peak"`
 	ConsumerLagWorst      float64 `json:"consumer_lag_worst"`
 	ProjectionLagWorstS   float64 `json:"projection_lag_worst_s"`
+	// LineSelectionsPeak is the most selections the copy of the line of the
+	// service held in a sample.
+	LineSelectionsPeak float64 `json:"line_selections_peak"`
+	// DeadLetters is, for every consumer group the run judges, the messages
+	// it sent to a dead-letter topic: the last count a sample saw.
+	DeadLetters map[string]float64 `json:"dead_letters"`
 	// Bets is nil when the profile places no bets.
 	Bets *betsOutcome `json:"bets"`
+	// Chain is nil when the profile has no feed.
+	Chain *chainOutcome `json:"chain"`
 	// PgBouncer has the pools of PgBouncer the samples saw; none when the
 	// profile does not judge the waits there.
 	PgBouncer []poolOutcome `json:"pgbouncer"`
 }
 
-// measure turns what k6, the samples and the bets say into the numbers the
-// budgets are written in. bets is nil when the profile places none. It
-// fails when there is nothing to judge: no request was sent, no bet was
-// placed, or the samples are too few to tell a slope.
-func measure(p profile, summary k6Summary, samples []sample, bets *betsOutcome) (outcome, error) {
+// chainOutcome is what the chain of the feed came to: what the harness read
+// of the two topics, what the samples of line-service, of feed-simulator and
+// of Redis showed, and the catalog at the end.
+type chainOutcome struct {
+	// Seed is the scenario of feed-simulator: one number names the whole
+	// feed of the run, and repeats it.
+	Seed uint64 `json:"feed_seed"`
+	chainMeasured
+	// LineSelectionsPeak is, for line-service and for wallet-service, the
+	// most selections its copy of the line held in a sample.
+	LineSelectionsPeak map[string]float64 `json:"line_selections_peak"`
+	// RestoreS is how long each service took to open, in seconds:
+	// line-service to its first 200 on /healthz, wallet-service to SERVING.
+	RestoreS map[string]float64 `json:"restore_s"`
+	// The worst of all the samples.
+	LineConsumerLagWorst   float64 `json:"line_consumer_lag_worst"`
+	CatalogAgeWorstS       float64 `json:"catalog_age_worst_s"`
+	RedisUsedMemoryPeakMiB float64 `json:"redis_used_memory_peak_mib"`
+	// The memory and the goroutines of the two processes, as those of the
+	// service: the slopes over the last two thirds, the peaks over all of
+	// the run.
+	LineRSSSlopeMiBPerMin     float64 `json:"line_rss_slope_mib_per_min"`
+	LineRSSPeakMiB            float64 `json:"line_rss_peak_mib"`
+	LineGoroutinesSlopePerMin float64 `json:"line_goroutines_slope_per_min"`
+	LineGoroutinesPeak        float64 `json:"line_goroutines_peak"`
+	FeedRSSSlopeMiBPerMin     float64 `json:"feed_rss_slope_mib_per_min"`
+	FeedRSSPeakMiB            float64 `json:"feed_rss_peak_mib"`
+	FeedGoroutinesSlopePerMin float64 `json:"feed_goroutines_slope_per_min"`
+	FeedGoroutinesPeak        float64 `json:"feed_goroutines_peak"`
+	// The stalls of the watchdogs of the two processes: the budget
+	// watchdog_stalls counts them with those of the service.
+	LineWatchdogStalls float64 `json:"line_watchdog_stalls"`
+	FeedWatchdogStalls float64 `json:"feed_watchdog_stalls"`
+	// CatalogMismatches is what the comparison of the catalog in Redis with
+	// the line found at the end, CatalogSettling the matches it left out
+	// because the harness had just read a message about them.
+	CatalogMismatches int      `json:"catalog_mismatches"`
+	CatalogSettling   int      `json:"catalog_settling"`
+	Mismatches        []string `json:"mismatches,omitempty"`
+}
+
+// watchdogStalls is what the watchdogs of the chain counted; a run without a
+// feed has none.
+func (o outcome) watchdogStalls() float64 {
+	if o.Chain == nil {
+		return o.ServiceWatchdogStalls
+	}
+	return o.ServiceWatchdogStalls + o.Chain.LineWatchdogStalls + o.Chain.FeedWatchdogStalls
+}
+
+// measure turns what k6, the samples, the bets and the chain say into the
+// numbers the budgets are written in. bets is nil when the profile places
+// none, chain when it has no feed. It fails when there is nothing to judge:
+// no request was sent, no bet was placed, or the samples are too few to tell
+// a slope.
+func measure(p profile, summary k6Summary, samples []sample, bets *betsOutcome, chain *chainOutcome, chainSamples []chainSample) (outcome, error) {
 	run := time.Duration(p.Duration)
 
 	// A load that sent nothing has no errors either, and would pass.
@@ -116,7 +204,9 @@ func measure(p profile, summary k6Summary, samples []sample, bets *betsOutcome) 
 		Dropped:            summary.Dropped,
 		LatencyMs:          summary.LatencyMs,
 		PoolInUsePeakShare: map[string]float64{},
+		DeadLetters:        map[string]float64{walletLineGroup: 0, walletPlayersGroup: 0},
 		Bets:               bets,
+		Chain:              chain,
 	}
 	rss := make([]point, 0, len(samples))
 	goroutines := make([]point, 0, len(samples))
@@ -132,6 +222,10 @@ func measure(p profile, summary k6Summary, samples []sample, bets *betsOutcome) 
 		measured.OutboxPendingPeak = max(measured.OutboxPendingPeak, s.OutboxPending)
 		measured.ConsumerLagWorst = max(measured.ConsumerLagWorst, s.ConsumerLag)
 		measured.ProjectionLagWorstS = max(measured.ProjectionLagWorstS, s.ProjectionLag.Seconds())
+		measured.LineSelectionsPeak = max(measured.LineSelectionsPeak, s.LineSelections)
+		for _, group := range []string{walletLineGroup, walletPlayersGroup} {
+			measured.DeadLetters[group] = max(measured.DeadLetters[group], s.DeadLetters[group])
+		}
 		for name, pool := range s.Pools {
 			if pool.Max > 0 {
 				measured.PoolInUsePeakShare[name] = max(measured.PoolInUsePeakShare[name], pool.Acquired/pool.Max)
@@ -155,7 +249,57 @@ func measure(p profile, summary k6Summary, samples []sample, bets *betsOutcome) 
 		bets.RatePerSecond = float64(bets.Bets) / run.Seconds()
 		bets.RateShare = bets.RatePerSecond / float64(p.BetRate)
 	}
+	if chain != nil {
+		if err := chain.fromSamples(chainSamples, measured.LineSelectionsPeak, run); err != nil {
+			return outcome{}, err
+		}
+		measured.DeadLetters[lineGroup] = 0
+		for _, s := range chainSamples {
+			measured.DeadLetters[lineGroup] = max(measured.DeadLetters[lineGroup], s.Line.DeadLetters)
+		}
+	}
 	return measured, nil
+}
+
+// fromSamples fills in what the samples of line-service, of feed-simulator
+// and of Redis say. selectionsOfTheService is the peak of line_selections of
+// wallet-service: both copies of the line are judged by one budget, each on
+// its own.
+func (c *chainOutcome) fromSamples(samples []chainSample, selectionsOfTheService float64, run time.Duration) error {
+	c.LineSelectionsPeak = map[string]float64{walletProcess: selectionsOfTheService}
+	lineRSS := make([]point, 0, len(samples))
+	lineGoroutines := make([]point, 0, len(samples))
+	feedRSS := make([]point, 0, len(samples))
+	feedGoroutines := make([]point, 0, len(samples))
+	for _, s := range samples {
+		lineRSS = append(lineRSS, point{at: s.At, value: s.Line.RSSBytes / bytesInMiB})
+		lineGoroutines = append(lineGoroutines, point{at: s.At, value: s.Line.Goroutines})
+		feedRSS = append(feedRSS, point{at: s.At, value: s.Feed.RSSBytes / bytesInMiB})
+		feedGoroutines = append(feedGoroutines, point{at: s.At, value: s.Feed.Goroutines})
+		c.LineRSSPeakMiB = max(c.LineRSSPeakMiB, s.Line.RSSBytes/bytesInMiB)
+		c.LineGoroutinesPeak = max(c.LineGoroutinesPeak, s.Line.Goroutines)
+		c.FeedRSSPeakMiB = max(c.FeedRSSPeakMiB, s.Feed.RSSBytes/bytesInMiB)
+		c.FeedGoroutinesPeak = max(c.FeedGoroutinesPeak, s.Feed.Goroutines)
+		c.LineSelectionsPeak[lineProcess] = max(c.LineSelectionsPeak[lineProcess], s.Line.Selections)
+		c.LineConsumerLagWorst = max(c.LineConsumerLagWorst, s.Line.ConsumerLag)
+		c.CatalogAgeWorstS = max(c.CatalogAgeWorstS, s.CatalogAge.Seconds())
+		c.RedisUsedMemoryPeakMiB = max(c.RedisUsedMemoryPeakMiB, s.RedisUsedMemoryBytes/bytesInMiB)
+		c.LineWatchdogStalls = max(c.LineWatchdogStalls, s.Line.WatchdogStalls)
+		c.FeedWatchdogStalls = max(c.FeedWatchdogStalls, s.Feed.WatchdogStalls)
+	}
+
+	var ok bool
+	c.LineRSSSlopeMiBPerMin, ok = theilSen(lastTwoThirds(lineRSS, run))
+	if !ok {
+		return fmt.Errorf("%d samples of the chain in a run of %s: too few in its last two thirds to tell a slope",
+			len(samples), run)
+	}
+	// The four series come from the same samples: if one has a slope, so
+	// have the others.
+	c.LineGoroutinesSlopePerMin, _ = theilSen(lastTwoThirds(lineGoroutines, run))
+	c.FeedRSSSlopeMiBPerMin, _ = theilSen(lastTwoThirds(feedRSS, run))
+	c.FeedGoroutinesSlopePerMin, _ = theilSen(lastTwoThirds(feedGoroutines, run))
+	return nil
 }
 
 // check is one budget next to the value the run measured for it.
@@ -210,7 +354,14 @@ func judge(b budgets, o outcome) []check {
 			})
 		}
 	}
-	atMost("watchdog stalls", "stalls", o.ServiceWatchdogStalls, b.WatchdogStalls)
+	// The watchdogs of every process the harness started: one budget over
+	// all of them.
+	atMost("watchdog stalls", "stalls", o.watchdogStalls(), b.WatchdogStalls)
+	// One budget, a check for every consumer group: the run names the one
+	// that sent a message it could not process.
+	for _, group := range slices.Sorted(maps.Keys(o.DeadLetters)) {
+		atMost("dead letters "+group, "messages", o.DeadLetters[group], b.DeadLetters)
+	}
 	atMost("outbox age worst", "s", o.OutboxAgeWorstS, b.OutboxAgeWorstS)
 	atMost("consumer lag worst", "messages", o.ConsumerLagWorst, b.ConsumerLagWorst)
 	atMost("projection lag worst", "s", o.ProjectionLagWorstS, b.ProjectionLagWorstS)
@@ -234,6 +385,44 @@ func judge(b budgets, o outcome) []check {
 		atMost("duplicate effects", "events", float64(bets.EventsDuplicateEffects), b.EventsDuplicateEffects)
 		atMost("event p50", "ms", bets.EventLatencyMs.P50, b.EventLatencyP50Ms)
 		atMost("event p99", "ms", bets.EventLatencyMs.P99, b.EventLatencyP99Ms)
+	}
+
+	// A profile sets a budget of the chain only when it has a feed.
+	if chain := o.Chain; chain != nil {
+		if b.FeedRateShare != nil {
+			checks = append(checks, check{
+				Name: "feed rate", Unit: "% of target", Value: chain.FeedRateShare * 100, Budget: *b.FeedRateShare * 100,
+				AtLeast: true, Pass: chain.FeedRateShare >= *b.FeedRateShare,
+			})
+		}
+		atMost("line latency p50", "ms", chain.LatencyMs.P50, b.LineLatencyP50Ms)
+		atMost("line latency p99", "ms", chain.LatencyMs.P99, b.LineLatencyP99Ms)
+		atMost("line updates lost", "updates", float64(chain.UpdatesLost), b.LineUpdatesLost)
+		atMost("line version regressions", "states", float64(chain.VersionRegressions), b.LineVersionRegressions)
+		atMost("line consumer lag worst", "messages", chain.LineConsumerLagWorst, b.LineConsumerLagWorst)
+		// One budget, a check for every copy of the line: a copy that grows
+		// is not hidden by one that does not.
+		if b.LineSelectionsPeak != nil {
+			for _, name := range slices.Sorted(maps.Keys(chain.LineSelectionsPeak)) {
+				atMost("line selections peak "+name, "selections", chain.LineSelectionsPeak[name], b.LineSelectionsPeak)
+			}
+		}
+		if b.LineRestoreWorstS != nil {
+			for _, name := range slices.Sorted(maps.Keys(chain.RestoreS)) {
+				atMost("restore "+name, "s", chain.RestoreS[name], b.LineRestoreWorstS)
+			}
+		}
+		atMost("catalog age worst", "s", chain.CatalogAgeWorstS, b.CatalogAgeWorstS)
+		atMost("catalog mismatches", "mismatches", float64(chain.CatalogMismatches), b.CatalogMismatches)
+		atMost("Redis used memory peak", "MiB", chain.RedisUsedMemoryPeakMiB, b.RedisUsedMemoryPeakMiB)
+		atMost("line RSS slope", "MiB/min", chain.LineRSSSlopeMiBPerMin, b.LineRSSSlopeMiBPerMin)
+		atMost("line RSS peak", "MiB", chain.LineRSSPeakMiB, b.LineRSSPeakMiB)
+		atMost("line goroutines slope", "per min", chain.LineGoroutinesSlopePerMin, b.LineGoroutinesSlopePerMin)
+		atMost("line goroutines peak", "goroutines", chain.LineGoroutinesPeak, b.LineGoroutinesPeak)
+		atMost("feed RSS slope", "MiB/min", chain.FeedRSSSlopeMiBPerMin, b.FeedRSSSlopeMiBPerMin)
+		atMost("feed RSS peak", "MiB", chain.FeedRSSPeakMiB, b.FeedRSSPeakMiB)
+		atMost("feed goroutines slope", "per min", chain.FeedGoroutinesSlopePerMin, b.FeedGoroutinesSlopePerMin)
+		atMost("feed goroutines peak", "goroutines", chain.FeedGoroutinesPeak, b.FeedGoroutinesPeak)
 	}
 
 	// As with the pools of the service: a check for every pool of
