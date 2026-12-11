@@ -188,6 +188,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100123](records/DEC/DEC-100123.md) 1) Ставки, чтения и пополнения идут REST через BFF. На старте прогона прог… · docs · accepted
 - [DEC-100124](records/DEC/DEC-100124.md) 1) Realm сам задаёт client scopes basic, roles, organization (addOrganizationId) и kc-admin-api: в 26.8 без н… · docs · accepted
 - [DEC-100125](records/DEC/DEC-100125.md) 1) Ошибки кошелька отвечают постоянным сообщением по коду; текст ста… · docs · accepted
+- [DEC-100126](records/DEC/DEC-100126.md) Основа — PR-100240, меняются пункты 1–3: · docs · accepted
 
 ## Specs
 
