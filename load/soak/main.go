@@ -1,13 +1,14 @@
 // Command soak is the harness behind `make load`. It starts wallet-service,
 // drives it with k6 at the rate of the chosen profile and, when the profile
-// says so, runs two more loads at the same time: operations of the ledger
-// on the database of the stand, and a pipeline of its own that carries
-// events from the outbox through Kafka to a consumer with an inbox. It
-// samples the service while the load runs: its memory and goroutines, what
-// it says of the invariants of its ledger, its pool of connections; and it
-// samples the pipeline and its own process, in which the relay and the
-// consumer run. Then it judges the run against the budgets written next to
-// the scenario and writes a report.
+// says so, places bets at the same time: it publishes the line and the
+// players to Kafka in place of their owners, calls the gRPC API in place of
+// the BFF, reads the events the service sends after its answers, and checks
+// the bets in the database at the end. It samples the service while the
+// load runs: its memory and goroutines, what it says of the invariants of
+// its ledger, its pools of connections, its outbox, its consumer and its
+// copy of the line, and the waits of its pools in PgBouncer. Then it judges
+// the run against the budgets written next to the scenario and writes a
+// report.
 //
 // The exit code is 0 when the run held every budget and 1 otherwise: a budget
 // was exceeded, an event was lost, the service crashed or hung, or there was
@@ -39,6 +40,7 @@ func realMain() int {
 		SampleEvery:    sampleEvery,
 		ReconcileEvery: reconcileEvery,
 		ServiceDSN:     os.Getenv(serviceDSNVariable),
+		WorkerDSN:      os.Getenv(workerDSNVariable),
 		LoadDSN:        os.Getenv(loadDSNVariable),
 		StatsDSN:       os.Getenv(statsDSNVariable),
 	}
@@ -50,6 +52,7 @@ func realMain() int {
 	// the stand runs in a container and on Linux reaches the host through
 	// the bridge gateway, where a service bound to 127.0.0.1 does not listen.
 	flag.StringVar(&cfg.ServiceAddr, "service-addr", "0.0.0.0:8081", "address the service is started on")
+	flag.StringVar(&cfg.ServiceGRPCAddr, "service-grpc-addr", "127.0.0.1:9081", "address the gRPC API of the service is started on")
 	flag.StringVar(&cfg.K6Path, "k6", "bin/k6", "k6 binary")
 	flag.StringVar(&cfg.TracesEndpoint, "traces-endpoint", "http://localhost:4318/v1/traces", "Collector endpoint the service exports spans to")
 	flag.StringVar(&cfg.CollectorHealthURL, "collector-health", "http://127.0.0.1:13133/", "health endpoint of the Collector of the stand")

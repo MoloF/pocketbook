@@ -19,9 +19,10 @@ const minGrowthRun = 5 * time.Minute
 
 const soakProfile = "soak"
 
-// maxLedgerRate is the highest rate of ledger operations a profile may ask
-// for: the harness hands them out by a ticker, one tick an operation.
-const maxLedgerRate = 1000
+// maxBetRate is the highest rate of bets, reads, states of the line or of
+// the players a profile may ask for: the harness hands each out by a
+// ticker, one tick a call.
+const maxBetRate = 1000
 
 // profile is one way to run the scenario: how hard, for how long, and what
 // the run must hold. The profiles are written in the budgets file next to
@@ -31,14 +32,19 @@ type profile struct {
 	Name string `json:"-"`
 	// Rate is the number of GET /healthz requests started per second.
 	Rate int `json:"rate"`
-	// LedgerRate is the number of operations of the ledger the harness
-	// starts per second, straight on the database of the stand, while the
-	// requests run. Zero: the run has no such operations.
-	LedgerRate int `json:"ledger_rate,omitempty"`
-	// PipelineRate is the number of events the harness writes per second
-	// into the outbox of the stand and carries through Kafka to its own
-	// consumer, while the requests run. Zero: the run has no pipeline.
-	PipelineRate int `json:"pipeline_rate,omitempty"`
+	// BetRate is the number of PlaceBet calls the harness starts per
+	// second, over gRPC straight to the service, while the requests run.
+	// Zero: the run places no bets, and the four rates below are zero too.
+	BetRate int `json:"bet_rate,omitempty"`
+	// ReadRate is the number of GetBalance and GetBet calls per second.
+	ReadRate int `json:"read_rate,omitempty"`
+	// LineRate is the number of states of the line, LineUpdated, the
+	// harness publishes per second to line.odds, in place of line-service.
+	LineRate int `json:"line_rate,omitempty"`
+	// PlayerRate is the number of states of a player, PlayerUpdated, the
+	// harness publishes per second to player.events, in place of
+	// player-service.
+	PlayerRate int `json:"player_rate,omitempty"`
 	// Duration is how long the load runs.
 	Duration duration `json:"duration"`
 	Budgets  budgets  `json:"budgets"`
@@ -48,12 +54,11 @@ type profile struct {
 // the soak profile must set every one of them.
 //
 // The first eleven are about the requests and about the process of the
-// service. The next six are about the operations of the ledger, and are set
-// only by a profile that runs them. Three more are about what the service
-// says of its ledger and of its pool of connections. The next eleven came
-// with the pipeline: ten are about it, and are set only by a profile that
-// runs it; the stalls of the watchdogs are counted in the service too. The
-// last one came with PgBouncer: the wait for a server connection there.
+// service. The next three are about what the service says of its ledger and
+// of its pools of connections, then the stalls of its watchdog, the age of
+// its outbox and the lag of its consumer, the lag of its copy of the line.
+// Eleven are about the bets and their events, and are set only by a profile
+// that places bets. The last two are about the waits in PgBouncer.
 type budgets struct {
 	LatencyP50Ms   *float64 `json:"latency_p50_ms,omitempty"`
 	LatencyP95Ms   *float64 `json:"latency_p95_ms,omitempty"`
@@ -73,17 +78,6 @@ type budgets struct {
 	// for example 0.95.
 	RateShare *float64 `json:"rate_share,omitempty"`
 
-	LedgerLatencyP50Ms   *float64 `json:"ledger_latency_p50_ms,omitempty"`
-	LedgerLatencyP95Ms   *float64 `json:"ledger_latency_p95_ms,omitempty"`
-	LedgerLatencyP99Ms   *float64 `json:"ledger_latency_p99_ms,omitempty"`
-	LedgerLatencyWorstMs *float64 `json:"ledger_latency_worst_ms,omitempty"`
-	// LedgerErrors is the number of operations that may fail. A hold
-	// refused for insufficient funds did not fail: it was answered.
-	LedgerErrors *float64 `json:"ledger_errors,omitempty"`
-	// LedgerRateShare is the share of the target rate of the operations the
-	// run must reach at least.
-	LedgerRateShare *float64 `json:"ledger_rate_share,omitempty"`
-
 	// InvariantViolations is the highest value the metric
 	// ledger_invariant_violations of the service may show in a sample.
 	InvariantViolations *float64 `json:"ledger_invariant_violations,omitempty"`
@@ -91,49 +85,60 @@ type budgets struct {
 	// of the ledger may be in a sample: a service that keeps checking keeps
 	// it under its interval.
 	ReconcileAgeWorstS *float64 `json:"reconcile_age_worst_s,omitempty"`
-	// PoolInUseShare is the share of its pool of connections the service
-	// may have in use in a sample, for example 0.9.
+	// PoolInUseShare is the share of a pool of connections the service may
+	// have in use in a sample, for example 0.9: for each of its pools.
 	PoolInUseShare *float64 `json:"pool_in_use_share,omitempty"`
-
-	// PipelineLost is the number of events that may have no effect once
-	// the pipeline was given its time after the last write.
-	PipelineLost *float64 `json:"pipeline_lost,omitempty"`
-	// PipelineDuplicates is the number of effects an event may have beyond
-	// its first: a delivery the inbox did not drop.
-	PipelineDuplicates *float64 `json:"pipeline_duplicates,omitempty"`
-	// PipelineOrderViolations is the number of events that may have their
-	// effect after a later event of their key had its own.
-	PipelineOrderViolations *float64 `json:"pipeline_order_violations,omitempty"`
-	// WatchdogStalls is the number of stalls the watchdogs of the run may
-	// report, all of them together: the one of the service, which watches
-	// the checks of its ledger, and the one of the harness, which watches
-	// the relay and the consumer of the pipeline. It needs no pipeline: the
-	// service has its watchdog either way.
+	// WatchdogStalls is the number of stalls the watchdog of the service may
+	// report, all its loops together.
 	WatchdogStalls *float64 `json:"watchdog_stalls,omitempty"`
 	// OutboxAgeWorstS is how long, in seconds, the oldest event of the
-	// outbox that is not sent yet may have waited in a sample.
+	// outbox of the service that is not sent yet may have waited in a
+	// sample.
 	OutboxAgeWorstS *float64 `json:"outbox_age_worst_s,omitempty"`
-	// ConsumerLagWorst is the number of messages the consumer may be behind
-	// the end of its topic in a sample, all partitions together.
+	// ConsumerLagWorst is the number of messages the consumer of
+	// player.events may be behind the end of its topic in a sample, all
+	// partitions together.
 	ConsumerLagWorst *float64 `json:"consumer_lag_worst,omitempty"`
-	// The latency of the pipeline runs from the commit that wrote an event
-	// to the commit of the handler that processed it.
-	PipelineLatencyP50Ms *float64 `json:"pipeline_latency_p50_ms,omitempty"`
-	PipelineLatencyP99Ms *float64 `json:"pipeline_latency_p99_ms,omitempty"`
-	// PipelineRateShare is the share of the target rate of the events the
-	// run must reach at least.
-	PipelineRateShare *float64 `json:"pipeline_rate_share,omitempty"`
-	// The harness runs the relay and the consumer in its own process, so a
-	// leak of either shows in its memory and its goroutines. The slopes are
-	// judged over the last two thirds of the run.
-	HarnessRSSSlopeMiBPerMin     *float64 `json:"harness_rss_slope_mib_per_min,omitempty"`
-	HarnessGoroutinesSlopePerMin *float64 `json:"harness_goroutines_slope_per_min,omitempty"`
+	// ProjectionLagWorstS is how far behind line.odds, in seconds, the copy
+	// of the line may be in a sample: projection_lag_seconds.
+	ProjectionLagWorstS *float64 `json:"projection_lag_worst_s,omitempty"`
+
+	// The time of a PlaceBet call, from its start to its answer.
+	BetLatencyP50Ms   *float64 `json:"bet_latency_p50_ms,omitempty"`
+	BetLatencyP95Ms   *float64 `json:"bet_latency_p95_ms,omitempty"`
+	BetLatencyP99Ms   *float64 `json:"bet_latency_p99_ms,omitempty"`
+	BetLatencyWorstMs *float64 `json:"bet_latency_worst_ms,omitempty"`
+	// BetErrors is the number of calls of the API that may fail: anything
+	// but an answer, a refusal by a rule included, and ABORTED to a repeat
+	// of a key sent while its first request ran.
+	BetErrors *float64 `json:"bet_errors,omitempty"`
+	// BetRateShare is the share of the target rate of the bets the run must
+	// reach at least.
+	BetRateShare *float64 `json:"bet_rate_share,omitempty"`
+	// IdempotencyViolations is the number of keys that may have got two
+	// answers, or other than one bet, one hold and one key in the database.
+	IdempotencyViolations *float64 `json:"idempotency_violations,omitempty"`
+	// EventsLost is the number of events of the bets and the balances that
+	// may not have reached the harness once it was given its time after
+	// the load; EventsDuplicateEffects the number of events beyond the
+	// first one of a bet or of an operation of the ledger.
+	EventsLost             *float64 `json:"events_lost,omitempty"`
+	EventsDuplicateEffects *float64 `json:"events_duplicate_effects,omitempty"`
+	// The time of BetAccepted, from the answer to PlaceBet to the moment
+	// the harness reads the event from bet.events.
+	EventLatencyP50Ms *float64 `json:"event_latency_p50_ms,omitempty"`
+	EventLatencyP99Ms *float64 `json:"event_latency_p99_ms,omitempty"`
 
 	// PgBouncerWaitWorstMs is how long, in milliseconds, a client may wait
 	// for a server connection in PgBouncer, in every pool on its own: the
 	// longest wait of a client still waiting (maxwait of SHOW POOLS) in a
 	// sample.
 	PgBouncerWaitWorstMs *float64 `json:"pgbouncer_wait_worst_ms,omitempty"`
+	// PgBouncerWaitPerXactMs is how long a transaction may have waited for
+	// a server connection on average over the run, in milliseconds, in
+	// every pool on its own: total_wait_time over total_xact_count of SHOW
+	// STATS, from the first sample to the last.
+	PgBouncerWaitPerXactMs *float64 `json:"pgbouncer_wait_per_xact_ms,omitempty"`
 }
 
 // named lists the budgets with the names they have in the budgets file.
@@ -150,57 +155,44 @@ func (b budgets) named() []namedBudget {
 		{"goroutines_slope_per_min", b.GoroutinesSlopePerMin},
 		{"goroutines_peak", b.GoroutinesPeak},
 		{"rate_share", b.RateShare},
-		{"ledger_latency_p50_ms", b.LedgerLatencyP50Ms},
-		{"ledger_latency_p95_ms", b.LedgerLatencyP95Ms},
-		{"ledger_latency_p99_ms", b.LedgerLatencyP99Ms},
-		{"ledger_latency_worst_ms", b.LedgerLatencyWorstMs},
-		{"ledger_errors", b.LedgerErrors},
-		{"ledger_rate_share", b.LedgerRateShare},
 		{"ledger_invariant_violations", b.InvariantViolations},
 		{"reconcile_age_worst_s", b.ReconcileAgeWorstS},
 		{"pool_in_use_share", b.PoolInUseShare},
-		{"pipeline_lost", b.PipelineLost},
-		{"pipeline_duplicates", b.PipelineDuplicates},
-		{"pipeline_order_violations", b.PipelineOrderViolations},
 		{"watchdog_stalls", b.WatchdogStalls},
 		{"outbox_age_worst_s", b.OutboxAgeWorstS},
 		{"consumer_lag_worst", b.ConsumerLagWorst},
-		{"pipeline_latency_p50_ms", b.PipelineLatencyP50Ms},
-		{"pipeline_latency_p99_ms", b.PipelineLatencyP99Ms},
-		{"pipeline_rate_share", b.PipelineRateShare},
-		{"harness_rss_slope_mib_per_min", b.HarnessRSSSlopeMiBPerMin},
-		{"harness_goroutines_slope_per_min", b.HarnessGoroutinesSlopePerMin},
+		{"projection_lag_worst_s", b.ProjectionLagWorstS},
+		{"bet_latency_p50_ms", b.BetLatencyP50Ms},
+		{"bet_latency_p95_ms", b.BetLatencyP95Ms},
+		{"bet_latency_p99_ms", b.BetLatencyP99Ms},
+		{"bet_latency_worst_ms", b.BetLatencyWorstMs},
+		{"bet_errors", b.BetErrors},
+		{"bet_rate_share", b.BetRateShare},
+		{"idempotency_violations", b.IdempotencyViolations},
+		{"events_lost", b.EventsLost},
+		{"events_duplicate_effects", b.EventsDuplicateEffects},
+		{"event_latency_p50_ms", b.EventLatencyP50Ms},
+		{"event_latency_p99_ms", b.EventLatencyP99Ms},
 		{"pgbouncer_wait_worst_ms", b.PgBouncerWaitWorstMs},
+		{"pgbouncer_wait_per_xact_ms", b.PgBouncerWaitPerXactMs},
 	}
 }
 
-// ofLedgerOperations lists the budgets that only a run with operations of
-// the ledger can be judged by.
-func (b budgets) ofLedgerOperations() []namedBudget {
+// ofBets lists the budgets that only a run that places bets can be judged
+// by.
+func (b budgets) ofBets() []namedBudget {
 	return []namedBudget{
-		{"ledger_latency_p50_ms", b.LedgerLatencyP50Ms},
-		{"ledger_latency_p95_ms", b.LedgerLatencyP95Ms},
-		{"ledger_latency_p99_ms", b.LedgerLatencyP99Ms},
-		{"ledger_latency_worst_ms", b.LedgerLatencyWorstMs},
-		{"ledger_errors", b.LedgerErrors},
-		{"ledger_rate_share", b.LedgerRateShare},
-	}
-}
-
-// ofPipeline lists the budgets that only a run with the pipeline can be
-// judged by.
-func (b budgets) ofPipeline() []namedBudget {
-	return []namedBudget{
-		{"pipeline_lost", b.PipelineLost},
-		{"pipeline_duplicates", b.PipelineDuplicates},
-		{"pipeline_order_violations", b.PipelineOrderViolations},
-		{"outbox_age_worst_s", b.OutboxAgeWorstS},
-		{"consumer_lag_worst", b.ConsumerLagWorst},
-		{"pipeline_latency_p50_ms", b.PipelineLatencyP50Ms},
-		{"pipeline_latency_p99_ms", b.PipelineLatencyP99Ms},
-		{"pipeline_rate_share", b.PipelineRateShare},
-		{"harness_rss_slope_mib_per_min", b.HarnessRSSSlopeMiBPerMin},
-		{"harness_goroutines_slope_per_min", b.HarnessGoroutinesSlopePerMin},
+		{"bet_latency_p50_ms", b.BetLatencyP50Ms},
+		{"bet_latency_p95_ms", b.BetLatencyP95Ms},
+		{"bet_latency_p99_ms", b.BetLatencyP99Ms},
+		{"bet_latency_worst_ms", b.BetLatencyWorstMs},
+		{"bet_errors", b.BetErrors},
+		{"bet_rate_share", b.BetRateShare},
+		{"idempotency_violations", b.IdempotencyViolations},
+		{"events_lost", b.EventsLost},
+		{"events_duplicate_effects", b.EventsDuplicateEffects},
+		{"event_latency_p50_ms", b.EventLatencyP50Ms},
+		{"event_latency_p99_ms", b.EventLatencyP99Ms},
 	}
 }
 
@@ -267,11 +259,26 @@ func (p profile) validate() error {
 	if p.Rate <= 0 {
 		return fmt.Errorf("rate is %d, want a positive number of requests per second", p.Rate)
 	}
-	if p.LedgerRate < 0 || p.LedgerRate > maxLedgerRate {
-		return fmt.Errorf("ledger_rate is %d, want a number of operations per second from 0 to %d", p.LedgerRate, maxLedgerRate)
+	for _, rate := range []struct {
+		name  string
+		value int
+	}{
+		{"bet_rate", p.BetRate},
+		{"read_rate", p.ReadRate},
+		{"line_rate", p.LineRate},
+		{"player_rate", p.PlayerRate},
+	} {
+		if rate.value < 0 || rate.value > maxBetRate {
+			return fmt.Errorf("%s is %d, want a number per second from 0 to %d", rate.name, rate.value, maxBetRate)
+		}
 	}
-	if p.PipelineRate < 0 || p.PipelineRate > maxPipelineRate {
-		return fmt.Errorf("pipeline_rate is %d, want a number of events per second from 0 to %d", p.PipelineRate, maxPipelineRate)
+	// The bets need the line and the players to be placed against: a run
+	// with one of them and not the other has nothing sensible to measure.
+	placesBets := p.BetRate > 0
+	for _, rate := range []int{p.ReadRate, p.LineRate, p.PlayerRate} {
+		if (rate > 0) != placesBets {
+			return errors.New("bet_rate, read_rate, line_rate and player_rate are all set or all zero")
+		}
 	}
 	if p.Duration <= 0 {
 		return fmt.Errorf("duration is %s, want a positive one", time.Duration(p.Duration))
@@ -295,43 +302,27 @@ func (p profile) validate() error {
 	}
 	for _, share := range []namedBudget{
 		{"rate_share", p.Budgets.RateShare},
-		{"ledger_rate_share", p.Budgets.LedgerRateShare},
+		{"bet_rate_share", p.Budgets.BetRateShare},
 		{"pool_in_use_share", p.Budgets.PoolInUseShare},
-		{"pipeline_rate_share", p.Budgets.PipelineRateShare},
 	} {
 		if share.value != nil && *share.value > 1 {
 			return fmt.Errorf("budget %s is %v, want a share between 0 and 1", share.name, *share.value)
 		}
 	}
-	// A budget with nothing to measure would hold whatever the ledger does.
-	if p.LedgerRate == 0 {
-		for _, budget := range p.Budgets.ofLedgerOperations() {
+	// A budget with nothing to measure would hold whatever the bets do.
+	if !placesBets {
+		for _, budget := range p.Budgets.ofBets() {
 			if budget.value != nil {
-				return fmt.Errorf("budget %s is set and ledger_rate is not: the run would have no operation of the ledger to judge", budget.name)
-			}
-		}
-	}
-
-	// The same for the pipeline: without it the harness runs neither a relay
-	// nor a consumer, and has no event to lose.
-	if p.PipelineRate == 0 {
-		for _, budget := range p.Budgets.ofPipeline() {
-			if budget.value != nil {
-				return fmt.Errorf("budget %s is set and pipeline_rate is not: the run would have no pipeline to judge", budget.name)
+				return fmt.Errorf("budget %s is set and bet_rate is not: the run would have no bet to judge", budget.name)
 			}
 		}
 	}
 
 	// The rule is about the budget, not the name of the profile. A soak sets
 	// every budget, so a short soak is refused here too.
-	for _, slope := range []namedBudget{
-		{"rss_slope_mib_per_min", p.Budgets.RSSSlopeMiBPerMin},
-		{"harness_rss_slope_mib_per_min", p.Budgets.HarnessRSSSlopeMiBPerMin},
-	} {
-		if slope.value != nil && time.Duration(p.Duration) < minGrowthRun {
-			return fmt.Errorf("a run of %s with the budget %s is refused: memory growth is not judged on a run shorter than %s",
-				time.Duration(p.Duration), slope.name, minGrowthRun)
-		}
+	if p.Budgets.RSSSlopeMiBPerMin != nil && time.Duration(p.Duration) < minGrowthRun {
+		return fmt.Errorf("a run of %s with the budget rss_slope_mib_per_min is refused: memory growth is not judged on a run shorter than %s",
+			time.Duration(p.Duration), minGrowthRun)
 	}
 	return nil
 }

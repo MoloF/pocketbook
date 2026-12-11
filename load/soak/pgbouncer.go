@@ -22,9 +22,10 @@ import (
 // SHOW POOLS tells only of the clients waiting at the moment of a sample; a
 // wait that began and ended between two samples is not in it. So every
 // sample also reads SHOW STATS, where PgBouncer adds up how long the clients
-// of an alias have waited, and the report shows the wait of every pool over
-// the whole run. An alias belongs to one user (pg_hba.conf), so the totals
-// of an alias are those of its pool.
+// of an alias have waited and how many transactions they ran, and the run
+// judges the wait per transaction of every pool over the whole run. An
+// alias belongs to one user (pg_hba.conf), so the totals of an alias are
+// those of its pool.
 
 // poolKey names a pool of PgBouncer: an alias and a user.
 type poolKey struct {
@@ -254,38 +255,53 @@ type poolOutcome struct {
 	// Transactions, WaitTotalMs and WaitPerTransactionMs are from the first
 	// sample of the pool to its last: the transactions of the alias, how
 	// long its clients waited for a server connection in all, and that per
-	// transaction. They are shown, not judged: an average is not the worst
-	// wait the budget is about.
+	// transaction, which the budget pgbouncer_wait_per_xact_ms judges.
 	Transactions         int64   `json:"transactions"`
 	WaitTotalMs          float64 `json:"wait_total_ms"`
 	WaitPerTransactionMs float64 `json:"wait_per_transaction_ms"`
 }
 
+// errPgBouncerRestarted is the failure of a run in which PgBouncer started
+// again: its totals began from zero, and a wait over the run cannot be told
+// any more.
+var errPgBouncerRestarted = errors.New("PgBouncer restarted during the run")
+
 // measurePgBouncer turns the samples into the worst of every pool, in the
-// order the pools were first seen.
+// order the pools were first seen. The totals of SHOW STATS are taken as
+// the differences between one sample and the next: a total that went back
+// means PgBouncer started again, and the run fails with that reason instead
+// of reading the totals of the new PgBouncer as the waits of the run.
 func measurePgBouncer(samples []pgbouncerSample) ([]poolOutcome, error) {
 	if len(samples) == 0 {
 		return nil, errors.New("no sample of the pools of PgBouncer was taken")
 	}
 	var pools []poolOutcome
-	// first has the totals of every pool in the first sample it is in.
-	var first []poolWait
+	// last has the totals of every pool in the last sample it was in, and
+	// lastAt the time of that sample.
+	var last []poolWait
+	var lastAt []time.Duration
+	var waited []time.Duration
 	for _, s := range samples {
 		for _, pool := range s.Pools {
 			i := slices.IndexFunc(pools, func(seen poolOutcome) bool { return seen.poolKey == pool.poolKey })
 			if i < 0 {
 				pools = append(pools, poolOutcome{poolKey: pool.poolKey})
-				first = append(first, pool)
+				last, lastAt, waited = append(last, pool), append(lastAt, s.At), append(waited, 0)
 				i = len(pools) - 1
+			}
+			if pool.Waited < last[i].Waited || pool.Transactions < last[i].Transactions {
+				return nil, fmt.Errorf("%w: the totals of the pool %s went back between the samples at %s and %s",
+					errPgBouncerRestarted, pool.poolKey, lastAt[i].Round(time.Second), s.At.Round(time.Second))
 			}
 			pools[i].WaitWorstMs = max(pools[i].WaitWorstMs, float64(pool.MaxWait)/float64(time.Millisecond))
 			pools[i].WaitingPeak = max(pools[i].WaitingPeak, pool.Waiting)
-			// The totals only grow, so the last sample has the run.
-			pools[i].Transactions = pool.Transactions - first[i].Transactions
-			pools[i].WaitTotalMs = float64(pool.Waited-first[i].Waited) / float64(time.Millisecond)
+			pools[i].Transactions += pool.Transactions - last[i].Transactions
+			waited[i] += pool.Waited - last[i].Waited
+			last[i], lastAt[i] = pool, s.At
 		}
 	}
 	for i := range pools {
+		pools[i].WaitTotalMs = float64(waited[i]) / float64(time.Millisecond)
 		if pools[i].Transactions > 0 {
 			pools[i].WaitPerTransactionMs = pools[i].WaitTotalMs / float64(pools[i].Transactions)
 		}

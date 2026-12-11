@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"math/big"
 	"net/url"
 	"slices"
@@ -183,15 +184,37 @@ func TestMeasurePgBouncer(t *testing.T) {
 	}
 }
 
+// T-0009, DEC-100110: a PgBouncer that starts again during the run begins
+// its totals from zero. The run fails and says why, instead of reading the
+// totals of the new PgBouncer as the waits of the run.
+func TestARestartOfPgBouncerFailsTheRun(t *testing.T) {
+	for _, total := range []string{"total_wait_time", "total_xact_count"} {
+		t.Run(total, func(t *testing.T) {
+			samples := fiveMinutesOfPgBouncerSamples()
+			restarted := &samples[30].Pools[1]
+			if total == "total_wait_time" {
+				restarted.Waited = 0
+			} else {
+				restarted.Transactions = 3
+			}
+			_, err := measurePgBouncer(samples)
+			if !errors.Is(err, errPgBouncerRestarted) || !strings.Contains(err.Error(), "wallet_load/wallet") {
+				t.Errorf("measurePgBouncer = %v, want PgBouncer restarted, naming the pool", err)
+			}
+		})
+	}
+}
+
 // The pools whose waits a run judges are those its connection strings lead
 // to, and a run that judges them needs the console.
 func TestPoolsToWatch(t *testing.T) {
 	const (
 		service = "postgres://wallet:" + passwordOfTheTest + "@127.0.0.1:6432/wallet?sslmode=disable"
+		worker  = "postgres://wallet:" + passwordOfTheTest + "@127.0.0.1:6432/wallet_worker?sslmode=disable"
 		load    = "postgres://wallet:" + passwordOfTheTest + "@127.0.0.1:6432/wallet_load?sslmode=disable"
 		console = "postgres://pgbouncer_stats:" + passwordOfTheTest + "@127.0.0.1:6432/pgbouncer?sslmode=disable"
 	)
-	withLoads := profile{Name: "soak", LedgerRate: 50, PipelineRate: 100}
+	withBets := profile{Name: "soak", BetRate: 50, ReadRate: 20, LineRate: 100, PlayerRate: 1}
 	requestsOnly := profile{Name: "smoke"}
 	tests := []struct {
 		name    string
@@ -201,25 +224,27 @@ func TestPoolsToWatch(t *testing.T) {
 		wantErr string
 	}{
 		{
-			name: "the service and the load",
-			cfg:  config{ServiceDSN: service, LoadDSN: load, StatsDSN: console},
-			p:    withLoads,
-			want: []poolKey{{Database: "wallet", User: "wallet"}, {Database: "wallet_load", User: "wallet"}},
+			name: "the requests, the background and the harness",
+			cfg:  config{ServiceDSN: service, WorkerDSN: worker, LoadDSN: load, StatsDSN: console},
+			p:    withBets,
+			want: []poolKey{{Database: "wallet", User: "wallet"}, {Database: "wallet_worker", User: "wallet"}, {Database: "wallet_load", User: "wallet"}},
 		},
 		{
 			// The harness opens no pool of its own then.
-			name: "a profile without loads of the harness",
-			cfg:  config{ServiceDSN: service, LoadDSN: load, StatsDSN: console},
+			name: "a profile without bets",
+			cfg:  config{ServiceDSN: service, WorkerDSN: worker, LoadDSN: load, StatsDSN: console},
 			p:    requestsOnly,
-			want: []poolKey{{Database: "wallet", User: "wallet"}},
+			want: []poolKey{{Database: "wallet", User: "wallet"}, {Database: "wallet_worker", User: "wallet"}},
 		},
 		{
-			name: "the load alone, as in the tests of the harness",
-			cfg:  config{LoadDSN: load, StatsDSN: console},
-			p:    withLoads,
+			// The tests give every connection string the one database of
+			// the test.
+			name: "strings that lead to one pool watch it once",
+			cfg:  config{ServiceDSN: load, WorkerDSN: load, LoadDSN: load, StatsDSN: console},
+			p:    withBets,
 			want: []poolKey{{Database: "wallet_load", User: "wallet"}},
 		},
-		{name: "no console", cfg: config{ServiceDSN: service, LoadDSN: load}, p: withLoads, wantErr: "PGBOUNCER_STATS_DSN is not set"},
+		{name: "no console", cfg: config{ServiceDSN: service, LoadDSN: load}, p: withBets, wantErr: "PGBOUNCER_STATS_DSN is not set"},
 		{name: "no pool to watch", cfg: config{LoadDSN: load, StatsDSN: console}, p: requestsOnly, wantErr: "no connection string of the run leads there"},
 		{
 			name:    "a connection string of the service that is not one",
@@ -335,27 +360,33 @@ func TestReadPoolsFromTheConsole(t *testing.T) {
 	})
 }
 
-// The service gets its own connection string and none of the others: the
-// one of the load and the one of the console are of no use to it.
+// The service gets its own two connection strings and none of the others:
+// the one of the load and the one of the console are of no use to it.
 func TestServiceEnvKeepsTheOtherConnectionStringsOut(t *testing.T) {
 	t.Setenv(serviceDSNVariable, "postgres://wallet:from-make@db/wallet")
+	t.Setenv(workerDSNVariable, "postgres://wallet:from-make@db/wallet_worker")
 	t.Setenv(loadDSNVariable, "postgres://wallet:secret@db/wallet_load")
 	t.Setenv(statsDSNVariable, "postgres://pgbouncer_stats:secret@db/pgbouncer")
 
-	env := serviceEnv(config{ServiceDSN: "postgres://wallet:given@db/wallet"})
-	var services []string
+	env := serviceEnv(config{ServiceDSN: "postgres://wallet:given@db/wallet", WorkerDSN: "postgres://wallet:given@db/wallet_worker"})
+	got := map[string][]string{}
 	for _, entry := range env {
 		name, value, _ := strings.Cut(entry, "=")
 		switch name {
 		case loadDSNVariable, statsDSNVariable:
 			t.Errorf("the service gets %s", name)
-		case serviceDSNVariable:
-			services = append(services, value)
+		case serviceDSNVariable, workerDSNVariable:
+			got[name] = append(got[name], value)
 		}
 	}
 	// Of two values for one variable the later wins: the one of the config.
-	if len(services) == 0 || services[len(services)-1] != "postgres://wallet:given@db/wallet" {
-		t.Errorf("the service gets %s = %q, want the one of the config last", serviceDSNVariable, services)
+	for name, want := range map[string]string{
+		serviceDSNVariable: "postgres://wallet:given@db/wallet",
+		workerDSNVariable:  "postgres://wallet:given@db/wallet_worker",
+	} {
+		if values := got[name]; len(values) == 0 || values[len(values)-1] != want {
+			t.Errorf("the service gets %s = %q, want the one of the config last", name, values)
+		}
 	}
 }
 
@@ -364,40 +395,46 @@ func TestServiceEnvKeepsTheOtherConnectionStringsOut(t *testing.T) {
 // A connection string whose pool never shows does not go through PgBouncer,
 // and the run fails.
 func TestRunJudgesTheWaitsInPgBouncer(t *testing.T) {
-	const profiles = `{"smoke": {"rate": 10, "ledger_rate": 50, "duration": "1s", "budgets": {
-		"errors": 0, "ledger_errors": 0, "pgbouncer_wait_worst_ms": 100}}}`
+	const profiles = `{"smoke": {"rate": 10, "duration": "1s", "budgets": {
+		"errors": 0, "pgbouncer_wait_worst_ms": 100, "pgbouncer_wait_per_xact_ms": 5}}}`
 
 	tests := []struct {
 		name string
-		// serviceDSN is the connection string the stand-in service is
-		// given. It connects nowhere, so its pool shows only when another
-		// client goes through it.
-		serviceDSN  func(load string) string
+		// workerDSN is the connection string of the background the
+		// stand-in service is given; it connects nowhere.
+		workerDSN   func(service string) string
 		wantFailure string
 	}{
-		{name: "the pool of the load", serviceDSN: func(string) string { return "" }},
+		{name: "the pool of the service", workerDSN: func(service string) string { return service }},
 		{
-			name: "a service whose pool never shows",
-			serviceDSN: func(load string) string {
-				u, err := url.Parse(load)
+			name: "a background whose pool never shows",
+			workerDSN: func(service string) string {
+				u, err := url.Parse(service)
 				if err != nil {
 					t.Fatal(err)
 				}
-				u.Path = "/wallet"
+				u.Path = "/wallet_worker"
 				return u.String()
 			},
-			wantFailure: "SHOW POOLS has no pool wallet/wallet",
+			wantFailure: "SHOW POOLS has no pool wallet_worker/wallet",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newHarness(t, "smoke", profiles)
-			h.cfg.LoadDSN = newDatabase(t)
-			h.cfg.ServiceDSN = tt.serviceDSN(h.cfg.LoadDSN)
+			h.cfg.ServiceDSN = newDatabase(t)
+			h.cfg.WorkerDSN = tt.workerDSN(h.cfg.ServiceDSN)
 			h.cfg.StatsDSN = theStand.PgBouncerStats(t)
-			// As under `make load`: the connection strings are in the
-			// environment of the harness.
-			t.Setenv(loadDSNVariable, h.cfg.LoadDSN)
+			// The stand-in service connects nowhere: the test goes through
+			// the pool of the service once, so that it shows.
+			conn, err := pgx.Connect(context.Background(), h.cfg.ServiceDSN)
+			if err == nil {
+				_, err = conn.Exec(context.Background(), "SELECT 1")
+				_ = conn.Close(context.Background())
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
 			t.Setenv(statsDSNVariable, h.cfg.StatsDSN)
 			t.Setenv(k6SummaryEnv, cleanSummary)
 
@@ -418,13 +455,14 @@ func TestRunJudgesTheWaitsInPgBouncer(t *testing.T) {
 			if !passed {
 				t.Fatalf("run failed: %q, checks %+v", written.Failures, written.Checks)
 			}
-			pool, err := expectedPool(h.cfg.LoadDSN, loadDSNVariable)
+			pool, err := expectedPool(h.cfg.ServiceDSN, serviceDSNVariable)
 			if err != nil {
 				t.Fatal(err)
 			}
-			name := "PgBouncer wait worst " + pool.String()
-			if !slices.ContainsFunc(written.Checks, func(c check) bool { return c.Name == name && c.Pass }) {
-				t.Errorf("the checks %+v have no passed check %q", written.Checks, name)
+			for _, name := range []string{"PgBouncer wait worst " + pool.String(), "PgBouncer wait per transaction " + pool.String()} {
+				if !slices.ContainsFunc(written.Checks, func(c check) bool { return c.Name == name && c.Pass }) {
+					t.Errorf("the checks %+v have no passed check %q", written.Checks, name)
+				}
 			}
 			if !strings.Contains(written.markdown, "| "+pool.String()+" | ") {
 				t.Errorf("the report has no row of the pool %s:\n%s", pool, written.markdown)

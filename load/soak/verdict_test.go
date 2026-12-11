@@ -9,68 +9,63 @@ import (
 
 func value(v float64) *float64 { return &v }
 
-// soakOfFiveMinutes is the soak profile with the starting budgets.
+// soakOfFiveMinutes is the soak profile with the budgets of the plan.
 func soakOfFiveMinutes() profile {
 	return profile{
-		Name:         soakProfile,
-		Rate:         100,
-		LedgerRate:   50,
-		PipelineRate: 100,
-		Duration:     duration(5 * time.Minute),
+		Name:       soakProfile,
+		Rate:       100,
+		BetRate:    50,
+		ReadRate:   20,
+		LineRate:   100,
+		PlayerRate: 1,
+		Duration:   duration(5 * time.Minute),
 		Budgets: budgets{
-			LatencyP50Ms:                 value(5),
-			LatencyP95Ms:                 value(20),
-			LatencyP99Ms:                 value(50),
-			LatencyWorstMs:               value(1000),
-			Errors:                       value(0),
-			Hangs:                        value(0),
-			RSSSlopeMiBPerMin:            value(1),
-			RSSPeakMiB:                   value(200),
-			GoroutinesSlopePerMin:        value(1),
-			GoroutinesPeak:               value(300),
-			RateShare:                    value(0.95),
-			LedgerLatencyP50Ms:           value(10),
-			LedgerLatencyP95Ms:           value(50),
-			LedgerLatencyP99Ms:           value(100),
-			LedgerLatencyWorstMs:         value(2000),
-			LedgerErrors:                 value(0),
-			LedgerRateShare:              value(0.95),
-			InvariantViolations:          value(0),
-			ReconcileAgeWorstS:           value(15),
-			PoolInUseShare:               value(0.9),
-			PipelineLost:                 value(0),
-			PipelineDuplicates:           value(0),
-			PipelineOrderViolations:      value(0),
-			WatchdogStalls:               value(0),
-			OutboxAgeWorstS:              value(5),
-			ConsumerLagWorst:             value(500),
-			PipelineLatencyP50Ms:         value(250),
-			PipelineLatencyP99Ms:         value(1000),
-			PipelineRateShare:            value(0.95),
-			HarnessRSSSlopeMiBPerMin:     value(1),
-			HarnessGoroutinesSlopePerMin: value(1),
-			PgBouncerWaitWorstMs:         value(100),
+			LatencyP50Ms:           value(5),
+			LatencyP95Ms:           value(20),
+			LatencyP99Ms:           value(50),
+			LatencyWorstMs:         value(1000),
+			Errors:                 value(0),
+			Hangs:                  value(0),
+			RSSSlopeMiBPerMin:      value(1),
+			RSSPeakMiB:             value(200),
+			GoroutinesSlopePerMin:  value(1),
+			GoroutinesPeak:         value(400),
+			RateShare:              value(0.95),
+			InvariantViolations:    value(0),
+			ReconcileAgeWorstS:     value(15),
+			PoolInUseShare:         value(0.9),
+			WatchdogStalls:         value(0),
+			OutboxAgeWorstS:        value(1),
+			ConsumerLagWorst:       value(100),
+			ProjectionLagWorstS:    value(5),
+			BetLatencyP50Ms:        value(20),
+			BetLatencyP95Ms:        value(50),
+			BetLatencyP99Ms:        value(100),
+			BetLatencyWorstMs:      value(2000),
+			BetErrors:              value(0),
+			BetRateShare:           value(0.95),
+			IdempotencyViolations:  value(0),
+			EventsLost:             value(0),
+			EventsDuplicateEffects: value(0),
+			EventLatencyP50Ms:      value(150),
+			EventLatencyP99Ms:      value(500),
+			PgBouncerWaitWorstMs:   value(100),
+			PgBouncerWaitPerXactMs: value(5),
 		},
 	}
 }
 
-// healthyLedger is what five minutes at 50 operations per second come to on
-// a database that is well: every operation takes 3 ms, one in a hundred
-// 12 ms, and one of them all 40 ms.
-func healthyLedger() *ledgerResult {
-	result := &ledgerResult{
-		Accepted: map[string]int{opDeposit: 3000, opHold: 5000, opRelease: 500, opLoss: 2500, opWin: 2000, opResettlement: 1500},
-		Refused:  500,
+// healthyBets is what five minutes at 50 bets per second come to on a
+// service that is well.
+func healthyBets() *betsOutcome {
+	return &betsOutcome{
+		Bets:           15000,
+		Answers:        map[string]int{"accepted": 9000, "PLACE_BET_REJECTION_CODE_PLAYER_BLOCKED": 3000},
+		Repeats:        1500,
+		Aborted:        20,
+		LatencyMs:      latency{P50: 4, P95: 9, P99: 15, Worst: 60},
+		EventLatencyMs: latency{P50: 40, P95: 90, P99: 120, Worst: 300},
 	}
-	for i := range 15000 {
-		took := 3 * time.Millisecond
-		if i%100 == 0 {
-			took = 12 * time.Millisecond
-		}
-		result.Durations = append(result.Durations, took)
-	}
-	result.Durations[7] = 40 * time.Millisecond
-	return result
 }
 
 // healthySummary is what k6 reports after five minutes at 100 requests per
@@ -84,13 +79,14 @@ func healthySummary() k6Summary {
 
 // fiveMinutesOfSamples is a sample every 5 s of a five-minute run. The
 // ledger of the service is sound in each of them: no violation, the last
-// check two seconds old, one connection of ten in use.
+// check two seconds old, one connection of each pool in use.
 func fiveMinutesOfSamples(rssMiB, goroutines func(time.Duration) float64) []sample {
 	samples := make([]sample, 0, 61)
 	for at := time.Duration(0); at <= 5*time.Minute; at += 5 * time.Second {
 		samples = append(samples, sample{
 			At: at, RSSBytes: rssMiB(at) * bytesInMiB, Goroutines: goroutines(at),
-			ReconcileAge: 2 * time.Second, PoolAcquired: 1, PoolMax: 10,
+			ReconcileAge: 2 * time.Second,
+			Pools:        map[string]poolUse{"requests": {Acquired: 1, Max: 10}, "worker": {Acquired: 1, Max: 4}},
 		})
 	}
 	return samples
@@ -200,7 +196,7 @@ func TestVerdictOnGrowth(t *testing.T) {
 		{
 			name:       "a peak of the first third counts",
 			rssMiB:     withBump(flat(120), 10*time.Second, 100),
-			goroutines: withBump(flat(60), 10*time.Second, 300),
+			goroutines: withBump(flat(60), 10*time.Second, 400),
 			wantFailed: "RSS peak, goroutines peak",
 		},
 	}
@@ -208,7 +204,7 @@ func TestVerdictOnGrowth(t *testing.T) {
 	p := soakOfFiveMinutes()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			measured, err := measure(p, healthySummary(), fiveMinutesOfSamples(tt.rssMiB, tt.goroutines), healthyLedger())
+			measured, err := measure(p, healthySummary(), fiveMinutesOfSamples(tt.rssMiB, tt.goroutines), healthyBets())
 			if err != nil {
 				t.Fatalf("measure: %v", err)
 			}
@@ -224,7 +220,8 @@ func TestVerdictOnGrowth(t *testing.T) {
 	}
 }
 
-// RM-0001 AC-06: a budget that is exceeded fails the run, each budget on its own.
+// RM-0001 AC-06, RM-0005: a budget that is exceeded fails the run, each
+// budget on its own.
 func TestJudge(t *testing.T) {
 	within := outcome{
 		Requests:              30000,
@@ -236,34 +233,18 @@ func TestJudge(t *testing.T) {
 		GoroutinesSlopePerMin: 0,
 		GoroutinesPeak:        61,
 		ReconcileAgeWorstS:    5.1,
-		PoolInUsePeakShare:    0.1,
+		OutboxAgeWorstS:       0.2,
+		ConsumerLagWorst:      3,
+		ProjectionLagWorstS:   0.1,
 	}
-	// The pools of PgBouncer: the one of the service and the one of the
-	// load. Every row gets a copy of its own to change.
+	// The pools of the service and of PgBouncer. Every row gets a copy of
+	// its own to change.
 	poolsWithin := []poolOutcome{
-		{poolKey: poolKey{Database: "wallet", User: "wallet"}, WaitWorstMs: 0.3},
-		{poolKey: poolKey{Database: "wallet_load", User: "wallet"}, WaitWorstMs: 4, WaitingPeak: 2},
+		{poolKey: poolKey{Database: "wallet", User: "wallet"}, WaitWorstMs: 0.3, WaitPerTransactionMs: 0.01},
+		{poolKey: poolKey{Database: "wallet_worker", User: "wallet"}, WaitWorstMs: 4, WaitingPeak: 2, WaitPerTransactionMs: 0.2},
 	}
-	// Every row gets a ledger outcome of its own to change.
-	ledgerWithin := ledgerOutcome{
-		Operations:    15000,
-		RatePerSecond: 50,
-		RateShare:     1,
-		LatencyMs:     latency{P50: 3, P95: 6, P99: 12, Worst: 40},
-	}
-	// And a pipeline outcome.
-	pipelineWithin := pipelineOutcome{
-		Events:                   30000,
-		RatePerSecond:            100,
-		RateShare:                1,
-		LatencyMs:                latency{P50: 60, P95: 115, P99: 130, Worst: 400},
-		OutboxAgeWorstS:          0.1,
-		OutboxPendingPeak:        3,
-		ConsumerLagWorst:         2,
-		HarnessRSSSlopeMiBPerMin: 0.3,
-		HarnessRSSPeakMiB:        40,
-		HarnessGoroutinesPeak:    100,
-	}
+	betsWithin := *healthyBets()
+	betsWithin.RatePerSecond, betsWithin.RateShare = 50, 1
 
 	tests := []struct {
 		name       string
@@ -280,62 +261,54 @@ func TestJudge(t *testing.T) {
 		{name: "RSS slope over 1 MiB a minute", change: func(o *outcome) { o.RSSSlopeMiBPerMin = 1.01 }, wantFailed: "RSS slope"},
 		{name: "RSS peak over 200 MiB", change: func(o *outcome) { o.RSSPeakMiB = 201 }, wantFailed: "RSS peak"},
 		{name: "goroutine slope over 1 a minute", change: func(o *outcome) { o.GoroutinesSlopePerMin = 1.5 }, wantFailed: "goroutines slope"},
-		{name: "goroutine peak over 300", change: func(o *outcome) { o.GoroutinesPeak = 301 }, wantFailed: "goroutines peak"},
+		{name: "goroutine peak over 400", change: func(o *outcome) { o.GoroutinesPeak = 401 }, wantFailed: "goroutines peak"},
 		{name: "rate under 95% of the target", change: func(o *outcome) { o.RateShare = 0.94 }, wantFailed: "rate"},
-		{name: "ledger p50 over 10 ms", change: func(o *outcome) { o.Ledger.LatencyMs.P50 = 10.1 }, wantFailed: "ledger p50"},
-		{name: "ledger p95 over 50 ms", change: func(o *outcome) { o.Ledger.LatencyMs.P95 = 51 }, wantFailed: "ledger p95"},
-		{name: "ledger p99 over 100 ms", change: func(o *outcome) { o.Ledger.LatencyMs.P99 = 101 }, wantFailed: "ledger p99"},
-		{name: "ledger worst over 2 s", change: func(o *outcome) { o.Ledger.LatencyMs.Worst = 2001 }, wantFailed: "ledger worst"},
-		{name: "one failed ledger operation", change: func(o *outcome) { o.Ledger.Errors = 1 }, wantFailed: "ledger errors"},
-		{name: "refused holds are not errors", change: func(o *outcome) { o.Ledger.Refused = 5000 }},
-		{name: "ledger rate under 95% of the target", change: func(o *outcome) { o.Ledger.RateShare = 0.94 }, wantFailed: "ledger rate"},
 		{name: "one violation of the invariants in one sample", change: func(o *outcome) { o.InvariantViolations = 1 }, wantFailed: "invariant violations"},
-		{name: "a ledger check that stood still for the whole run", change: func(o *outcome) { o.ReconcileAgeWorstS = 300 }, wantFailed: "reconcile age worst"},
 		{name: "a ledger check a little over 15 s old", change: func(o *outcome) { o.ReconcileAgeWorstS = 15.1 }, wantFailed: "reconcile age worst"},
-		{name: "pool over 90% in use", change: func(o *outcome) { o.PoolInUsePeakShare = 0.91 }, wantFailed: "pool in use peak"},
-		// One lost event, one repeated effect, one event out of its order
-		// or one stall of the watchdog fails the run.
-		{name: "one lost event", change: func(o *outcome) { o.Pipeline.Lost = 1 }, wantFailed: "events lost"},
-		{name: "one effect applied twice", change: func(o *outcome) { o.Pipeline.Duplicates = 1 }, wantFailed: "duplicate effects"},
-		{name: "one event out of the order of its key", change: func(o *outcome) { o.Pipeline.OrderViolations = 1 }, wantFailed: "order violations"},
-		{name: "one stall of the watchdog of the harness", change: func(o *outcome) { o.Pipeline.WatchdogStalls = 1 }, wantFailed: "watchdog stalls"},
+		// The budget of the pools holds for each pool of the service.
+		{name: "the requests over 90% of their pool", change: func(o *outcome) { o.PoolInUsePeakShare["requests"] = 0.91 }, wantFailed: "pool in use peak requests"},
+		{name: "the background over 90% of its pool", change: func(o *outcome) { o.PoolInUsePeakShare["worker"] = 1 }, wantFailed: "pool in use peak worker"},
 		{name: "one stall of the watchdog of the service", change: func(o *outcome) { o.ServiceWatchdogStalls = 1 }, wantFailed: "watchdog stalls"},
-		{
-			name:       "a stall of each watchdog is one budget broken",
-			change:     func(o *outcome) { o.ServiceWatchdogStalls, o.Pipeline.WatchdogStalls = 1, 2 },
-			wantFailed: "watchdog stalls",
-		},
-		{name: "an event that waited in the outbox for over 5 s", change: func(o *outcome) { o.Pipeline.OutboxAgeWorstS = 5.1 }, wantFailed: "outbox age worst"},
-		{name: "a consumer over 500 messages behind", change: func(o *outcome) { o.Pipeline.ConsumerLagWorst = 501 }, wantFailed: "consumer lag worst"},
-		{name: "pipeline p50 over 250 ms", change: func(o *outcome) { o.Pipeline.LatencyMs.P50 = 251 }, wantFailed: "pipeline p50"},
-		{name: "pipeline p99 over 1 s", change: func(o *outcome) { o.Pipeline.LatencyMs.P99 = 1001 }, wantFailed: "pipeline p99"},
-		{name: "pipeline rate under 95% of the target", change: func(o *outcome) { o.Pipeline.RateShare = 0.94 }, wantFailed: "pipeline rate"},
-		{name: "harness RSS slope over 1 MiB a minute", change: func(o *outcome) { o.Pipeline.HarnessRSSSlopeMiBPerMin = 1.01 }, wantFailed: "harness RSS slope"},
-		{name: "harness goroutine slope over 1 a minute", change: func(o *outcome) { o.Pipeline.HarnessGoroutinesSlopePerMin = 1.5 }, wantFailed: "harness goroutines slope"},
-		// What the inbox dropped and what an earlier run left are not
-		// faults of this run.
-		{name: "deliveries the inbox dropped are not duplicates", change: func(o *outcome) { o.Pipeline.Redelivered, o.Pipeline.Foreign = 40, 7 }},
+		{name: "an event that waited in the outbox for over 1 s", change: func(o *outcome) { o.OutboxAgeWorstS = 1.1 }, wantFailed: "outbox age worst"},
+		{name: "a consumer over 100 messages behind", change: func(o *outcome) { o.ConsumerLagWorst = 101 }, wantFailed: "consumer lag worst"},
+		{name: "a line over 5 s behind", change: func(o *outcome) { o.ProjectionLagWorstS = 5.5 }, wantFailed: "projection lag worst"},
+		{name: "bet p50 over 20 ms", change: func(o *outcome) { o.Bets.LatencyMs.P50 = 21 }, wantFailed: "bet p50"},
+		{name: "bet p95 over 50 ms", change: func(o *outcome) { o.Bets.LatencyMs.P95 = 51 }, wantFailed: "bet p95"},
+		{name: "bet p99 over 100 ms", change: func(o *outcome) { o.Bets.LatencyMs.P99 = 101 }, wantFailed: "bet p99"},
+		{name: "bet worst over 2 s", change: func(o *outcome) { o.Bets.LatencyMs.Worst = 2001 }, wantFailed: "bet worst"},
+		{name: "one failed call", change: func(o *outcome) { o.Bets.Errors = 1 }, wantFailed: "bet errors"},
+		{name: "bets under 95% of the target", change: func(o *outcome) { o.Bets.RateShare = 0.94 }, wantFailed: "bet rate"},
+		{name: "one key with two answers", change: func(o *outcome) { o.Bets.IdempotencyViolations = 1 }, wantFailed: "idempotency violations"},
+		{name: "one lost event", change: func(o *outcome) { o.Bets.EventsLost = 1 }, wantFailed: "events lost"},
+		{name: "one effect twice", change: func(o *outcome) { o.Bets.EventsDuplicateEffects = 1 }, wantFailed: "duplicate effects"},
+		{name: "event p50 over 150 ms", change: func(o *outcome) { o.Bets.EventLatencyMs.P50 = 151 }, wantFailed: "event p50"},
+		{name: "event p99 over 500 ms", change: func(o *outcome) { o.Bets.EventLatencyMs.P99 = 501 }, wantFailed: "event p99"},
+		// Refusals and ABORTED repeats are answers, not errors.
+		{name: "refusals and repeats sent away while their key ran", change: func(o *outcome) {
+			o.Bets.Answers["PLACE_BET_REJECTION_CODE_INSUFFICIENT_FUNDS"] = 5000
+			o.Bets.Aborted = 700
+		}},
 		{
 			name: "a value equal to its budget is within it",
 			change: func(o *outcome) {
 				o.LatencyMs = latency{P50: 5, P95: 20, P99: 50, Worst: 1000}
 				o.RSSSlopeMiBPerMin, o.RSSPeakMiB = 1, 200
-				o.GoroutinesSlopePerMin, o.GoroutinesPeak = 1, 300
+				o.GoroutinesSlopePerMin, o.GoroutinesPeak = 1, 400
 				o.RateShare = 0.95
-				o.Ledger.LatencyMs = latency{P50: 10, P95: 50, P99: 100, Worst: 2000}
-				o.Ledger.RateShare = 0.95
-				o.ReconcileAgeWorstS, o.PoolInUsePeakShare = 15, 0.9
-				o.Pipeline.OutboxAgeWorstS, o.Pipeline.ConsumerLagWorst = 5, 500
-				o.Pipeline.LatencyMs = latency{P50: 250, P95: 600, P99: 1000, Worst: 9000}
-				o.Pipeline.RateShare = 0.95
-				o.Pipeline.HarnessRSSSlopeMiBPerMin, o.Pipeline.HarnessGoroutinesSlopePerMin = 1, 1
+				o.ReconcileAgeWorstS = 15
+				o.PoolInUsePeakShare["requests"], o.PoolInUsePeakShare["worker"] = 0.9, 0.9
+				o.OutboxAgeWorstS, o.ConsumerLagWorst, o.ProjectionLagWorstS = 1, 100, 5
+				o.Bets.LatencyMs = latency{P50: 20, P95: 50, P99: 100, Worst: 2000}
+				o.Bets.RateShare = 0.95
+				o.Bets.EventLatencyMs = latency{P50: 150, P95: 300, P99: 500, Worst: 9000}
+				o.PgBouncer[0].WaitWorstMs, o.PgBouncer[0].WaitPerTransactionMs = 100, 5
 			},
 		},
 		{name: "memory that shrinks is within its budget", change: func(o *outcome) { o.RSSSlopeMiBPerMin = -3 }},
-		// The budget holds for every pool on its own.
-		{name: "a client of the service waited over 100 ms in PgBouncer", change: func(o *outcome) { o.PgBouncer[0].WaitWorstMs = 100.5 }, wantFailed: "PgBouncer wait worst wallet/wallet"},
-		{name: "a client of the load waited over 100 ms in PgBouncer", change: func(o *outcome) { o.PgBouncer[1].WaitWorstMs = 250 }, wantFailed: "PgBouncer wait worst wallet_load/wallet"},
-		{name: "a wait of 100 ms in PgBouncer is within its budget", change: func(o *outcome) { o.PgBouncer[0].WaitWorstMs, o.PgBouncer[1].WaitWorstMs = 100, 100 }},
+		// The budgets of PgBouncer hold for every pool on its own.
+		{name: "a client of the requests waited over 100 ms in PgBouncer", change: func(o *outcome) { o.PgBouncer[0].WaitWorstMs = 100.5 }, wantFailed: "PgBouncer wait worst wallet/wallet"},
+		{name: "a client of the background waited over 100 ms in PgBouncer", change: func(o *outcome) { o.PgBouncer[1].WaitWorstMs = 250 }, wantFailed: "PgBouncer wait worst wallet_worker/wallet"},
+		{name: "the transactions of the background waited over 5 ms each", change: func(o *outcome) { o.PgBouncer[1].WaitPerTransactionMs = 5.2 }, wantFailed: "PgBouncer wait per transaction wallet_worker/wallet"},
 		// Clients that waited a moment and were served are no fault.
 		{name: "clients waiting in PgBouncer for a moment", change: func(o *outcome) { o.PgBouncer[1].WaitingPeak = 12 }},
 	}
@@ -344,15 +317,15 @@ func TestJudge(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			measured := within
-			ledgerMeasured := ledgerWithin
-			measured.Ledger = &ledgerMeasured
-			pipelineMeasured := pipelineWithin
-			measured.Pipeline = &pipelineMeasured
+			measured.PoolInUsePeakShare = map[string]float64{"requests": 0.3, "worker": 0.5}
+			bets := betsWithin
+			bets.Answers = map[string]int{"accepted": 9000}
+			measured.Bets = &bets
 			measured.PgBouncer = slices.Clone(poolsWithin)
 			tt.change(&measured)
 			checks := judge(b, measured)
-			if len(checks) != 33 {
-				t.Fatalf("judge made %d checks, want one for each of the 31 other budgets and one for each of the 2 pools of PgBouncer", len(checks))
+			if len(checks) != 34 {
+				t.Fatalf("judge made %d checks, want 34: one for each of the 28 budgets that are one check, and one for each pool of the service and of PgBouncer", len(checks))
 			}
 			if got := failed(checks); got != tt.wantFailed {
 				t.Errorf("failed checks = %q, want %q", got, tt.wantFailed)
@@ -387,7 +360,7 @@ func TestMeasure(t *testing.T) {
 	t.Run("rate is the requests over the length of the run", func(t *testing.T) {
 		summary := healthySummary()
 		summary.Requests = 27000
-		measured, err := measure(p, summary, steady, healthyLedger())
+		measured, err := measure(p, summary, steady, healthyBets())
 		if err != nil {
 			t.Fatalf("measure: %v", err)
 		}
@@ -396,60 +369,50 @@ func TestMeasure(t *testing.T) {
 		}
 	})
 
-	t.Run("the ledger operations: every one that ended, over the length of the run", func(t *testing.T) {
-		load := healthyLedger()
-		// 13500 ended, 1500 the harness could not start.
-		load.Durations, load.Dropped = load.Durations[:13500], 1500
-		load.Errors, load.FirstError = 2, "hold: the database is gone"
-		measured, err := measure(p, healthySummary(), steady, load)
+	t.Run("the bets: every first call of a key that ended, over the length of the run", func(t *testing.T) {
+		bets := healthyBets()
+		bets.Bets = 13500
+		measured, err := measure(p, healthySummary(), steady, bets)
 		if err != nil {
 			t.Fatalf("measure: %v", err)
 		}
-		got := measured.Ledger
-		if got == nil {
-			t.Fatal("the outcome has no ledger operations")
-		}
-		if got.Operations != 13500 || !near(got.RatePerSecond, 45) || !near(got.RateShare, 0.9) {
-			t.Errorf("%d operations, %v per second, share %v; want 13500, 45 and 0.9", got.Operations, got.RatePerSecond, got.RateShare)
-		}
-		if got.Refused != 500 || got.Errors != 2 || got.FirstError != "hold: the database is gone" || got.Dropped != 1500 {
-			t.Errorf("refused %d, errors %d (%q), dropped %d; want 500, 2 with the text of the first and 1500", got.Refused, got.Errors, got.FirstError, got.Dropped)
-		}
-		if got.ByKind[opWin] != 2000 || len(got.ByKind) != 6 {
-			t.Errorf("operations by kind = %v, want the six kinds as the load counted them", got.ByKind)
-		}
-		if want := (latency{P50: 3, P95: 3, P99: 12, Worst: 40}); got.LatencyMs != want {
-			t.Errorf("latency = %+v, want %+v", got.LatencyMs, want)
+		if got := measured.Bets; got == nil || !near(got.RatePerSecond, 45) || !near(got.RateShare, 0.9) {
+			t.Errorf("bets %+v, want 45 per second, share 0.9", got)
 		}
 	})
 
-	t.Run("a profile without ledger operations has no ledger outcome", func(t *testing.T) {
+	t.Run("a profile without bets has no outcome of bets", func(t *testing.T) {
 		measured, err := measure(p, healthySummary(), steady, nil)
 		if err != nil {
 			t.Fatalf("measure: %v", err)
 		}
-		if measured.Ledger != nil {
-			t.Errorf("ledger outcome = %+v, want none", measured.Ledger)
+		if measured.Bets != nil {
+			t.Errorf("bets = %+v, want none", measured.Bets)
 		}
 	})
 
-	t.Run("the state of the ledger is the worst of all the samples", func(t *testing.T) {
+	t.Run("the state of the service is the worst of all the samples", func(t *testing.T) {
 		samples := fiveMinutesOfSamples(flat(120), flat(60))
 		// One bad sample each, the first of them in the part of the run a
 		// slope leaves to the warm-up: a violation counts whenever it shows.
 		samples[3].Violations = 2
 		samples[30].ReconcileAge = 42 * time.Second
-		samples[50].PoolAcquired = 9
-		measured, err := measure(p, healthySummary(), samples, healthyLedger())
+		samples[50].Pools = map[string]poolUse{"requests": {Acquired: 9, Max: 10}, "worker": {Acquired: 4, Max: 4}}
+		samples[51].OutboxAge = 3 * time.Second
+		samples[52].ConsumerLag = 250
+		samples[53].ProjectionLag = 6 * time.Second
+		measured, err := measure(p, healthySummary(), samples, healthyBets())
 		if err != nil {
 			t.Fatalf("measure: %v", err)
 		}
-		if measured.InvariantViolations != 2 || measured.ReconcileAgeWorstS != 42 || !near(measured.PoolInUsePeakShare, 0.9) {
-			t.Errorf("violations %v, oldest check %v s, pool in use %v; want 2, 42 and 0.9",
+		if measured.InvariantViolations != 2 || measured.ReconcileAgeWorstS != 42 ||
+			!near(measured.PoolInUsePeakShare["requests"], 0.9) || !near(measured.PoolInUsePeakShare["worker"], 1) {
+			t.Errorf("violations %v, oldest check %v s, pools in use %v; want 2, 42, 0.9 and 1",
 				measured.InvariantViolations, measured.ReconcileAgeWorstS, measured.PoolInUsePeakShare)
 		}
-		if got := failed(judge(p.Budgets, measured)); got != "invariant violations, reconcile age worst" {
-			t.Errorf("failed checks = %q, want the violations and the age of the check", got)
+		want := "invariant violations, reconcile age worst, pool in use peak worker, outbox age worst, consumer lag worst, projection lag worst"
+		if got := failed(judge(p.Budgets, measured)); got != want {
+			t.Errorf("failed checks = %q, want %q", got, want)
 		}
 	})
 
@@ -457,20 +420,20 @@ func TestMeasure(t *testing.T) {
 		name     string
 		requests int
 		samples  []sample
-		ledger   *ledgerResult
+		bets     *betsOutcome
 	}{
-		{name: "a load that sent nothing cannot pass", requests: 0, samples: steady, ledger: healthyLedger()},
-		{name: "no samples", requests: 30000, samples: nil, ledger: healthyLedger()},
-		{name: "one sample in the judged part", requests: 30000, samples: steady[:21], ledger: healthyLedger()}, // 0 s ... 100 s
-		{name: "samples of the first third only", requests: 30000, samples: steady[:10], ledger: healthyLedger()},
-		// Like a load that sent nothing: no operation, no error, no latency.
-		{name: "ledger operations of which none ended cannot pass", requests: 30000, samples: steady, ledger: &ledgerResult{Dropped: 15000}},
+		{name: "a load that sent nothing cannot pass", requests: 0, samples: steady, bets: healthyBets()},
+		{name: "no samples", requests: 30000, samples: nil, bets: healthyBets()},
+		{name: "one sample in the judged part", requests: 30000, samples: steady[:21], bets: healthyBets()}, // 0 s ... 100 s
+		{name: "samples of the first third only", requests: 30000, samples: steady[:10], bets: healthyBets()},
+		// Like a load that sent nothing: no bet, no error, no latency.
+		{name: "bets of which none ended cannot pass", requests: 30000, samples: steady, bets: &betsOutcome{Dropped: 15000}},
 	}
 	for _, tt := range failures {
 		t.Run(tt.name, func(t *testing.T) {
 			summary := healthySummary()
 			summary.Requests = tt.requests
-			if measured, err := measure(p, summary, tt.samples, tt.ledger); err == nil {
+			if measured, err := measure(p, summary, tt.samples, tt.bets); err == nil {
 				t.Errorf("measure = %+v, want an error", measured)
 			}
 		})
