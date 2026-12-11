@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -73,11 +75,28 @@ func (p *producer) publish(topic, key, eventType string, event proto.Message) {
 
 func (p *producer) raw(record *kgo.Record) {
 	p.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := p.client.ProduceSync(ctx, record).FirstErr(); err != nil {
+	if err := p.send(record); err != nil {
 		p.t.Fatal(err)
 	}
+}
+
+// send writes a record and returns its error: it may be called from any
+// goroutine, where the test may not stop.
+func (p *producer) send(record *kgo.Record) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return p.client.ProduceSync(ctx, record).FirstErr()
+}
+
+// betRecord is a BetAccepted of the bet of the player, as wallet-service
+// writes it to the topic.
+func betRecord(t *testing.T, topic string, p player, betID string) *kgo.Record {
+	t.Helper()
+	value, err := proto.Marshal(&betv1.BetAccepted{Envelope: envelope(p.brand), BetId: betID, PlayerId: p.id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &kgo.Record{Topic: topic, Key: []byte(p.id), Value: value, Headers: []kgo.RecordHeader{{Key: kafkax.HeaderEventType, Value: []byte(betAcceptedType)}}}
 }
 
 func (p *producer) lineState(topic, selection, event, market, odds string, version int64) {
@@ -157,8 +176,9 @@ func TestPersonalEventsFromTheEndToTheirPlayerOnly(t *testing.T) {
 		dial(t, s.url(ticketOf(t, player{id: owner.id, brand: uuid.NewString()}, time.Now(), time.Hour)), nil),
 		dial(t, s.url(ticketOf(t, player{id: uuid.NewString(), brand: owner.brand}, time.Now(), time.Hour)), nil),
 	}
-	// The group of the reader gets its partitions after a moment; what is
-	// written from the start of the service on is read all the same.
+	// The service is ready once its reader of the personal events has taken
+	// the ends of its topics, after the event before the start: what is
+	// written from now on is read, whenever its group gets the partitions.
 	kafka.publish(cfg.topics.bets, owner.id, betAcceptedType, &betv1.BetAccepted{Envelope: envelope(owner.brand), BetId: "b1", PlayerId: owner.id})
 	kafka.publish(cfg.topics.wallet, owner.id, balanceChangedType, &walletv1.BalanceChanged{Envelope: envelope(owner.brand), PlayerId: owner.id, Currency: "USD", Available: "90", Held: "10"})
 	kafka.publish(cfg.topics.bets, owner.id, betVoidedType, &betv1.BetVoided{Envelope: envelope(owner.brand), BetId: "b1", PlayerId: owner.id})
@@ -188,12 +208,184 @@ func TestPersonalEventsFromTheEndToTheirPlayerOnly(t *testing.T) {
 	if !slices.Equal(bets, want) || balances != 1 {
 		t.Errorf("the events of the bet = %v and %d balances, want %v in that order and the balance once: the one before the start is not shown", bets, balances, want)
 	}
+	// A repeat after the last event expected would still be on its way: the
+	// pong comes after everything queued before it.
+	mine.send(`{"id":2,"op":"ping"}`)
+	if m := mine.next(10 * time.Second); m.Type != "pong" {
+		t.Errorf("the player got %+v after its events, want the pong: an event came twice", m)
+	}
 	for _, c := range strangers {
 		c.send(`{"id":1,"op":"ping"}`)
 		if m := c.next(10 * time.Second); m.Type != "pong" {
 			t.Errorf("a stranger got %+v before its pong, want nothing", m)
 		}
 	}
+}
+
+// DEC-100132: the personal events start at the ends their partitions had
+// when the reader started, by offset. A message written after the ends were
+// taken and before any partition started, while the group joins, is read,
+// even when its producer's clock is an hour behind; one written before the
+// start is not.
+func TestAnEventWrittenAsTheReaderStartsIsRead(t *testing.T) {
+	cfg := kafkaConfig(t)
+	kafka := newProducer(t)
+	owner := newPlayer()
+	kafka.raw(betRecord(t, cfg.topics.bets, owner, "before-the-start"))
+
+	line := NewLine(time.Now)
+	line.StartFrom(map[int32]int64{})
+	h := newHub(line, 10, 10)
+	mine := connected(h, owner, 256)
+	watchdog, err := obs.NewWatchdog(discardLogger, obs.DefaultWatchdogConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := newEventReader(cfg.KafkaBrokers, cfg.topics.bets, cfg.topics.wallet, h, discardLogger, watchdog, newSkippedCounter(), leaveTimeout)
+	// Built here: the hook runs on the goroutine of the reader, where the
+	// test may not stop.
+	record := betRecord(t, cfg.topics.bets, owner, "as-the-group-joins")
+	record.Timestamp = time.Now().Add(-time.Hour)
+	events.tookEnds = func() {
+		if err := kafka.send(record); err != nil {
+			t.Errorf("write the event as the group joins: %v", err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		events.run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	var got []string
+	eventually(t, 30*time.Second, "the event written as the group joins reaches the player", func() bool {
+		for _, m := range drain(t, mine) {
+			got = append(got, string(m.Data))
+		}
+		return slices.ContainsFunc(got, func(data string) bool { return strings.Contains(data, `"bet_id":"as-the-group-joins"`) })
+	})
+	if want := []string{`{"kind":"bet","bet_id":"as-the-group-joins","status":"accepted"}`}; !slices.Equal(got, want) {
+		t.Errorf("the player got %v, want %v: the one before the start is not shown", got, want)
+	}
+}
+
+// DEC-100133: a reader whose group lost its membership goes on where it
+// stopped when the group gets its partitions again. Its connections to
+// Kafka are cut: its heartbeats fail, and once they have failed for the
+// session of the group the client takes its partitions as lost. The cut
+// lasts one session more, so that the coordinator has dropped the member as
+// well, and the group joins again once the connections are mended. The
+// player gets the event written during the cut, and the one before it only
+// once.
+func TestAReaderThatLostItsGroupGoesOnWhereItStopped(t *testing.T) {
+	cfg := kafkaConfig(t)
+	kafka := newProducer(t)
+	owner := newPlayer()
+	line := NewLine(time.Now)
+	line.StartFrom(map[int32]int64{})
+	h := newHub(line, 10, 10)
+	mine := connected(h, owner, 256)
+	watchdog, err := obs.NewWatchdog(discardLogger, obs.DefaultWatchdogConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := newEventReader(cfg.KafkaBrokers, cfg.topics.bets, cfg.topics.wallet, h, discardLogger, watchdog, newSkippedCounter(), leaveTimeout)
+	cut := &cutter{}
+	var lost, assigned atomic.Int64
+	events.options = []kgo.Opt{
+		kgo.Dialer(cut.dial),
+		kgo.SessionTimeout(6 * time.Second),
+		kgo.HeartbeatInterval(time.Second),
+		kgo.OnPartitionsLost(func(context.Context, *kgo.Client, map[string][]int32) { lost.Add(1) }),
+		kgo.OnPartitionsAssigned(func(context.Context, *kgo.Client, map[string][]int32) { assigned.Add(1) }),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		events.run(ctx)
+	}()
+	t.Cleanup(func() {
+		cut.mend()
+		cancel()
+		<-done
+	})
+
+	var got []string
+	receive := func(betID string) {
+		t.Helper()
+		eventually(t, 30*time.Second, betID+" reaches the player", func() bool {
+			for _, m := range drain(t, mine) {
+				var event betEvent
+				if err := json.Unmarshal(m.Data, &event); err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, event.BetID)
+			}
+			return slices.Contains(got, betID)
+		})
+	}
+	eventually(t, 30*time.Second, "the reader knows where it starts", events.isReady)
+	kafka.raw(betRecord(t, cfg.topics.bets, owner, "before"))
+	receive("before")
+
+	cut.cutOff()
+	kafka.raw(betRecord(t, cfg.topics.bets, owner, "during"))
+	eventually(t, 30*time.Second, "the reader takes its partitions as lost", func() bool { return lost.Load() > 0 })
+	time.Sleep(6 * time.Second)
+	cut.mend()
+	receive("during")
+	kafka.raw(betRecord(t, cfg.topics.bets, owner, "after"))
+	receive("after")
+
+	if lost.Load() == 0 || assigned.Load() < 2 {
+		t.Fatalf("the group lost its partitions %d times and got them %d times, want it to lose them and get them again", lost.Load(), assigned.Load())
+	}
+	if want := []string{"before", "during", "after"}; !slices.Equal(got, want) {
+		t.Errorf("the player got %v, want %v: nothing written during the cut lost, nothing before it again", got, want)
+	}
+}
+
+// cutter dials Kafka for a client and can cut it off: its connections close,
+// and no new one opens until it is mended.
+type cutter struct {
+	mu    sync.Mutex
+	off   bool
+	conns []net.Conn
+}
+
+func (c *cutter) dial(ctx context.Context, network, host string) (net.Conn, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.off {
+		return nil, errors.New("cut off from Kafka")
+	}
+	conn, err := (&net.Dialer{}).DialContext(ctx, network, host)
+	if err == nil {
+		c.conns = append(c.conns, conn)
+	}
+	return conn, err
+}
+
+func (c *cutter) cutOff() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.off = true
+	for _, conn := range c.conns {
+		_ = conn.Close()
+	}
+	c.conns = nil
+}
+
+func (c *cutter) mend() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.off = false
 }
 
 // A message of Kafka the service cannot use is skipped and counted by topic

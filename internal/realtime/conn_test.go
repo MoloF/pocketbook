@@ -34,8 +34,11 @@ func TestTheHandshakeRefusesWhatItMust(t *testing.T) {
 	}
 	origin := func(value string) http.Header { return http.Header{"Origin": []string{value}} }
 
-	// An instance whose line is not read back yet: it takes no client.
-	unready := newBenchOf(t, nil, false)
+	// An instance whose line is not read back yet, and one whose line is
+	// read back and whose personal events do not know their start yet: it
+	// takes no client either way.
+	unread := newBenchOf(t, nil, false, true)
+	unstarted := newBenchOf(t, nil, true, false)
 	tests := []struct {
 		name   string
 		ticket string
@@ -54,7 +57,8 @@ func TestTheHandshakeRefusesWhatItMust(t *testing.T) {
 		// The library lets in a page of the host the service itself is
 		// served from; the list of origins does not.
 		{name: "the origin of the service itself, not in the list", ticket: valid, header: origin(b.server.URL), want: http.StatusForbidden},
-		{name: "a valid ticket before the line is read back", ticket: ticketOf(t, p, unready.clock.now(), time.Minute), on: unready, want: http.StatusServiceUnavailable},
+		{name: "a valid ticket before the line is read back", ticket: ticketOf(t, p, unread.clock.now(), time.Minute), on: unread, want: http.StatusServiceUnavailable},
+		{name: "a valid ticket before the personal events know where they start", ticket: ticketOf(t, p, unstarted.clock.now(), time.Minute), on: unstarted, want: http.StatusServiceUnavailable},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

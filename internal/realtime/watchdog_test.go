@@ -10,7 +10,6 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/protobuf/proto"
 
-	betv1 "github.com/MoloF/pocketbook/gen/pocketbook/bet/v1"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/obs"
 )
@@ -63,13 +62,6 @@ func TestHangingReadersAreStallsOfTheirLoops(t *testing.T) {
 	kafka := newProducer(t)
 	owner := newPlayer()
 	kafka.lineState(cfg.topics.line, "s1", uuid.NewString(), uuid.NewString(), "1.85", 1)
-	// The reader of the personal events starts from the first message
-	// written after its start, and finds it by its time once its group has
-	// the partitions: by the time it looks, the event is there. An event
-	// written while it looks may fall between the lookup by time and the one
-	// of the end, which kgo makes apart, and be passed by.
-	started := time.Now()
-	kafka.publish(cfg.topics.bets, owner.id, betAcceptedType, &betv1.BetAccepted{Envelope: envelope(owner.brand), BetId: "b1", PlayerId: owner.id})
 
 	watchdog, err := obs.NewWatchdog(discardLogger, obs.WatchdogConfig{Grace: 50 * time.Millisecond, DumpDir: t.TempDir()})
 	if err != nil {
@@ -79,7 +71,16 @@ func TestHangingReadersAreStallsOfTheirLoops(t *testing.T) {
 	h := newHub(line, 10, 10)
 	skipped := newSkippedCounter()
 	lines := &lineReader{brokers: cfg.KafkaBrokers, topic: cfg.topics.line, hub: h, logger: discardLogger, watchdog: watchdog, skipped: skipped, hubTurn: hubTurnTimeout, leaveWithin: leaveTimeout}
-	events := &eventReader{brokers: cfg.KafkaBrokers, bets: cfg.topics.bets, wallet: cfg.topics.wallet, hub: h, logger: discardLogger, watchdog: watchdog, skipped: skipped, started: started, leaveWithin: leaveTimeout}
+	events := newEventReader(cfg.KafkaBrokers, cfg.topics.bets, cfg.topics.wallet, h, discardLogger, watchdog, skipped, leaveTimeout)
+	// The reader of the personal events starts at the ends of its topics,
+	// taken at its start: b1 is written right after, before any partition
+	// starts, so the reader gets it whenever its group joins.
+	b1 := betRecord(t, cfg.topics.bets, owner, "b1")
+	events.tookEnds = func() {
+		if err := kafka.send(b1); err != nil {
+			t.Errorf("write b1: %v", err)
+		}
+	}
 
 	h.mu.Lock()
 	locked := true

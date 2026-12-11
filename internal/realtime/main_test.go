@@ -122,11 +122,12 @@ type bench struct {
 
 func newBench(t *testing.T, change func(*Config)) *bench {
 	t.Helper()
-	return newBenchOf(t, change, true)
+	return newBenchOf(t, change, true, true)
 }
 
-// newBenchOf is newBench with a line that is read back, or not yet.
-func newBenchOf(t *testing.T, change func(*Config), readBack bool) *bench {
+// newBenchOf is newBench with a line that is read back, or not yet, and the
+// ends of the personal events taken, or not yet.
+func newBenchOf(t *testing.T, change func(*Config), readBack, tookEnds bool) *bench {
 	t.Helper()
 	clock := newClock()
 	cfg := baseConfig(clock.now)
@@ -147,7 +148,12 @@ func newBenchOf(t *testing.T, change func(*Config), readBack bool) *bench {
 		line.StartFrom(map[int32]int64{})
 	}
 	h := newHub(line, cfg.MaxConnections, cfg.MaxTopics)
-	e := newEndpoint(cfg, signer, h, telemetry.Logger, telemetry.Tracer())
+	events := newEventReader(nil, "bet.events", "wallet.events", h, telemetry.Logger, nil, newSkippedCounter(), leaveTimeout)
+	if tookEnds {
+		events.ends = map[string]map[int32]int64{}
+		close(events.ready)
+	}
+	e := newEndpoint(cfg, signer, h, readiness{line: line, events: events}.ready, telemetry.Logger, telemetry.Tracer())
 	mux := http.NewServeMux()
 	mux.Handle("GET /ws", e)
 	server := httptest.NewServer(mux)

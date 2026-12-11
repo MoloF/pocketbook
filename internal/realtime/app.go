@@ -86,7 +86,22 @@ type parts struct {
 	endpoint *endpoint
 	line     *lineReader
 	events   *eventReader
+	ready    func() bool
 	logger   *slog.Logger
+}
+
+// readiness is what the instance waits for before it takes a client, and
+// both /healthz and every handshake answer by it: the line read back up to
+// the ends its partitions had at the start, and the ends the personal events
+// start at taken. Before, a snapshot would show a line that is not there,
+// and an event written then could fall before the start.
+type readiness struct {
+	line   *Line
+	events *eventReader
+}
+
+func (r readiness) ready() bool {
+	return r.line.isReady() && r.events.isReady()
 }
 
 // open prepares the service: the copy of the line, the hub, the endpoint of
@@ -113,17 +128,17 @@ func open(cfg Config, telemetry *obs.Telemetry) (*parts, error) {
 	// The readers leave their groups while the clients close, and are done
 	// by the time the connections have to be.
 	leaveWithin := min(leaveTimeout, cfg.ShutdownTimeout*closeShare/tenths)
+	events := newEventReader(cfg.KafkaBrokers, topics.bets, topics.wallet, h, logger, watchdog, skipped, leaveWithin)
+	ready := readiness{line: line, events: events}.ready
 	p := &parts{
 		hub:      h,
-		endpoint: newEndpoint(cfg, signer, h, logger, telemetry.Tracer()),
+		endpoint: newEndpoint(cfg, signer, h, ready, logger, telemetry.Tracer()),
 		line: &lineReader{
 			brokers: cfg.KafkaBrokers, topic: topics.line, hub: h, logger: logger, watchdog: watchdog, skipped: skipped,
 			hubTurn: hubTurnTimeout, leaveWithin: leaveWithin,
 		},
-		events: &eventReader{
-			brokers: cfg.KafkaBrokers, bets: topics.bets, wallet: topics.wallet, hub: h, logger: logger, watchdog: watchdog, skipped: skipped,
-			started: now(), leaveWithin: leaveWithin,
-		},
+		events: events,
+		ready:  ready,
 		logger: logger,
 	}
 	metrics := slices.Concat(
@@ -279,11 +294,10 @@ func (p *parts) noteReady(ctx context.Context) {
 	}
 }
 
-// healthz answers 200 once the line is read back up to the ends the
-// partitions had at the start, 503 until then: before, a snapshot would
-// show a line that is not there.
+// healthz answers 200 once the instance is ready (readiness), 503 until
+// then.
 func (p *parts) healthz(w http.ResponseWriter, _ *http.Request) {
-	if !p.hub.line.isReady() {
+	if !p.ready() {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}

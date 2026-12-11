@@ -190,9 +190,11 @@ func (c *client) endingOf() *ending {
 // endpoint serves GET /ws: the handshake, then the two goroutines of the
 // connection until it ends.
 type endpoint struct {
-	cfg     Config
-	signer  *ticket.Signer
-	hub     *hub
+	cfg    Config
+	signer *ticket.Signer
+	hub    *hub
+	// ready is the readiness of the instance, the one /healthz answers by.
+	ready   func() bool
 	now     func() time.Time
 	logger  *slog.Logger
 	tracer  trace.Tracer
@@ -200,17 +202,18 @@ type endpoint struct {
 	closes  *prometheus.CounterVec
 }
 
-func newEndpoint(cfg Config, signer *ticket.Signer, h *hub, logger *slog.Logger, tracer trace.Tracer) *endpoint {
+func newEndpoint(cfg Config, signer *ticket.Signer, h *hub, ready func() bool, logger *slog.Logger, tracer trace.Tracer) *endpoint {
 	return &endpoint{
 		cfg:    cfg,
 		signer: signer,
 		hub:    h,
+		ready:  ready,
 		now:    cfg.clock(),
 		logger: logger,
 		tracer: tracer,
 		refused: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "realtime_handshakes_refused_total",
-			Help: "Handshakes refused before the upgrade, by status: 401 a ticket that is not valid, 403 an origin not allowed, 503 the line not read back yet, or the instance full or stopping.",
+			Help: "Handshakes refused before the upgrade, by status: 401 a ticket that is not valid, 403 an origin not allowed, 503 the instance not ready yet, full or stopping.",
 		}, []string{"status"}),
 		closes: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "realtime_closes_total",
@@ -271,9 +274,10 @@ func (e *endpoint) handshake(w http.ResponseWriter, r *http.Request) (*client, *
 	if origin := r.Header.Get("Origin"); origin != "" && !slices.Contains(e.cfg.AllowedOrigins, origin) {
 		return refuse(http.StatusForbidden)
 	}
-	// Before the line is read back a snapshot would show a line that is
-	// not there: the instance takes no client until /healthz is 200.
-	if !e.hub.line.isReady() || !e.hub.reserve() {
+	// The instance takes no client until it is ready, by the same check as
+	// /healthz: its line read back and the start of its personal events
+	// known.
+	if !e.ready() || !e.hub.reserve() {
 		return refuse(http.StatusServiceUnavailable)
 	}
 
