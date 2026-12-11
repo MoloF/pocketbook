@@ -61,6 +61,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [ADR-100012](adr/ADR-100012-hot-path-one-service-one-transaction.md) Hot path: one service accepts a bet in one transaction (option A) · betting · accepted
 - [ADR-100013](adr/ADR-100013-bet-status-latches-status-column-projection.md) Bet status: latches, and a status column kept only as their projection · betting · accepted
 - [ADR-100014](adr/ADR-100014-line-in-memory-catalog-shared-redis.md) Line: in memory, restored from the compacted line.odds; the catalog in one shared Redis · betting · accepted
+- [ADR-100015](adr/ADR-100015-line-forget-silent-match-age-guard.md) Line: a silent match is forgotten, and late odds are kept out by their age · betting · accepted
 - [DEC-0001](records/DEC/DEC-0001.md) Pocketbook ведётся через SpecEngine и его хаб · docs · accepted
 - [DEC-100001](records/DEC/DEC-100001.md) Первый слой Terraform уже сейчас · docs · accepted
 - [DEC-100002](records/DEC/DEC-100002.md) Пустой сервис — `cmd/wallet` (wallet-service): запуск и сборка HTTP-сервера в `internal/wa… · docs · accepted
