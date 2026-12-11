@@ -15,14 +15,35 @@ import "pocketbook/bet/v1/bet.proto";
 // may see what. In GetBet, ListBets and VoidBet player_id is empty when the
 // BFF acts for a member of staff: the service then filters by the brand
 // alone. The trace context travels in the gRPC metadata.
+//
+// Every call has a deadline: that of the caller, or 5 seconds when the caller
+// sets none (WALLET_GRPC_DEFAULT_TIMEOUT). A call still running at its
+// deadline ends with DEADLINE_EXCEEDED.
 service WalletService {
   // REST: POST /bets.
   //
   // A bet refused by a business rule is a normal response, not an error: the
   // refusal is stored under the idempotency key, and a repeat of the request
-  // gets it again. A key that comes with a different request, and a second
-  // request with the same key while the first is still running, are gRPC
-  // status errors; RM-0005 chooses their codes.
+  // gets it again. The idempotency key lives 24 hours after its request; a
+  // later request with the same key is a new one, and is refused with
+  // FAILED_PRECONDITION if a bet was accepted with that key.
+  //
+  // The errors are gRPC status codes, and none of them is stored:
+  //   - FAILED_PRECONDITION: the key came with a different request before,
+  //     REST 422 IDEMPOTENCY_KEY_REUSED. No other error of PlaceBet has this
+  //     code.
+  //   - ABORTED: a request with the same key is still running, REST 409. The
+  //     client tries again and gets the answer of the first one.
+  //   - INVALID_ARGUMENT: the request cannot be read: an identifier that is
+  //     not a UUID, a currency the service does not take, other than exactly
+  //     one selection, an amount or odds that are not a decimal number.
+  //   - UNAVAILABLE: the service has not read the line up to date since it
+  //     started, and takes no bets yet.
+  //   - DEADLINE_EXCEEDED: the call ran past its deadline, the default one
+  //     included, waiting for the database or for the locks of the player.
+  //     The bet may have been taken all the same at the last moment: the
+  //     client sends the request again with the same key and gets its
+  //     answer, or the bet is placed then.
   rpc PlaceBet(PlaceBetRequest) returns (PlaceBetResponse);
   // REST: GET /bets/{id}.
   rpc GetBet(GetBetRequest) returns (GetBetResponse);
@@ -31,12 +52,21 @@ service WalletService {
   // REST: POST /admin/bets/{id}/void.
   rpc VoidBet(VoidBetRequest) returns (VoidBetResponse);
   // REST: GET /balance.
+  //
+  // With a currency it returns the balance in that currency, zero when the
+  // player has never had money in it; without one, every balance the player
+  // has.
   rpc GetBalance(GetBalanceRequest) returns (GetBalanceResponse);
   // REST: POST /deposits, a test top-up of the dev profile.
+  //
+  // DEADLINE_EXCEEDED as for PlaceBet: the top-up may have been made at the
+  // last moment, and a repeat with the same key gets its answer.
   rpc Deposit(DepositRequest) returns (DepositResponse);
 }
 
-// Balance is the money of a player in the one currency the player has.
+// Balance is the money of a player in one currency. A player has a balance
+// in every currency it has had money in; the balances are apart, nothing is
+// converted between them.
 message Balance {
   string currency = 1;
   // What the player can stake: the cash account.
@@ -55,6 +85,9 @@ message PlaceBetRequest {
   // and their version as the client saw them.
   repeated pocketbook.bet.v1.BetSelection selections = 4;
   string stake = 5;
+  // The currency of the stake: one of the currencies the service takes. The
+  // BFF sets the active currency of the player when the client names none.
+  string currency = 6;
 }
 
 message PlaceBetResponse {
@@ -66,7 +99,7 @@ message PlaceBetResponse {
 
 message PlaceBetAccepted {
   pocketbook.bet.v1.Bet bet = 1;
-  // The balance after the hold.
+  // The balance after the hold, in the currency of the bet.
   Balance balance = 2;
 }
 
@@ -132,23 +165,35 @@ message VoidBetResponse {
 message GetBalanceRequest {
   string brand_id = 1;
   string player_id = 2;
+  // Empty: every balance of the player.
+  string currency = 3;
 }
 
 message GetBalanceResponse {
+  // The balance in the currency of the request; unset when the request
+  // names none.
   Balance balance = 1;
+  // Every balance of the player, by currency, when the request names no
+  // currency; the one balance of the request when it does.
+  repeated Balance balances = 2;
 }
 
 message DepositRequest {
   string brand_id = 1;
   string player_id = 2;
   // A repeat with the same key returns the result of the first request and
-  // moves no money.
+  // moves no money. The same key with another amount or currency is
+  // FAILED_PRECONDITION (REST 422 IDEMPOTENCY_KEY_REUSED), and a request
+  // while the first one with the key is still running is ABORTED (REST 409),
+  // as for PlaceBet. The keys of deposits and of bets are apart.
   string idempotency_key = 3;
-  // In the currency of the player.
+  // In the currency below.
   string amount = 4;
+  // One of the currencies the service takes.
+  string currency = 5;
 }
 
 message DepositResponse {
-  // The balance after the deposit.
+  // The balance after the deposit, in its currency.
   Balance balance = 1;
 }

@@ -18,9 +18,11 @@ enum BalanceChangeReason {
 // Topic wallet.events, key player_id. Written by wallet-service, read by
 // realtime-service, which shows the new balance to the player.
 //
-// A balance has no version of its own yet. The stage that writes the event
-// (RM-0005) defines the entity_version of its envelope, and no consumer
-// relies on it before.
+// The entity is the balance of the player in the currency, and the
+// entity_version of the envelope is its version: it grows with every ledger
+// operation that changes what the player can stake or what is held, and never
+// goes back. A consumer keeps a balance only when its version is greater than
+// the one it has.
 message BalanceChanged {
   pocketbook.common.v1.Envelope envelope = 1;
   string player_id = 2;
