@@ -91,14 +91,15 @@ jobs:
   # The local stand with its topics and its migrations, the two load profiles,
   # the kind cluster through Terraform.
   #
-  # A load profile drives the chain feed-simulator, line-service and
-  # wallet-service with requests and with bets: the load harness starts the
-  # three, publishes the players to the Kafka of the stand, places bets over
-  # gRPC against the line it reads from line.odds, reads the events the
-  # service sends through its relay, and checks every bet in the database at
-  # the end. Then it stops the feed, compares the catalog in Redis with the
+  # A load profile drives the chain feed-simulator, line-service,
+  # wallet-service and BFF with requests and with bets: the load harness
+  # starts the four, makes the brand and the players of the run in Keycloak,
+  # publishes the players to the Kafka of the stand, places bets through BFF
+  # against the line it reads from line.odds, reads the events the service
+  # sends through its relay, and checks every bet in the database at the
+  # end. Then it stops the feed, compares the catalog in Redis with the
   # line, and waits until both copies of the line are empty. The soak run
-  # does so for five minutes and fails on any of its fifty-one budgets: a
+  # does so for five minutes and fails on any of its fifty-eight budgets: a
   # key with two answers, an event lost or with a second effect, an update
   # of the feed lost or a version of the line that goes back among them, a
   # stall of a watchdog, a dead letter of any consumer group, and a client
@@ -203,7 +204,7 @@ jobs:
       # program that needs Redis, with limits held in common and a user with
       # keys and commands of its own for each of them (DEC-100116). A test of
       # pkg/standtest reads the files, this step asks the running server.
-      # Nothing is evicted and nothing is written to the disk; the four users
+      # Nothing is evicted and nothing is written to the disk; the five users
       # of users.acl are there and no others; and the default user, the one
       # the healthcheck pings as, may run PING and nothing else.
       #
@@ -246,7 +247,7 @@ jobs:
               exit 1
               ;;
           esac
-          # The rights of every user, exactly: the four users of users.acl,
+          # The rights of every user, exactly: the five users of users.acl,
           # each with its keys, its channels and its commands, as the table
           # redisUserRights of pkg/standtest writes them. A command or a key
           # more is a failure, not only a right that is forbidden. The hash
@@ -255,6 +256,7 @@ jobs:
           echo "$users"
           want=$(printf '%s\n' \
             'user admin on sanitize-payload ~* &* +@all' \
+            'user bff on sanitize-payload %R~catalog:* ~ratelimit:* resetchannels -@all +ping +get +mget +incr +pexpire +multi +exec +discard' \
             'user default on nopass sanitize-payload resetchannels -@all +ping' \
             'user line on sanitize-payload ~catalog:* resetchannels -@all +ping +get +set +del +multi +exec +discard' \
             'user line_load on sanitize-payload ~catalog:* resetchannels -@all +ping +get +mget +info')
@@ -279,6 +281,40 @@ jobs:
                 ;;
             esac
           done
+
+      # The realm of the stand as BFF needs it (RM-0007): a player of brand-a
+      # signs in through the client of the stand, and the token carries the
+      # role player, the id of the organization brand-a and the audience of
+      # BFF. The password is read from .env and reaches curl on its standard
+      # input, never on a command line.
+      - name: The realm of the stand gives a player of brand-a its token
+        run: |
+          port=$(grep '^KEYCLOAK_PORT=' .env | cut -d = -f 2)
+          password=$(grep '^KEYCLOAK_TEST_USER_PASSWORD=' .env | cut -d = -f 2-)
+          printf '%s' "$password" | curl --fail --silent --show-error \
+            --data grant_type=password --data client_id=pocketbook-dev --data username=player-a \
+            --data-urlencode password@- \
+            "http://localhost:$port/realms/pocketbook/protocol/openid-connect/token" > "$RUNNER_TEMP/token.json"
+          python3 - "$RUNNER_TEMP/token.json" <<'CHECK'
+          import base64, json, sys
+          token = json.load(open(sys.argv[1]))["access_token"]
+          payload = token.split(".")[1]
+          claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+          audience = claims.get("aud")
+          audience = audience if isinstance(audience, list) else [audience]
+          problems = []
+          if "pocketbook-bff" not in audience:
+              problems.append(f"the audience is {audience}, want pocketbook-bff in it")
+          if claims.get("realm_access", {}).get("roles") != ["player"]:
+              problems.append(f"the roles are {claims.get('realm_access')}, want player alone")
+          want = {"brand-a": {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}}
+          if claims.get("organization") != want:
+              problems.append(f"the organization is {claims.get('organization')}, want {want}")
+          print({name: claims.get(name) for name in ("iss", "aud", "realm_access", "organization")})
+          for problem in problems:
+              print("keycloak:", problem)
+          sys.exit(1 if problems else 0)
+          CHECK
 
       # `make up` has applied the migrations, so goose finds nothing to apply
       # when it is asked again. A `make up` that left the tables out would
@@ -364,7 +400,7 @@ jobs:
       - run: make load PROFILE=soak
 
       # Also after a failed load step: a run that broke a budget is the one
-      # whose report is needed. The logs of the three services and the
+      # whose report is needed. The logs of the four services and the
       # goroutine dumps of the watchdogs, if they wrote any, go with the
       # reports.
       - name: Upload the load reports
@@ -378,6 +414,7 @@ jobs:
             load/reports/*-wallet.log
             load/reports/*-line.log
             load/reports/*-feed-simulator.log
+            load/reports/*-bff.log
             load/reports/watchdog-*.txt
 
       - run: make down
