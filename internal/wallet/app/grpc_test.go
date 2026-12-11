@@ -28,14 +28,18 @@ import (
 
 // A call whose caller set no deadline gets the default one; a call that
 // has a deadline keeps it, shorter or longer.
+//
+// The times are hundreds of milliseconds apart: a loaded runner with the
+// race detector may wake a timer a hundred or two late, and each row has to
+// tell one deadline from the next all the same.
 func TestACallWithoutADeadlineGetsTheDefaultOne(t *testing.T) {
-	const defaultTimeout = 50 * time.Millisecond
+	const defaultTimeout = time.Second
 	interceptor := unaryInterceptor(slog.New(slog.NewTextHandler(io.Discard, nil)), noop.NewTracerProvider().Tracer(""), defaultTimeout)
 	info := &grpc.UnaryServerInfo{FullMethod: "/pocketbook.wallet.v1.WalletService/GetBalance"}
-	// The handler works for 200 ms, or until its context ends.
+	// The handler works for 2 s, or until its context ends.
 	handler := func(ctx context.Context, _ any) (any, error) {
 		select {
-		case <-time.After(200 * time.Millisecond):
+		case <-time.After(2 * time.Second):
 			return "done", nil
 		case <-ctx.Done():
 			return nil, status.FromContextError(ctx.Err()).Err()
@@ -47,9 +51,12 @@ func TestACallWithoutADeadlineGetsTheDefaultOne(t *testing.T) {
 		want     codes.Code
 		within   time.Duration
 	}{
-		{name: "no deadline", want: codes.DeadlineExceeded, within: defaultTimeout + 100*time.Millisecond},
-		{name: "a shorter deadline of the caller", deadline: 20 * time.Millisecond, want: codes.DeadlineExceeded, within: 40 * time.Millisecond},
-		{name: "a longer deadline of the caller", deadline: 2 * time.Second, want: codes.OK, within: time.Second},
+		// Ended by the default, long before the handler would end.
+		{name: "no deadline", want: codes.DeadlineExceeded, within: defaultTimeout + 500*time.Millisecond},
+		// Ended by the deadline of the caller, long before the default.
+		{name: "a shorter deadline of the caller", deadline: 100 * time.Millisecond, want: codes.DeadlineExceeded, within: 600 * time.Millisecond},
+		// Not ended by the default: the handler answers at 2 s.
+		{name: "a longer deadline of the caller", deadline: 4 * time.Second, want: codes.OK, within: 3 * time.Second},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

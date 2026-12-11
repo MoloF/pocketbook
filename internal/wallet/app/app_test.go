@@ -287,6 +287,7 @@ func TestRun(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = busy.Close() })
 
+	serving := closedAddr(t)
 	tests := []struct {
 		name    string
 		cfg     Config
@@ -294,7 +295,7 @@ func TestRun(t *testing.T) {
 	}{
 		{
 			name: "serves until the context is cancelled",
-			cfg:  Config{HTTPAddr: "127.0.0.1:0", TracesEndpoint: collectorDown, ShutdownTimeout: 10 * time.Second},
+			cfg:  Config{HTTPAddr: serving, TracesEndpoint: collectorDown, ShutdownTimeout: 10 * time.Second},
 		},
 		{
 			name:    "address in use",
@@ -315,14 +316,52 @@ func TestRun(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			// The start reaches PostgreSQL and Kafka of the stand, which on a
+			// loaded runner, with other packages in their containers beside
+			// this one, takes seconds: the context of the run is cancelled
+			// once the service answers on its address, and only the ceiling
+			// ends a start that never comes. The cases that fail do so before
+			// they wait for anything.
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
+			watched := make(chan struct{})
+			go func() {
+				defer close(watched)
+				if !tt.wantErr {
+					cancelOnceServing(ctx, cancel, "http://"+tt.cfg.HTTPAddr+"/healthz")
+				}
+			}()
 
 			err := Run(ctx, withDatabase(t, tt.cfg))
+			cancel()
+			<-watched
 			if (err != nil) != tt.wantErr {
 				t.Errorf("Run = %v, want an error: %v", err, tt.wantErr)
 			}
+			if !tt.wantErr && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				t.Error("the service did not answer on its address within 30 s")
+			}
 		})
+	}
+}
+
+// cancelOnceServing calls cancel once a GET of url gets any answer, or when
+// ctx ends.
+func cancelOnceServing(ctx context.Context, cancel context.CancelFunc, url string) {
+	defer cancel()
+	// No connection is kept: the package checks that a test leaves no
+	// goroutine behind.
+	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	for ctx.Err() == nil {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return
+		}
+		if response, err := client.Do(request); err == nil {
+			_ = response.Body.Close()
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

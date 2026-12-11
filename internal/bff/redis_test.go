@@ -140,7 +140,10 @@ func TestAStarvedPoolIsCounted(t *testing.T) {
 	ctx := context.Background()
 	cfg := testConfig("")
 	cfg.RedisAddr, cfg.RedisUser, cfg.RedisPassword = theStand.RedisAddr(t), "bff", theStand.RedisPassword(t, "bff")
-	cfg.RedisPoolSize, cfg.RedisTimeout = 1, 400*time.Millisecond
+	// Seconds, so that the pool gives up 1 s before the deadline of the
+	// first call and 500 ms before that of the second: a loaded runner with
+	// the race detector may wake a timer late, but not by that much.
+	cfg.RedisPoolSize, cfg.RedisTimeout = 1, 2*time.Second
 	client := newRedisClient(cfg)
 	t.Cleanup(func() { _ = client.Close() })
 	var timeouts prometheus.Collector
@@ -167,7 +170,7 @@ func TestAStarvedPoolIsCounted(t *testing.T) {
 	// uncounted.
 	logs := &lockedBuffer{}
 	limiter := newRateLimiter(client, cfg.RedisTimeout, cfg.RateLimitPerSecond, time.Now, slog.New(slog.NewJSONHandler(logs, nil)))
-	for _, left := range []time.Duration{0, 300 * time.Millisecond} {
+	for _, left := range []time.Duration{0, 1500 * time.Millisecond} {
 		request, cancel := ctx, context.CancelFunc(func() {})
 		if left > 0 {
 			request, cancel = context.WithTimeout(ctx, left)
