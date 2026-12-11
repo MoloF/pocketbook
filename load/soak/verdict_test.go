@@ -21,38 +21,45 @@ func soakOfFiveMinutes() profile {
 		PlayerRate: 1,
 		Duration:   duration(5 * time.Minute),
 		Budgets: budgets{
-			LatencyP50Ms:           value(5),
-			LatencyP95Ms:           value(20),
-			LatencyP99Ms:           value(50),
-			LatencyWorstMs:         value(1000),
-			Errors:                 value(0),
-			Hangs:                  value(0),
-			RSSSlopeMiBPerMin:      value(1),
-			RSSPeakMiB:             value(200),
-			GoroutinesSlopePerMin:  value(1),
-			GoroutinesPeak:         value(400),
-			RateShare:              value(0.95),
-			InvariantViolations:    value(0),
-			ReconcileAgeWorstS:     value(15),
-			PoolInUseShare:         value(0.9),
-			WatchdogStalls:         value(0),
-			DeadLetters:            value(0),
-			OutboxAgeWorstS:        value(1),
-			ConsumerLagWorst:       value(100),
-			ProjectionLagWorstS:    value(5),
-			BetLatencyP50Ms:        value(20),
-			BetLatencyP95Ms:        value(50),
-			BetLatencyP99Ms:        value(100),
-			BetLatencyWorstMs:      value(2000),
-			BetErrors:              value(0),
-			BetRateShare:           value(0.95),
-			IdempotencyViolations:  value(0),
-			EventsLost:             value(0),
-			EventsDuplicateEffects: value(0),
-			EventLatencyP50Ms:      value(150),
-			EventLatencyP99Ms:      value(500),
-			PgBouncerWaitWorstMs:   value(100),
-			PgBouncerWaitPerXactMs: value(5),
+			LatencyP50Ms:             value(5),
+			LatencyP95Ms:             value(20),
+			LatencyP99Ms:             value(50),
+			LatencyWorstMs:           value(1000),
+			Errors:                   value(0),
+			Hangs:                    value(0),
+			RSSSlopeMiBPerMin:        value(1),
+			RSSPeakMiB:               value(200),
+			GoroutinesSlopePerMin:    value(1),
+			GoroutinesPeak:           value(400),
+			RateShare:                value(0.95),
+			InvariantViolations:      value(0),
+			ReconcileAgeWorstS:       value(15),
+			PoolInUseShare:           value(0.9),
+			WatchdogStalls:           value(0),
+			DeadLetters:              value(0),
+			OutboxAgeWorstS:          value(1),
+			ConsumerLagWorst:         value(100),
+			ProjectionLagWorstS:      value(5),
+			BetLatencyP50Ms:          value(20),
+			BetLatencyP95Ms:          value(50),
+			BetLatencyP99Ms:          value(100),
+			BetLatencyWorstMs:        value(2000),
+			BetErrors:                value(0),
+			BetRateShare:             value(0.95),
+			IdempotencyViolations:    value(0),
+			EventsLost:               value(0),
+			EventsDuplicateEffects:   value(0),
+			EventLatencyP50Ms:        value(150),
+			EventLatencyP99Ms:        value(500),
+			RateLimitedUnexpected:    value(0),
+			BFFRSSSlopeMiBPerMin:     value(1),
+			BFFRSSPeakMiB:            value(150),
+			BFFGoroutinesSlopePerMin: value(1),
+			BFFGoroutinesPeak:        value(300),
+			BFFRateLimitFailures:     value(0),
+			BFFRedisPoolTimeouts:     value(0),
+			PgBouncerWaitWorstMs:     value(100),
+			PgBouncerWaitPerXactMs:   value(5),
 
 			FeedRateShare:             value(0.95),
 			LineLatencyP50Ms:          value(50),
@@ -111,6 +118,7 @@ func fiveMinutesOfChainSamples(lineRSSMiB, feedRSSMiB func(time.Duration) float6
 			CatalogAge:           time.Second,
 			Feed:                 feedScraped{RSSBytes: feedRSSMiB(at) * bytesInMiB, Goroutines: 20},
 			RedisUsedMemoryBytes: 4 * bytesInMiB,
+			BFF:                  &bffScraped{RSSBytes: 30 * bytesInMiB, Goroutines: 25, RedisInUse: 2, RedisMax: 8},
 		})
 	}
 	return samples
@@ -126,6 +134,10 @@ func healthyBets() *betsOutcome {
 		Aborted:        20,
 		LatencyMs:      latency{P50: 4, P95: 9, P99: 15, Worst: 60},
 		EventLatencyMs: latency{P50: 40, P95: 90, P99: 120, Worst: 300},
+		ThroughBFF:     true,
+		Unauthorized:   300,
+		Forbidden:      300,
+		RateLimited:    600,
 	}
 }
 
@@ -428,13 +440,24 @@ func TestJudge(t *testing.T) {
 		{name: "a dead letter of the consumer of the feed", change: func(o *outcome) { o.DeadLetters[lineGroup] = 1 }, wantFailed: "dead letters line"},
 		{name: "a dead letter of the reader of the line", change: func(o *outcome) { o.DeadLetters[walletLineGroup] = 2 }, wantFailed: "dead letters wallet-line"},
 		{name: "a dead letter of the consumer of the players", change: func(o *outcome) { o.DeadLetters[walletPlayersGroup] = 1 }, wantFailed: "dead letters wallet-player"},
+		// BFF, RM-0007.
+		{name: "a 429 to a player of the scenario", change: func(o *outcome) { o.Bets.RateLimitedUnexpected = 1 }, wantFailed: "rate limited unexpected"},
+		{name: "BFF over its memory", change: func(o *outcome) { o.BFF.RSSPeakMiB = 151 }, wantFailed: "BFF RSS peak"},
+		{name: "BFF whose memory grows", change: func(o *outcome) { o.BFF.RSSSlopeMiBPerMin = 1.5 }, wantFailed: "BFF RSS slope"},
+		{name: "BFF over its goroutines", change: func(o *outcome) { o.BFF.GoroutinesPeak = 301 }, wantFailed: "BFF goroutines peak"},
+		{name: "BFF whose goroutines grow", change: func(o *outcome) { o.BFF.GoroutinesSlopePerMin = 2 }, wantFailed: "BFF goroutines slope"},
+		{name: "a stall of the watchdog of BFF", change: func(o *outcome) { o.BFF.WatchdogStalls = 1 }, wantFailed: "watchdog stalls"},
+		{name: "the pool of Redis of BFF over its share", change: func(o *outcome) { o.PoolInUsePeakShare[bffRedisPool] = 0.95 }, wantFailed: "pool in use peak bff redis"},
+		{name: "a request the limit let through, Redis away", change: func(o *outcome) { o.BFF.RateLimitFailures = 1 }, wantFailed: "BFF rate limit failures"},
+		{name: "a request that found no connection of the pool in time", change: func(o *outcome) { o.BFF.RedisPoolTimeouts = 1 }, wantFailed: "BFF Redis pool timeouts"},
 	}
 
 	b := soakOfFiveMinutes().Budgets
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			measured := within
-			measured.PoolInUsePeakShare = map[string]float64{"requests": 0.3, "worker": 0.5}
+			measured.PoolInUsePeakShare = map[string]float64{"requests": 0.3, "worker": 0.5, bffRedisPool: 0.25}
+			measured.BFF = &bffOutcome{RSSSlopeMiBPerMin: 0.1, RSSPeakMiB: 40, GoroutinesSlopePerMin: 0, GoroutinesPeak: 30, RedisPoolPeakShare: 0.25}
 			bets := betsWithin
 			bets.Answers = map[string]int{"accepted": 9000}
 			measured.Bets = &bets
@@ -446,8 +469,8 @@ func TestJudge(t *testing.T) {
 			measured.DeadLetters = map[string]float64{lineGroup: 0, walletLineGroup: 0, walletPlayersGroup: 0}
 			tt.change(&measured)
 			checks := judge(b, measured)
-			if len(checks) != 58 {
-				t.Fatalf("judge made %d checks, want 58: one for each of the 45 budgets that are one check, and one each for the two pools of the service, the two pools of PgBouncer, the two copies of the line, the two services that read it back and the three consumer groups", len(checks))
+			if len(checks) != 66 {
+				t.Fatalf("judge made %d checks, want 66: one for each of the 52 budgets that are one check, and one each for the two pools of the service and the one of Redis of BFF, the two pools of PgBouncer, the two copies of the line, the two services that read it back and the three consumer groups", len(checks))
 			}
 			if got := failed(checks); got != tt.wantFailed {
 				t.Errorf("failed checks = %q, want %q", got, tt.wantFailed)

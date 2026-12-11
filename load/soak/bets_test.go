@@ -189,12 +189,21 @@ func TestBetsTakeTheLineFromTheView(t *testing.T) {
 	for _, record := range line {
 		watch.view.apply(record, time.Now())
 	}
-	load := newBetLoad(nil, nil, uuid.New(), watch)
-	load.players = []playerState{{id: uuid.New(), currency: "USD", version: 1}}
+	stranger := uuid.New()
+	load := newBetLoad(nil, nil, uuid.New(), watch, []uuid.UUID{uuid.New()}, []uuid.UUID{stranger})
 
-	var asked, above, unknown int
+	var asked, above, unknown, strangers int
 	for range 2000 {
 		req, _ := load.nextBet()
+		// A player the service does not know is a stranger of the run: BFF
+		// takes its token, and the service refuses its bet.
+		switch req.GetPlayerId() {
+		case load.players[0].id.String():
+		case stranger.String():
+			strangers++
+		default:
+			t.Fatalf("a bet of the player %s, who is no user of the run", req.GetPlayerId())
+		}
 		selection := req.GetSelections()[0]
 		state, inTheLine := watch.view.states[selection.GetSelectionId()]
 		switch {
@@ -217,9 +226,9 @@ func TestBetsTakeTheLineFromTheView(t *testing.T) {
 	// 5% of the bets ask for odds above the line and 1% name a selection
 	// nobody knows: both shares are far enough from zero to show in 2000
 	// bets, and the rest take the line as it is.
-	if asked == 0 || above == 0 || unknown == 0 {
-		t.Errorf("2000 bets: %d at the odds of the line, %d above them, %d on a selection nobody knows; want some of each",
-			asked, above, unknown)
+	if asked == 0 || above == 0 || unknown == 0 || strangers == 0 {
+		t.Errorf("2000 bets: %d at the odds of the line, %d above them, %d on a selection nobody knows, %d of a stranger; want some of each",
+			asked, above, unknown, strangers)
 	}
 }
 

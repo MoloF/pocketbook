@@ -47,6 +47,9 @@ func realMain() int {
 		StatsDSN:          os.Getenv(statsDSNVariable),
 		RedisPassword:     os.Getenv(redisPasswordVariable),
 		LineRedisPassword: os.Getenv(lineRedisPasswordVariable),
+		KeycloakSecret:    os.Getenv(keycloakSecretVariable),
+		BFFRedisPassword:  os.Getenv(bffRedisPasswordVariable),
+		TicketKey:         os.Getenv(ticketKeyVariable),
 	}
 	flag.StringVar(&cfg.Profile, "profile", "smoke", "profile of the budgets file to run: smoke or soak")
 	flag.StringVar(&cfg.BudgetsPath, "budgets", "load/healthz.budgets.json", "file with the profiles and their budgets")
@@ -63,6 +66,12 @@ func realMain() int {
 	flag.StringVar(&cfg.LineAddr, "line-addr", "0.0.0.0:8082", "address line-service is started on")
 	flag.StringVar(&cfg.FeedPath, "feed", "bin/feed-simulator", "feed-simulator binary")
 	flag.StringVar(&cfg.FeedAddr, "feed-addr", "0.0.0.0:8083", "address feed-simulator is started on")
+	flag.StringVar(&cfg.BFFPath, "bff", "bin/bff", "BFF binary")
+	flag.StringVar(&cfg.BFFAddr, "bff-addr", "127.0.0.1:8084", "address the API of BFF is started on")
+	// Every interface, as the services: the Prometheus of the stand scrapes
+	// /metrics of BFF from a container.
+	flag.StringVar(&cfg.BFFAdminAddr, "bff-admin-addr", "0.0.0.0:8085", "address /healthz and /metrics of BFF are started on")
+	flag.StringVar(&cfg.KeycloakURL, "keycloak", "http://localhost:8080", "Keycloak of the stand, where a run makes its brand and its users")
 	flag.StringVar(&cfg.RedisAddr, "redis", "localhost:6379", "address of the shared Redis of the stand")
 	flag.StringVar(&cfg.RedisUser, "redis-user", "line_load", "ACL user of Redis the harness reads the catalog as")
 	flag.IntVar(&cfg.RedisPoolSize, "redis-pool", 2, "connections to Redis the harness may open")

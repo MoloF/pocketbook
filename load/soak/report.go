@@ -105,19 +105,42 @@ func (s chainSample) MarshalJSON() ([]byte, error) {
 		FeedWatchdogStalls float64 `json:"feed_watchdog_stalls"`
 		// The shared Redis of the stand.
 		RedisUsedMemoryMiB float64 `json:"redis_used_memory_mib"`
+		// BFF, once it runs.
+		BFFRSSMiB         *float64 `json:"bff_rss_mib,omitempty"`
+		BFFGoroutines     *float64 `json:"bff_goroutines,omitempty"`
+		BFFWatchdogStalls *float64 `json:"bff_watchdog_stalls,omitempty"`
+		BFFRedisInUse     *float64 `json:"bff_redis_in_use,omitempty"`
+		// The requests the limit let through uncounted, since BFF started.
+		BFFRateLimitFailures *float64 `json:"bff_rate_limit_failures,omitempty"`
+		BFFRedisPoolTimeouts *float64 `json:"bff_redis_pool_timeouts,omitempty"`
 	}{
-		AtSeconds:          rounded(s.At.Seconds()),
-		LineRSSMiB:         rounded(s.Line.RSSBytes / bytesInMiB),
-		LineGoroutines:     s.Line.Goroutines,
-		LineSelections:     s.Line.Selections,
-		LineWatchdogStalls: s.Line.WatchdogStalls,
-		LineConsumerLag:    s.Line.ConsumerLag,
-		CatalogAgeSeconds:  rounded(s.CatalogAge.Seconds()),
-		FeedRSSMiB:         rounded(s.Feed.RSSBytes / bytesInMiB),
-		FeedGoroutines:     s.Feed.Goroutines,
-		FeedWatchdogStalls: s.Feed.WatchdogStalls,
-		RedisUsedMemoryMiB: rounded(s.RedisUsedMemoryBytes / bytesInMiB),
+		AtSeconds:            rounded(s.At.Seconds()),
+		LineRSSMiB:           rounded(s.Line.RSSBytes / bytesInMiB),
+		LineGoroutines:       s.Line.Goroutines,
+		LineSelections:       s.Line.Selections,
+		LineWatchdogStalls:   s.Line.WatchdogStalls,
+		LineConsumerLag:      s.Line.ConsumerLag,
+		CatalogAgeSeconds:    rounded(s.CatalogAge.Seconds()),
+		FeedRSSMiB:           rounded(s.Feed.RSSBytes / bytesInMiB),
+		FeedGoroutines:       s.Feed.Goroutines,
+		FeedWatchdogStalls:   s.Feed.WatchdogStalls,
+		RedisUsedMemoryMiB:   rounded(s.RedisUsedMemoryBytes / bytesInMiB),
+		BFFRSSMiB:            bffValue(s.BFF, func(b bffScraped) float64 { return rounded(b.RSSBytes / bytesInMiB) }),
+		BFFGoroutines:        bffValue(s.BFF, func(b bffScraped) float64 { return b.Goroutines }),
+		BFFWatchdogStalls:    bffValue(s.BFF, func(b bffScraped) float64 { return b.WatchdogStalls }),
+		BFFRedisInUse:        bffValue(s.BFF, func(b bffScraped) float64 { return b.RedisInUse }),
+		BFFRateLimitFailures: bffValue(s.BFF, func(b bffScraped) float64 { return b.RateLimitFailures }),
+		BFFRedisPoolTimeouts: bffValue(s.BFF, func(b bffScraped) float64 { return b.PoolTimeouts }),
 	})
+}
+
+// bffValue is a value of a sample of BFF, nil when BFF did not run.
+func bffValue(b *bffScraped, value func(bffScraped) float64) *float64 {
+	if b == nil {
+		return nil
+	}
+	v := value(*b)
+	return &v
 }
 
 func (s pgbouncerSample) MarshalJSON() ([]byte, error) {
@@ -179,10 +202,13 @@ func (r report) markdown() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Load report: %s, %s\n\n", r.Profile, r.verdict())
 	fmt.Fprintf(&b, "- Started: %s\n", r.StartedAt.Format(time.RFC3339))
-	fmt.Fprintf(&b, "- Load: GET /healthz at %d requests/s for %s\n", r.Rate, time.Duration(r.Duration))
+	// With bets every request goes through BFF.
 	if r.BetRate > 0 {
-		fmt.Fprintf(&b, "- Bets: %d PlaceBet/s over gRPC against the line of line-service, %d players in %s; the harness publishes the players\n",
+		fmt.Fprintf(&b, "- Load: GET /catalog/events of BFF at %d requests/s for %s\n", r.Rate, time.Duration(r.Duration))
+		fmt.Fprintf(&b, "- Bets: %d POST /bets/s through BFF against the line of line-service, %d players of Keycloak in %s; the harness publishes the players\n",
 			r.BetRate, playerCount, strings.Join(scenarioCurrencies, ", "))
+	} else {
+		fmt.Fprintf(&b, "- Load: GET /healthz at %d requests/s for %s\n", r.Rate, time.Duration(r.Duration))
 	}
 	if chain := r.chain(); chain != nil {
 		fmt.Fprintf(&b, "- Chain: feed-simulator at %d updates of odds/s with the seed %d, line-service, wallet-service\n", r.FeedRate, chain.Seed)
@@ -213,7 +239,11 @@ func (r report) markdown() string {
 		fmt.Fprintf(&b, "| Ledger invariant violations, highest in a sample | %s |\n", number(o.InvariantViolations))
 		fmt.Fprintf(&b, "| Age of the last successful ledger check, oldest in a sample | %s s |\n", number(o.ReconcileAgeWorstS))
 		for _, name := range slices.Sorted(maps.Keys(o.PoolInUsePeakShare)) {
-			fmt.Fprintf(&b, "| Pool %s of wallet-service in use, highest in a sample | %s%% |\n", name, number(o.PoolInUsePeakShare[name]*100))
+			owner := "wallet-service"
+			if name == bffRedisPool {
+				owner = "BFF"
+			}
+			fmt.Fprintf(&b, "| Pool %s of %s in use, highest in a sample | %s%% |\n", name, owner, number(o.PoolInUsePeakShare[name]*100))
 		}
 		fmt.Fprintf(&b, "| Watchdog stalls of wallet-service | %s |\n", number(o.ServiceWatchdogStalls))
 		fmt.Fprintf(&b, "| Oldest event waiting in the outbox, worst sample | %s s |\n", number(o.OutboxAgeWorstS))
@@ -262,6 +292,26 @@ func (r report) markdown() string {
 			b.WriteString("from the database: one row, one hold and one key for every accepted bet,\n")
 			b.WriteString("and no other. LINE_STALE is not expected: a stand that works never falls\n")
 			b.WriteString("five seconds behind its line.\n")
+		}
+
+		if bff := o.BFF; bff != nil {
+			b.WriteString("\n## BFF\n\n")
+			b.WriteString("| What | Value |\n| --- | --- |\n")
+			if bets := o.Bets; bets != nil {
+				fmt.Fprintf(&b, "| Answered 401, 403, and 429 to the noisy player | %d, %d, %d |\n", bets.Unauthorized, bets.Forbidden, bets.RateLimited)
+				fmt.Fprintf(&b, "| 429 to anyone else | %d |\n", bets.RateLimitedUnexpected)
+			}
+			fmt.Fprintf(&b, "| RSS slope / peak | %s MiB/min / %s MiB |\n", number(bff.RSSSlopeMiBPerMin), number(bff.RSSPeakMiB))
+			fmt.Fprintf(&b, "| Goroutines slope / peak | %s per min / %s |\n", number(bff.GoroutinesSlopePerMin), number(bff.GoroutinesPeak))
+			fmt.Fprintf(&b, "| Watchdog stalls | %s |\n", number(bff.WatchdogStalls))
+			fmt.Fprintf(&b, "| Pool of Redis in use, highest share | %s%% |\n", number(bff.RedisPoolPeakShare*100))
+			fmt.Fprintf(&b, "| Requests let through uncounted: Redis did not answer, no connection in time | %s, %s |\n",
+				number(bff.RateLimitFailures), number(bff.RedisPoolTimeouts))
+			b.WriteString("\nEvery request of the bets goes through BFF with the token of a player of the\n")
+			b.WriteString("run, and k6 asks BFF for the catalog. Once a second a request without a token\n")
+			b.WriteString("must get 401 and one of the support user to a route of players 403; every few\n")
+			b.WriteString("seconds the noisy player sends more than its limit of a second, four at a time, and must\n")
+			b.WriteString("get 429 for some of it. A 429 to anyone else counts against its budget.\n")
 		}
 
 		if chain := o.Chain; chain != nil {

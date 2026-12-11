@@ -84,6 +84,8 @@ type chainSample struct {
 	// RedisUsedMemoryBytes is used_memory of INFO memory of the shared Redis
 	// of the stand: every service of the stand together.
 	RedisUsedMemoryBytes float64
+	// BFF is nil before BFF runs, and in a run without bets.
+	BFF *bffScraped
 }
 
 // outcome is what a run measured, in the units of the budgets.
@@ -129,6 +131,58 @@ type outcome struct {
 	// PgBouncer has the pools of PgBouncer the samples saw; none when the
 	// profile does not judge the waits there.
 	PgBouncer []poolOutcome `json:"pgbouncer"`
+	// BFF is nil when the profile places no bets, and BFF does not run.
+	BFF *bffOutcome `json:"bff"`
+}
+
+// bffOutcome is what the samples of BFF showed: its process as that of the
+// service, the stalls of its watchdog, which watchdog_stalls counts with
+// the others, and the pool of its user of Redis, which pool_in_use_share
+// judges with the pools of the service.
+type bffOutcome struct {
+	RSSSlopeMiBPerMin     float64 `json:"rss_slope_mib_per_min"`
+	RSSPeakMiB            float64 `json:"rss_peak_mib"`
+	GoroutinesSlopePerMin float64 `json:"goroutines_slope_per_min"`
+	GoroutinesPeak        float64 `json:"goroutines_peak"`
+	WatchdogStalls        float64 `json:"watchdog_stalls"`
+	RedisPoolPeakShare    float64 `json:"redis_pool_peak_share"`
+	// RateLimitFailures and RedisPoolTimeouts are the counters of BFF at
+	// their highest: BFF starts with the run, so they count the run. Each
+	// is a request the limit let through uncounted.
+	RateLimitFailures float64 `json:"rate_limit_failures"`
+	RedisPoolTimeouts float64 `json:"redis_pool_timeouts"`
+}
+
+// bffRedisPool is the name the pool of Redis of BFF is judged under.
+const bffRedisPool = "bff redis"
+
+// measureBFF fills in what the samples of the chain say of BFF: the ones
+// taken while it ran.
+func measureBFF(samples []chainSample, run time.Duration) (*bffOutcome, error) {
+	var b bffOutcome
+	var rss, goroutines []point
+	for _, s := range samples {
+		if s.BFF == nil {
+			continue
+		}
+		rss = append(rss, point{at: s.At, value: s.BFF.RSSBytes / bytesInMiB})
+		goroutines = append(goroutines, point{at: s.At, value: s.BFF.Goroutines})
+		b.RSSPeakMiB = max(b.RSSPeakMiB, s.BFF.RSSBytes/bytesInMiB)
+		b.GoroutinesPeak = max(b.GoroutinesPeak, s.BFF.Goroutines)
+		b.WatchdogStalls = max(b.WatchdogStalls, s.BFF.WatchdogStalls)
+		b.RateLimitFailures = max(b.RateLimitFailures, s.BFF.RateLimitFailures)
+		b.RedisPoolTimeouts = max(b.RedisPoolTimeouts, s.BFF.PoolTimeouts)
+		if s.BFF.RedisMax > 0 {
+			b.RedisPoolPeakShare = max(b.RedisPoolPeakShare, s.BFF.RedisInUse/s.BFF.RedisMax)
+		}
+	}
+	var ok bool
+	b.RSSSlopeMiBPerMin, ok = theilSen(lastTwoThirds(rss, run))
+	if !ok {
+		return nil, fmt.Errorf("%d samples of BFF in a run of %s: too few in its last two thirds to tell a slope", len(rss), run)
+	}
+	b.GoroutinesSlopePerMin, _ = theilSen(lastTwoThirds(goroutines, run))
+	return &b, nil
 }
 
 // chainOutcome is what the chain of the feed came to: what the harness read
@@ -175,10 +229,14 @@ type chainOutcome struct {
 // watchdogStalls is what the watchdogs of the chain counted; a run without a
 // feed has none.
 func (o outcome) watchdogStalls() float64 {
-	if o.Chain == nil {
-		return o.ServiceWatchdogStalls
+	stalls := o.ServiceWatchdogStalls
+	if o.Chain != nil {
+		stalls += o.Chain.LineWatchdogStalls + o.Chain.FeedWatchdogStalls
 	}
-	return o.ServiceWatchdogStalls + o.Chain.LineWatchdogStalls + o.Chain.FeedWatchdogStalls
+	if o.BFF != nil {
+		stalls += o.BFF.WatchdogStalls
+	}
+	return stalls
 }
 
 // measure turns what k6, the samples, the bets and the chain say into the
@@ -257,6 +315,15 @@ func measure(p profile, summary k6Summary, samples []sample, bets *betsOutcome, 
 		for _, s := range chainSamples {
 			measured.DeadLetters[lineGroup] = max(measured.DeadLetters[lineGroup], s.Line.DeadLetters)
 		}
+	}
+	// BFF runs with the bets, and the samples of the chain read it.
+	if bets != nil && bets.ThroughBFF {
+		bff, err := measureBFF(chainSamples, run)
+		if err != nil {
+			return outcome{}, err
+		}
+		measured.BFF = bff
+		measured.PoolInUsePeakShare[bffRedisPool] = bff.RedisPoolPeakShare
 	}
 	return measured, nil
 }
@@ -385,6 +452,15 @@ func judge(b budgets, o outcome) []check {
 		atMost("duplicate effects", "events", float64(bets.EventsDuplicateEffects), b.EventsDuplicateEffects)
 		atMost("event p50", "ms", bets.EventLatencyMs.P50, b.EventLatencyP50Ms)
 		atMost("event p99", "ms", bets.EventLatencyMs.P99, b.EventLatencyP99Ms)
+		atMost("rate limited unexpected", "requests", float64(bets.RateLimitedUnexpected), b.RateLimitedUnexpected)
+	}
+	if bff := o.BFF; bff != nil {
+		atMost("BFF RSS slope", "MiB/min", bff.RSSSlopeMiBPerMin, b.BFFRSSSlopeMiBPerMin)
+		atMost("BFF RSS peak", "MiB", bff.RSSPeakMiB, b.BFFRSSPeakMiB)
+		atMost("BFF goroutines slope", "per min", bff.GoroutinesSlopePerMin, b.BFFGoroutinesSlopePerMin)
+		atMost("BFF goroutines peak", "goroutines", bff.GoroutinesPeak, b.BFFGoroutinesPeak)
+		atMost("BFF rate limit failures", "requests", bff.RateLimitFailures, b.BFFRateLimitFailures)
+		atMost("BFF Redis pool timeouts", "requests", bff.RedisPoolTimeouts, b.BFFRedisPoolTimeouts)
 	}
 
 	// A profile sets a budget of the chain only when it has a feed.

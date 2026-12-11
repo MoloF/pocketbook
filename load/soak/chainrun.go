@@ -47,6 +47,9 @@ type chainRun struct {
 	feedLog    string
 	// The URLs of the two services as the harness reads them.
 	lineMetricsURL, feedMetricsURL string
+	// bffMetricsURL is set once BFF runs: from then on the samples of the
+	// chain read it too.
+	bffMetricsURL string
 	// seed is the scenario of feed-simulator.
 	seed uint64
 	// started is when line-service was started, restore how long it took to
@@ -181,7 +184,16 @@ func (c *chainRun) read(ctx context.Context, client *http.Client, at time.Durati
 	if err != nil {
 		return chainSample{}, err
 	}
+	var bff *bffScraped
+	if c.bffMetricsURL != "" {
+		scraped, err := scrapeBFF(ctx, client, c.bffMetricsURL)
+		if err != nil {
+			return chainSample{}, fmt.Errorf("bff: %w", err)
+		}
+		bff = &scraped
+	}
 	return chainSample{
+		BFF:  bff,
 		At:   at,
 		Line: line,
 		// Before the first sync the gauge is zero, and the age is counted
