@@ -137,7 +137,13 @@ test: docker-ready gen-ready $(BUF_STAMP)
 # otherwise hide behind the others. Every service with code of its own
 # under internal/ has a fixture: wallet-service (its ledger), line-service
 # and feed-simulator. Exit code 1 of golangci-lint means "issues found"; any
-# other code is a failure of the linter itself.
+# other code is a failure of the linter itself. BFF has two fixtures more,
+# one for Kafka and one for PostgreSQL (RULE-BFF-NO-KAFKA), and e2e/ one
+# for a file that is not a test and imports internal/ all the same. A rule
+# that denies several packages has a fixture that imports each of them, and
+# the step counts the rejections, BOUNDARY_FIXTURE_IMPORTS in all: a package
+# dropped from a rule leaves one import accepted, and the rule still has its
+# name among the rejections.
 #
 # The third step proves the same way that money is kept away from float: the
 # fixture in testdata/moneyfloat calls every function of the decimal library
@@ -148,8 +154,9 @@ test: docker-ready gen-ready $(BUF_STAMP)
 # The last four steps check the Terraform code: its format, the layer as a
 # whole (`validate` needs the provider, so `init` downloads it first) and the
 # tflint rules in every directory under infra/.
-BOUNDARY_FIXTURE_RULES := pkg-no-internal ledger-no-betting line-own-internal-only feed-simulator-own-internal-only
-FLOAT_FIXTURE_CALLS    := 7
+BOUNDARY_FIXTURE_RULES   := pkg-no-internal ledger-no-betting line-own-internal-only feed-simulator-own-internal-only bff-no-kafka bff-no-postgres internal-in-services-and-e2e-tests-only
+BOUNDARY_FIXTURE_IMPORTS := 12
+FLOAT_FIXTURE_CALLS      := 7
 
 lint: gen-ready $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP)
 	$(GOLANGCI_LINT) run ./...
@@ -166,6 +173,12 @@ lint: gen-ready $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP)
 			exit 1; \
 		fi; \
 	done; \
+	rejected=$$(printf '%s\n' "$$out" | grep -c '(depguard)'); \
+	if [ "$$rejected" -ne $(BOUNDARY_FIXTURE_IMPORTS) ]; then \
+		printf '%s\n' "$$out"; \
+		echo "lint: depguard rejected $$rejected of the $(BOUNDARY_FIXTURE_IMPORTS) imports of the boundary fixtures"; \
+		exit 1; \
+	fi; \
 	printf '%s\n' "$$out" | grep '(depguard)'; \
 	echo "lint: boundary fixtures rejected, as they must be"
 	@out=$$($(GOLANGCI_LINT) run --enable-only forbidigo ./testdata/moneyfloat/... 2>&1); code=$$?; \
@@ -346,12 +359,14 @@ down: docker-ready
 # Both need the stand (`make up`), with its topics and its migrations.
 #
 # The harness starts the chain of a run itself: line-service, then
-# feed-simulator on a scenario of its own, then wallet-service, which it
-# drives with k6. At the same time it places bets against the line it reads
-# from line.odds, calls the gRPC API of the service in place of the BFF,
-# publishes the players in place of player-service (DEC-100112), reads the
-# events the service sends after its answers, and checks the bets in the
-# database at the end. When the load has ended it stops the feed, watches the
+# feed-simulator on a scenario of its own, then wallet-service, then BFF.
+# It makes the brand and the players of the run in the realm of Keycloak and
+# sends every request as a client does, through BFF: the bets against the
+# line it reads from line.odds, the reads and the top-ups as REST with the
+# tokens of its players, and the requests of k6 to the catalog. It publishes
+# the players in place of player-service (DEC-100112), reads the events the
+# service sends after its answers, and checks the bets in the database at
+# the end. When the load has ended it stops the feed, watches the
 # line close and empty, and compares the catalog of matches in Redis with the
 # line. It judges the run against load/healthz.budgets.json, writes the
 # report to load/reports/ and stops what it started. The exit code is
@@ -366,24 +381,31 @@ down: docker-ready
 # service it starts, to the aliases of PgBouncer of its requests and of its
 # background; its own, to the alias kept for the load; and the one of the
 # console of statistics of PgBouncer, where it reads the waits of the pools —
-# and two passwords of Redis: that of line-service, which only the service it
+# two passwords of Redis: that of line-service, which only the service it
 # starts is given, and that of the user kept for the load, which the harness
-# keeps to itself.
+# keeps to itself — the password of Redis of BFF and the key of the tickets,
+# which only BFF is given, and the secret of the service account of the
+# realm, which the harness keeps to itself.
 #
 # line-service and feed-simulator are started on every interface, as
-# wallet-service is: the Prometheus of the stand runs in a container and
-# scrapes both of them on the host (deploy/compose/prometheus.yaml), where a
-# service bound to the loopback does not listen.
+# wallet-service is, and so are /healthz and /metrics of BFF: the Prometheus
+# of the stand runs in a container and scrapes them on the host
+# (deploy/compose/prometheus.yaml), where a service bound to the loopback
+# does not listen. The API of BFF stays on the loopback.
 load: export WALLET_POSTGRES_DSN := $(WALLET_POSTGRES_DSN)
 load: export WALLET_WORKER_POSTGRES_DSN := $(WALLET_WORKER_POSTGRES_DSN)
 load: export WALLET_LOAD_POSTGRES_DSN := $(WALLET_LOAD_POSTGRES_DSN)
 load: export PGBOUNCER_STATS_DSN := $(PGBOUNCER_STATS_DSN)
 load: export LINE_REDIS_PASSWORD := $(LINE_REDIS_PASSWORD)
 load: export LINE_LOAD_REDIS_PASSWORD := $(LINE_LOAD_REDIS_PASSWORD)
+load: export BFF_REDIS_PASSWORD := $(BFF_REDIS_PASSWORD)
+load: export REALTIME_TICKET_KEY := $(REALTIME_TICKET_KEY)
+load: export KEYCLOAK_LOAD_CLIENT_SECRET := $(KEYCLOAK_LOAD_CLIENT_SECRET)
 load: gen-ready $(K6_STAMP)
 	go build -o $(BIN)/wallet ./cmd/wallet
 	go build -o $(BIN)/line ./cmd/line
 	go build -o $(BIN)/feed-simulator ./cmd/feed-simulator
+	go build -o $(BIN)/bff ./cmd/bff
 	go build -o $(BIN)/soak ./load/soak
 	$(BIN)/soak \
 		-profile $(PROFILE) \
@@ -393,6 +415,10 @@ load: gen-ready $(K6_STAMP)
 		-line-addr "0.0.0.0:8082" \
 		-feed $(BIN)/feed-simulator \
 		-feed-addr "0.0.0.0:8083" \
+		-bff $(BIN)/bff \
+		-bff-addr "$(BFF_HTTP_ADDR)" \
+		-bff-admin-addr "0.0.0.0:8085" \
+		-keycloak "http://localhost:$(KEYCLOAK_PORT)" \
 		-redis "localhost:$(REDIS_PORT)" \
 		-redis-pool $(LINE_LOAD_REDIS_POOL_SIZE) \
 		-k6 $(K6) \

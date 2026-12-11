@@ -1,0 +1,450 @@
+package bff
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/go-jose/go-jose/v4"
+	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
+	"go.uber.org/goleak"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
+
+	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
+	"github.com/MoloF/pocketbook/pkg/obs"
+	"github.com/MoloF/pocketbook/pkg/standtest"
+	"github.com/MoloF/pocketbook/pkg/ticket"
+)
+
+// The tests of this package run BFF against the Redis of the stand, as its
+// user bff, with a realm of their own: an RSA key, a JWKS server that
+// counts its requests and tokens signed by the test. wallet-service is a
+// fake that answers what a test tells it to.
+
+const repoRoot = "../.."
+
+// theStand is the Redis of the package, set by TestMain.
+var theStand *standtest.Stand
+
+// The one goroutine a closed client of Redis may leave for a moment: after
+// failed dials go-redis probes the server once a second and sees that its
+// pool was closed only when it wakes up.
+var redisProbe = goleak.IgnoreAnyFunction("github.com/redis/go-redis/v9/internal/pool.(*ConnPool).tryDial")
+
+func TestMain(m *testing.M) {
+	os.Exit(standtest.Run(m, standtest.Config{RepoRoot: repoRoot, Redis: true, Ignore: []goleak.Option{redisProbe}},
+		func(stand *standtest.Stand) { theStand = stand }))
+}
+
+const (
+	testIssuer   = "https://keycloak.test/realms/pocketbook"
+	testAudience = "pocketbook-bff"
+	testKeyID    = "test-key"
+	testTicket   = "0123456789abcdef0123456789abcdef"
+)
+
+// The brands of the realm of the tests, as the realm of the stand has them.
+var (
+	brandA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	brandB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+)
+
+// The keys of the realm: the one it signs with, and one it does not know.
+var (
+	keysOnce          sync.Once
+	realmKey, foreign *rsa.PrivateKey
+)
+
+func testKeys(t testing.TB) (*rsa.PrivateKey, *rsa.PrivateKey) {
+	t.Helper()
+	keysOnce.Do(func() {
+		var err error
+		if realmKey, err = rsa.GenerateKey(rand.Reader, 2048); err != nil {
+			panic(err)
+		}
+		if foreign, err = rsa.GenerateKey(rand.Reader, 2048); err != nil {
+			panic(err)
+		}
+	})
+	return realmKey, foreign
+}
+
+// jwksServer serves the public key of the realm under testKeyID and counts
+// the reads.
+type jwksServer struct {
+	*httptest.Server
+	reads atomic.Int64
+	mu    sync.Mutex
+	set   jose.JSONWebKeySet
+}
+
+func newJWKSServer(t testing.TB) *jwksServer {
+	t.Helper()
+	key, _ := testKeys(t)
+	s := &jwksServer{set: jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: testKeyID, Algorithm: string(jose.RS256), Use: "sig"}}}}
+	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		s.reads.Add(1)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(s.set)
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+// serve makes the server serve keys from now on.
+func (s *jwksServer) serve(keys ...jose.JSONWebKey) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.set = jose.JSONWebKeySet{Keys: keys}
+}
+
+// tokenOf is what a token of the test says.
+type tokenOf struct {
+	subject  string
+	roles    []string
+	brands   map[string]string // alias -> id; nil: no organization claim
+	audience string
+	issuer   string
+	expires  time.Time
+	key      *rsa.PrivateKey
+	keyID    string
+}
+
+// player returns a token of a new player of brand-a, valid at now.
+func player(now time.Time) tokenOf {
+	return tokenOf{subject: uuid.NewString(), roles: []string{"player"}, brands: map[string]string{"brand-a": brandA}, expires: now.Add(5 * time.Minute)}
+}
+
+func (o tokenOf) as(roles ...string) tokenOf { o.roles = roles; return o }
+
+func (o tokenOf) sign(t testing.TB) string {
+	t.Helper()
+	key, keyID := o.key, o.keyID
+	if key == nil {
+		key, _ = testKeys(t)
+	}
+	if keyID == "" {
+		keyID = testKeyID
+	}
+	if o.audience == "" {
+		o.audience = testAudience
+	}
+	if o.issuer == "" {
+		o.issuer = testIssuer
+	}
+	claims := map[string]any{
+		"iss":          o.issuer,
+		"aud":          o.audience,
+		"sub":          o.subject,
+		"exp":          o.expires.Unix(),
+		"iat":          o.expires.Add(-5 * time.Minute).Unix(),
+		"typ":          "Bearer",
+		"realm_access": map[string]any{"roles": o.roles},
+	}
+	if o.brands != nil {
+		organizations := map[string]any{}
+		for alias, id := range o.brands {
+			organizations[alias] = map[string]string{"id": id}
+		}
+		claims["organization"] = organizations
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: jose.JSONWebKey{Key: key, KeyID: keyID}}, (&jose.SignerOptions{}).WithType("JWT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := signer.Sign(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := signed.CompactSerialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+// testConfig is the configuration of BFF in the tests: the defaults of the
+// service, the realm of the test and the profile dev.
+func testConfig(jwksURL string) Config {
+	return Config{
+		ShutdownTimeout: 10 * time.Second, Profile: profileDev,
+		ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: time.Minute,
+		MaxHeaderBytes: 16384, MaxBodyBytes: 16384, MaxInFlight: 256,
+		Issuer: testIssuer, Audience: testAudience, JWKSURL: jwksURL, JWKSRefreshInterval: 5 * time.Minute, JWKSTimeout: 5 * time.Second,
+		WalletTimeout: 5 * time.Second, RedisPoolSize: 8, RedisTimeout: time.Second, RateLimitPerSecond: 20,
+		TicketKey: testTicket,
+	}
+}
+
+// testBFF is the API of BFF on a test server, with what a test looks at.
+type testBFF struct {
+	*httptest.Server
+	api    *api
+	wallet *fakeWallet
+	jwks   *jwksServer
+	keys   *keySet
+	logs   *lockedBuffer
+	now    time.Time
+}
+
+// options change the BFF of one test.
+type options struct {
+	cfg   func(*Config)
+	redis *redis.Client // nil: the Redis of the stand as bff
+	// provider starts the spans of BFF; nil: they are not recorded.
+	provider trace.TracerProvider
+}
+
+// newBFF starts the API of BFF for one test. The clock stands still at
+// now, in the middle of a second, so that every request of the test falls
+// into one window of the limit.
+func newBFF(t *testing.T, o options) *testBFF {
+	t.Helper()
+	ctx := context.Background()
+	theStand.FlushRedis(ctx, t)
+	jwks := newJWKSServer(t)
+	cfg := testConfig(jwks.URL)
+	if o.cfg != nil {
+		o.cfg(&cfg)
+	}
+	client := o.redis
+	if client == nil {
+		client = bffRedis(t, theStand.RedisAddr(t))
+	}
+	logs := &lockedBuffer{}
+	provider := o.provider
+	if provider == nil {
+		provider = noop.NewTracerProvider()
+	}
+	telemetry := obs.New(logs, provider)
+	watchdog, err := obs.NewWatchdog(telemetry.Logger, obs.DefaultWatchdogConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := newKeySet(jwks.URL, cfg.JWKSTimeout)
+	if err := keys.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tickets, err := ticket.NewSigner([]byte(cfg.TicketKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Second).Add(500 * time.Millisecond)
+	fake := &fakeWallet{}
+	a := newAPI(cfg, fake, client, keys, tickets, func() time.Time { return now }, telemetry.Logger, watchdog)
+	server := httptest.NewServer(a.routes(telemetry))
+	t.Cleanup(server.Close)
+	return &testBFF{Server: server, api: a, wallet: fake, jwks: jwks, keys: keys, logs: logs, now: now}
+}
+
+// bffRedis is the client of Redis of the service, as the user bff, with
+// the settings of the tests.
+func bffRedis(t *testing.T, addr string) *redis.Client {
+	t.Helper()
+	cfg := testConfig("")
+	cfg.RedisAddr, cfg.RedisUser, cfg.RedisPassword = addr, "bff", theStand.RedisPassword(t, "bff")
+	client := newRedisClient(cfg)
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+// request is one request of a test.
+type request struct {
+	method, path string
+	token        string
+	body         string
+	headers      map[string]string
+	// within is how long the client waits for the answer; zero: as long as
+	// the test.
+	within time.Duration
+}
+
+// do sends the request and returns the status and the body of the answer.
+func (b *testBFF) do(t testing.TB, r request) (int, string) {
+	t.Helper()
+	var body *bytes.Reader
+	if r.body != "" {
+		body = bytes.NewReader([]byte(r.body))
+	} else {
+		body = bytes.NewReader(nil)
+	}
+	ctx := context.Background()
+	if r.within > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, r.within)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(ctx, r.method, b.URL+r.path, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.token != "" {
+		req.Header.Set("Authorization", "Bearer "+r.token)
+	}
+	for name, value := range r.headers {
+		req.Header.Set(name, value)
+	}
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	var answer bytes.Buffer
+	_, _ = answer.ReadFrom(response.Body)
+	return response.StatusCode, answer.String()
+}
+
+// fakeWallet answers every call with what the test set for its method, and
+// remembers the requests.
+type fakeWallet struct {
+	mu       sync.Mutex
+	answers  map[string]proto.Message
+	errors   map[string]error
+	requests []proto.Message
+}
+
+func (f *fakeWallet) answer(method string, response proto.Message, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.answers == nil {
+		f.answers, f.errors = map[string]proto.Message{}, map[string]error{}
+	}
+	f.answers[method], f.errors[method] = response, err
+}
+
+func (f *fakeWallet) calls() []proto.Message {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]proto.Message(nil), f.requests...)
+}
+
+func call[T proto.Message](f *fakeWallet, method string, req proto.Message, empty T) (T, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests = append(f.requests, req)
+	if err := f.errors[method]; err != nil {
+		var zero T
+		return zero, err
+	}
+	if answer, found := f.answers[method]; found && answer != nil {
+		return answer.(T), nil
+	}
+	return empty, nil
+}
+
+func (f *fakeWallet) PlaceBet(_ context.Context, in *walletv1.PlaceBetRequest, _ ...grpc.CallOption) (*walletv1.PlaceBetResponse, error) {
+	return call(f, "PlaceBet", in, &walletv1.PlaceBetResponse{})
+}
+
+func (f *fakeWallet) GetBet(_ context.Context, in *walletv1.GetBetRequest, _ ...grpc.CallOption) (*walletv1.GetBetResponse, error) {
+	return call(f, "GetBet", in, &walletv1.GetBetResponse{})
+}
+
+func (f *fakeWallet) ListBets(_ context.Context, in *walletv1.ListBetsRequest, _ ...grpc.CallOption) (*walletv1.ListBetsResponse, error) {
+	return call(f, "ListBets", in, &walletv1.ListBetsResponse{})
+}
+
+func (f *fakeWallet) VoidBet(_ context.Context, in *walletv1.VoidBetRequest, _ ...grpc.CallOption) (*walletv1.VoidBetResponse, error) {
+	return call(f, "VoidBet", in, &walletv1.VoidBetResponse{})
+}
+
+func (f *fakeWallet) GetBalance(_ context.Context, in *walletv1.GetBalanceRequest, _ ...grpc.CallOption) (*walletv1.GetBalanceResponse, error) {
+	return call(f, "GetBalance", in, &walletv1.GetBalanceResponse{})
+}
+
+func (f *fakeWallet) Deposit(_ context.Context, in *walletv1.DepositRequest, _ ...grpc.CallOption) (*walletv1.DepositResponse, error) {
+	return call(f, "Deposit", in, &walletv1.DepositResponse{})
+}
+
+// lockedBuffer is the log of a test: the requests write to it while the
+// test reads it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// throughGRPC puts a real gRPC server on localhost in front of the fake
+// wallet, and gives the API the client of the service: every answer then
+// travels as it does in BFF, through the interceptor of the calls and the
+// codes and texts of gRPC.
+func (b *testBFF) throughGRPC(t *testing.T) {
+	t.Helper()
+	server := grpc.NewServer()
+	walletv1.RegisterWalletServiceServer(server, walletServer{fake: b.wallet})
+	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		_ = server.Serve(listener)
+	}()
+	conn, err := newWalletClient(listener.Addr().String(), b.api.cfg.WalletTimeout, noop.NewTracerProvider().Tracer(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = conn.Close()
+		server.Stop()
+		<-served
+	})
+	b.api.wallet = walletv1.NewWalletServiceClient(conn)
+}
+
+// walletServer serves the answers of the fake wallet over gRPC.
+type walletServer struct {
+	walletv1.UnimplementedWalletServiceServer
+	fake *fakeWallet
+}
+
+func (s walletServer) PlaceBet(ctx context.Context, in *walletv1.PlaceBetRequest) (*walletv1.PlaceBetResponse, error) {
+	return s.fake.PlaceBet(ctx, in)
+}
+
+func (s walletServer) GetBet(ctx context.Context, in *walletv1.GetBetRequest) (*walletv1.GetBetResponse, error) {
+	return s.fake.GetBet(ctx, in)
+}
+
+func (s walletServer) ListBets(ctx context.Context, in *walletv1.ListBetsRequest) (*walletv1.ListBetsResponse, error) {
+	return s.fake.ListBets(ctx, in)
+}
+
+func (s walletServer) GetBalance(ctx context.Context, in *walletv1.GetBalanceRequest) (*walletv1.GetBalanceResponse, error) {
+	return s.fake.GetBalance(ctx, in)
+}
+
+func (s walletServer) Deposit(ctx context.Context, in *walletv1.DepositRequest) (*walletv1.DepositResponse, error) {
+	return s.fake.Deposit(ctx, in)
+}

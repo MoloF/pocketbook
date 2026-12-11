@@ -1,0 +1,232 @@
+package bff
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
+	"github.com/MoloF/pocketbook/pkg/ticket"
+)
+
+// A bet the fake wallet accepts, and the body of POST /bets that asks for
+// it.
+const betBody = `{"selections":[{"selection_id":"6f0c2a7e-3c1d-4b8a-9f5e-1d2c3b4a5f60","odds":"1.85","odds_version":3}],"stake":"10","currency":"USD"}`
+
+// RM-0007 AC-01: the refusals of access differ. A request without a token
+// the service takes gets 401, and none of them makes BFF ask for keys; a
+// role without the right gets 403; the 21st request of a player in one
+// second gets 429.
+func TestRefusalsOfAccessDiffer(t *testing.T) {
+	b := newBFF(t, options{})
+	readsAtStart := b.jwks.reads.Load()
+	_, foreignKey := testKeys(t)
+
+	expired := player(b.now)
+	expired.expires = b.now.Add(-time.Second)
+	otherAudience := player(b.now)
+	otherAudience.audience = "pocketbook-dev"
+	foreignSignature := player(b.now)
+	foreignSignature.key = foreignKey
+	unknownKey := player(b.now)
+	unknownKey.key, unknownKey.keyID = foreignKey, "a-key-the-realm-has-not"
+	otherIssuer := player(b.now)
+	otherIssuer.issuer = "https://keycloak.test/realms/other"
+	ofBrandB := player(b.now)
+	ofBrandB.brands = map[string]string{"brand-b": brandB}
+	twoBrands := player(b.now)
+	twoBrands.brands = map[string]string{"brand-a": brandA, "brand-b": brandB}
+	noBrand := player(b.now)
+	noBrand.brands = nil
+	noSubject := player(b.now)
+	noSubject.subject = ""
+
+	bet := func(token string) request {
+		return request{method: http.MethodPost, path: "/bets", token: token, body: betBody, headers: map[string]string{idempotencyKeyHeader: uuid.NewString()}}
+	}
+	tests := []struct {
+		name string
+		req  request
+		want int
+	}{
+		{name: "no token", req: bet(""), want: http.StatusUnauthorized},
+		{name: "not a bearer token", req: request{method: http.MethodPost, path: "/bets", body: betBody, headers: map[string]string{"Authorization": "Basic cGxheWVyOnB3"}}, want: http.StatusUnauthorized},
+		{name: "a token that is no JWT", req: bet("not-a-token"), want: http.StatusUnauthorized},
+		{name: "a foreign signature", req: bet(foreignSignature.sign(t)), want: http.StatusUnauthorized},
+		{name: "expired", req: bet(expired.sign(t)), want: http.StatusUnauthorized},
+		{name: "another audience", req: bet(otherAudience.sign(t)), want: http.StatusUnauthorized},
+		{name: "another issuer", req: bet(otherIssuer.sign(t)), want: http.StatusUnauthorized},
+		{name: "an unknown key", req: bet(unknownKey.sign(t)), want: http.StatusUnauthorized},
+		// Every request of a token without a subject would count against one
+		// key of the limit, ratelimit::<second>.
+		{name: "no subject", req: bet(noSubject.sign(t)), want: http.StatusUnauthorized},
+		{name: "no subject, the catalog", req: request{method: http.MethodGet, path: "/catalog/events", token: noSubject.sign(t)}, want: http.StatusUnauthorized},
+		{name: "support places a bet", req: bet(player(b.now).as("support").sign(t)), want: http.StatusForbidden},
+		{name: "finance reads a balance", req: request{method: http.MethodGet, path: "/balance", token: player(b.now).as("finance").sign(t)}, want: http.StatusForbidden},
+		{name: "no role", req: bet(player(b.now).as().sign(t)), want: http.StatusForbidden},
+		{name: "a player without a brand", req: bet(noBrand.sign(t)), want: http.StatusForbidden},
+		{name: "a player of two brands", req: bet(twoBrands.sign(t)), want: http.StatusForbidden},
+		{name: "a player places a bet", req: bet(player(b.now).sign(t)), want: http.StatusCreated},
+		{name: "a player of brand-b places a bet", req: bet(ofBrandB.sign(t)), want: http.StatusCreated},
+	}
+	b.wallet.answer("PlaceBet", &walletv1.PlaceBetResponse{Result: &walletv1.PlaceBetResponse_Accepted{Accepted: &walletv1.PlaceBetAccepted{}}}, nil)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, body := b.do(t, tt.req); got != tt.want {
+				t.Errorf("status %d, want %d; body %s", got, tt.want, body)
+			}
+		})
+	}
+	if reads := b.jwks.reads.Load(); reads != readsAtStart {
+		t.Errorf("BFF read the keys %d times while it served the requests, want none: a token is checked by the keys in memory", reads-readsAtStart)
+	}
+
+	t.Run("the 21st request of a player in one second", func(t *testing.T) {
+		token := player(b.now).sign(t)
+		for i := 1; i <= 21; i++ {
+			got, body := b.do(t, request{method: http.MethodGet, path: "/balance", token: token})
+			want := http.StatusOK
+			if i == 21 {
+				want = http.StatusTooManyRequests
+			}
+			if got != want {
+				t.Fatalf("request %d: status %d, want %d; body %s", i, got, want, body)
+			}
+		}
+	})
+}
+
+// The brand of a request is the brand of its token, never a value the
+// client sends: a player of brand-b cannot name brand-a.
+func TestTheBrandIsTheOneOfTheToken(t *testing.T) {
+	b := newBFF(t, options{})
+	ofBrandB := player(b.now)
+	ofBrandB.brands = map[string]string{"brand-b": brandB}
+	status, body := b.do(t, request{method: http.MethodGet, path: "/bets?brand_id=" + brandA + "&player_id=" + uuid.NewString(), token: ofBrandB.sign(t)})
+	if status != http.StatusOK {
+		t.Fatalf("status %d, want 200; body %s", status, body)
+	}
+	calls := b.wallet.calls()
+	got := calls[len(calls)-1].(*walletv1.ListBetsRequest)
+	if got.GetBrandId() != brandB || got.GetPlayerId() != ofBrandB.subject {
+		t.Errorf("ListBets got brand %s and player %s, want those of the token: %s and %s", got.GetBrandId(), got.GetPlayerId(), brandB, ofBrandB.subject)
+	}
+}
+
+// The checks run in the order of MEC-BFF: 401, then 403, then 429. A
+// request that is refused earlier never reaches a later check: a player
+// over its limit gets 401 for a bad token and 403 for an operation it may
+// not do, and the requests it may not do do not count against its limit.
+func TestTheChecksRunInTheirOrder(t *testing.T) {
+	b := newBFF(t, options{})
+	who := player(b.now)
+	token := who.sign(t)
+	// Twenty-five refused requests: none counts.
+	for i := range 25 {
+		if got, _ := b.do(t, request{method: http.MethodGet, path: "/bets", token: who.as("finance").sign(t)}); got != http.StatusForbidden {
+			t.Fatalf("forbidden request %d: status %d, want 403", i, got)
+		}
+	}
+	for i := range 20 {
+		if got, body := b.do(t, request{method: http.MethodGet, path: "/balance", token: token}); got != http.StatusOK {
+			t.Fatalf("request %d of the limit: status %d, want 200: refused requests counted against the limit; body %s", i+1, got, body)
+		}
+	}
+	expired := who
+	expired.expires = b.now.Add(-time.Second)
+	tests := []struct {
+		name string
+		req  request
+		want int
+	}{
+		{name: "an expired token of the player", req: request{method: http.MethodGet, path: "/balance", token: expired.sign(t)}, want: http.StatusUnauthorized},
+		{name: "an operation the player may not do", req: request{method: http.MethodGet, path: "/bets", token: who.as("finance").sign(t)}, want: http.StatusForbidden},
+		{name: "one more request", req: request{method: http.MethodGet, path: "/balance", token: token}, want: http.StatusTooManyRequests},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, body := b.do(t, tt.req); got != tt.want {
+				t.Errorf("status %d, want %d; body %s", got, tt.want, body)
+			}
+		})
+	}
+}
+
+// The table "role -> operations" of MEC-BFF for the routes of RM-0007:
+// every route, every role, allowed or 403.
+func TestEveryRoleGetsTheRightsOfItsRow(t *testing.T) {
+	b := newBFF(t, options{})
+	eventID := uuid.NewString()
+	routes := []struct {
+		req     request
+		allowed []string
+	}{
+		{req: request{method: http.MethodGet, path: "/catalog/events"}, allowed: []string{"player", "support", "finance", "admin"}},
+		{req: request{method: http.MethodGet, path: "/catalog/events/" + eventID}, allowed: []string{"player", "support", "finance", "admin"}},
+		{req: request{method: http.MethodPost, path: "/bets", body: betBody}, allowed: []string{"player"}},
+		{req: request{method: http.MethodGet, path: "/bets"}, allowed: []string{"player", "support"}},
+		{req: request{method: http.MethodGet, path: "/bets/" + uuid.NewString()}, allowed: []string{"player", "support"}},
+		{req: request{method: http.MethodGet, path: "/balance"}, allowed: []string{"player"}},
+		{req: request{method: http.MethodPost, path: "/deposits", body: `{"amount":"300","currency":"USD"}`}, allowed: []string{"player"}},
+		{req: request{method: http.MethodPost, path: "/realtime/ticket"}, allowed: []string{"player"}},
+	}
+	b.wallet.answer("PlaceBet", &walletv1.PlaceBetResponse{Result: &walletv1.PlaceBetResponse_Accepted{Accepted: &walletv1.PlaceBetAccepted{}}}, nil)
+	for _, route := range routes {
+		for _, role := range []string{"player", "support", "finance", "admin"} {
+			t.Run(fmt.Sprintf("%s %s as %s", route.req.method, route.req.path, role), func(t *testing.T) {
+				req := route.req
+				req.token = player(b.now).as(role).sign(t)
+				req.headers = map[string]string{idempotencyKeyHeader: uuid.NewString()}
+				got, body := b.do(t, req)
+				mayDo := false
+				for _, allowed := range route.allowed {
+					mayDo = mayDo || allowed == role
+				}
+				// The event of the catalog does not exist: 404 is an
+				// answer of a request that was let through.
+				switch {
+				case mayDo && (got == http.StatusForbidden || got == http.StatusUnauthorized || got == http.StatusTooManyRequests):
+					t.Errorf("status %d, want the request let through; body %s", got, body)
+				case !mayDo && got != http.StatusForbidden:
+					t.Errorf("status %d, want 403; body %s", got, body)
+				}
+			})
+		}
+	}
+}
+
+// RM-0007 AC-03: POST /realtime/ticket issues a ticket for the player and
+// the brand of the token, valid for 30 seconds.
+func TestATicketNamesThePlayerAndTheBrandOfTheToken(t *testing.T) {
+	b := newBFF(t, options{})
+	who := player(b.now)
+	status, body := b.do(t, request{method: http.MethodPost, path: "/realtime/ticket", token: who.sign(t)})
+	if status != http.StatusOK {
+		t.Fatalf("status %d, want 200; body %s", status, body)
+	}
+	var answer ticketAnswer
+	if err := json.Unmarshal([]byte(body), &answer); err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ticket.NewSigner([]byte(testTicket))
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := signer.Verify(answer.Ticket, b.now.Add(29*time.Second))
+	if err != nil {
+		t.Fatalf("the ticket is not taken 29 s later: %v", err)
+	}
+	if claims.PlayerID != who.subject || claims.BrandID != brandA {
+		t.Errorf("the ticket names player %s of brand %s, want %s of %s", claims.PlayerID, claims.BrandID, who.subject, brandA)
+	}
+	if !claims.SessionExpires.Equal(who.expires.Truncate(time.Second)) {
+		t.Errorf("the session of the ticket ends %s, want the end of the token, %s", claims.SessionExpires, who.expires)
+	}
+	if _, err := signer.Verify(answer.Ticket, b.now.Add(30*time.Second)); err == nil {
+		t.Error("the ticket is taken 30 s later, want it expired")
+	}
+}
