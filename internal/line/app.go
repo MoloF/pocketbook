@@ -190,27 +190,7 @@ func openParts(cfg Config, telemetry *obs.Telemetry) (p *parts, err error) {
 	}
 	p.consume = p.consumer.Run
 
-	p.redis = redis.NewClient(&redis.Options{
-		Addr:     cfg.RedisAddr,
-		Username: cfg.RedisUser,
-		Password: cfg.RedisPassword,
-		// The pool is the share of the service in the connections of the
-		// shared Redis, a hard limit: no connection is opened beyond it.
-		PoolSize:       cfg.RedisPoolSize,
-		MaxActiveConns: cfg.RedisPoolSize,
-		PoolTimeout:    cfg.RedisTimeout,
-		DialTimeout:    cfg.RedisTimeout,
-		ReadTimeout:    cfg.RedisTimeout,
-		WriteTimeout:   cfg.RedisTimeout,
-		// The deadline of a sync ends its commands too.
-		ContextTimeoutEnabled: true,
-		// A sync that failed is done again by the next one.
-		MaxRetries: -1,
-		// Commands the ACL user of the service has no right to, and no use
-		// for: CLIENT SETINFO and CLIENT MAINT_NOTIFICATIONS.
-		DisableIdentity:          true,
-		MaintNotificationsConfig: &maintnotifications.Config{Mode: maintnotifications.ModeDisabled},
-	})
+	p.redis = newRedisClient(cfg)
 	p.catalog = newCatalog(p.line, p.redis, cfg.CatalogSyncInterval, cfg.RedisTimeout, logger, p.watchdog)
 
 	metrics := slices.Concat(
@@ -227,6 +207,36 @@ func openParts(cfg Config, telemetry *obs.Telemetry) (p *parts, err error) {
 		return p, err
 	}
 	return p, nil
+}
+
+// newRedisClient returns the client of the shared Redis as the user of
+// the service.
+func newRedisClient(cfg Config) *redis.Client {
+	return redis.NewClient(&redis.Options{
+		Addr:     cfg.RedisAddr,
+		Username: cfg.RedisUser,
+		Password: cfg.RedisPassword,
+		// The pool is the share of the service in the connections of the
+		// shared Redis, a hard limit: no connection is opened beyond it.
+		PoolSize:       cfg.RedisPoolSize,
+		MaxActiveConns: cfg.RedisPoolSize,
+		// go-redis keeps a second pool for pipelines, ten connections by
+		// default, outside MaxActiveConns, and a sync of the catalog is a
+		// pipeline. Without that pool pipelines run on the pool above.
+		PipelinePoolSize: -1,
+		PoolTimeout:      cfg.RedisTimeout,
+		DialTimeout:      cfg.RedisTimeout,
+		ReadTimeout:      cfg.RedisTimeout,
+		WriteTimeout:     cfg.RedisTimeout,
+		// The deadline of a sync ends its commands too.
+		ContextTimeoutEnabled: true,
+		// A sync that failed is done again by the next one.
+		MaxRetries: -1,
+		// Commands the ACL user of the service has no right to, and no use
+		// for: CLIENT SETINFO and CLIENT MAINT_NOTIFICATIONS.
+		DisableIdentity:          true,
+		MaintNotificationsConfig: &maintnotifications.Config{Mode: maintnotifications.ModeDisabled},
+	})
 }
 
 // startBackground reads the line back from line.odds, writes the whole
