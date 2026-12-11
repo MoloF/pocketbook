@@ -140,8 +140,8 @@ services:
   # One Redis for the whole stand, with limits held in common (DEC-100116).
   # Its users, the keys each may touch and the commands each may run are in
   # redis/users.acl; line-service is its first writer and keeps the catalog
-  # of the line under catalog:*. Until RM-0007 a service can take the memory
-  # or the connections of another, and that risk is accepted.
+  # of the line under catalog:*, which BFF reads. A service can take the
+  # memory or the connections of another, and that risk is accepted.
   redis:
     image: redis:8.12.2
     # The script renders the file of users with the passwords from the
@@ -153,6 +153,7 @@ services:
     environment:
       LINE_REDIS_PASSWORD: ${LINE_REDIS_PASSWORD:?}
       LINE_LOAD_REDIS_PASSWORD: ${LINE_LOAD_REDIS_PASSWORD:?}
+      BFF_REDIS_PASSWORD: ${BFF_REDIS_PASSWORD:?}
       ADMIN_REDIS_PASSWORD: ${ADMIN_REDIS_PASSWORD:?}
     volumes:
       - ./redis/redis.conf:/etc/redis/redis.conf:ro
@@ -170,16 +171,24 @@ services:
       start_period: 60s
       start_interval: 1s
 
-  # Development mode with the built-in realm only: the realm of the project,
-  # its roles and brands come with RM-0007.
+  # Development mode with the realm of the project, pocketbook: the clients of
+  # BFF, of the stand and of the load harness, the four roles, the brands
+  # brand-a and brand-b as organizations and a user of every role in each.
+  # Keycloak imports the realm when it starts and finds it missing, and
+  # writes the values of the environment into its ${...} placeholders: the
+  # file holds no password and no secret.
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.2
-    command: ["start-dev"]
+    command: ["start-dev", "--import-realm"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USER:?}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?}
       # Serves /health/ready on the management port 9000.
       KC_HEALTH_ENABLED: "true"
+      KEYCLOAK_TEST_USER_PASSWORD: ${KEYCLOAK_TEST_USER_PASSWORD:?}
+      KEYCLOAK_LOAD_CLIENT_SECRET: ${KEYCLOAK_LOAD_CLIENT_SECRET:?}
+    volumes:
+      - ./keycloak/pocketbook-realm.json:/opt/keycloak/data/import/pocketbook-realm.json:ro
     ports:
       - "127.0.0.1:${KEYCLOAK_PORT:?}:8080"
     healthcheck:

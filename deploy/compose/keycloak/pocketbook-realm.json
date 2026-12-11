@@ -1,0 +1,414 @@
+{
+  "realm": "pocketbook",
+  "enabled": true,
+  "organizationsEnabled": true,
+  "registrationAllowed": false,
+  "accessTokenLifespan": 300,
+  "defaultDefaultClientScopes": [],
+  "defaultOptionalClientScopes": [],
+  "clientScopes": [
+    {
+      "name": "basic",
+      "description": "The subject of the token: sub, the player id BFF takes.",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "sub",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-sub-mapper",
+          "config": {
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "roles",
+      "description": "The realm roles of the user: realm_access.roles.",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "false",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "realm roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "realm_access.roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "organization",
+      "description": "The organization of the user, its brand, with its id.",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "organization",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-organization-membership-mapper",
+          "config": {
+            "claim.name": "organization",
+            "jsonType.label": "JSON",
+            "multivalued": "true",
+            "addOrganizationId": "true",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "kc-admin-api",
+      "description": "The audience of the admin API, which Keycloak wants in the token of every call of it.",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "admin API audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-admin-api-audience-mapper",
+          "config": {
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "roles": {
+    "realm": [
+      {
+        "name": "player",
+        "description": "Places bets and reads its own bets and balance."
+      },
+      {
+        "name": "support",
+        "description": "Reads the bets of its brand."
+      },
+      {
+        "name": "finance",
+        "description": "Voids bets."
+      },
+      {
+        "name": "admin",
+        "description": "Voids bets."
+      }
+    ]
+  },
+  "groups": [
+    {
+      "name": "players",
+      "path": "/players",
+      "realmRoles": [
+        "player"
+      ]
+    },
+    {
+      "name": "supports",
+      "path": "/supports",
+      "realmRoles": [
+        "support"
+      ]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "pocketbook-bff",
+      "name": "BFF",
+      "description": "The audience of the tokens BFF takes. Nobody signs in with it.",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "protocol": "openid-connect",
+      "defaultClientScopes": [],
+      "optionalClientScopes": []
+    },
+    {
+      "clientId": "pocketbook-dev",
+      "name": "Stand sign-in",
+      "description": "A public client of the stand: a token by user name and password, for BFF.",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "protocol": "openid-connect",
+      "defaultClientScopes": [
+        "basic",
+        "roles",
+        "organization"
+      ],
+      "optionalClientScopes": [],
+      "protocolMappers": [
+        {
+          "name": "audience pocketbook-bff",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "pocketbook-bff",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "pocketbook-load",
+      "name": "Load harness",
+      "description": "The service account of the load harness: it makes the brand and the players of a run in this realm and removes them afterwards. Its token is for the admin API only; the players sign in through pocketbook-dev.",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${KEYCLOAK_LOAD_CLIENT_SECRET}",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "protocol": "openid-connect",
+      "defaultClientScopes": [
+        "kc-admin-api"
+      ],
+      "optionalClientScopes": []
+    }
+  ],
+  "users": [
+    {
+      "username": "service-account-pocketbook-load",
+      "enabled": true,
+      "serviceAccountClientId": "pocketbook-load",
+      "clientRoles": {
+        "realm-management": [
+          "manage-users",
+          "view-users",
+          "manage-organizations"
+        ]
+      }
+    },
+    {
+      "username": "player-a",
+      "enabled": true,
+      "email": "player-a@brand-a.test",
+      "emailVerified": true,
+      "firstName": "Player",
+      "lastName": "A",
+      "realmRoles": [
+        "player"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${KEYCLOAK_TEST_USER_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "support-a",
+      "enabled": true,
+      "email": "support-a@brand-a.test",
+      "emailVerified": true,
+      "firstName": "Support",
+      "lastName": "A",
+      "realmRoles": [
+        "support"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${KEYCLOAK_TEST_USER_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "finance-a",
+      "enabled": true,
+      "email": "finance-a@brand-a.test",
+      "emailVerified": true,
+      "firstName": "Finance",
+      "lastName": "A",
+      "realmRoles": [
+        "finance"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${KEYCLOAK_TEST_USER_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "admin-a",
+      "enabled": true,
+      "email": "admin-a@brand-a.test",
+      "emailVerified": true,
+      "firstName": "Admin",
+      "lastName": "A",
+      "realmRoles": [
+        "admin"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${KEYCLOAK_TEST_USER_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "player-b",
+      "enabled": true,
+      "email": "player-b@brand-b.test",
+      "emailVerified": true,
+      "firstName": "Player",
+      "lastName": "B",
+      "realmRoles": [
+        "player"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${KEYCLOAK_TEST_USER_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "support-b",
+      "enabled": true,
+      "email": "support-b@brand-b.test",
+      "emailVerified": true,
+      "firstName": "Support",
+      "lastName": "B",
+      "realmRoles": [
+        "support"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${KEYCLOAK_TEST_USER_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "finance-b",
+      "enabled": true,
+      "email": "finance-b@brand-b.test",
+      "emailVerified": true,
+      "firstName": "Finance",
+      "lastName": "B",
+      "realmRoles": [
+        "finance"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${KEYCLOAK_TEST_USER_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "admin-b",
+      "enabled": true,
+      "email": "admin-b@brand-b.test",
+      "emailVerified": true,
+      "firstName": "Admin",
+      "lastName": "B",
+      "realmRoles": [
+        "admin"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${KEYCLOAK_TEST_USER_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    }
+  ],
+  "organizations": [
+    {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "name": "brand-a",
+      "alias": "brand-a",
+      "enabled": true,
+      "domains": [
+        {
+          "name": "brand-a.test",
+          "verified": false
+        }
+      ],
+      "members": [
+        {
+          "username": "player-a"
+        },
+        {
+          "username": "support-a"
+        },
+        {
+          "username": "finance-a"
+        },
+        {
+          "username": "admin-a"
+        }
+      ]
+    },
+    {
+      "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "name": "brand-b",
+      "alias": "brand-b",
+      "enabled": true,
+      "domains": [
+        {
+          "name": "brand-b.test",
+          "verified": false
+        }
+      ],
+      "members": [
+        {
+          "username": "player-b"
+        },
+        {
+          "username": "support-b"
+        },
+        {
+          "username": "finance-b"
+        },
+        {
+          "username": "admin-b"
+        }
+      ]
+    }
+  ]
+}

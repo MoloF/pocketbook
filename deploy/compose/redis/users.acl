@@ -28,6 +28,12 @@ user line on >@LINE_REDIS_PASSWORD@ resetkeys ~catalog:* resetchannels -@all +pi
 # the memory of the server: INFO tells about the server and touches no key.
 user line_load on >@LINE_LOAD_REDIS_PASSWORD@ resetkeys ~catalog:* resetchannels -@all +ping +get +mget +info
 
+# BFF, which reads the catalog line-service writes and keeps the counters of
+# its limit of requests under ratelimit:*. %R~ lets it read the catalog and
+# never write it. A counter is raised and given its expiry in one
+# transaction, hence MULTI, EXEC and DISCARD.
+user bff on >@BFF_REDIS_PASSWORD@ resetkeys %R~catalog:* ~ratelimit:* resetchannels -@all +ping +get +mget +incr +pexpire +multi +exec +discard
+
 # The job stand of CI and the tests of the packages: they read the
 # configuration of the server and clear the keys between tests, which no
 # service may do.

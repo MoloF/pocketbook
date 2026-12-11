@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -90,6 +91,7 @@ var redisUserRights = map[string][]string{
 	"default":   {"on", "nopass", "resetkeys", "resetchannels", "-@all", "+ping"},
 	"line":      {"on", "resetkeys", "~catalog:*", "resetchannels", "-@all", "+ping", "+get", "+set", "+del", "+multi", "+exec", "+discard"},
 	"line_load": {"on", "resetkeys", "~catalog:*", "resetchannels", "-@all", "+ping", "+get", "+mget", "+info"},
+	"bff":       {"on", "resetkeys", "%R~catalog:*", "~ratelimit:*", "resetchannels", "-@all", "+ping", "+get", "+mget", "+incr", "+pexpire", "+multi", "+exec", "+discard"},
 	"admin":     {"on", "~*", "&*", "+@all"},
 }
 
@@ -247,6 +249,7 @@ func TestRedisLimitsOfTheStand(t *testing.T) {
 		defaultUser  = "user default on nopass resetkeys resetchannels -@all +ping"
 		lineUser     = "user line on >@LINE_REDIS_PASSWORD@ resetkeys ~catalog:* resetchannels -@all +ping +get +set +del +multi +exec +discard"
 		lineLoadUser = "user line_load on >@LINE_LOAD_REDIS_PASSWORD@ resetkeys ~catalog:* resetchannels -@all +ping +get +mget +info"
+		bffUser      = "user bff on >@BFF_REDIS_PASSWORD@ resetkeys %R~catalog:* ~ratelimit:* resetchannels -@all +ping +get +mget +incr +pexpire +multi +exec +discard"
 		adminUser    = "user admin on >@ADMIN_REDIS_PASSWORD@ ~* &* +@all"
 		bufferLimit  = "client-output-buffer-limit normal 16mb 8mb 30"
 	)
@@ -293,14 +296,23 @@ func TestRedisLimitsOfTheStand(t *testing.T) {
 		{name: "a command fewer for a user", file: "acl", old: lineUser, new: strings.Replace(lineUser, " +discard", "", 1), want: "user line has the rights"},
 		{name: "a pattern of keys more for a user", file: "acl", old: lineLoadUser, new: strings.Replace(lineLoadUser, "~catalog:*", "~catalog:* ~player:*", 1), want: "user line_load has the rights"},
 		{name: "another pattern of keys", file: "acl", old: lineUser, new: strings.Replace(lineUser, "~catalog:*", "~catalog*", 1), want: "user line has the rights"},
-		{name: "a user the stand does not have", file: "acl", old: adminUser, new: adminUser + "\nuser bff on >@BFF_REDIS_PASSWORD@ resetkeys ~catalog:* resetchannels -@all +get", want: "user bff is not a user of the stand"},
+		{name: "a user the stand does not have", file: "acl", old: adminUser, new: adminUser + "\nuser realtime on >@REALTIME_REDIS_PASSWORD@ resetkeys ~catalog:* resetchannels -@all +get", want: "user realtime is not a user of the stand"},
+		// BFF reads the catalog and keeps its counters, and no more.
+		{name: "bff with a command more", file: "acl", old: bffUser, new: bffUser + " +set", want: "user bff has the rights"},
+		{name: "bff writing the catalog", file: "acl", old: bffUser, new: strings.Replace(bffUser, "%R~catalog:*", "~catalog:*", 1), want: "user bff has the rights"},
+		{name: "bff without its counters", file: "acl", old: bffUser, new: strings.Replace(bffUser, " ~ratelimit:*", "", 1), want: "user bff has the rights"},
+		{name: "bff without a password", file: "acl", old: bffUser, new: strings.Replace(bffUser, ">@BFF_REDIS_PASSWORD@", "nopass", 1), want: "user bff takes its password from \"\", want the variable BFF_REDIS_PASSWORD"},
+		{name: "bff without its password in .env.example", file: "env", old: "BFF_REDIS_PASSWORD=bff\n", new: "", want: ".env.example does not set BFF_REDIS_PASSWORD"},
+		{name: "bff without its pool", file: "env", old: "BFF_REDIS_POOL_SIZE=8\n", new: "", want: `.env.example sets BFF_REDIS_POOL_SIZE to ""`},
+		{name: "bff with a pool that is no pool", file: "env", old: "BFF_REDIS_POOL_SIZE=8", new: "BFF_REDIS_POOL_SIZE=0", want: `.env.example sets BFF_REDIS_POOL_SIZE to "0"`},
+		{name: "the pool of bff over the clients of the server", file: "env", old: "BFF_REDIS_POOL_SIZE=8", new: "BFF_REDIS_POOL_SIZE=22", want: "the pools of the users hold 29 clients and maxclients 32 leaves 28"},
 		// The passwords and the pools of the users are in .env.example, and
 		// the pools fit into maxclients.
 		{name: "a user without its password in .env.example", file: "env", old: "LINE_REDIS_PASSWORD=line\n", new: "", want: ".env.example does not set LINE_REDIS_PASSWORD"},
 		{name: "a user without its pool in .env.example", file: "env", old: "LINE_REDIS_POOL_SIZE=4\n", new: "", want: `.env.example sets LINE_REDIS_POOL_SIZE to ""`},
 		{name: "a pool that is no pool", file: "env", old: "LINE_REDIS_POOL_SIZE=4", new: "LINE_REDIS_POOL_SIZE=0", want: `.env.example sets LINE_REDIS_POOL_SIZE to "0"`},
-		{name: "pools over the clients of the server", file: "env", old: "LINE_REDIS_POOL_SIZE=4", new: "LINE_REDIS_POOL_SIZE=26", want: "the pools of the users hold 29 clients and maxclients 32 leaves 28"},
-		{name: "pools that take the room kept free", file: "env", old: "LINE_REDIS_POOL_SIZE=4", new: "LINE_REDIS_POOL_SIZE=29", want: "the pools of the users hold 32 clients"},
+		{name: "pools over the clients of the server", file: "env", old: "LINE_REDIS_POOL_SIZE=4", new: "LINE_REDIS_POOL_SIZE=18", want: "the pools of the users hold 29 clients and maxclients 32 leaves 28"},
+		{name: "pools that take the room kept free", file: "env", old: "LINE_REDIS_POOL_SIZE=4", new: "LINE_REDIS_POOL_SIZE=21", want: "the pools of the users hold 32 clients"},
 		{name: "another image of Redis", file: "compose", old: RedisImage, new: "redis:8.12", want: "not on the image of the tests"},
 	}
 	for _, tt := range tests {
@@ -494,6 +506,43 @@ func TestRedisOfTheStandGivesEachUserItsRights(t *testing.T) {
 			return c.FlushAll(ctx).Err()
 		}},
 		{name: "the load harness reads the configuration of the server", user: "line_load", refused: true, run: func(ctx context.Context, c *redis.Client) error {
+			return c.ConfigGet(ctx, "maxmemory").Err()
+		}},
+		// BFF reads the catalog and never writes it; its own keys are the
+		// counters of the limit of requests.
+		{name: "bff reads a key of the catalog", user: "bff", run: func(ctx context.Context, c *redis.Client) error {
+			return c.Get(ctx, "catalog:event:1").Err()
+		}},
+		{name: "bff reads several keys of the catalog at once", user: "bff", run: func(ctx context.Context, c *redis.Client) error {
+			return c.MGet(ctx, "catalog:event:1", "catalog:event:2").Err()
+		}},
+		{name: "bff counts a request and sets the expiry of its counter in one transaction", user: "bff", run: func(ctx context.Context, c *redis.Client) error {
+			_, err := c.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+				pipe.Incr(ctx, "ratelimit:player:1")
+				pipe.PExpire(ctx, "ratelimit:player:1", 2*time.Second)
+				return nil
+			})
+			return err
+		}},
+		{name: "bff writes a key of the catalog", user: "bff", refused: true, run: func(ctx context.Context, c *redis.Client) error {
+			return c.Set(ctx, "catalog:event:1", "{}", 0).Err()
+		}},
+		{name: "bff counts on a key of the catalog", user: "bff", refused: true, run: func(ctx context.Context, c *redis.Client) error {
+			return c.Incr(ctx, "catalog:event:1").Err()
+		}},
+		{name: "bff reads a key outside its patterns", user: "bff", refused: true, run: func(ctx context.Context, c *redis.Client) error {
+			return c.Get(ctx, "other:1").Err()
+		}},
+		{name: "bff counts on a key outside its patterns", user: "bff", refused: true, run: func(ctx context.Context, c *redis.Client) error {
+			return c.Incr(ctx, "other:1").Err()
+		}},
+		{name: "bff writes a counter outright", user: "bff", refused: true, run: func(ctx context.Context, c *redis.Client) error {
+			return c.Set(ctx, "ratelimit:player:1", "0", 0).Err()
+		}},
+		{name: "bff clears the server", user: "bff", refused: true, run: func(ctx context.Context, c *redis.Client) error {
+			return c.FlushAll(ctx).Err()
+		}},
+		{name: "bff reads the configuration of the server", user: "bff", refused: true, run: func(ctx context.Context, c *redis.Client) error {
 			return c.ConfigGet(ctx, "maxmemory").Err()
 		}},
 		{name: "the default user pings", run: func(ctx context.Context, c *redis.Client) error {
