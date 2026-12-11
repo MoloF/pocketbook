@@ -169,8 +169,11 @@ type ResettleParams struct {
 // call: what the first call was asked to pay cannot be read back from the
 // difference it moved. A call for the same version with another payout
 // therefore gets the first operation back and moves nothing.
-func Resettle(ctx context.Context, tx pgx.Tx, p ResettleParams) (Operation, error) {
+func Resettle(ctx context.Context, tx pgx.Tx, p ResettleParams) (_ Operation, err error) {
 	op := operation{kind: kindResettlement, key: settlementKey(p.BetID, p.ResultVersion), betID: uuid.NullUUID{UUID: p.BetID, Valid: true}}
+	// Resettle does not go through post, so it starts the span itself.
+	ctx, span := startSpan(ctx, op.kind)
+	defer func() { endSpan(span, err) }()
 	if err := errors.Join(checkPlayer(p.BrandID, p.PlayerID, p.Currency), checkSettlement(p.BetID, p.ResultVersion)); err != nil {
 		return Operation{}, fmt.Errorf("ledger: %s: %w", op.kind, err)
 	}
