@@ -193,6 +193,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100128](records/DEC/DEC-100128.md) Разрыв seq от схлопывания законен · docs · accepted
 - [DEC-100129](records/DEC/DEC-100129.md) Как в рабочем ответе · docs · accepted
 - [DEC-100130](records/DEC/DEC-100130.md) Новый документ бюджетов · docs · accepted
+- [DEC-100131](records/DEC/DEC-100131.md) 1) Кадр >4 КБ библиотека закрывает 1009; сервис читает на байт больше и з… · docs · accepted
 
 ## Specs
 
