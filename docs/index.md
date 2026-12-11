@@ -201,6 +201,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100132](records/DEC/DEC-100132.md) Брать концы партиций на старте · docs · accepted
 - [DEC-100133](records/DEC/DEC-100133.md) Продолжать с места, где остановился · docs · accepted
 - [DEC-100134](records/DEC/DEC-100134.md) Одно условие готовности для /healthz и рукопожатия · docs · accepted
+- [DEC-100135](records/DEC/DEC-100135.md) Повтор на месте, DLQ и команда возврата; без retry-топиков · docs · accepted
 
 ## Specs
 
