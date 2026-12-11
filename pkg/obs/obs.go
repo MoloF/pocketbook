@@ -74,3 +74,10 @@ func newTelemetry(logger *slog.Logger, m *metrics, provider trace.TracerProvider
 		propagator: propagation.TraceContext{},
 	}
 }
+
+// Tracer returns the tracer the spans of the service are started with: what
+// a server of another protocol than HTTP, gRPC for one, starts the span of a
+// call with, as Middleware does for a request.
+func (t *Telemetry) Tracer() trace.Tracer {
+	return t.tracer
+}
