@@ -12,6 +12,8 @@ coverage.*
 # Go code sqlc generates from the SQL queries of a service or of a shared
 # package, written by the same step of the same four commands
 /internal/wallet/ledger/ledgerdb/
+/internal/wallet/betting/betdb/
+/pkg/idem/idemdb/
 /pkg/inbox/inboxdb/
 /pkg/outbox/outboxdb/
 
