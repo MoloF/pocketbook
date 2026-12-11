@@ -65,6 +65,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [ADR-100015](adr/ADR-100015-line-forget-silent-match-age-guard.md) Line: a silent match is forgotten, and late odds are kept out by their age · betting · accepted
 - [ADR-100016](adr/ADR-100016-bff-rest-keycloak-jwt-roles-grpc-redis.md) BFF: REST in, gRPC out, Keycloak tokens checked in memory, the shared Redis for the catalog and rate limits · edge · accepted
 - [ADR-100017](adr/ADR-100017-realtime-websocket-outer-contour-bff-ticket.md) realtime-service: WebSocket, outside the core, entry by a BFF ticket · edge · accepted
+- [ADR-100018](adr/ADR-100018-realtime-personal-events-start-at-ends-one-readiness.md) realtime-service: personal events start at the partition ends taken at start; one readiness for /healthz and the handshake · edge · accepted
 - [DEC-0001](records/DEC/DEC-0001.md) Pocketbook ведётся через SpecEngine и его хаб · docs · accepted
 - [DEC-100001](records/DEC/DEC-100001.md) Первый слой Terraform уже сейчас · docs · accepted
 - [DEC-100002](records/DEC/DEC-100002.md) Пустой сервис — `cmd/wallet` (wallet-service): запуск и сборка HTTP-сервера в `internal/wa… · docs · accepted
