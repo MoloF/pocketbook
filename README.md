@@ -1541,9 +1541,15 @@ player-service does not exist yet, so the harness stands in for it (DEC-100112):
   connection a second after the new one is subscribed. Every message is checked against
   what was asked: a snapshot first, then deltas with a growing `seq`. Two probes run as a
   user of their own: every 5 s a client sends an unknown command and must be closed with
-  1008, and every 30 s a client with a receive buffer of 4 KB subscribes to the events of
-  the line and asks for them again and again without reading, and must be closed with
-  1013; a run in which either never got its close fails. A delta is timed from the Kafka
+  1008, and every 30 s a client subscribes to the events of the line and, for 2.5 s
+  without reading, asks for them again and again, 18 commands at once and 20 more at 8 a
+  second, some 1.5 MB of snapshots, and must be closed with 1013; a run in which either
+  never got its close fails. The slow client has a receive buffer of 4 KB and, on Linux,
+  segments of 1 KB: Linux sizes the send buffer of the service by the segment of the
+  peer, and on the loopback, with segments of 64 KB, it held 1.6 MB before a write of
+  the service waited, so on the runner of CI the queue of 256 messages never filled and
+  the probe never got its close. With segments of 1 KB it holds about 50 KB, and macOS
+  about 600 KB; `TestTheSocketOfTheSlowProbeHoldsLittle` holds it under 1 MB. A delta is timed from the Kafka
   time of its `LineUpdated` to the client, the event of a bet from the answer to
   `POST /bets` to a connection of its player, which has to get it unless it had no
   connection within 5 s after the bet. After the line has emptied every client closes,
@@ -1660,9 +1666,10 @@ the artifact `load-reports`.
 RM-0008 added fifteen budgets of realtime-service (PR-100256), and three earlier ones judge
 it with the other services: `line_selections_peak` its copy of the line, `line_restore_worst_s`
 its reading of the line back, and `watchdog_stalls` its three loops. The two soaks below
-are the acceptance runs of stage 8 on its final build, back to back on the laptop above
-(`soak-20261211T171936Z` and `soak-20261211T172529Z`, with the smoke
-`smoke-20261211T173120Z`), and passed all seventy-three budgets. The budgets were set
+are the acceptance runs of stage 8 with the final harness, back to back on the laptop
+above (`soak-20261211T175551Z` and `soak-20261211T180136Z`, after the smokes
+`smoke-20261211T175313Z` and `smoke-20261211T175428Z`), and passed all seventy-three
+budgets; every slow probe got its 1013, ten in each soak and one in each smoke. The budgets were set
 from the five soaks of the stage made before them on its first build: the worst of those
 times two to three (DEC-100104), rounded up to a whole unit, but the excess of the
 goroutines at the end (below). One of the five failed, on one sample in which the pool of
@@ -1670,19 +1677,19 @@ the background of wallet-service had 4 of its 4 connections in use (`pool_in_use
 which no stage before had seen above 3), with no wait in PgBouncer; every soak of the
 stage since has passed. No run of CI has the budgets yet.
 
-| Measure of realtime-service | Acceptance run of 2026-12-11 17:19 UTC | Acceptance run of 2026-12-11 17:25 UTC | Worst of the five that set the budgets | Budget |
+| Measure of realtime-service | Acceptance run of 2026-12-11 17:55 UTC | Acceptance run of 2026-12-11 18:01 UTC | Worst of the five that set the budgets | Budget |
 | --- | --- | --- | --- | --- |
-| RSS: slope MiB/min, peak MiB | 0.08, 41.8 | 0.27, 42.9 | 0.45, 43.6 | 1, 100 |
-| Goroutines: slope per minute, peak | 0, 239 | 0, 239 | 0, 243 | 1, 600 |
+| RSS: slope MiB/min, peak MiB | 0.25, 42.4 | 0.09, 42.5 | 0.45, 43.6 | 1, 100 |
+| Goroutines: slope per minute, peak | 0, 240 | 0, 239 | 0, 243 | 1, 600 |
 | Goroutines before the clients, once they had gone; excess | 29, 29; 0 | 29, 29; 0 | 1 | 1 |
 | Connections, peak and once the clients had gone | 105, 0 | 105, 0 | 0 at the end | 0 |
-| Delta latency p50 / p99, ms | 1.33 / 2.77 | 1.39 / 2.80 | 1.45 / 3.01 | 5 / 10 |
-| Bet event latency p99, ms | 100.6 | 100.75 | 101.0 | 300 |
-| Bet events: came, missed | 7218, 0 | 7009, 0 | 0 missed | 0 |
+| Delta latency p50 / p99, ms | 1.40 / 2.88 | 1.25 / 2.97 | 1.45 / 3.01 | 5 / 10 |
+| Bet event latency p99, ms | 101.0 | 100.7 | 101.0 | 300 |
+| Bet events: came, missed | 7087, 0 | 7142, 0 | 0 missed | 0 |
 | Seq and protocol violations, unexpected closes, messages skipped | 0, 0, 0 | 0, 0, 0 | 0, 0, 0 | 0, 0, 0 |
 | Probes closed: slow client 1013, unknown command 1008 | 10, 61 | 10, 61 | | each at least once |
-| Lag of its line, s; reading it back, s; selections, peak | 0; 0.10; 619 | 0; 0.10; 615 | 0; 0.10; 616 | 5; 1; 1500 |
-| Stop with 20 clients, SIGTERM to exit, s | 0.007 | 0.021 | 0.024 | 1 |
+| Lag of its line, s; reading it back, s; selections, peak | 0; 0.10; 613 | 0; 0.10; 615 | 0; 0.10; 616 | 5; 1; 1500 |
+| Stop with 20 clients, SIGTERM to exit, s | 0.008 | 0.014 | 0.024 | 1 |
 
 - A connection costs two goroutines, the one that reads and the one that writes: about
   240 with the 100 players, the probes and the reconnections that overlap, and 30 with
@@ -1697,7 +1704,7 @@ stage since has passed. No run of CI has the budgets yet.
   and 3 ms at p99. Kafka counts its timestamps in whole milliseconds. The event of a bet
   comes 50 ms after the answer at the median and 100 ms at p99, which is the relay of the
   outbox of wallet-service, as for `BetAccepted` read from `bet.events` by the harness.
-- The stop takes 10 to 20 ms: every client answers 1001 at once. Its budget, 1 s, is far
+- The stop takes some 10 ms: every client answers 1001 at once. Its budget, 1 s, is far
   above three times the worst, 0.07 s: a stop that waits for a client that does not answer,
   or for Kafka to let its groups go, takes 5 s or more, and 1 s still catches it; below
   it the budget would judge the scheduler.
