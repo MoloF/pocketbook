@@ -186,7 +186,6 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 
 ## Specs
 
-- [docs/features/stage-06-feed-and-line.md](features/stage-06-feed-and-line.md) Этап 6. Фид и линия · betting · draft
 - [docs/features/stage-07-bff.md](features/stage-07-bff.md) Этап 7. BFF · edge · draft
 - [docs/features/stage-08-realtime.md](features/stage-08-realtime.md) Этап 8. realtime · edge · draft
 - [docs/features/stage-09-settlement.md](features/stage-09-settlement.md) Этап 9. Расчёт · betting · draft
@@ -201,3 +200,4 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [docs/features/stage-03-ledger.md](features/stage-03-ledger.md) shipped
 - [docs/features/stage-04-shared-packages.md](features/stage-04-shared-packages.md) shipped
 - [docs/features/stage-05-bet-placement.md](features/stage-05-bet-placement.md) shipped
+- [docs/features/stage-06-feed-and-line.md](features/stage-06-feed-and-line.md) shipped
