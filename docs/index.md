@@ -203,6 +203,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100134](records/DEC/DEC-100134.md) Одно условие готовности для /healthz и рукопожатия · docs · accepted
 - [DEC-100135](records/DEC/DEC-100135.md) Повтор на месте, DLQ и команда возврата; без retry-топиков · docs · accepted
 - [DEC-100136](records/DEC/DEC-100136.md) Как в рабочем ответе, с операцией void · docs · accepted
+- [DEC-100137](records/DEC/DEC-100137.md) Алиас wallet_settlement 4/16/4 и выборка 256 КиБ · docs · accepted
 
 ## Specs
 
