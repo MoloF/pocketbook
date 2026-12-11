@@ -173,6 +173,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100110](records/DEC/DEC-100110.md) Б. Свой пул пулера для фона · docs · accepted
 - [DEC-100111](records/DEC/DEC-100111.md) Как в рабочем ответе · docs · accepted
 - [DEC-100112](records/DEC/DEC-100112.md) Как в рабочем ответе · docs · accepted
+- [DEC-100113](records/DEC/DEC-100113.md) 1) lock_timeout = WALLET_IDEMPOTENCY_WAIT только на INSERT ключа, затем TO DEFAULT. · docs · accepted
 
 ## Specs
 
