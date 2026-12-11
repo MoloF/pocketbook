@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -161,6 +163,57 @@ func (w *lineWatch) catalogOfTheLine(now time.Time, settleFor time.Duration) (wa
 	defer w.mu.Unlock()
 	settling = w.view.settling(now, settleFor)
 	return settled(w.view.catalog(), settling), settling
+}
+
+// someTopics returns up to events topics of events and markets topics of
+// markets of the view, picked at random, for a client of realtime-service
+// to subscribe to.
+func (w *lineWatch) someTopics(events, markets int) []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var topics []string
+	seen := map[string]bool{}
+	for _, i := range rand.Perm(len(w.view.ids)) {
+		if events == 0 && markets == 0 {
+			break
+		}
+		state := w.view.states[w.view.ids[i]]
+		if event := "event:" + state.Event; events > 0 && !seen[event] {
+			seen[event] = true
+			topics = append(topics, event)
+			events--
+		} else if market := "market:" + state.Market; markets > 0 && !seen[market] {
+			seen[market] = true
+			topics = append(topics, market)
+			markets--
+		}
+	}
+	return topics
+}
+
+// probeTopics returns up to n topics of the view, the events first: those
+// have the largest snapshots.
+func (w *lineWatch) probeTopics(n int) []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var events, markets []string
+	seen := map[string]bool{}
+	for _, id := range w.view.ids {
+		state := w.view.states[id]
+		for _, topic := range []string{"event:" + state.Event, "market:" + state.Market} {
+			if seen[topic] {
+				continue
+			}
+			seen[topic] = true
+			if strings.HasPrefix(topic, "event:") {
+				events = append(events, topic)
+			} else {
+				markets = append(markets, topic)
+			}
+		}
+	}
+	topics := append(events, markets...)
+	return topics[:min(n, len(topics))]
 }
 
 // records returns what the harness has read of the two topics so far, and

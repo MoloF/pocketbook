@@ -18,7 +18,7 @@ func soakReport(t *testing.T) report {
 	p := soakOfFiveMinutes()
 	samples := fiveMinutesOfSamples(growing(100, 0.5), flat(60))
 	chainSamples := fiveMinutesOfChainSamples(growing(40, 0.2), flat(20))
-	measured, err := measure(p, healthySummary(), samples, healthyBets(), healthyChain(), chainSamples)
+	measured, err := measure(p, healthySummary(), samples, healthyBets(), healthyChain(), chainSamples, healthyRealtime())
 	if err != nil {
 		t.Fatalf("measure: %v", err)
 	}
@@ -187,9 +187,9 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 		// The budget of the pools, the two of PgBouncer, the two of the
 		// chain that hold per process and the one of the dead letters are a
 		// check each: the two pools of the service and the one of Redis of
-		// BFF, two pools, two copies of the line and two services that
+		// BFF, two pools, three copies of the line and three services that
 		// open, and three consumer groups.
-		if want := len(soakOfFiveMinutes().Budgets.named()) - 6 + 3 + 2*2 + 2*2 + 3; len(checks) != want {
+		if want := len(soakOfFiveMinutes().Budgets.named()) - 6 + 3 + 2*2 + 3*2 + 3; len(checks) != want {
 			t.Fatalf("the report has %d checks, want %d", len(checks), want)
 		}
 		for _, entry := range checks {
@@ -240,6 +240,9 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 			"redis_used_memory_mib": 4.0,
 			"bff_rss_mib":           30.0, "bff_goroutines": 25.0, "bff_watchdog_stalls": 0.0, "bff_redis_in_use": 2.0,
 			"bff_rate_limit_failures": 0.0, "bff_redis_pool_timeouts": 0.0,
+			"realtime_rss_mib": 25.0, "realtime_goroutines": 230.0, "realtime_connections": 101.0,
+			"realtime_line_selections": 500.0, "realtime_projection_lag_seconds": 0.0,
+			"realtime_messages_skipped": 0.0, "realtime_watchdog_stalls": 0.0,
 		}
 		if len(last) != len(want) {
 			t.Errorf("last sample of the chain = %v, want exactly the fields of %v", last, want)
@@ -497,6 +500,10 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"rate_limited_unexpected":     0,
 				"bff_rate_limit_failures":     0,
 				"bff_redis_pool_timeouts":     0,
+				"realtime_events_missed":      0,
+				"realtime_seq_violations":     0,
+				"realtime_unexpected_closes":  0,
+				"realtime_messages_skipped":   0,
 			},
 		},
 		{
@@ -544,6 +551,22 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"bff_redis_pool_timeouts":      0,
 				"pgbouncer_wait_worst_ms":      100,
 				"pgbouncer_wait_per_xact_ms":   5,
+				// realtime-service, RM-0008.
+				"realtime_rss_slope_mib_per_min":    1,
+				"realtime_rss_peak_mib":             100,
+				"realtime_goroutines_slope_per_min": 1,
+				"realtime_goroutines_peak":          600,
+				"realtime_goroutines_end_excess":    1,
+				"realtime_connections_end":          0,
+				"realtime_delta_latency_p50_ms":     5,
+				"realtime_delta_latency_p99_ms":     10,
+				"realtime_event_latency_p99_ms":     300,
+				"realtime_events_missed":            0,
+				"realtime_seq_violations":           0,
+				"realtime_unexpected_closes":        0,
+				"realtime_messages_skipped":         0,
+				"realtime_projection_lag_worst_s":   5,
+				"realtime_shutdown_worst_s":         1,
 				// The chain of the feed, RM-0006.
 				"feed_rate_share":               0.95,
 				"line_latency_p50_ms":           3,

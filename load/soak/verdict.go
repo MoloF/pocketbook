@@ -86,6 +86,9 @@ type chainSample struct {
 	RedisUsedMemoryBytes float64
 	// BFF is nil before BFF runs, and in a run without bets.
 	BFF *bffScraped
+	// Realtime is nil before realtime-service runs, and in a run without
+	// bets.
+	Realtime *realtimeScraped
 }
 
 // outcome is what a run measured, in the units of the budgets.
@@ -133,6 +136,161 @@ type outcome struct {
 	PgBouncer []poolOutcome `json:"pgbouncer"`
 	// BFF is nil when the profile places no bets, and BFF does not run.
 	BFF *bffOutcome `json:"bff"`
+	// Realtime is nil when the profile places no bets, and realtime-service
+	// does not run.
+	Realtime *realtimeOutcome `json:"realtime"`
+}
+
+// realtimeOutcome is what realtime-service and its clients came to: its
+// process and its copy of the line from the samples of the chain, the rest
+// from the clients, the probes and the end of the run.
+type realtimeOutcome struct {
+	RSSSlopeMiBPerMin     float64 `json:"rss_slope_mib_per_min"`
+	RSSPeakMiB            float64 `json:"rss_peak_mib"`
+	GoroutinesSlopePerMin float64 `json:"goroutines_slope_per_min"`
+	GoroutinesPeak        float64 `json:"goroutines_peak"`
+	// The goroutines before the first client and once the last one had
+	// gone, and how many more there were then.
+	GoroutinesBaseline  float64 `json:"goroutines_baseline"`
+	GoroutinesEnd       float64 `json:"goroutines_end"`
+	GoroutinesEndExcess float64 `json:"goroutines_end_excess"`
+	ConnectionsPeak     float64 `json:"connections_peak"`
+	ConnectionsEnd      float64 `json:"connections_end"`
+	ProjectionLagWorstS float64 `json:"projection_lag_worst_s"`
+	LineSelectionsPeak  float64 `json:"line_selections_peak"`
+	MessagesSkipped     float64 `json:"messages_skipped"`
+	WatchdogStalls      float64 `json:"watchdog_stalls"`
+	// Deltas counts the selections the deltas carried to the clients, and
+	// DeltasUnmatched those with no state of line.odds the harness read.
+	Deltas          int     `json:"deltas"`
+	DeltasUnmatched int     `json:"deltas_unmatched"`
+	DeltaLatencyMs  latency `json:"delta_latency_ms"`
+	// The events of the accepted bets: those a player had to get, those it
+	// did not, and those it was excused for, having had no connection then.
+	BetEvents      int     `json:"bet_events"`
+	EventsExpected int     `json:"events_expected"`
+	EventsMissed   int     `json:"events_missed"`
+	EventsExcused  int     `json:"events_excused"`
+	EventLatencyMs latency `json:"event_latency_ms"`
+	// SeqViolations and UnexpectedCloses are counted by the clients, each
+	// with the first one.
+	SeqViolations        int    `json:"seq_violations"`
+	FirstSeqViolation    string `json:"first_seq_violation,omitempty"`
+	UnexpectedCloses     int    `json:"unexpected_closes"`
+	FirstUnexpectedClose string `json:"first_unexpected_close,omitempty"`
+	// The probes that got their close: 1013 and 1008.
+	SlowClientsClosed     int `json:"slow_clients_closed"`
+	UnknownCommandsClosed int `json:"unknown_commands_closed"`
+	// ShutdownS is how long the service took to stop with clients
+	// connected, from SIGTERM to its exit.
+	ShutdownS float64 `json:"shutdown_s"`
+}
+
+// measured is what the clients of realtime-service came to, against the
+// states of line.odds the harness read and the bets accepted. The process of
+// the service is measured from the samples, by measure.
+func (rt *realtimeRun) measured(lineRecords []lineRecord, answered map[string]time.Time, accepted map[string]acceptedBet) *realtimeOutcome {
+	written := map[deltaKey]time.Time{}
+	for _, r := range lineRecords {
+		if !r.Tombstone {
+			written[deltaKey{selection: r.Selection, version: r.Version}] = r.At
+		}
+	}
+	t := rt.tally
+	expected, missed, excused := t.missedEvents(accepted, rt.players)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	o := &realtimeOutcome{
+		GoroutinesBaseline:    rt.baseline,
+		GoroutinesEnd:         rt.goroutinesEnd,
+		GoroutinesEndExcess:   max(rt.goroutinesEnd-rt.baseline, 0),
+		ConnectionsEnd:        rt.connectionsEnd,
+		Deltas:                len(t.deltas),
+		BetEvents:             len(t.events),
+		EventsExpected:        expected,
+		EventsMissed:          missed,
+		EventsExcused:         excused,
+		SeqViolations:         t.violations,
+		FirstSeqViolation:     t.firstViolation,
+		UnexpectedCloses:      t.unexpected,
+		FirstUnexpectedClose:  t.firstUnexpected,
+		SlowClientsClosed:     t.slowClients,
+		UnknownCommandsClosed: t.badCommands,
+		ShutdownS:             rt.shutdown.Seconds(),
+	}
+	var deltas []time.Duration
+	for _, d := range t.deltas {
+		at, found := written[deltaKey{selection: d.selection, version: d.version}]
+		if !found {
+			o.DeltasUnmatched++
+			continue
+		}
+		deltas = append(deltas, max(d.at.Sub(at), 0))
+	}
+	o.DeltaLatencyMs = percentiles(deltas)
+	var events []time.Duration
+	for id, at := range t.events {
+		if answer, found := answered[id]; found {
+			events = append(events, max(at.Sub(answer), 0))
+		}
+	}
+	o.EventLatencyMs = percentiles(events)
+	return o
+}
+
+// deltaKey is a state of a selection: what a delta carries, and what the
+// harness read from line.odds.
+type deltaKey struct {
+	selection string
+	version   int64
+}
+
+// realtimeFailures are the reasons realtime-service fails the run beyond
+// its budgets: a probe that never got its close or got another one, the end
+// of the run, and its stop.
+func (rt *realtimeRun) realtimeFailures() []string {
+	failures := append([]string{}, rt.failures...)
+	t := rt.tally
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.slowClients == 0 {
+		failures = append(failures, "realtime-service: no slow client was closed with 1013: the probe never got its close")
+	}
+	if t.badCommands == 0 {
+		failures = append(failures, "realtime-service: no unknown command was closed with 1008: the probe never got its close")
+	}
+	if t.probeProblems > 0 {
+		failures = append(failures, fmt.Sprintf("realtime-service: %d probes did not get their close, the first: %s", t.probeProblems, t.firstProbeReport))
+	}
+	return failures
+}
+
+// fromSamples fills in what the samples of the chain say of
+// realtime-service: the ones taken while it ran.
+func (o *realtimeOutcome) fromSamples(samples []chainSample, run time.Duration) error {
+	var rss, goroutines []point
+	for _, s := range samples {
+		r := s.Realtime
+		if r == nil {
+			continue
+		}
+		rss = append(rss, point{at: s.At, value: r.RSSBytes / bytesInMiB})
+		goroutines = append(goroutines, point{at: s.At, value: r.Goroutines})
+		o.RSSPeakMiB = max(o.RSSPeakMiB, r.RSSBytes/bytesInMiB)
+		o.GoroutinesPeak = max(o.GoroutinesPeak, r.Goroutines)
+		o.ConnectionsPeak = max(o.ConnectionsPeak, r.Connections)
+		o.ProjectionLagWorstS = max(o.ProjectionLagWorstS, r.ProjectionLag)
+		o.LineSelectionsPeak = max(o.LineSelectionsPeak, r.LineSelections)
+		o.MessagesSkipped = max(o.MessagesSkipped, r.Skipped)
+		o.WatchdogStalls = max(o.WatchdogStalls, r.WatchdogStalls)
+	}
+	var ok bool
+	o.RSSSlopeMiBPerMin, ok = theilSen(lastTwoThirds(rss, run))
+	if !ok {
+		return fmt.Errorf("%d samples of realtime-service in a run of %s: too few in its last two thirds to tell a slope", len(rss), run)
+	}
+	o.GoroutinesSlopePerMin, _ = theilSen(lastTwoThirds(goroutines, run))
+	return nil
 }
 
 // bffOutcome is what the samples of BFF showed: its process as that of the
@@ -236,6 +394,9 @@ func (o outcome) watchdogStalls() float64 {
 	if o.BFF != nil {
 		stalls += o.BFF.WatchdogStalls
 	}
+	if o.Realtime != nil {
+		stalls += o.Realtime.WatchdogStalls
+	}
 	return stalls
 }
 
@@ -244,7 +405,7 @@ func (o outcome) watchdogStalls() float64 {
 // none, chain when it has no feed. It fails when there is nothing to judge:
 // no request was sent, no bet was placed, or the samples are too few to tell
 // a slope.
-func measure(p profile, summary k6Summary, samples []sample, bets *betsOutcome, chain *chainOutcome, chainSamples []chainSample) (outcome, error) {
+func measure(p profile, summary k6Summary, samples []sample, bets *betsOutcome, chain *chainOutcome, chainSamples []chainSample, realtime *realtimeOutcome) (outcome, error) {
 	run := time.Duration(p.Duration)
 
 	// A load that sent nothing has no errors either, and would pass.
@@ -324,6 +485,17 @@ func measure(p profile, summary k6Summary, samples []sample, bets *betsOutcome, 
 		}
 		measured.BFF = bff
 		measured.PoolInUsePeakShare[bffRedisPool] = bff.RedisPoolPeakShare
+	}
+	// realtime-service runs with the bets too; its copy of the line is
+	// judged with the other two.
+	if realtime != nil {
+		if err := realtime.fromSamples(chainSamples, run); err != nil {
+			return outcome{}, err
+		}
+		measured.Realtime = realtime
+		if chain != nil {
+			chain.LineSelectionsPeak[realtimeProcess] = realtime.LineSelectionsPeak
+		}
 	}
 	return measured, nil
 }
@@ -461,6 +633,24 @@ func judge(b budgets, o outcome) []check {
 		atMost("BFF goroutines peak", "goroutines", bff.GoroutinesPeak, b.BFFGoroutinesPeak)
 		atMost("BFF rate limit failures", "requests", bff.RateLimitFailures, b.BFFRateLimitFailures)
 		atMost("BFF Redis pool timeouts", "requests", bff.RedisPoolTimeouts, b.BFFRedisPoolTimeouts)
+	}
+
+	if r := o.Realtime; r != nil {
+		atMost("realtime RSS slope", "MiB/min", r.RSSSlopeMiBPerMin, b.RealtimeRSSSlopeMiBPerMin)
+		atMost("realtime RSS peak", "MiB", r.RSSPeakMiB, b.RealtimeRSSPeakMiB)
+		atMost("realtime goroutines slope", "per min", r.GoroutinesSlopePerMin, b.RealtimeGoroutinesSlopePerMin)
+		atMost("realtime goroutines peak", "goroutines", r.GoroutinesPeak, b.RealtimeGoroutinesPeak)
+		atMost("realtime goroutines end excess", "goroutines", r.GoroutinesEndExcess, b.RealtimeGoroutinesEndExcess)
+		atMost("realtime connections end", "connections", r.ConnectionsEnd, b.RealtimeConnectionsEnd)
+		atMost("realtime delta p50", "ms", r.DeltaLatencyMs.P50, b.RealtimeDeltaLatencyP50Ms)
+		atMost("realtime delta p99", "ms", r.DeltaLatencyMs.P99, b.RealtimeDeltaLatencyP99Ms)
+		atMost("realtime event p99", "ms", r.EventLatencyMs.P99, b.RealtimeEventLatencyP99Ms)
+		atMost("realtime events missed", "events", float64(r.EventsMissed), b.RealtimeEventsMissed)
+		atMost("realtime seq violations", "messages", float64(r.SeqViolations), b.RealtimeSeqViolations)
+		atMost("realtime unexpected closes", "connections", float64(r.UnexpectedCloses), b.RealtimeUnexpectedCloses)
+		atMost("realtime messages skipped", "messages", r.MessagesSkipped, b.RealtimeMessagesSkipped)
+		atMost("realtime projection lag worst", "s", r.ProjectionLagWorstS, b.RealtimeProjectionLagWorstS)
+		atMost("realtime shutdown", "s", r.ShutdownS, b.RealtimeShutdownWorstS)
 	}
 
 	// A profile sets a budget of the chain only when it has a feed.

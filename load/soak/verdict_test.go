@@ -80,6 +80,22 @@ func soakOfFiveMinutes() profile {
 			FeedRSSPeakMiB:            value(64),
 			FeedGoroutinesSlopePerMin: value(1),
 			FeedGoroutinesPeak:        value(50),
+
+			RealtimeRSSSlopeMiBPerMin:     value(1),
+			RealtimeRSSPeakMiB:            value(100),
+			RealtimeGoroutinesSlopePerMin: value(1),
+			RealtimeGoroutinesPeak:        value(400),
+			RealtimeGoroutinesEndExcess:   value(10),
+			RealtimeConnectionsEnd:        value(0),
+			RealtimeDeltaLatencyP50Ms:     value(20),
+			RealtimeDeltaLatencyP99Ms:     value(100),
+			RealtimeEventLatencyP99Ms:     value(500),
+			RealtimeEventsMissed:          value(0),
+			RealtimeSeqViolations:         value(0),
+			RealtimeUnexpectedCloses:      value(0),
+			RealtimeMessagesSkipped:       value(0),
+			RealtimeProjectionLagWorstS:   value(5),
+			RealtimeShutdownWorstS:        value(10),
 		},
 	}
 }
@@ -97,8 +113,22 @@ func healthyChain() *chainOutcome {
 			Tombstones:      600,
 			LatencyMs:       latency{P50: 8, P95: 20, P99: 35, Worst: 120},
 		},
-		LineSelectionsPeak: map[string]float64{lineProcess: 500, walletProcess: 500},
-		RestoreS:           map[string]float64{lineProcess: 1.5, walletProcess: 0.8},
+		LineSelectionsPeak: map[string]float64{lineProcess: 500, walletProcess: 500, realtimeProcess: 500},
+		RestoreS:           map[string]float64{lineProcess: 1.5, walletProcess: 0.8, realtimeProcess: 0.6},
+	}
+}
+
+// healthyRealtime is what the clients of realtime-service come to in five
+// minutes on a service that is well; the samples of the chain give the
+// rest.
+func healthyRealtime() *realtimeOutcome {
+	return &realtimeOutcome{
+		GoroutinesBaseline: 30, GoroutinesEnd: 32, GoroutinesEndExcess: 2,
+		Deltas: 300000, DeltaLatencyMs: latency{P50: 3, P95: 8, P99: 15, Worst: 80},
+		BetEvents: 9000, EventsExpected: 8900, EventsExcused: 100,
+		EventLatencyMs:    latency{P50: 40, P95: 90, P99: 130, Worst: 400},
+		SlowClientsClosed: 10, UnknownCommandsClosed: 60,
+		ShutdownS: 0.4,
 	}
 }
 
@@ -119,6 +149,7 @@ func fiveMinutesOfChainSamples(lineRSSMiB, feedRSSMiB func(time.Duration) float6
 			Feed:                 feedScraped{RSSBytes: feedRSSMiB(at) * bytesInMiB, Goroutines: 20},
 			RedisUsedMemoryBytes: 4 * bytesInMiB,
 			BFF:                  &bffScraped{RSSBytes: 30 * bytesInMiB, Goroutines: 25, RedisInUse: 2, RedisMax: 8},
+			Realtime:             &realtimeScraped{RSSBytes: 25 * bytesInMiB, Goroutines: 230, Connections: 101, LineSelections: 500},
 		})
 	}
 	return samples
@@ -279,7 +310,7 @@ func TestVerdictOnGrowth(t *testing.T) {
 	p := soakOfFiveMinutes()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			measured, err := measure(p, healthySummary(), fiveMinutesOfSamples(tt.rssMiB, tt.goroutines), healthyBets(), healthyChain(), fiveMinutesOfChainSamples(flat(50), flat(30)))
+			measured, err := measure(p, healthySummary(), fiveMinutesOfSamples(tt.rssMiB, tt.goroutines), healthyBets(), healthyChain(), fiveMinutesOfChainSamples(flat(50), flat(30)), nil)
 			if err != nil {
 				t.Fatalf("measure: %v", err)
 			}
@@ -329,6 +360,10 @@ func TestJudge(t *testing.T) {
 	chainWithin.LineGoroutinesSlopePerMin, chainWithin.LineGoroutinesPeak = 0, 40
 	chainWithin.FeedRSSSlopeMiBPerMin, chainWithin.FeedRSSPeakMiB = 0.1, 22
 	chainWithin.FeedGoroutinesSlopePerMin, chainWithin.FeedGoroutinesPeak = 0, 20
+	realtimeWithin := *healthyRealtime()
+	realtimeWithin.RSSSlopeMiBPerMin, realtimeWithin.RSSPeakMiB = 0.1, 25
+	realtimeWithin.GoroutinesSlopePerMin, realtimeWithin.GoroutinesPeak = 0, 230
+	realtimeWithin.ProjectionLagWorstS = 0.2
 
 	tests := []struct {
 		name       string
@@ -427,6 +462,12 @@ func TestJudge(t *testing.T) {
 				o.Chain.LineGoroutinesSlopePerMin, o.Chain.LineGoroutinesPeak = 1, 150
 				o.Chain.FeedRSSSlopeMiBPerMin, o.Chain.FeedRSSPeakMiB = 1, 64
 				o.Chain.FeedGoroutinesSlopePerMin, o.Chain.FeedGoroutinesPeak = 1, 50
+				o.Chain.LineSelectionsPeak[realtimeProcess], o.Chain.RestoreS[realtimeProcess] = 800, 10
+				o.Realtime.RSSSlopeMiBPerMin, o.Realtime.RSSPeakMiB = 1, 100
+				o.Realtime.GoroutinesSlopePerMin, o.Realtime.GoroutinesPeak, o.Realtime.GoroutinesEndExcess = 1, 400, 10
+				o.Realtime.DeltaLatencyMs = latency{P50: 20, P95: 60, P99: 100, Worst: 900}
+				o.Realtime.EventLatencyMs = latency{P50: 200, P95: 400, P99: 500, Worst: 2000}
+				o.Realtime.ProjectionLagWorstS, o.Realtime.ShutdownS = 5, 10
 			},
 		},
 		{name: "memory that shrinks is within its budget", change: func(o *outcome) { o.RSSSlopeMiBPerMin = -3 }},
@@ -450,6 +491,27 @@ func TestJudge(t *testing.T) {
 		{name: "the pool of Redis of BFF over its share", change: func(o *outcome) { o.PoolInUsePeakShare[bffRedisPool] = 0.95 }, wantFailed: "pool in use peak bff redis"},
 		{name: "a request the limit let through, Redis away", change: func(o *outcome) { o.BFF.RateLimitFailures = 1 }, wantFailed: "BFF rate limit failures"},
 		{name: "a request that found no connection of the pool in time", change: func(o *outcome) { o.BFF.RedisPoolTimeouts = 1 }, wantFailed: "BFF Redis pool timeouts"},
+		// realtime-service, RM-0008.
+		{name: "realtime whose memory grows", change: func(o *outcome) { o.Realtime.RSSSlopeMiBPerMin = 1.5 }, wantFailed: "realtime RSS slope"},
+		{name: "realtime over its memory", change: func(o *outcome) { o.Realtime.RSSPeakMiB = 101 }, wantFailed: "realtime RSS peak"},
+		{name: "realtime whose goroutines grow", change: func(o *outcome) { o.Realtime.GoroutinesSlopePerMin = 2 }, wantFailed: "realtime goroutines slope"},
+		{name: "realtime over its goroutines", change: func(o *outcome) { o.Realtime.GoroutinesPeak = 401 }, wantFailed: "realtime goroutines peak"},
+		{name: "a goroutine of a connection left behind", change: func(o *outcome) { o.Realtime.GoroutinesEndExcess = 11 }, wantFailed: "realtime goroutines end excess"},
+		{name: "a connection still counted once the clients have gone", change: func(o *outcome) { o.Realtime.ConnectionsEnd = 1 }, wantFailed: "realtime connections end"},
+		{name: "deltas slower than 20 ms at p50", change: func(o *outcome) { o.Realtime.DeltaLatencyMs.P50 = 21 }, wantFailed: "realtime delta p50"},
+		{name: "deltas slower than 100 ms at p99", change: func(o *outcome) { o.Realtime.DeltaLatencyMs.P99 = 101 }, wantFailed: "realtime delta p99"},
+		{name: "events slower than 500 ms at p99", change: func(o *outcome) { o.Realtime.EventLatencyMs.P99 = 501 }, wantFailed: "realtime event p99"},
+		{name: "an event a connected player missed", change: func(o *outcome) { o.Realtime.EventsMissed = 1 }, wantFailed: "realtime events missed"},
+		{name: "a delta out of order", change: func(o *outcome) { o.Realtime.SeqViolations = 1 }, wantFailed: "realtime seq violations"},
+		{name: "a connection the service closed for no reason", change: func(o *outcome) { o.Realtime.UnexpectedCloses = 1 }, wantFailed: "realtime unexpected closes"},
+		{name: "a message of Kafka realtime passed by", change: func(o *outcome) { o.Realtime.MessagesSkipped = 1 }, wantFailed: "realtime messages skipped"},
+		{name: "the line of realtime over 5 s behind", change: func(o *outcome) { o.Realtime.ProjectionLagWorstS = 5.5 }, wantFailed: "realtime projection lag worst"},
+		{name: "a stop of realtime over 10 s", change: func(o *outcome) { o.Realtime.ShutdownS = 10.5 }, wantFailed: "realtime shutdown"},
+		{name: "a stall of the watchdog of realtime", change: func(o *outcome) { o.Realtime.WatchdogStalls = 1 }, wantFailed: "watchdog stalls"},
+		{name: "the line of realtime over 800 selections", change: func(o *outcome) { o.Chain.LineSelectionsPeak[realtimeProcess] = 801 }, wantFailed: "line selections peak realtime-service"},
+		{name: "realtime took over 10 s to read its line back", change: func(o *outcome) { o.Chain.RestoreS[realtimeProcess] = 11 }, wantFailed: "restore realtime-service"},
+		// Events excused for a player without a connection are no fault.
+		{name: "events excused", change: func(o *outcome) { o.Realtime.EventsExcused = 40 }},
 	}
 
 	b := soakOfFiveMinutes().Budgets
@@ -467,10 +529,12 @@ func TestJudge(t *testing.T) {
 			measured.Chain = &chain
 			measured.PgBouncer = slices.Clone(poolsWithin)
 			measured.DeadLetters = map[string]float64{lineGroup: 0, walletLineGroup: 0, walletPlayersGroup: 0}
+			realtime := realtimeWithin
+			measured.Realtime = &realtime
 			tt.change(&measured)
 			checks := judge(b, measured)
-			if len(checks) != 66 {
-				t.Fatalf("judge made %d checks, want 66: one for each of the 52 budgets that are one check, and one each for the two pools of the service and the one of Redis of BFF, the two pools of PgBouncer, the two copies of the line, the two services that read it back and the three consumer groups", len(checks))
+			if len(checks) != 83 {
+				t.Fatalf("judge made %d checks, want 83: one for each of the 67 budgets that are one check, and one each for the two pools of the service and the one of Redis of BFF, the two pools of PgBouncer, the three copies of the line, the three services that read it back and the three consumer groups", len(checks))
 			}
 			if got := failed(checks); got != tt.wantFailed {
 				t.Errorf("failed checks = %q, want %q", got, tt.wantFailed)
@@ -506,7 +570,7 @@ func TestMeasure(t *testing.T) {
 	t.Run("rate is the requests over the length of the run", func(t *testing.T) {
 		summary := healthySummary()
 		summary.Requests = 27000
-		measured, err := measure(p, summary, steady, healthyBets(), healthyChain(), steadyChain)
+		measured, err := measure(p, summary, steady, healthyBets(), healthyChain(), steadyChain, nil)
 		if err != nil {
 			t.Fatalf("measure: %v", err)
 		}
@@ -518,7 +582,7 @@ func TestMeasure(t *testing.T) {
 	t.Run("the bets: every first call of a key that ended, over the length of the run", func(t *testing.T) {
 		bets := healthyBets()
 		bets.Bets = 13500
-		measured, err := measure(p, healthySummary(), steady, bets, healthyChain(), steadyChain)
+		measured, err := measure(p, healthySummary(), steady, bets, healthyChain(), steadyChain, nil)
 		if err != nil {
 			t.Fatalf("measure: %v", err)
 		}
@@ -528,7 +592,7 @@ func TestMeasure(t *testing.T) {
 	})
 
 	t.Run("a profile without bets has no outcome of bets", func(t *testing.T) {
-		measured, err := measure(p, healthySummary(), steady, nil, nil, nil)
+		measured, err := measure(p, healthySummary(), steady, nil, nil, nil, nil)
 		if err != nil {
 			t.Fatalf("measure: %v", err)
 		}
@@ -538,7 +602,7 @@ func TestMeasure(t *testing.T) {
 	})
 
 	t.Run("a profile without a feed has no outcome of the chain", func(t *testing.T) {
-		measured, err := measure(p, healthySummary(), steady, nil, nil, nil)
+		measured, err := measure(p, healthySummary(), steady, nil, nil, nil, nil)
 		if err != nil {
 			t.Fatalf("measure: %v", err)
 		}
@@ -560,7 +624,7 @@ func TestMeasure(t *testing.T) {
 		chainSamples[53].Feed.Goroutines = 60
 		samples := fiveMinutesOfSamples(flat(120), flat(60))
 		samples[10].LineSelections = 1000
-		measured, err := measure(p, healthySummary(), samples, healthyBets(), healthyChain(), chainSamples)
+		measured, err := measure(p, healthySummary(), samples, healthyBets(), healthyChain(), chainSamples, nil)
 		if err != nil {
 			t.Fatalf("measure: %v", err)
 		}
@@ -582,7 +646,7 @@ func TestMeasure(t *testing.T) {
 		// A counter only grows; one sample that shows it is enough.
 		samples[20].DeadLetters = map[string]float64{walletLineGroup: 1}
 		chainSamples[25].Line.DeadLetters = 2
-		measured, err := measure(p, healthySummary(), samples, healthyBets(), healthyChain(), chainSamples)
+		measured, err := measure(p, healthySummary(), samples, healthyBets(), healthyChain(), chainSamples, nil)
 		if err != nil {
 			t.Fatalf("measure: %v", err)
 		}
@@ -605,7 +669,7 @@ func TestMeasure(t *testing.T) {
 		samples[51].OutboxAge = 3 * time.Second
 		samples[52].ConsumerLag = 250
 		samples[53].ProjectionLag = 6 * time.Second
-		measured, err := measure(p, healthySummary(), samples, healthyBets(), healthyChain(), steadyChain)
+		measured, err := measure(p, healthySummary(), samples, healthyBets(), healthyChain(), steadyChain, nil)
 		if err != nil {
 			t.Fatalf("measure: %v", err)
 		}
@@ -642,7 +706,7 @@ func TestMeasure(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			summary := healthySummary()
 			summary.Requests = tt.requests
-			if measured, err := measure(p, summary, tt.samples, tt.bets, tt.chain, tt.chainSamples); err == nil {
+			if measured, err := measure(p, summary, tt.samples, tt.bets, tt.chain, tt.chainSamples, nil); err == nil {
 				t.Errorf("measure = %+v, want an error", measured)
 			}
 		})

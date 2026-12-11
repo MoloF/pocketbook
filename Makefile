@@ -391,10 +391,12 @@ down: docker-ready
 # realm, which the harness keeps to itself.
 #
 # line-service and feed-simulator are started on every interface, as
-# wallet-service is, and so are /healthz and /metrics of BFF: the Prometheus
-# of the stand runs in a container and scrapes them on the host
-# (deploy/compose/prometheus.yaml), where a service bound to the loopback
-# does not listen. The API of BFF stays on the loopback.
+# wallet-service is, and so are /healthz and /metrics of BFF and of
+# realtime-service: the Prometheus of the stand runs in a container and
+# scrapes them on the host (deploy/compose/prometheus.yaml), where a service
+# bound to the loopback does not listen. The API of BFF and the WebSocket of
+# realtime-service stay on the loopback; realtime-service is given the key of
+# the tickets as BFF is.
 load: export WALLET_POSTGRES_DSN := $(WALLET_POSTGRES_DSN)
 load: export WALLET_WORKER_POSTGRES_DSN := $(WALLET_WORKER_POSTGRES_DSN)
 load: export WALLET_LOAD_POSTGRES_DSN := $(WALLET_LOAD_POSTGRES_DSN)
@@ -409,6 +411,7 @@ load: gen-ready $(K6_STAMP)
 	go build -o $(BIN)/line ./cmd/line
 	go build -o $(BIN)/feed-simulator ./cmd/feed-simulator
 	go build -o $(BIN)/bff ./cmd/bff
+	go build -o $(BIN)/realtime ./cmd/realtime
 	go build -o $(BIN)/soak ./load/soak
 	$(BIN)/soak \
 		-profile $(PROFILE) \
@@ -421,6 +424,10 @@ load: gen-ready $(K6_STAMP)
 		-bff $(BIN)/bff \
 		-bff-addr "$(BFF_HTTP_ADDR)" \
 		-bff-admin-addr "0.0.0.0:8085" \
+		-realtime $(BIN)/realtime \
+		-realtime-addr "$(REALTIME_HTTP_ADDR)" \
+		-realtime-admin-addr "0.0.0.0:8087" \
+		-realtime-origins "$(REALTIME_ALLOWED_ORIGINS)" \
 		-keycloak "http://localhost:$(KEYCLOAK_PORT)" \
 		-redis "localhost:$(REDIS_PORT)" \
 		-redis-pool $(LINE_LOAD_REDIS_POOL_SIZE) \

@@ -113,25 +113,50 @@ func (s chainSample) MarshalJSON() ([]byte, error) {
 		// The requests the limit let through uncounted, since BFF started.
 		BFFRateLimitFailures *float64 `json:"bff_rate_limit_failures,omitempty"`
 		BFFRedisPoolTimeouts *float64 `json:"bff_redis_pool_timeouts,omitempty"`
+		// realtime-service, once it runs.
+		RealtimeRSSMiB          *float64 `json:"realtime_rss_mib,omitempty"`
+		RealtimeGoroutines      *float64 `json:"realtime_goroutines,omitempty"`
+		RealtimeConnections     *float64 `json:"realtime_connections,omitempty"`
+		RealtimeLineSelections  *float64 `json:"realtime_line_selections,omitempty"`
+		RealtimeProjectionLag   *float64 `json:"realtime_projection_lag_seconds,omitempty"`
+		RealtimeMessagesSkipped *float64 `json:"realtime_messages_skipped,omitempty"`
+		RealtimeWatchdogStalls  *float64 `json:"realtime_watchdog_stalls,omitempty"`
 	}{
-		AtSeconds:            rounded(s.At.Seconds()),
-		LineRSSMiB:           rounded(s.Line.RSSBytes / bytesInMiB),
-		LineGoroutines:       s.Line.Goroutines,
-		LineSelections:       s.Line.Selections,
-		LineWatchdogStalls:   s.Line.WatchdogStalls,
-		LineConsumerLag:      s.Line.ConsumerLag,
-		CatalogAgeSeconds:    rounded(s.CatalogAge.Seconds()),
-		FeedRSSMiB:           rounded(s.Feed.RSSBytes / bytesInMiB),
-		FeedGoroutines:       s.Feed.Goroutines,
-		FeedWatchdogStalls:   s.Feed.WatchdogStalls,
-		RedisUsedMemoryMiB:   rounded(s.RedisUsedMemoryBytes / bytesInMiB),
-		BFFRSSMiB:            bffValue(s.BFF, func(b bffScraped) float64 { return rounded(b.RSSBytes / bytesInMiB) }),
-		BFFGoroutines:        bffValue(s.BFF, func(b bffScraped) float64 { return b.Goroutines }),
-		BFFWatchdogStalls:    bffValue(s.BFF, func(b bffScraped) float64 { return b.WatchdogStalls }),
-		BFFRedisInUse:        bffValue(s.BFF, func(b bffScraped) float64 { return b.RedisInUse }),
-		BFFRateLimitFailures: bffValue(s.BFF, func(b bffScraped) float64 { return b.RateLimitFailures }),
-		BFFRedisPoolTimeouts: bffValue(s.BFF, func(b bffScraped) float64 { return b.PoolTimeouts }),
+		AtSeconds:               rounded(s.At.Seconds()),
+		LineRSSMiB:              rounded(s.Line.RSSBytes / bytesInMiB),
+		LineGoroutines:          s.Line.Goroutines,
+		LineSelections:          s.Line.Selections,
+		LineWatchdogStalls:      s.Line.WatchdogStalls,
+		LineConsumerLag:         s.Line.ConsumerLag,
+		CatalogAgeSeconds:       rounded(s.CatalogAge.Seconds()),
+		FeedRSSMiB:              rounded(s.Feed.RSSBytes / bytesInMiB),
+		FeedGoroutines:          s.Feed.Goroutines,
+		FeedWatchdogStalls:      s.Feed.WatchdogStalls,
+		RedisUsedMemoryMiB:      rounded(s.RedisUsedMemoryBytes / bytesInMiB),
+		BFFRSSMiB:               bffValue(s.BFF, func(b bffScraped) float64 { return rounded(b.RSSBytes / bytesInMiB) }),
+		BFFGoroutines:           bffValue(s.BFF, func(b bffScraped) float64 { return b.Goroutines }),
+		BFFWatchdogStalls:       bffValue(s.BFF, func(b bffScraped) float64 { return b.WatchdogStalls }),
+		BFFRedisInUse:           bffValue(s.BFF, func(b bffScraped) float64 { return b.RedisInUse }),
+		BFFRateLimitFailures:    bffValue(s.BFF, func(b bffScraped) float64 { return b.RateLimitFailures }),
+		BFFRedisPoolTimeouts:    bffValue(s.BFF, func(b bffScraped) float64 { return b.PoolTimeouts }),
+		RealtimeRSSMiB:          realtimeValue(s.Realtime, func(r realtimeScraped) float64 { return rounded(r.RSSBytes / bytesInMiB) }),
+		RealtimeGoroutines:      realtimeValue(s.Realtime, func(r realtimeScraped) float64 { return r.Goroutines }),
+		RealtimeConnections:     realtimeValue(s.Realtime, func(r realtimeScraped) float64 { return r.Connections }),
+		RealtimeLineSelections:  realtimeValue(s.Realtime, func(r realtimeScraped) float64 { return r.LineSelections }),
+		RealtimeProjectionLag:   realtimeValue(s.Realtime, func(r realtimeScraped) float64 { return rounded(r.ProjectionLag) }),
+		RealtimeMessagesSkipped: realtimeValue(s.Realtime, func(r realtimeScraped) float64 { return r.Skipped }),
+		RealtimeWatchdogStalls:  realtimeValue(s.Realtime, func(r realtimeScraped) float64 { return r.WatchdogStalls }),
 	})
+}
+
+// realtimeValue is a value of a sample of realtime-service, nil when it did
+// not run.
+func realtimeValue(r *realtimeScraped, value func(realtimeScraped) float64) *float64 {
+	if r == nil {
+		return nil
+	}
+	v := value(*r)
+	return &v
 }
 
 // bffValue is a value of a sample of BFF, nil when BFF did not run.
@@ -212,6 +237,9 @@ func (r report) markdown() string {
 	}
 	if chain := r.chain(); chain != nil {
 		fmt.Fprintf(&b, "- Chain: feed-simulator at %d updates of odds/s with the seed %d, line-service, wallet-service\n", r.FeedRate, chain.Seed)
+	}
+	if r.Outcome != nil && r.Outcome.Realtime != nil {
+		fmt.Fprintf(&b, "- Realtime: realtime-service with a WebSocket for each of the %d players, and its probes\n", playerCount)
 	}
 	fmt.Fprintf(&b, "- Host: %s/%s, %d CPUs\n", r.Host.OS, r.Host.Arch, r.Host.CPUs)
 
@@ -312,6 +340,46 @@ func (r report) markdown() string {
 			b.WriteString("must get 401 and one of the support user to a route of players 403; every few\n")
 			b.WriteString("seconds the noisy player sends more than its limit of a second, four at a time, and must\n")
 			b.WriteString("get 429 for some of it. A 429 to anyone else counts against its budget.\n")
+		}
+
+		if r := o.Realtime; r != nil {
+			b.WriteString("\n## Realtime\n\n")
+			b.WriteString("| What | Value |\n| --- | --- |\n")
+			fmt.Fprintf(&b, "| RSS slope / peak | %s MiB/min / %s MiB |\n", number(r.RSSSlopeMiBPerMin), number(r.RSSPeakMiB))
+			fmt.Fprintf(&b, "| Goroutines slope / peak | %s per min / %s |\n", number(r.GoroutinesSlopePerMin), number(r.GoroutinesPeak))
+			fmt.Fprintf(&b, "| Goroutines before the clients, once they had gone, excess | %s, %s, %s |\n",
+				number(r.GoroutinesBaseline), number(r.GoroutinesEnd), number(r.GoroutinesEndExcess))
+			fmt.Fprintf(&b, "| Connections, highest in a sample and once the clients had gone | %s, %s |\n", number(r.ConnectionsPeak), number(r.ConnectionsEnd))
+			fmt.Fprintf(&b, "| Selections the deltas carried, and those of no state the harness read | %d, %d |\n", r.Deltas, r.DeltasUnmatched)
+			fmt.Fprintf(&b, "| Delta latency p50 / p95 / p99 / worst, ms | %s / %s / %s / %s |\n",
+				number(r.DeltaLatencyMs.P50), number(r.DeltaLatencyMs.P95), number(r.DeltaLatencyMs.P99), number(r.DeltaLatencyMs.Worst))
+			fmt.Fprintf(&b, "| Events of accepted bets: came, expected, missed, excused | %d, %d, %d, %d |\n",
+				r.BetEvents, r.EventsExpected, r.EventsMissed, r.EventsExcused)
+			fmt.Fprintf(&b, "| Event latency p50 / p95 / p99 / worst, ms | %s / %s / %s / %s |\n",
+				number(r.EventLatencyMs.P50), number(r.EventLatencyMs.P95), number(r.EventLatencyMs.P99), number(r.EventLatencyMs.Worst))
+			fmt.Fprintf(&b, "| Seq and protocol violations | %d |\n", r.SeqViolations)
+			if r.FirstSeqViolation != "" {
+				fmt.Fprintf(&b, "| First violation | %s |\n", r.FirstSeqViolation)
+			}
+			fmt.Fprintf(&b, "| Unexpected closes | %d |\n", r.UnexpectedCloses)
+			if r.FirstUnexpectedClose != "" {
+				fmt.Fprintf(&b, "| First unexpected close | %s |\n", r.FirstUnexpectedClose)
+			}
+			fmt.Fprintf(&b, "| Probes closed: slow client 1013, unknown command 1008 | %d, %d |\n", r.SlowClientsClosed, r.UnknownCommandsClosed)
+			fmt.Fprintf(&b, "| Messages of Kafka skipped | %s |\n", number(r.MessagesSkipped))
+			fmt.Fprintf(&b, "| Lag of the copy of the line, highest in a sample | %s s |\n", number(r.ProjectionLagWorstS))
+			fmt.Fprintf(&b, "| Watchdog stalls | %s |\n", number(r.WatchdogStalls))
+			fmt.Fprintf(&b, "| Stop with %d clients connected, SIGTERM to exit | %s s |\n", shutdownClients, number(r.ShutdownS))
+			b.WriteString("\nEvery player of the run keeps a connection with a ticket of BFF: live, five\n")
+			b.WriteString("events and five markets; it swaps a topic every 20 s and connects again every\n")
+			b.WriteString("minute, closing the old connection once the new one is subscribed. A delta\n")
+			b.WriteString("runs from the timestamp of its LineUpdated in line.odds to the client; an event\n")
+			b.WriteString("of a bet from the answer to POST /bets to a connection of its player, which has\n")
+			b.WriteString("to get it unless it had no connection then. A probe that stops reading must be\n")
+			b.WriteString("closed with 1013, one that sends an unknown command with 1008. At the end the\n")
+			b.WriteString("clients go, and the service must come back to no connection and to the\n")
+			b.WriteString("goroutines it had before them; then twenty clients connect and the service is\n")
+			b.WriteString("stopped under them, and each must get 1001.\n")
 		}
 
 		if chain := o.Chain; chain != nil {
