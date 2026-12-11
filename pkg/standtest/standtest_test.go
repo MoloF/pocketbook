@@ -30,6 +30,7 @@ func TestImagesAreTheOnesOfTheStand(t *testing.T) {
 		{name: "PostgreSQL", image: PostgresImage},
 		{name: "PgBouncer", image: PgBouncerImage},
 		{name: "Kafka", image: KafkaImage},
+		{name: "Redis", image: RedisImage},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
