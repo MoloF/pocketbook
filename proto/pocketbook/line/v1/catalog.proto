@@ -1,0 +1,29 @@
+syntax = "proto3";
+
+package pocketbook.line.v1;
+
+import "pocketbook/line/v1/events.proto";
+
+// The catalog of events is kept in Redis by line-service and read by the BFF
+// (MEC-LINE, MEC-BFF). It names the events, their markets and their
+// selections with the status of every market, and nothing else: no odds,
+// which are in line.odds, and no names.
+//
+// These messages are values in Redis, not events: they have no envelope.
+
+// CatalogEvent is one event of the catalog. Key catalog:event:<event_id>.
+message CatalogEvent {
+  message Market {
+    string market_id = 1;
+    MarketStatus status = 2;
+    repeated string selection_ids = 3;
+  }
+
+  string event_id = 1;
+  repeated Market markets = 2;
+}
+
+// CatalogIndex lists the events of the catalog. Key catalog:events.
+message CatalogIndex {
+  repeated string event_ids = 1;
+}
