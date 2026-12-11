@@ -68,7 +68,10 @@ linters:
           deny:
             - pkg: github.com/MoloF/pocketbook/internal/
               desc: a service must not import the internal/ of another service
+          # The service is one package, internal/bff itself: `$` allows
+          # that path exactly, the other entry the packages under it.
           allow:
+            - github.com/MoloF/pocketbook/internal/bff$
             - github.com/MoloF/pocketbook/internal/bff/
         wallet-own-internal-only:
           list-mode: lax
@@ -156,6 +159,39 @@ linters:
               desc: the BFF must not use a Kafka client
             - pkg: github.com/MoloF/pocketbook/pkg/kafkax
               desc: the BFF must not use a Kafka client
+
+        # 5. The BFF has no database: neither a driver of PostgreSQL nor a
+        #    shared package that keeps tables.
+        bff-no-postgres:
+          files:
+            - "**/cmd/bff/**"
+            - "**/internal/bff/**"
+          deny:
+            - pkg: github.com/jackc/pgx
+              desc: the BFF must not reach PostgreSQL
+            - pkg: database/sql
+              desc: the BFF must not reach a database
+            - pkg: github.com/MoloF/pocketbook/pkg/idem
+              desc: the BFF must not reach PostgreSQL
+            - pkg: github.com/MoloF/pocketbook/pkg/inbox
+              desc: the BFF must not reach PostgreSQL
+            - pkg: github.com/MoloF/pocketbook/pkg/outbox
+              desc: the BFF must not reach PostgreSQL
+
+        # 6. internal/ is imported by its own service and by nothing else
+        #    but the tests in e2e/, which put the path of a request through
+        #    two services in one process. A file there that is not a test is
+        #    held to the rule like any other. pkg/ has its own rule, 1.
+        internal-in-services-and-e2e-tests-only:
+          files:
+            - "$all"
+            - "!**/internal/**"
+            - "!**/cmd/**"
+            - "!**/pkg/**"
+            - "!**/e2e/*_test.go"
+          deny:
+            - pkg: github.com/MoloF/pocketbook/internal/
+              desc: only a service and the tests in e2e/ import internal/
 
 formatters:
   enable:
