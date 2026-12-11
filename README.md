@@ -1692,7 +1692,11 @@ the soak, all 85 checks of the seventy-three budgets, with realtime-service at a
 peak of 36.6 MiB and a slope of 0.02 MiB/min, 245 goroutines at the peak and none more
 at the end, deltas at 1.41 and 3.64 ms (p50, p99), the event of a bet at 100.8 ms (p99)
 and a stop of 0.008 s; its probes got 10 closes with 1013 and 61 with 1008, and those of
-the smoke before it 1 and 7.
+the smoke before it 1 and 7. The delta p99 is the one budget set from CI: on the runner
+it came to 3.64 ms in run 48844024595, 5.25 ms in the run on main after PR #14 and 6.00
+ms in run 48875238209 of PR #16, the last far above the worst of the laptop, 3.65 ms, so
+its budget is 15 ms, 6.0 times 2.5 (DEC-100104), and no longer 10. The delta p50 stays
+at 5 ms, 2.8 times the worst of those runs, 1.78 ms.
 
 | Measure of realtime-service | Acceptance run of 2026-12-11 20:36 UTC | Acceptance run of 2026-12-11 20:42 UTC | Worst of the five that set the budgets | Budget |
 | --- | --- | --- | --- | --- |
@@ -1700,7 +1704,7 @@ the smoke before it 1 and 7.
 | Goroutines: slope per minute, peak | 0, 241 | 0, 238 | 0, 243 | 1, 600 |
 | Goroutines before the clients, once they had gone; excess | 29, 30; 1 | 29, 29; 0 | 1 | 2 |
 | Connections, peak and once the clients had gone | 106, 0 | 104, 0 | 0 at the end | 0 |
-| Delta latency p50 / p99, ms | 1.48 / 3.65 | 1.34 / 3.31 | 1.45 / 3.01 | 5 / 10 |
+| Delta latency p50 / p99, ms | 1.48 / 3.65 | 1.34 / 3.31 | 1.45 / 3.01 | 5 / 15 |
 | Bet event latency p99, ms | 100.5 | 100.5 | 101.0 | 300 |
 | Bet events: came, missed | 7124, 0 | 7706, 0 | 0 missed | 0 |
 | Seq and protocol violations, unexpected closes, messages skipped | 0, 0, 0 | 0, 0, 0 | 0, 0, 0 | 0, 0, 0 |
