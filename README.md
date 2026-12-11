@@ -1053,8 +1053,9 @@ good for 30 s and signed with `REALTIME_TICKET_KEY`, which the two services shar
 (`pkg/ticket`). The handshake is refused before the upgrade: a ticket of another key or
 of another version, an expired one, or one whose session is over gets 401; an `Origin`
 that is not in `REALTIME_ALLOWED_ORIGINS` 403 (a handshake without `Origin` comes from no
-browser and is let in); a handshake before the instance has read its line back, or
-beyond its `REALTIME_MAX_CONNECTIONS`, 503. A handshake is the one request of its
+browser and is let in); a handshake before the instance is ready, by the same check as
+`/healthz` (its line read back and the start of its personal events known), or beyond
+its `REALTIME_MAX_CONNECTIONS`, 503. A handshake is the one request of its
 connection: the server keeps no connection alive after a refusal.
 The session is the token the ticket was issued for: when it expires, the service closes
 the connection with 1000, and the client takes a new ticket through BFF. A ticket is not
@@ -1103,12 +1104,21 @@ single-use: the service keeps nothing to remember it by, and its 30 s are the gu
 from its start at every start, with a consumer group of its own made up then
 (`realtime-line-<uuid>`) that commits nothing, in fetches of 256 KiB at the most, and
 `/healthz` answers 200 once it has read up to the ends the partitions had at its start.
-It reads `bet.events` and `wallet.events` with another such group (`realtime-events-<uuid>`)
-from where they ended at its start. A message it cannot use is skipped and counted in
-`realtime_messages_skipped_total{topic,reason}` (`no_event_type`, `undecodable`,
-`invalid`), with a log line that names where it was and not what it held; there is no
-dead-letter topic, which every instance would write again. An event of a type it does
-not know is passed by uncounted.
+It reads `bet.events` and `wallet.events` with another such group
+(`realtime-events-<uuid>`) from where they ended at its start (DEC-100132): it takes the
+ends of their partitions by offset before it reads any, its group starts every partition
+it gets exactly there, and a partition made later from its first message. Every message
+written after the ends were taken is read, however long the group takes to join and
+whatever clock its producer has, and `/healthz` waits for the ends too. A group that
+loses its membership and gets its partitions again goes on where it stopped
+(DEC-100133): the reader keeps, for every partition, the offset after the last message
+it handed on, and starts there when that is past the end at the start. The player then
+gets what was written during and after the outage, and nothing from before it again, but
+the messages of the last fetch before the loss may come twice. A message it cannot use
+is skipped and counted in `realtime_messages_skipped_total{topic,reason}`
+(`no_event_type`, `undecodable`, `invalid`), with a log line that names where it was and
+not what it held; there is no dead-letter topic, which every instance would write again.
+An event of a type it does not know is passed by uncounted.
 
 **Limits**, each of its own and written out in `.env.example`:
 
@@ -1666,53 +1676,59 @@ the artifact `load-reports`.
 RM-0008 added fifteen budgets of realtime-service (PR-100256), and three earlier ones
 judge it with the other services: `line_selections_peak` its copy of the line,
 `line_restore_worst_s` its reading of the line back, and `watchdog_stalls` its three
-loops. The two soaks below are the acceptance runs of stage 8 with the final harness,
-back to back on the laptop above (`soak-20261211T175551Z` and `soak-20261211T180136Z`,
-after the smokes `smoke-20261211T175313Z` and `smoke-20261211T175428Z`), and passed all
-seventy-three budgets; every slow probe got its 1013, ten in each soak and one in each
-smoke. The budgets were set from the five soaks of the stage made before them on its
-first build: the worst of those times two to three (DEC-100104), rounded up to a whole
-unit, but the excess of the goroutines at the end (below). One of the five failed, on one
-sample in which the pool of the background of wallet-service had 4 of its 4 connections
-in use (`pool_in_use_share`, which no stage before had seen above 3), with no wait in
+loops. The two soaks below are the acceptance runs of stage 8 with the final harness and
+the personal events started at the ends of their partitions and resumed after a lost
+membership (DEC-100132, DEC-100133), back to back on the laptop above
+(`soak-20261211T203621Z` and `soak-20261211T204205Z`, after the smoke
+`smoke-20261211T203506Z`), and passed all seventy-three budgets; every slow probe got
+its 1013, ten in each soak and one in the smoke. The budgets were set from the five
+soaks of the stage made before them on its first build: the worst of those times two to
+three (DEC-100104), rounded up to a whole unit. One of the five failed, on one sample in
+which the pool of the background of wallet-service had 4 of its 4 connections in use
+(`pool_in_use_share`, which no stage before had seen above 3), with no wait in
 PgBouncer; every soak of the stage since has passed. The budgets were set on the laptop,
-and CI stays within them: its run 48844024595 passed the soak, all 85 checks of the
-seventy-three budgets, with realtime-service at an RSS peak of 36.6 MiB and a slope of
-0.02 MiB/min, 245 goroutines at the peak and none more at the end, deltas at 1.41 and
-3.64 ms (p50, p99), the event of a bet at 100.8 ms (p99) and a stop of 0.008 s; its
-probes got 10 closes with 1013 and 61 with 1008, and those of the smoke before it 1 and 7.
+and CI stays within them: its run 48844024595, on the build before DEC-100132, passed
+the soak, all 85 checks of the seventy-three budgets, with realtime-service at an RSS
+peak of 36.6 MiB and a slope of 0.02 MiB/min, 245 goroutines at the peak and none more
+at the end, deltas at 1.41 and 3.64 ms (p50, p99), the event of a bet at 100.8 ms (p99)
+and a stop of 0.008 s; its probes got 10 closes with 1013 and 61 with 1008, and those of
+the smoke before it 1 and 7.
 
-| Measure of realtime-service | Acceptance run of 2026-12-11 17:55 UTC | Acceptance run of 2026-12-11 18:01 UTC | Worst of the five that set the budgets | Budget |
+| Measure of realtime-service | Acceptance run of 2026-12-11 20:36 UTC | Acceptance run of 2026-12-11 20:42 UTC | Worst of the five that set the budgets | Budget |
 | --- | --- | --- | --- | --- |
-| RSS: slope MiB/min, peak MiB | 0.25, 42.4 | 0.09, 42.5 | 0.45, 43.6 | 1, 100 |
-| Goroutines: slope per minute, peak | 0, 240 | 0, 239 | 0, 243 | 1, 600 |
-| Goroutines before the clients, once they had gone; excess | 29, 29; 0 | 29, 29; 0 | 1 | 1 |
-| Connections, peak and once the clients had gone | 105, 0 | 105, 0 | 0 at the end | 0 |
-| Delta latency p50 / p99, ms | 1.40 / 2.88 | 1.25 / 2.97 | 1.45 / 3.01 | 5 / 10 |
-| Bet event latency p99, ms | 101.0 | 100.7 | 101.0 | 300 |
-| Bet events: came, missed | 7087, 0 | 7142, 0 | 0 missed | 0 |
+| RSS: slope MiB/min, peak MiB | 0.06, 42.6 | 0.30, 43.7 | 0.45, 43.6 | 1, 100 |
+| Goroutines: slope per minute, peak | 0, 241 | 0, 238 | 0, 243 | 1, 600 |
+| Goroutines before the clients, once they had gone; excess | 29, 30; 1 | 29, 29; 0 | 1 | 2 |
+| Connections, peak and once the clients had gone | 106, 0 | 104, 0 | 0 at the end | 0 |
+| Delta latency p50 / p99, ms | 1.48 / 3.65 | 1.34 / 3.31 | 1.45 / 3.01 | 5 / 10 |
+| Bet event latency p99, ms | 100.5 | 100.5 | 101.0 | 300 |
+| Bet events: came, missed | 7124, 0 | 7706, 0 | 0 missed | 0 |
 | Seq and protocol violations, unexpected closes, messages skipped | 0, 0, 0 | 0, 0, 0 | 0, 0, 0 | 0, 0, 0 |
 | Probes closed: slow client 1013, unknown command 1008 | 10, 61 | 10, 61 | | each at least once |
-| Lag of its line, s; reading it back, s; selections, peak | 0; 0.10; 613 | 0; 0.10; 615 | 0; 0.10; 616 | 5; 1; 1500 |
-| Stop with 20 clients, SIGTERM to exit, s | 0.008 | 0.014 | 0.024 | 1 |
+| Lag of its line, s; reading it back, s; selections, peak | 0; 0.10; 616 | 0; 0.10; 617 | 0; 0.10; 616 | 5; 1; 1500 |
+| Stop with 20 clients, SIGTERM to exit, s | 0.020 | 0.018 | 0.024 | 1 |
 
 - A connection costs two goroutines, the one that reads and the one that writes: about
   240 with the 100 players, the probes and the reconnections that overlap, and 30 with
   none. In the five soaks that set the budgets the service had one goroutine more once
-  the clients had gone than before them: the connection Prometheus of the stand
-  kept open to `/metrics` between two scrapes, which came after the count before the
-  clients was taken. `/healthz` and `/metrics` now close the connection after every
-  request, and the acceptance runs ended with the goroutines they started with. The
-  budget is 1: a connection whose goroutines do not end leaves two, and one scrape may be
-  in flight at the moment of the count.
-- A delta reaches its client 1.3 ms after line-service wrote its state, at the median,
-  and 3 ms at p99. Kafka counts its timestamps in whole milliseconds. The event of a bet
-  comes 50 ms after the answer at the median and 100 ms at p99, which is the relay of the
-  outbox of wallet-service, as for `BetAccepted` read from `bet.events` by the harness.
-- The stop takes some 10 ms: every client answers 1001 at once. Its budget, 1 s, is far
-  above three times the worst, 0.07 s: a stop that waits for a client that does not answer,
-  or for Kafka to let its groups go, takes 5 s or more, and 1 s still catches it; below
-  it the budget would judge the scheduler.
+  the clients had gone than before them: the connection Prometheus of the stand kept
+  open to `/metrics` between two scrapes, which came after the count before the clients
+  was taken. `/healthz` and `/metrics` now close the connection after every request, and
+  the acceptance runs ended with the goroutines they started with, or one more. The
+  budget was 1; the first acceptance run ended with one more, the budget itself, so by
+  the worst times two to three (DEC-100104) it is 2. A connection whose goroutines do
+  not end leaves two of them, which this budget alone would let pass, but the connection
+  stays counted, and `realtime_connections_end`, 0, fails the run; two such connections
+  fail both.
+- A delta reaches its client 1.4 ms after line-service wrote its state, at the median,
+  and 3.3 to 3.7 ms at p99. Kafka counts its timestamps in whole milliseconds. The event
+  of a bet comes 50 ms after the answer at the median and 100 ms at p99, which is the
+  relay of the outbox of wallet-service, as for `BetAccepted` read from `bet.events` by
+  the harness.
+- The stop takes some 20 ms: every client answers 1001 at once. Its budget, 1 s, is far
+  above three times the worst, 0.07 s: a stop that waits for a client that does not
+  answer, or for Kafka to let its groups go, takes 5 s or more, and 1 s still catches
+  it; below it the budget would judge the scheduler.
 - The projection lag stays at the budget of the line of wallet-service, 5 s: no sample
   of either has shown a lag.
 
