@@ -191,6 +191,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100126](records/DEC/DEC-100126.md) Основа — PR-100240, меняются пункты 1–3: · docs · accepted
 - [DEC-100127](records/DEC/DEC-100127.md) Точность частоты проверяется без Kafka и без часов. Новый TestEverySlotSendsTheQuo… · docs · accepted
 - [DEC-100128](records/DEC/DEC-100128.md) Разрыв seq от схлопывания законен · docs · accepted
+- [DEC-100129](records/DEC/DEC-100129.md) Как в рабочем ответе · docs · accepted
 
 ## Specs
 
