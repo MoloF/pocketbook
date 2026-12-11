@@ -1,6 +1,6 @@
 #!/bin/sh
 # Creates what a migration must not create: the PostgreSQL role of a service
-# and the schema of the service, which the role owns.
+# and the schemas of the service, which the role owns.
 #
 # The postgres image runs this file once, while it initialises an empty data
 # directory: under the account of the stand (POSTGRES_USER), in the database
@@ -8,8 +8,8 @@
 # keeps no data, so that is every `make up` that follows a `make down`. A
 # failed command stops the script and the container with it.
 #
-# A service has one role, with one password. The role owns the schema and
-# may do anything inside it: the migrations of the service run under it, and
+# A service has one role, with one password. The role owns the schemas of the
+# service and may do anything inside them: the migrations of the service run under it, and
 # the service connects with it. The two come by two connection strings: the
 # service through PgBouncer, the migrations to PostgreSQL directly.
 #
@@ -20,12 +20,16 @@
 # pkg/standtest fails when a role that logs in has no limit, or when the
 # limits of all the roles do not fit into max_connections of compose.yaml.
 #
-# Outside its schema the role has nothing. No other schema lets it in, and it
+# Outside its schemas the role has nothing. No other schema lets it in, and it
 # can create neither a schema nor a table in `public`: PostgreSQL gives a new
 # role no such right, and nothing here adds one.
 #
-# The role is told which schema is its own: its search path is that schema
-# and nothing else. The shared packages (pkg/outbox, pkg/inbox) name no
+# wallet-service owns two schemas: wallet, the money, and bet, the bets
+# (MEC-SERVICES). The migrations of the service name the schema of every
+# table they create.
+#
+# The role is told which schema is its own: its search path is the schema
+# named after the service and nothing else. The shared packages (pkg/outbox, pkg/inbox) name no
 # schema in their migrations and queries, because the same package serves
 # every service; their tables land in, and are found in, the schema this
 # setting names. It belongs to the role, not to a connection: the server
@@ -42,7 +46,8 @@ psql --set ON_ERROR_STOP=1 \
 	--username "${POSTGRES_USER:?}" \
 	--dbname "${POSTGRES_DB:?}" \
 	--set wallet_password="${WALLET_POSTGRES_PASSWORD:?}" <<'SQL'
-CREATE ROLE wallet LOGIN PASSWORD :'wallet_password' CONNECTION LIMIT 40;
+CREATE ROLE wallet LOGIN PASSWORD :'wallet_password' CONNECTION LIMIT 44;
 CREATE SCHEMA wallet AUTHORIZATION wallet;
+CREATE SCHEMA bet AUTHORIZATION wallet;
 ALTER ROLE wallet SET search_path = wallet;
 SQL

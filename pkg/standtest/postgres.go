@@ -115,6 +115,7 @@ type postgresStand struct {
 	address   string // host:port of PostgreSQL as seen from the test
 	pgbouncer *pgbouncerStand
 	service   string
+	repoRoot  string
 
 	// The passwords exist for these containers only: they are made up when
 	// they start and are gone with them.
@@ -136,6 +137,7 @@ func startPostgres(repoRoot string, cfg Postgres) (s *postgresStand, err error) 
 
 	s = &postgresStand{
 		service:         cfg.Service,
+		repoRoot:        repoRoot,
 		adminPassword:   uuid.NewString(),
 		servicePassword: uuid.NewString(),
 		statsPassword:   uuid.NewString(),

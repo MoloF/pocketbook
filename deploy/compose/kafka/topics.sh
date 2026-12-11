@@ -8,9 +8,13 @@
 # ready, with the address of the broker as its argument.
 #
 # The list is the table of topics in the spec (MEC-KAFKA): the seven topics
-# of the services. The retry and dead-letter topics are not here: each comes
-# with the first consumer that needs it. A program that wants a topic for a
-# test or a load run creates it itself.
+# of the services, and the dead-letter topics of the consumers that run. A
+# dead-letter topic comes with the first consumer that needs it: wallet-service
+# reads player.events and line.odds, and a message neither of its readers can
+# ever process goes to <topic>.dlq. Such a topic is not compacted whatever its
+# source is: every message in it is a separate alert, and a later one of the
+# same key must not take an earlier one away. A program that wants a topic
+# for a test or a load run creates it itself.
 #
 # Run again, the script creates only what is missing and checks everything.
 # A topic that exists with other partitions or another policy fails the
@@ -21,7 +25,7 @@ bootstrap="${1:?usage: topics.sh <host:port of the broker>}"
 kafka_topics=/opt/kafka/bin/kafka-topics.sh
 
 # Twelve partitions a topic: the number of the spec for the money topics and
-# line.odds, taken for all seven so that the stand has one number.
+# line.odds, taken for all of them so that the stand has one number.
 partitions=12
 
 # name:cleanup policy. A compacted topic keeps the last message of every
@@ -35,6 +39,8 @@ player.events:compact
 bet.events:delete
 wallet.events:delete
 settlement.events:delete
+player.events.dlq:delete
+line.odds.dlq:delete
 "
 
 existing=$("$kafka_topics" --bootstrap-server "$bootstrap" --list)
