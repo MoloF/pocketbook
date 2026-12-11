@@ -98,7 +98,10 @@ linters:
           deny:
             - pkg: github.com/MoloF/pocketbook/internal/
               desc: a service must not import the internal/ of another service
+          # The service is one package, internal/line itself: `$` allows
+          # that path exactly, the other entry the packages under it.
           allow:
+            - github.com/MoloF/pocketbook/internal/line$
             - github.com/MoloF/pocketbook/internal/line/
         player-own-internal-only:
           list-mode: lax
@@ -114,12 +117,15 @@ linters:
           list-mode: lax
           files:
             - "**/cmd/feed-simulator/**"
-            - "**/internal/feed-simulator/**"
+            - "**/internal/feedsim/**"
           deny:
             - pkg: github.com/MoloF/pocketbook/internal/
               desc: a service must not import the internal/ of another service
+          # The service is one package, internal/feedsim itself: `$` allows
+          # that path exactly, the other entry the packages under it.
           allow:
-            - github.com/MoloF/pocketbook/internal/feed-simulator/
+            - github.com/MoloF/pocketbook/internal/feedsim$
+            - github.com/MoloF/pocketbook/internal/feedsim/
         realtime-own-internal-only:
           list-mode: lax
           files:

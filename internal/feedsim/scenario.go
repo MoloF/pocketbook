@@ -1,0 +1,361 @@
+package feedsim
+
+import (
+	"encoding/binary"
+	"fmt"
+	"math/rand/v2"
+
+	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
+
+	commonv1 "github.com/MoloF/pocketbook/gen/pocketbook/common/v1"
+	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
+)
+
+const (
+	// shareScale is what a share of the configuration is held in: parts per
+	// 10 000. A share such as "0.05" is then an integer, and the feed has no
+	// float in it at all (MEC-LEDGER).
+	shareScale = 10000
+	// oddsScale is what raw odds are held in: hundredths, the two decimals
+	// of the decimal string the contract carries.
+	oddsScale = 100
+	// voidParts is the share of markets whose result is void, 2 %: a result
+	// settlement has to handle, rare enough not to shape a run. The feed is
+	// the only place that decides it, so it is not a variable.
+	voidParts = 200
+)
+
+// The full names of the two protobuf messages, which travel in the Kafka
+// header event-type.
+var (
+	oddsEventType   = string((&feedv1.OddsReceived{}).ProtoReflect().Descriptor().FullName())
+	resultEventType = string((&feedv1.ResultReported{}).ProtoReflect().Descriptor().FullName())
+)
+
+// params are the parameters of a scenario: everything the generator needs
+// besides the seed. Config.params builds them from the variables of the
+// service, and checks them there: the generator takes them as given.
+type params struct {
+	// Events is how many events the feed keeps live, Markets how many
+	// markets an event has, Selections how many selections a market has.
+	Events, Markets, Selections int
+	// Lifetime is how many steps an event lives.
+	Lifetime int
+	// Silence is how long a silent window is, in steps.
+	Silence int
+	// SilentParts is the share of events that get a silent window,
+	// RepeatParts the share of steps that send the last message of their
+	// selection again and StaleParts the share that send an older version;
+	// each in parts per shareScale.
+	SilentParts, RepeatParts, StaleParts int
+	// RawOddsMin and RawOddsMax bound the raw odds, in hundredths, both
+	// included.
+	RawOddsMin, RawOddsMax int
+}
+
+// record is one message of the feed as the generator makes it: where it
+// goes, under which key, what it is, and the event itself with the
+// entity_version of its envelope. The event_id and the occurred_at of the
+// envelope are the publisher's, from the clock.
+//
+// A record is made for one send and is not kept by the generator: the
+// publisher fills those two fields in the event it holds here.
+type record struct {
+	Topic     string
+	Key       string
+	EventType string
+	Event     enveloped
+}
+
+// enveloped is an event of the feed. Both of them carry the envelope as
+// their first field, and the publisher finishes it.
+type enveloped interface {
+	proto.Message
+	GetEnvelope() *commonv1.Envelope
+}
+
+// scenario is the feed of one run, a pure function of the seed and the
+// parameters: the same pair gives the same steps, message for message, in
+// the same order (RM-0006 AC-02). Only the event_id and the occurred_at of
+// the envelope differ between two runs, because the publisher takes them
+// from the clock.
+//
+// A step is one update of one selection, and the results of an event that
+// ends at that step right after it. The feed carries no status of a market:
+// line-service decides the status itself, from the silence of the feed and
+// from the result of the market (DEC-100114).
+type scenario struct {
+	params params
+	topics topics
+	rng    *rand.Rand
+	// stepNo is the number of the last step made, from 1.
+	stepNo int
+	// live are the events of the feed, one slot per event of the
+	// parameters. An event that ends is replaced in its slot at once, so
+	// the round-robin below goes on undisturbed.
+	live []*liveEvent
+	// cursor is the slot the round-robin looks at first.
+	cursor int
+}
+
+// liveEvent is one match while the feed carries it.
+type liveEvent struct {
+	id      string
+	markets []*liveMarket
+	// endStep is the step the event ends at: its results are published then
+	// and a new event takes its slot.
+	endStep int
+	// silentFrom and silentTo bound the one window the feed says nothing
+	// about the event in, both steps included; silentFrom is zero when the
+	// event has no window.
+	silentFrom, silentTo int
+}
+
+// liveMarket is one market of a live event.
+type liveMarket struct {
+	id         string
+	selections []*liveSelection
+}
+
+// liveSelection is one selection and the last message the feed published
+// for it.
+type liveSelection struct {
+	id string
+	// version is the entity_version of that message, zero until the first
+	// one.
+	version int64
+	// rawOdds are the raw odds of that message, in hundredths.
+	rawOdds int
+}
+
+// silentAt tells whether the window of the event covers the step.
+func (e *liveEvent) silentAt(step int) bool {
+	return e.silentFrom > 0 && step >= e.silentFrom && step <= e.silentTo
+}
+
+// newScenario returns the scenario of a seed: the events of the first step,
+// with their ends spread over one lifetime.
+func newScenario(seed uint64, p params, t topics) *scenario {
+	s := &scenario{
+		params: p,
+		topics: t,
+		// PCG of math/rand/v2: its stream is fixed by the two words it is
+		// seeded with, so one FEED_SEED is one feed on every machine. The
+		// second word is a constant, because the configuration has one
+		// number for the whole stream.
+		rng:  rand.New(rand.NewPCG(seed, 0)),
+		live: make([]*liveEvent, p.Events),
+	}
+	for k := range s.live {
+		// The initial event k ends at (k+1)·L/E, so the feed replaces one
+		// event after another instead of all of them at once. At least at
+		// step 1: with a lifetime shorter than the number of events,
+		// several events share an end step.
+		s.live[k] = s.newEvent(0, max(1, (k+1)*p.Lifetime/p.Events))
+	}
+	return s
+}
+
+// nextStep makes the messages of the next step: one OddsReceived, and then
+// the results of every event whose end step this is, each replaced at once
+// by a new event in its slot.
+func (s *scenario) nextStep() []record {
+	s.stepNo++
+	records := []record{s.odds(s.pick())}
+	for slot, event := range s.live {
+		if event.endStep != s.stepNo {
+			continue
+		}
+		records = append(records, s.results(event)...)
+		s.live[slot] = s.newEvent(s.stepNo, s.stepNo+s.params.Lifetime)
+	}
+	return records
+}
+
+// endAll is the result of every market of every event that is still live,
+// slot by slot and market by market: what the feed owes its consumers when
+// a run stops.
+//
+// Without them a match of the run stays in the line of line-service for
+// ever: the line suspends a match the feed is silent about and forgets a
+// market only when its result comes (DEC-100114), so every run would leave
+// matches behind and the line would grow without a bound (ADR-001).
+//
+// It is the last call of a scenario: it draws from the stream like a step
+// does, so the steps after it would not be the ones of a run that was not
+// stopped.
+func (s *scenario) endAll() []record {
+	// A run that made no step owes nothing: no consumer has heard of its
+	// events.
+	if s.stepNo == 0 {
+		return nil
+	}
+	records := make([]record, 0, len(s.live)*s.params.Markets)
+	for _, event := range s.live {
+		records = append(records, s.results(event)...)
+	}
+	return records
+}
+
+// pick returns the event of this step: the next one the round-robin comes
+// to that the feed is not silent about. When every live event is silent the
+// one at the cursor is taken all the same, so that a step always has its
+// message and the choice stays a function of the seed.
+func (s *scenario) pick() *liveEvent {
+	chosen := s.cursor
+	for i := range s.live {
+		slot := (s.cursor + i) % len(s.live)
+		if !s.live[slot].silentAt(s.stepNo) {
+			chosen = slot
+			break
+		}
+	}
+	s.cursor = (chosen + 1) % len(s.live)
+	return s.live[chosen]
+}
+
+// odds is the OddsReceived of one step: a selection of the event drawn
+// uniformly, with the version and the odds the roll gives it.
+func (s *scenario) odds(event *liveEvent) record {
+	market := event.markets[s.rng.IntN(len(event.markets))]
+	selection := market.selections[s.rng.IntN(len(market.selections))]
+
+	var version int64
+	var raw int
+	switch {
+	case selection.version >= 2 && s.roll(s.params.StaleParts):
+		// An update that reaches the topic late: the version before the
+		// current one, with odds of its own. The selection keeps the
+		// version it had, so the feed goes on from there.
+		version, raw = selection.version-1, s.rawOdds()
+	case selection.version >= 1 && s.roll(s.params.RepeatParts):
+		// The last message again, field for field: a delivery of the feed
+		// that repeats itself.
+		version, raw = selection.version, selection.rawOdds
+	default:
+		version, raw = selection.version+1, s.rawOdds()
+		selection.version, selection.rawOdds = version, raw
+	}
+
+	return record{
+		Topic:     s.topics.odds,
+		Key:       event.id,
+		EventType: oddsEventType,
+		Event: &feedv1.OddsReceived{
+			// brand_id stays empty: the feed is one for all brands.
+			Envelope:    &commonv1.Envelope{EntityVersion: version},
+			EventId:     event.id,
+			MarketId:    market.id,
+			SelectionId: selection.id,
+			RawOdds:     oddsString(raw),
+		},
+	}
+}
+
+// results is the result of every market of an event that ends: one
+// ResultReported each, the first and only version of that result.
+func (s *scenario) results(event *liveEvent) []record {
+	records := make([]record, 0, len(event.markets))
+	for _, market := range event.markets {
+		void := s.roll(voidParts)
+		// Drawn whether the market is void or not, so that the stream of
+		// the generator does not depend on the roll above.
+		winner := s.rng.IntN(len(market.selections))
+
+		results := make([]*feedv1.ResultReported_SelectionResult, len(market.selections))
+		for i, selection := range market.selections {
+			outcome := commonv1.Outcome_OUTCOME_LOSE
+			switch {
+			case void:
+				outcome = commonv1.Outcome_OUTCOME_VOID
+			case i == winner:
+				outcome = commonv1.Outcome_OUTCOME_WIN
+			}
+			results[i] = &feedv1.ResultReported_SelectionResult{SelectionId: selection.id, Outcome: outcome}
+		}
+		records = append(records, record{
+			Topic:     s.topics.results,
+			Key:       event.id,
+			EventType: resultEventType,
+			Event: &feedv1.ResultReported{
+				Envelope: &commonv1.Envelope{EntityVersion: 1},
+				EventId:  event.id,
+				MarketId: market.id,
+				Results:  results,
+			},
+		})
+	}
+	return records
+}
+
+// newEvent makes a fresh event: new ids, selections with no message yet,
+// and the silent window the roll gives it. created is the step the event
+// was made at, so that its window starts after it.
+func (s *scenario) newEvent(created, end int) *liveEvent {
+	event := &liveEvent{id: s.newID(), endStep: end, markets: make([]*liveMarket, s.params.Markets)}
+	for m := range event.markets {
+		market := &liveMarket{id: s.newID(), selections: make([]*liveSelection, s.params.Selections)}
+		for i := range market.selections {
+			market.selections[i] = &liveSelection{id: s.newID()}
+		}
+		event.markets[m] = market
+	}
+	if s.roll(s.params.SilentParts) {
+		event.silentFrom, event.silentTo = s.silentWindow(created, end)
+	}
+	return event
+}
+
+// silentWindow is the one window the feed says nothing about an event in,
+// both steps included. It lies inside the life of the event and ends before
+// its last step, so an event is never silent when it ends.
+//
+// A window never covers more than half a life: a silence longer than that
+// is cut to half the life. An event is then carried for at least half of
+// its life, and there is always a step left to put the window at. A life of
+// one step gets no window at all.
+func (s *scenario) silentWindow(created, end int) (from, to int) {
+	life := end - created
+	length := min(s.params.Silence, life/2)
+	if length <= 0 {
+		return 0, 0
+	}
+	// The first step of the event at the earliest, the last step that still
+	// leaves room for the window at the latest.
+	from = created + 1 + s.rng.IntN(life-length)
+	return from, from + length - 1
+}
+
+// roll takes a share of parts per shareScale: it is true that often. It
+// draws one number of the stream whatever the share is.
+func (s *scenario) roll(parts int) bool {
+	return s.rng.IntN(shareScale) < parts
+}
+
+// rawOdds draws the raw odds of a message, in hundredths, uniform between
+// the bounds of the parameters, both included.
+func (s *scenario) rawOdds() int {
+	return s.params.RawOddsMin + s.rng.IntN(s.params.RawOddsMax-s.params.RawOddsMin+1)
+}
+
+// newID is an id of the feed: a UUID v4 whose bytes come from the stream of
+// the scenario, so that the ids of a run are the seed's and not the
+// machine's.
+func (s *scenario) newID() string {
+	var id uuid.UUID
+	binary.BigEndian.PutUint64(id[:8], s.rng.Uint64())
+	binary.BigEndian.PutUint64(id[8:], s.rng.Uint64())
+	// The version and the variant of a random UUID (RFC 9562): without
+	// them the text would not read back as a UUID v4 everywhere it is
+	// parsed.
+	id[6] = id[6]&0x0f | 0x40
+	id[8] = id[8]&0x3f | 0x80
+	return id.String()
+}
+
+// oddsString writes odds in hundredths as the decimal string of the
+// contract, with both its decimals: 185 is "1.85".
+func oddsString(hundredths int) string {
+	return fmt.Sprintf("%d.%02d", hundredths/oddsScale, hundredths%oddsScale)
+}
