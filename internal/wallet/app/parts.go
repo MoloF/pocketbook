@@ -114,7 +114,7 @@ func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry) (p *parts, 
 		p.relay.Collectors(),
 		p.players.Collectors(),
 		p.lineReader.collectors(),
-		[]prometheus.Collector{lineLag(p.line)},
+		[]prometheus.Collector{lineLag(p.line), lineSelections(p.line)},
 		watchdog.Collectors(),
 	)
 	if err := telemetry.Register(metrics...); err != nil {
@@ -161,6 +161,15 @@ func lineLag(line *betting.Line) prometheus.Collector {
 		Help:        "How far behind its topic a projection is: the time since the last message read of the partition furthest behind, zero when the reader is at the end of every partition.",
 		ConstLabels: prometheus.Labels{"projection": "line"},
 	}, func() float64 { return line.Lag().Seconds() })
+}
+
+// lineSelections is line_selections of the copy of the line: what it holds
+// in memory, bounded by the tombstones line-service writes.
+func lineSelections(line *betting.Line) prometheus.Collector {
+	return prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "line_selections",
+		Help: "Selections the copy of the line holds in memory.",
+	}, func() float64 { return float64(line.Selections()) })
 }
 
 // startBackground starts the loops of the background, each in a goroutine
