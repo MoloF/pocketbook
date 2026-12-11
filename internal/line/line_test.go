@@ -494,20 +494,31 @@ func TestSilentMatchIsForgotten(t *testing.T) {
 	}
 }
 
-// A match read back from line.odds and never heard of since is forgotten
-// forgetAfter after its last state was written, wherever the reading falls:
-// a service that restarts more often than forgetAfter, a crash loop or
-// frequent deploys, still forgets what a feed that died left in the topic.
+// A match read back from line.odds counts as heard of when its last state
+// was written, wherever the reading falls. So it is forgotten forgetAfter
+// after that state, and a service that restarts more often than
+// forgetAfter, a crash loop or frequent deploys, still forgets what a feed
+// that died left in the topic. The same holds for the silence: an open
+// match whose last state is older than suspendAfter is suspended at the
+// first pass after the reading, one written a moment before stays open.
 func TestMatchReadBackAndNeverHeardOfIsForgotten(t *testing.T) {
 	tests := []struct {
 		name string
 		// readAt is when the service reads the topic back, after the last
 		// state of the match was written at start.
 		readAt time.Duration
+		status linev1.MarketStatus
+		// wantSuspended is how many selections the first pass after the
+		// reading suspends.
+		wantSuspended int
+		// forgets: the row checks when the match is forgotten.
+		forgets bool
 	}{
-		{name: "read back at once", readAt: 0},
-		{name: "read back by a restart a minute before the pause ends", readAt: testForgetAfter - time.Minute},
-		{name: "read back by a restart after the pause", readAt: testForgetAfter + time.Hour},
+		{name: "read back at once", readAt: 0, status: suspended, forgets: true},
+		{name: "read back by a restart a minute before the pause ends", readAt: testForgetAfter - time.Minute, status: suspended, forgets: true},
+		{name: "read back by a restart after the pause", readAt: testForgetAfter + time.Hour, status: suspended, forgets: true},
+		{name: "an open match written longer ago than the silence is suspended at the first pass", readAt: testSuspendAfter + time.Minute, status: open, wantSuspended: 2},
+		{name: "an open match written a moment before the restart stays open", readAt: 2 * time.Second, status: open},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -518,10 +529,24 @@ func TestMatchReadBackAndNeverHeardOfIsForgotten(t *testing.T) {
 				if err := l.restoreState(&linev1.LineUpdated{
 					Envelope:    &commonv1.Envelope{EntityVersion: 3, OccurredAt: timestamppb.New(written)},
 					SelectionId: m.selections[0][i].String(), EventId: m.event.String(), MarketId: m.markets[0].String(),
-					Odds: "1.90", MarketStatus: suspended, FeedVersion: 2,
+					Odds: "1.90", MarketStatus: tt.status, FeedVersion: 2,
 				}, readAt); err != nil {
 					t.Fatal(err)
 				}
+			}
+
+			firstPass := readAt.Add(passInterval)
+			suspensions := 0
+			for _, w := range l.due(firstPass).writes {
+				if w.state != nil && w.state.status == suspended {
+					suspensions++
+				}
+			}
+			if suspensions != tt.wantSuspended {
+				t.Errorf("the first pass after the reading suspends %d selections, want %d", suspensions, tt.wantSuspended)
+			}
+			if !tt.forgets {
+				return
 			}
 
 			forgetsAt := start.Add(testForgetAfter + time.Second)
