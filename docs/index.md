@@ -179,6 +179,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100115](records/DEC/DEC-100115.md) Tombstone после паузы, без надгробия в памяти · docs · accepted
 - [DEC-100116](records/DEC/DEC-100116.md) Общий Redis, общие пределы, риск принят до RM-0007 · docs · accepted
 - [DEC-100117](records/DEC/DEC-100117.md) Правила линии, как в рабочем ответе · docs · accepted
+- [DEC-100118](records/DEC/DEC-100118.md) Забывать молчащий матч через долгую паузу · docs · accepted
 
 ## Specs
 
