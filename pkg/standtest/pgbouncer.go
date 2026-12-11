@@ -62,9 +62,9 @@ const (
 const (
 	// TestDatabaseServerConns is the most server connections PgBouncer
 	// opens to a database of the tests.
-	TestDatabaseServerConns = 38
+	TestDatabaseServerConns = 42
 	// testDatabaseClients is the most clients PgBouncer lets in to it.
-	testDatabaseClients = 88
+	testDatabaseClients = 104
 )
 
 // testAlias is the line of the alias * with the given limits.
@@ -223,4 +223,69 @@ func (s *Stand) PgBouncerStats(t testing.TB) string {
 		t.Fatal("standtest: the package did not ask for PostgreSQL")
 	}
 	return connString(s.postgres.pgbouncer.address, statsUser, s.postgres.statsPassword, consoleDatabase)
+}
+
+// StandPgBouncer is a PgBouncer of one test with the configuration of the
+// stand: its aliases, their users and their limits, as `make up` starts
+// them. Its aliases lead to the database of the test.
+type StandPgBouncer struct {
+	address         string
+	service         string
+	servicePassword string
+	statsPassword   string
+}
+
+// DSN returns the connection string to an alias of the stand under the role
+// of the service, as a variable of .env.example names it: wallet for
+// WALLET_POSTGRES_DSN, wallet_worker for WALLET_WORKER_POSTGRES_DSN.
+func (b StandPgBouncer) DSN(alias string) string {
+	return connString(b.address, b.service, b.servicePassword, alias)
+}
+
+// Stats returns the connection string of its console of statistics.
+func (b StandPgBouncer) Stats() string {
+	return connString(b.address, statsUser, b.statsPassword, consoleDatabase)
+}
+
+// NewStandPgBouncer starts a PgBouncer for the test with pgbouncer.ini and
+// pg_hba.conf of the stand, whose aliases lead to database, a database of
+// the test, instead of the database of the stand. A test that has to see a
+// limit of an alias at work, such as the four server connections the
+// background of wallet-service has, goes through it; the PgBouncer of the
+// package lends every database of the tests all the connections of the
+// role. It is removed when the test ends.
+func (s *Stand) NewStandPgBouncer(ctx context.Context, t testing.TB, database string) StandPgBouncer {
+	t.Helper()
+	if s.postgres == nil {
+		t.Fatal("standtest: the package did not ask for PostgreSQL")
+	}
+	stand, err := os.ReadFile(filepath.Join(s.postgres.repoRoot, pgbouncerConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hba, err := os.ReadFile(filepath.Join(s.postgres.repoRoot, pgbouncerHBA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const standDatabase = " dbname=" + templateDatabase + " "
+	if !strings.Contains(string(stand), standDatabase) {
+		t.Fatalf("%s: no alias leads to the database%s", pgbouncerConfig, standDatabase)
+	}
+	config := strings.ReplaceAll(string(stand), standDatabase, " dbname="+database+" ")
+
+	bouncer, err := startStandPgBouncer(ctx, s.postgres.network, s.postgres.repoRoot, config, string(hba), s.postgres.pgbouncerPasswords())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := bouncer.terminate(); err != nil {
+			t.Error(err)
+		}
+	})
+	return StandPgBouncer{
+		address:         bouncer.address,
+		service:         s.postgres.service,
+		servicePassword: s.postgres.servicePassword,
+		statsPassword:   s.postgres.statsPassword,
+	}
 }

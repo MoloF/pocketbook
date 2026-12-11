@@ -401,8 +401,8 @@ func checkLimits(compose, initScript, ini, hba string) error {
 	return errors.Join(problems...)
 }
 
-// T-0009 AC-02: the files of the stand keep the rules of the limits, and
-// every way of breaking a rule is caught. Each row breaks one rule in a copy
+// T-0009 AC-02, T-0010: the files of the stand keep the rules of the limits,
+// and every way of breaking a rule is caught. Each row breaks one rule in a copy
 // of the real files.
 func TestLimitsOfTheStand(t *testing.T) {
 	compose, initSh, ini, hba := readCompose(t), readFile(t, initScriptFile), readFile(t, pgbouncerFile), readFile(t, pgbouncerHBAFile)
@@ -412,12 +412,13 @@ func TestLimitsOfTheStand(t *testing.T) {
 
 	// The lines the rows change, as the files write them.
 	const (
-		walletRole  = "CREATE ROLE wallet LOGIN PASSWORD :'wallet_password' CONNECTION LIMIT 40;"
+		walletRole  = "CREATE ROLE wallet LOGIN PASSWORD :'wallet_password' CONNECTION LIMIT 44;"
 		walletAlias = "wallet = host=postgres port=5432 dbname=pocketbook pool_mode=transaction pool_size=10 max_db_connections=10 max_db_client_connections=40 reserve_pool_size=0 min_pool_size=0"
 		loadAlias   = "wallet_load = host=postgres port=5432 dbname=pocketbook pool_mode=transaction pool_size=28"
-		walletUser  = "wallet = pool_mode=transaction max_user_connections=38 max_user_client_connections=88 reserve_pool_size=0 query_wait_timeout=5 idle_transaction_timeout=30"
-		walletHBA   = "host    wallet,wallet_load  wallet           all      scram-sha-256"
-		consoleHBA  = "host    pgbouncer           pgbouncer_stats  all      scram-sha-256"
+		workerAlias = "wallet_worker = host=postgres port=5432 dbname=pocketbook pool_mode=transaction pool_size=4 max_db_connections=4 max_db_client_connections=16 reserve_pool_size=0 min_pool_size=0"
+		walletUser  = "wallet = pool_mode=transaction max_user_connections=42 max_user_client_connections=104 reserve_pool_size=0 query_wait_timeout=5 idle_transaction_timeout=30"
+		walletHBA   = "host    wallet,wallet_load,wallet_worker  wallet           all      scram-sha-256"
+		consoleHBA  = "host    pgbouncer                         pgbouncer_stats  all      scram-sha-256"
 	)
 	tests := []struct {
 		name string
@@ -426,15 +427,15 @@ func TestLimitsOfTheStand(t *testing.T) {
 		new  string
 		want string
 	}{
-		{name: "a role that logs in without a connection limit", file: "init", old: " CONNECTION LIMIT 40;", new: ";", want: "role wallet logs in and has no CONNECTION LIMIT"},
-		{name: "a role that logs in with no limit written as -1", file: "init", old: "CONNECTION LIMIT 40", new: "CONNECTION LIMIT -1", want: "CONNECTION LIMIT -1"},
+		{name: "a role that logs in without a connection limit", file: "init", old: " CONNECTION LIMIT 44;", new: ";", want: "role wallet logs in and has no CONNECTION LIMIT"},
+		{name: "a role that logs in with no limit written as -1", file: "init", old: "CONNECTION LIMIT 44", new: "CONNECTION LIMIT -1", want: "CONNECTION LIMIT -1"},
 		{name: "a second role that logs in without a limit", file: "init", old: walletRole, new: walletRole + "\nCREATE ROLE settlement LOGIN PASSWORD :'settlement_password';", want: "role settlement logs in and has no CONNECTION LIMIT"},
 		{name: "a role that is no user of PgBouncer", file: "ini", old: walletUser + "\n", new: "", want: "role wallet logs in and is no user of PgBouncer"},
 		{name: "an alias without its server limits", file: "ini", old: " pool_size=10 max_db_connections=10", new: "", want: "alias wallet: pool_size is not set"},
 		{name: "an alias without its client limit", file: "ini", old: " max_db_client_connections=40", new: "", want: "alias wallet: max_db_client_connections is not set"},
 		{name: "an alias whose limit is zero, which is no limit", file: "ini", old: "max_db_connections=10", new: "max_db_connections=0", want: "alias wallet: max_db_connections is \"0\""},
-		{name: "a user without its server limit", file: "ini", old: " max_user_connections=38", new: "", want: "user wallet: max_user_connections is not set"},
-		{name: "a user without its client limit", file: "ini", old: " max_user_client_connections=88", new: "", want: "user wallet: max_user_client_connections is not set"},
+		{name: "a user without its server limit", file: "ini", old: " max_user_connections=42", new: "", want: "user wallet: max_user_connections is not set"},
+		{name: "a user without its client limit", file: "ini", old: " max_user_client_connections=104", new: "", want: "user wallet: max_user_client_connections is not set"},
 		{name: "a user without a wait limit", file: "ini", old: " query_wait_timeout=5 ", new: " ", want: "user wallet: query_wait_timeout is not set"},
 		{name: "a console without its client limit", file: "ini", old: "pgbouncer_stats = max_user_client_connections=5", new: "pgbouncer_stats = pool_mode=transaction", want: "user pgbouncer_stats: max_user_client_connections is not set"},
 		{name: "a user with a pool size of its own", file: "ini", old: walletUser, new: walletUser + " pool_size=5", want: "user wallet sets pool_size"},
@@ -447,27 +448,36 @@ func TestLimitsOfTheStand(t *testing.T) {
 		{name: "a reserve on an alias", file: "ini", old: walletAlias, new: strings.Replace(walletAlias, "reserve_pool_size=0", "reserve_pool_size=2", 1), want: "alias wallet: reserve_pool_size is \"2\""},
 		{name: "a reserve on a user", file: "ini", old: walletUser, new: strings.Replace(walletUser, "reserve_pool_size=0", "reserve_pool_size=1", 1), want: "user wallet: reserve_pool_size is \"1\""},
 		{name: "the alias * on the stand", file: "ini", old: "\n[databases]\n", new: "\n[databases]\n" + testAlias(5, 10) + "\n", want: "the stand has the alias *"},
-		{name: "limits over max_connections", file: "compose", old: "max_connections=100", new: "max_connections=50", want: "the roles may hold 40 connections and PostgreSQL has 37"},
+		{name: "limits over max_connections", file: "compose", old: "max_connections=100", new: "max_connections=50", want: "the roles may hold 44 connections and PostgreSQL has 37"},
 		{name: "max_connections left to the default", file: "compose", old: `"-c", "max_connections=100", `, new: "", want: "does not set max_connections"},
-		{name: "no room for the migrations", file: "init", old: "CONNECTION LIMIT 40", new: "CONNECTION LIMIT 39", want: "user wallet may hold 38 server connections"},
+		{name: "no room for the migrations", file: "init", old: "CONNECTION LIMIT 44", new: "CONNECTION LIMIT 43", want: "user wallet may hold 42 server connections"},
 		{name: "another image of PgBouncer", file: "compose", old: PgBouncerImage, new: "ghcr.io/cloudnative-pg/pgbouncer:1.26.1", want: "not on the image of the tests"},
 		// The aliases fit into their user, the users into PgBouncer.
-		{name: "the load with more server connections than its user leaves", file: "ini", old: "wallet_load = host=postgres port=5432 dbname=pocketbook pool_mode=transaction pool_size=28 max_db_connections=28", new: "wallet_load = host=postgres port=5432 dbname=pocketbook pool_mode=transaction pool_size=32 max_db_connections=32", want: "the aliases of user wallet may hold 42 server connections, the user 38"},
-		{name: "the load with as many server connections as its user", file: "ini", old: "pool_size=28 max_db_connections=28", new: "pool_size=38 max_db_connections=38", want: "the aliases of user wallet may hold 48 server connections, the user 38"},
-		{name: "the load with more clients than its user leaves", file: "ini", old: "max_db_client_connections=48", new: "max_db_client_connections=50", want: "the aliases of user wallet let in 90 clients, the user 88"},
-		{name: "max_client_conn below the clients of the users", file: "ini", old: "max_client_conn = 160", new: "max_client_conn = 20", want: "the users let in 93 clients, max_client_conn 20"},
+		{name: "the load with more server connections than its user leaves", file: "ini", old: "wallet_load = host=postgres port=5432 dbname=pocketbook pool_mode=transaction pool_size=28 max_db_connections=28", new: "wallet_load = host=postgres port=5432 dbname=pocketbook pool_mode=transaction pool_size=32 max_db_connections=32", want: "the aliases of user wallet may hold 46 server connections, the user 42"},
+		{name: "the load with as many server connections as its user", file: "ini", old: "pool_size=28 max_db_connections=28", new: "pool_size=42 max_db_connections=42", want: "the aliases of user wallet may hold 56 server connections, the user 42"},
+		{name: "the load with more clients than its user leaves", file: "ini", old: "max_db_client_connections=48", new: "max_db_client_connections=50", want: "the aliases of user wallet let in 106 clients, the user 104"},
+		{name: "max_client_conn below the clients of the users", file: "ini", old: "max_client_conn = 170", new: "max_client_conn = 20", want: "the users let in 109 clients, max_client_conn 20"},
+		// The background of the service has an alias of its own, within the
+		// limits of the user like the other two.
+		{name: "the background with more server connections than its user leaves", file: "ini", old: workerAlias, new: strings.Replace(workerAlias, "pool_size=4 max_db_connections=4", "pool_size=8 max_db_connections=8", 1), want: "the aliases of user wallet may hold 46 server connections, the user 42"},
+		{name: "the background with more clients than its user leaves", file: "ini", old: workerAlias, new: strings.Replace(workerAlias, "max_db_client_connections=16", "max_db_client_connections=20", 1), want: "the aliases of user wallet let in 108 clients, the user 104"},
+		{name: "the background without its server limits", file: "ini", old: workerAlias, new: strings.Replace(workerAlias, " pool_size=4 max_db_connections=4", "", 1), want: "alias wallet_worker: pool_size is not set"},
+		{name: "the background without its client limit", file: "ini", old: workerAlias, new: strings.Replace(workerAlias, " max_db_client_connections=16", "", 1), want: "alias wallet_worker: max_db_client_connections is not set"},
+		{name: "session mode on the background alias", file: "ini", old: workerAlias, new: strings.Replace(workerAlias, "pool_mode=transaction", "pool_mode=session", 1), want: "alias wallet_worker: pool_mode is \"session\""},
+		{name: "a reserve on the background alias", file: "ini", old: workerAlias, new: strings.Replace(workerAlias, "reserve_pool_size=0", "reserve_pool_size=1", 1), want: "alias wallet_worker: reserve_pool_size is \"1\""},
+		{name: "the background alias that belongs to two users", file: "hba", old: consoleHBA, new: consoleHBA + "\nhost wallet_worker pgbouncer_stats all scram-sha-256", want: "alias wallet_worker belongs to the users wallet, pgbouncer_stats"},
 		// Every alias belongs to one user.
-		{name: "an alias that belongs to no user", file: "hba", old: "wallet,wallet_load  wallet ", new: "wallet  wallet ", want: "alias wallet_load belongs to no user"},
+		{name: "an alias that belongs to no user", file: "hba", old: "wallet,wallet_load,wallet_worker  wallet ", new: "wallet,wallet_load  wallet ", want: "alias wallet_worker belongs to no user"},
 		{name: "an alias that belongs to two users", file: "hba", old: consoleHBA, new: consoleHBA + "\nhost wallet_load pgbouncer_stats all scram-sha-256", want: "alias wallet_load belongs to the users wallet, pgbouncer_stats"},
-		{name: "an alias open to every user", file: "hba", old: walletHBA, new: "host    wallet,wallet_load  all  all  scram-sha-256", want: "names all"},
+		{name: "an alias open to every user", file: "hba", old: walletHBA, new: "host    wallet,wallet_load,wallet_worker  all  all  scram-sha-256", want: "names all"},
 		{name: "a line for a database that is no alias", file: "hba", old: walletHBA, new: walletHBA + "\nhost settlement wallet all scram-sha-256", want: "pg_hba.conf names settlement, which is no alias"},
 		{name: "the console open to the service", file: "hba", old: consoleHBA, new: "host pgbouncer pgbouncer_stats,wallet all scram-sha-256", want: "the console is open to user wallet"},
 		{name: "the console closed", file: "hba", old: "\n" + consoleHBA, new: "", want: `the console is not open to its account "pgbouncer_stats"`},
 		{name: "the console open to the service instead of its account", file: "hba", old: consoleHBA, new: "host pgbouncer wallet all scram-sha-256", want: `the console is not open to its account "pgbouncer_stats"`},
 		// The owner of an alias is a role that logs in, with limits.
-		{name: "an alias that belongs to a role init.sh does not create", file: "hba", old: walletHBA, new: "host    wallet,wallet_load  settlement       all      scram-sha-256", want: "alias wallet belongs to settlement, which is no role of init.sh that logs in with limits of its own"},
-		{name: "an alias that belongs to the account of the console", file: "hba", old: walletHBA, new: "host    wallet,wallet_load  pgbouncer_stats  all      scram-sha-256", want: "alias wallet_load belongs to pgbouncer_stats, which is no role of init.sh"},
-		{name: "a line that lets in without a password", file: "hba", old: walletHBA, new: "host wallet,wallet_load wallet all trust", want: "want host, databases, users, address and scram-sha-256"},
+		{name: "an alias that belongs to a role init.sh does not create", file: "hba", old: walletHBA, new: "host    wallet,wallet_load,wallet_worker  settlement       all      scram-sha-256", want: "alias wallet belongs to settlement, which is no role of init.sh that logs in with limits of its own"},
+		{name: "an alias that belongs to the account of the console", file: "hba", old: walletHBA, new: "host    wallet,wallet_load,wallet_worker  pgbouncer_stats  all      scram-sha-256", want: "alias wallet_load belongs to pgbouncer_stats, which is no role of init.sh"},
+		{name: "a line that lets in without a password", file: "hba", old: walletHBA, new: "host wallet,wallet_load,wallet_worker wallet all trust", want: "want host, databases, users, address and scram-sha-256"},
 		{name: "passwords checked without pg_hba.conf", file: "ini", old: "auth_type = hba", new: "auth_type = scram-sha-256", want: "auth_type of [pgbouncer] is \"scram-sha-256\", want hba"},
 	}
 	for _, tt := range tests {
