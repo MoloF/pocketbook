@@ -200,10 +200,12 @@ func TestBetsAreTakenWhileRealtimeIsDown(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = conn.CloseNow() })
 		write(ctx, t, conn, `{"id":1,"op":"subscribe","topics":["market:`+market+`"]}`)
-		if m := read(ctx, t, conn); !strings.Contains(m, `"type":"ack"`) {
+		// A personal event, the balance of the deposit, may come at any
+		// moment: the answers to the subscription are the frames besides.
+		if m := readAnswer(ctx, t, conn); !strings.Contains(m, `"type":"ack"`) {
 			t.Fatalf("%s, want ack", m)
 		}
-		if m := read(ctx, t, conn); !strings.Contains(m, `"type":"snapshot"`) || !strings.Contains(m, selection.String()) {
+		if m := readAnswer(ctx, t, conn); !strings.Contains(m, `"type":"snapshot"`) || !strings.Contains(m, selection.String()) {
 			t.Fatalf("%s, want a snapshot with the selection", m)
 		}
 		return conn
@@ -340,6 +342,16 @@ func write(ctx context.Context, t *testing.T, conn *websocket.Conn, text string)
 	t.Helper()
 	if err := conn.Write(ctx, websocket.MessageText, []byte(text)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// readAnswer reads the next frame that is not a personal event.
+func readAnswer(ctx context.Context, t *testing.T, conn *websocket.Conn) string {
+	t.Helper()
+	for {
+		if m := read(ctx, t, conn); !strings.Contains(m, `"type":"event"`) {
+			return m
+		}
 	}
 }
 
