@@ -1549,13 +1549,13 @@ player-service does not exist yet, so the harness stands in for it (DEC-100112):
   peer, and on the loopback, with segments of 64 KB, it held 1.6 MB before a write of
   the service waited, so on the runner of CI the queue of 256 messages never filled and
   the probe never got its close. With segments of 1 KB it holds about 50 KB, and macOS
-  about 600 KB; `TestTheSocketOfTheSlowProbeHoldsLittle` holds it under 1 MB. A delta is timed from the Kafka
-  time of its `LineUpdated` to the client, the event of a bet from the answer to
-  `POST /bets` to a connection of its player, which has to get it unless it had no
-  connection within 5 s after the bet. After the line has emptied every client closes,
-  and the service must come back to no connection and to the goroutines it had before
-  them; then 20 clients connect, the service gets SIGTERM, and each of them must get
-  1001.
+  about 600 KB; `TestTheSocketOfTheSlowProbeHoldsLittle` holds it under 1 MB. A delta
+  is timed from the Kafka time of its `LineUpdated` to the client, the event of a bet
+  from the answer to `POST /bets` to a connection of its player, which has to get it
+  unless it had no connection within 5 s after the bet. After the line has emptied every
+  client closes, and the service must come back to no connection and to the goroutines
+  it had before them; then 20 clients connect, the service gets SIGTERM, and each of
+  them must get 1001.
 
 The two runs below were made on one build to set the budgets of the chain, on
 darwin/arm64 with 14 CPUs and the stand in Docker (OrbStack), PostgreSQL with
@@ -1663,19 +1663,24 @@ rate and not one that opens thirty connections, and the pool stayed at a quarter
 does not track, with the logs of the five services next to them; CI attaches them to the run as
 the artifact `load-reports`.
 
-RM-0008 added fifteen budgets of realtime-service (PR-100256), and three earlier ones judge
-it with the other services: `line_selections_peak` its copy of the line, `line_restore_worst_s`
-its reading of the line back, and `watchdog_stalls` its three loops. The two soaks below
-are the acceptance runs of stage 8 with the final harness, back to back on the laptop
-above (`soak-20261211T175551Z` and `soak-20261211T180136Z`, after the smokes
-`smoke-20261211T175313Z` and `smoke-20261211T175428Z`), and passed all seventy-three
-budgets; every slow probe got its 1013, ten in each soak and one in each smoke. The budgets were set
-from the five soaks of the stage made before them on its first build: the worst of those
-times two to three (DEC-100104), rounded up to a whole unit, but the excess of the
-goroutines at the end (below). One of the five failed, on one sample in which the pool of
-the background of wallet-service had 4 of its 4 connections in use (`pool_in_use_share`,
-which no stage before had seen above 3), with no wait in PgBouncer; every soak of the
-stage since has passed. No run of CI has the budgets yet.
+RM-0008 added fifteen budgets of realtime-service (PR-100256), and three earlier ones
+judge it with the other services: `line_selections_peak` its copy of the line,
+`line_restore_worst_s` its reading of the line back, and `watchdog_stalls` its three
+loops. The two soaks below are the acceptance runs of stage 8 with the final harness,
+back to back on the laptop above (`soak-20261211T175551Z` and `soak-20261211T180136Z`,
+after the smokes `smoke-20261211T175313Z` and `smoke-20261211T175428Z`), and passed all
+seventy-three budgets; every slow probe got its 1013, ten in each soak and one in each
+smoke. The budgets were set from the five soaks of the stage made before them on its
+first build: the worst of those times two to three (DEC-100104), rounded up to a whole
+unit, but the excess of the goroutines at the end (below). One of the five failed, on one
+sample in which the pool of the background of wallet-service had 4 of its 4 connections
+in use (`pool_in_use_share`, which no stage before had seen above 3), with no wait in
+PgBouncer; every soak of the stage since has passed. The budgets were set on the laptop,
+and CI stays within them: its run 48844024595 passed the soak, all 85 checks of the
+seventy-three budgets, with realtime-service at an RSS peak of 36.6 MiB and a slope of
+0.02 MiB/min, 245 goroutines at the peak and none more at the end, deltas at 1.41 and
+3.64 ms (p50, p99), the event of a bet at 100.8 ms (p99) and a stop of 0.008 s; its
+probes got 10 closes with 1013 and 61 with 1008, and those of the smoke before it 1 and 7.
 
 | Measure of realtime-service | Acceptance run of 2026-12-11 17:55 UTC | Acceptance run of 2026-12-11 18:01 UTC | Worst of the five that set the budgets | Budget |
 | --- | --- | --- | --- | --- |
