@@ -3,33 +3,40 @@
 A bet acceptance and settlement core in Go. The project rests on one rule: money and
 events are neither lost nor duplicated, whatever fails.
 
-**Status: stage 4 of 11, the shared packages.** Money can be moved, and an event can be
-carried from the transaction that writes it to the transaction that processes it, without
-a loss and without a second effect. No request does either yet. What works:
+**Status: stage 5 of 11, bet placement.** `wallet-service` takes a bet over gRPC: it checks
+the bet against its copies of the line and of the player, and writes the idempotency key,
+the bet, the hold of its stake and the events `BetAccepted` and `BalanceChanged` in one
+transaction; Kafka starts after the answer. What works:
 
-- a local stand in one command: PostgreSQL with the schema, the role and the tables of
-  `wallet-service`, Kafka with the seven topics of the services, Redis, Keycloak and the
+- a local stand in one command: PostgreSQL with the schemas, the role and the tables of
+  `wallet-service`, PgBouncer in transaction mode, Kafka with the seven topics of the
+  services and the two dead-letter topics of `wallet-service`, Redis, Keycloak and the
   observability stack;
 - the ledger, `internal/wallet/ledger`: double-entry accounts in `numeric(36,18)`, six
   operations, each idempotent by its key, a balance per player and currency, and the
   money type `pkg/money` that has no float in it;
-- the packages every service will send and receive events with: `pkg/outbox` writes an
-  event in the transaction of the change it tells of and a relay carries it to Kafka,
-  `pkg/kafkax` is the producer and a consumer that keeps the order of a key over several
-  workers, `pkg/inbox` keeps a consumer from processing an event twice. Their tables come
-  with migrations of their own. No service runs a relay or a consumer yet: the tests and
-  the load harness do;
-- a `wallet` service that connects to its database, checks the invariants of the ledger in
-  the background and publishes what it finds as metrics, next to `/healthz`, `/metrics`, a
-  trace for every request and JSON logs that carry the trace identifiers; a watchdog
-  reports a check that hangs;
-- the contracts the services will talk through, in `proto/`: the gRPC API of
+- the bets, `internal/wallet/betting`: the gRPC API `PlaceBet`, `GetBet`, `ListBets`,
+  `GetBalance` and `Deposit`, the rules of a bet with their six refusals, the copy of the
+  line in memory read from `line.odds` and the projection of the players in
+  `bet.player_projection` read from `player.events` (see [Bets](#bets));
+- the shared packages: `pkg/outbox` writes an event in the transaction of the change it
+  tells of and a relay carries it to Kafka, `pkg/kafkax` is the producer and a consumer
+  that keeps the order of a key over several workers, `pkg/inbox` keeps a consumer from
+  processing an event twice, `pkg/idem` keeps the idempotency keys of an API, `pkg/latch`
+  keeps a status as a projection of its latches. `wallet-service` runs the relay and the
+  consumer of `player.events` itself, on a pool of connections of its own;
+- the service checks the invariants of the ledger in the background and publishes what
+  it finds as metrics, next to `/healthz`, `/metrics`, a trace for every HTTP request and
+  JSON logs that carry the trace identifiers; a watchdog reports a loop that hangs;
+- the contracts the services talk through, in `proto/`: the gRPC API of
   `wallet-service` and `player-service` and the nine Kafka events, with the Go code
   generated from them and a check that rejects a breaking change;
-- a smoke and a soak load profile that run the operations of the ledger on the database
-  of the stand and carry events through the outbox, Kafka and a consumer with an inbox;
-  the soak run writes a report and fails when a recorded budget is exceeded, an event is
-  lost, processed twice or processed out of the order of its key;
+- a smoke and a soak load profile that place bets through the service while k6 sends
+  requests: the harness publishes the line and the players in place of their owners,
+  calls the gRPC API in place of the BFF, reads the events the service sends and checks
+  every bet in the database at the end; the soak run writes a report and fails when a
+  recorded budget is exceeded, a key gets two answers, an event is lost or has a second
+  effect;
 - a kind cluster created through Terraform, the first layer of the full stand;
 - CI that runs all of the above on every pull request.
 
@@ -82,14 +89,14 @@ something already answers there, so a service started by hand has to be stopped 
 
 | Command | What it does |
 | --- | --- |
-| `make up` | Starts the local stand, declares its Kafka topics, then applies the migrations with `make migrate`. Returns 0 only when all ten containers are ready, the seven topics are as declared and the migrations are applied. See [Topics](#topics) and [PgBouncer](#pgbouncer-and-the-limits-of-the-connections). |
+| `make up` | Starts the local stand, declares its Kafka topics, then applies the migrations with `make migrate`. Returns 0 only when all ten containers are ready, the nine topics are as declared and the migrations are applied. See [Topics](#topics) and [PgBouncer](#pgbouncer-and-the-limits-of-the-connections). |
 | `make down` | Removes the containers of the stand, their data and its network. |
 | `make test` | Generates the Go code of the contracts into `gen/` and the code of the SQL queries, then `go test -race ./...`. Needs Docker. See [Tests](#tests). |
 | `make lint` | Generates the same code; then golangci-lint with the import boundaries, a proof that every fixture breaking a boundary is rejected, and a proof that every call that builds money from a float or turns it into one is rejected; then `terraform fmt -check`, `terraform validate` and tflint for `infra/`. |
 | `make proto` | Generates the same code, then `buf lint` and `buf breaking` against the local branch `main`. See [Contracts](#contracts). |
 | `make migrate` | For every `internal/<service>/migrations/`: applies with goose the migrations of the shared packages the service uses, then those of the service, each as a history of its own in the schema of the service, by the connection string of the migrations, to PostgreSQL directly. With nothing new to apply it says so, once a history, and returns 0. Needs `make up`, which also calls it. See [Migrations](#migrations). |
-| `make load` | Smoke profile: 30 s of `GET /healthz` at 20 requests/s, 10 operations of the ledger a second on the database of the stand and 20 events a second through the outbox, Kafka and a consumer with an inbox; then 6 s until the last sample, 36 s in all. Nine budgets: zero errors of the requests and of the ledger, zero violations of the ledger invariants, a last successful check of them no older than 15 s, no event lost, processed twice or out of order, no stall of the watchdog, no client of the service or of the load waiting over 100 ms for a server connection in PgBouncer. Generates the code first. Needs `make up`. |
-| `make load PROFILE=soak` | Soak run: 5 minutes of 100 requests/s, 50 ledger operations a second and 100 events a second, 306 s with the last sample; a report in `load/reports/`, a non-zero exit code when one of the thirty-two budgets is exceeded. Needs `make up`. See [Soak numbers](#soak-numbers). |
+| `make load` | Smoke profile: 30 s of `GET /healthz` at 20 requests/s and 10 bets a second over gRPC, with the line and the players the harness publishes; then 6 s until the last sample, 36 s in all. Nine budgets: zero errors of the requests and of the calls of the API, no key with two answers, no event lost or with a second effect, zero violations of the ledger invariants, a last successful check of them no older than 15 s, no stall of the watchdog, no client waiting over 100 ms for a server connection in any pool of PgBouncer; and every rule of `PlaceBet` but `LINE_STALE` has to answer once. Generates the code first. Needs `make up`. |
+| `make load PROFILE=soak` | Soak run: 5 minutes of 100 requests/s and 50 bets a second, 306 s with the last sample; a report in `load/reports/`, a non-zero exit code when one of the thirty-one budgets is exceeded. Needs `make up`. See [Soak numbers](#soak-numbers). |
 | `make infra-up` | Creates the kind cluster `pocketbook` through Terraform and returns 0 only when its node is Ready. |
 | `make infra-down` | Removes the cluster. |
 
@@ -125,28 +132,35 @@ ships the lines there yet.
 
 A service reaches PostgreSQL only through PgBouncer, in transaction mode: a server
 connection is lent to a client for one transaction and taken back at its end, so a
-service keeps nothing in a session. The migrations do not go through it: `make migrate`
-connects to PostgreSQL directly. The role is one and so is its password; the connection
-strings are two, `WALLET_POSTGRES_DSN` through PgBouncer and `WALLET_POSTGRES_MIGRATE_DSN`
-directly. The load harness has a third, `WALLET_LOAD_POSTGRES_DSN`, to an alias of its
-own: it runs under the role of the service, and its load must not take the connections
-of the service.
+service keeps nothing in a session; `SET LOCAL` inside a transaction is the one setting
+it makes. The migrations do not go through it: `make migrate` connects to PostgreSQL
+directly. The role is one and so is its password; the connection strings are four.
+`wallet-service` has two: `WALLET_POSTGRES_DSN` for its requests, to the alias `wallet`,
+and `WALLET_WORKER_POSTGRES_DSN` for its background work, to the alias `wallet_worker`:
+the relay of the outbox, the check of the ledger, the handlers of `player.events` and the
+cleanup of the idempotency keys cannot take the connections bets are placed with
+(DEC-100110). `WALLET_POSTGRES_MIGRATE_DSN` goes to PostgreSQL directly. The load harness
+has `WALLET_LOAD_POSTGRES_DSN`, to an alias of its own, `wallet_load`: it runs under the
+role of the service, and must not take the connections of the service either.
 
 Every role has limits of its own on every layer, written out and not left to a default,
-so that no service can take the connections of another. There is no reserve pool: a
-limit is the most a client gets. Every alias belongs to one user:
-`deploy/compose/pgbouncer/pg_hba.conf` lets the user `wallet` in to its two aliases and
-the account of the console in to the console, and refuses anyone else, so the limits of
-an alias are those of one user. The aliases of a user fit into the limits of the user,
-and the users into `max_client_conn` of PgBouncer. For the role `wallet`:
+so that no service can take the connections of another, and every client of a role has
+its own within those of the role. There is no reserve pool: a limit is the most a client
+gets. Every alias belongs to one user: `deploy/compose/pgbouncer/pg_hba.conf` lets the
+user `wallet` in to its three aliases and the account of the console in to the console,
+and refuses anyone else, so the limits of an alias are those of one user. The aliases of
+a user fit into the limits of the user, and the users into `max_client_conn` of
+PgBouncer. For the role `wallet`:
 
 | Layer | Where | Limit |
 | --- | --- | --- |
-| Pool of wallet-service | `WALLET_POSTGRES_POOL_MAX_CONNS` | 10 connections a replica |
+| Pool of the requests of wallet-service | `WALLET_POSTGRES_POOL_MAX_CONNS` | 10 connections a replica |
+| Pool of the background of wallet-service | `WALLET_WORKER_POSTGRES_POOL_MAX_CONNS` | 4 connections a replica: the relay, the check of the ledger, two handlers of `player.events` |
 | Alias `wallet` in PgBouncer | `deploy/compose/pgbouncer/pgbouncer.ini` | 40 clients (4 replicas of 10), 10 server connections |
-| Alias `wallet_load` in PgBouncer | same | 48 clients (the pools of the harness, 16 and 32), 28 server connections |
-| User `wallet` in PgBouncer | same | 88 clients, 38 server connections: its two aliases together |
-| Role `wallet` in PostgreSQL | `deploy/compose/postgres/init.sh` | `CONNECTION LIMIT 40`: the 38 of PgBouncer and 2 for the migrations |
+| Alias `wallet_worker` in PgBouncer | same | 16 clients (4 replicas of 4), 4 server connections |
+| Alias `wallet_load` in PgBouncer | same | 48 clients, 28 server connections |
+| User `wallet` in PgBouncer | same | 104 clients, 42 server connections: its three aliases together |
+| Role `wallet` in PostgreSQL | `deploy/compose/postgres/init.sh` | `CONNECTION LIMIT 44`: the 42 of PgBouncer and 2 for the migrations |
 
 PostgreSQL has `max_connections` 100, 3 of them kept for the account of the stand; the
 limits of all the roles leave at least 10 of the rest free. A client that waits 5 s for a
@@ -178,19 +192,25 @@ PgBouncer lacks one, a pool mode is not `transaction`, a reserve is set, the sta
 alias `*`, an alias belongs to no user or to more than one, the aliases of a user do not
 fit into the user, the users into `max_client_conn`, or the limits into
 `max_connections`. Another starts two roles in front of a PostgreSQL that has no room to
-spare, lets one take every connection it may take, and requires the other to be answered
-within 200 ms without waiting for a server connection, and to be refused on an alias of
-the first.
+spare, lets one take every connection it may take, and requires a second client of the
+other to get a new server connection within 200 ms, and the other to be refused on an
+alias of the first. A test of `internal/wallet/app` starts the service behind the
+PgBouncer of the stand, holds the four server connections of `wallet_worker` in open
+transactions and requires a bet to pass within 200 ms without a wait in the pool of the
+requests, while the relay waits.
 
 ### Topics
 
 `make up` declares the seven topics of the services (the table in
-[Contracts](#contracts)): once the broker is ready, it runs
+[Contracts](#contracts)) and the two dead-letter topics of `wallet-service`,
+`player.events.dlq` and `line.odds.dlq`: once the broker is ready, it runs
 `deploy/compose/kafka/topics.sh` inside the Kafka container.
 
 - Every topic has 12 partitions and one replica. `line.odds` and `player.events` are
   compacted (`cleanup.policy=compact`): a new consumer reads them from the start and
-  needs only the last value of a key. The other five are not (`delete`).
+  needs only the last value of a key. The others are not (`delete`): a dead-letter
+  topic neither, whatever its source, because every message in it is an alert of its
+  own.
 - The list is in the script. It creates what is missing and then checks every topic of
   the list: a topic that exists with other partitions or another policy fails `make up`
   with a line that names it. The stand keeps no data, so `make down` and `make up` put
@@ -198,8 +218,8 @@ the first.
 - The broker creates no topic by itself (`KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"` in
   `compose.yaml`). A mistyped name in a client is an error, not a new topic with the
   defaults of the broker.
-- Retry and dead-letter topics are not declared: each comes with the first consumer that
-  needs it. The load harness creates the topic of its own pipeline, `load.soak`, itself.
+- A dead-letter topic comes with the first consumer that needs it, and a retry topic
+  is not declared yet.
 
 ### kind through Terraform: the full stand
 
@@ -247,14 +267,24 @@ environment only.
 | Variable | Value in `.env.example` | Meaning |
 | --- | --- | --- |
 | `WALLET_HTTP_ADDR` | `127.0.0.1:8081` | Address that serves `/healthz` and `/metrics`. |
+| `WALLET_GRPC_ADDR` | `127.0.0.1:9081` | Address that serves the gRPC API, `WalletService`, and the gRPC health service. |
+| `WALLET_GRPC_DEFAULT_TIMEOUT` | `5s` | Deadline of a gRPC call whose caller set none: no call waits for ever, for a connection of the pool or anything else. |
 | `WALLET_SHUTDOWN_TIMEOUT` | `10s` | Time the service has to finish requests and export the queued spans. |
 | `WALLET_RECONCILE_INTERVAL` | `1m` | How often the service checks the invariants of the ledger. |
 | `WALLET_RECONCILE_TIMEOUT` | `30s` | How long one check may take before it is given up. |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | `http://localhost:4318/v1/traces` | Collector endpoint the service sends every span to. |
 | `WALLET_POSTGRES_DSN` | `postgres://wallet:wallet@127.0.0.1:6432/wallet?sslmode=disable` | **Required, no default in the code.** Connection string of the role `wallet` through PgBouncer, to its alias `wallet`. The service connects by it, and `make load` gives it to the service it starts. |
-| `WALLET_POSTGRES_POOL_MAX_CONNS` | `10` | Most connections the pool of the service opens; above zero. PgBouncer lets in 40 clients of the service, room for 4 replicas. |
+| `WALLET_POSTGRES_POOL_MAX_CONNS` | `10` | Most connections the pool of the requests opens; above zero. PgBouncer lets in 40 clients of the alias `wallet`, room for 4 replicas. |
+| `WALLET_WORKER_POSTGRES_DSN` | `postgres://wallet:wallet@127.0.0.1:6432/wallet_worker?sslmode=disable` | **Required, no default in the code.** Connection string of the background work of the service, to the alias `wallet_worker`. `make load` gives it to the service it starts. |
+| `WALLET_WORKER_POSTGRES_POOL_MAX_CONNS` | `4` | Most connections the pool of the background opens; above zero. PgBouncer lets in 16 clients of the alias, room for 4 replicas. |
+| `WALLET_KAFKA_BROKERS` | `localhost:9092` | The brokers of Kafka, separated by commas. |
+| `WALLET_CURRENCIES` | `USD,EUR,USDT` | The currencies the service takes; a request in another one is refused with `INVALID_ARGUMENT`. |
+| `WALLET_STAKE_MIN`, `WALLET_STAKE_MAX` | `1`, `1000` | The bounds of a stake, the same numbers in every currency; a stake outside them is refused with `LIMIT_EXCEEDED`. |
+| `WALLET_LINE_STALE_AFTER` | `5s` | How far behind `line.odds` the copy of the line may be before a bet on a selection is refused with `LINE_STALE`. |
+| `WALLET_IDEMPOTENCY_WAIT` | `100ms` | How long `PlaceBet` waits for another request with the same key before it answers `ABORTED`; at least 1 ms. |
+| `WALLET_IDEMPOTENCY_TTL` | `24h` | How long the key of a `PlaceBet` is kept. |
 | `WALLET_POSTGRES_MIGRATE_DSN` | `postgres://wallet:wallet@127.0.0.1:5432/pocketbook?sslmode=disable` | **Required by `make migrate`.** Connection string of the same role to PostgreSQL directly; `make migrate` gives it to goose. |
-| `WALLET_LOAD_POSTGRES_DSN` | `postgres://wallet:wallet@127.0.0.1:6432/wallet_load?sslmode=disable` | **Required by `make load`.** Connection string of the same role through PgBouncer, to the alias of the load harness. |
+| `WALLET_LOAD_POSTGRES_DSN` | `postgres://wallet:wallet@127.0.0.1:6432/wallet_load?sslmode=disable` | **Required by `make load`.** Connection string of the same role through PgBouncer, to the alias of the load harness: it waits by it for the players of a run to reach the service, and checks the bets at the end. |
 | `WALLET_POSTGRES_PASSWORD` | `wallet` | Password the stand gives the role `wallet` when it creates it, and PgBouncer knows it by. Read by the stand only; the connection strings repeat it. |
 | `PGBOUNCER_STATS_PASSWORD` | `pgbouncer_stats` | Password of the account of the console of statistics of PgBouncer. Read by the stand only. |
 | `PGBOUNCER_STATS_DSN` | `postgres://pgbouncer_stats:pgbouncer_stats@127.0.0.1:6432/pgbouncer?sslmode=disable` | **Required by `make load`.** Connection string of that console; the harness reads the waits of the pools there. |
@@ -268,16 +298,17 @@ one `make up` stops in docker compose, before any container, with `required vari
 PGBOUNCER_PORT is missing a value`; on a stand that is already up, `make migrate` stops
 with `migrate: WALLET_POSTGRES_MIGRATE_DSN is not set`.
 
-The first seven are the configuration of the service. It is one struct, `Config` in
+The rows down to `WALLET_IDEMPOTENCY_TTL` are the configuration of the service. It is one struct, `Config` in
 `internal/wallet/app/app.go`: the tag `env` of a field names its variable and the tag
 `envDefault` its default. The service fills the struct from its environment once, when it
 starts, with [caarlos0/env](https://github.com/caarlos0/env). The rules the configuration
 checks beyond the type of a field are in the method `Validate()` of the struct: the
-shutdown timeout, the reconcile interval, the reconcile timeout and the size of the pool
-are above zero.
+timeouts, the interval and the sizes of the pools are above zero, there is a broker and a
+currency, the bounds of a stake are decimal numbers, the least above zero and the most
+not below it.
 
 - A variable that is set but empty gives the default, like a variable that is not set.
-  For `WALLET_POSTGRES_DSN`, which has no default, both stop the service.
+  For the two connection strings, which have no default, both stop the service.
 - A value the service cannot use stops it at start: it exits with code 1 and prints one
   JSON line that says why.
 - The connection string never reaches a log line, a span or an error. A string that is
@@ -285,9 +316,10 @@ are above zero.
   PostgreSQL` and no more: the error of the driver would quote the string. A database
   that cannot be reached is reported with the user, the database and the address, without
   the password.
-- The pool of connections opens up to `WALLET_POSTGRES_POOL_MAX_CONNS` connections, to
-  PgBouncer. So far the service uses one connection at a time, for the checks of the
-  ledger.
+- The two pools of connections open up to `WALLET_POSTGRES_POOL_MAX_CONNS` and
+  `WALLET_WORKER_POSTGRES_POOL_MAX_CONNS` connections, to PgBouncer. The topics are those
+  of the stand, `line.odds`, `player.events`, `bet.events` and `wallet.events`, and the
+  consumer group of `player.events` is `wallet-player`: no variable changes them.
 
 `(set -a; . ./.env; WALLET_SHUTDOWN_TIMEOUT='ten seconds' go run ./cmd/wallet)` prints
 this line on stdout (`go run` adds an `exit status 1` of its own on stderr):
@@ -314,8 +346,9 @@ service has taken its port, and the database after the endpoint: the service wai
 | Port | Who listens | Variable |
 | --- | --- | --- |
 | 8081 | `wallet` service, on the host | `WALLET_HTTP_ADDR`; fixed under `make load` |
+| 9081 | `wallet` service, gRPC, on the host | `WALLET_GRPC_ADDR`; `make load` gives it to the harness and the service |
 | 5432 | PostgreSQL | `POSTGRES_PORT`, and the port inside `WALLET_POSTGRES_MIGRATE_DSN` |
-| 6432 | PgBouncer | `PGBOUNCER_PORT`, and the port inside `WALLET_POSTGRES_DSN`, `WALLET_LOAD_POSTGRES_DSN` and `PGBOUNCER_STATS_DSN` |
+| 6432 | PgBouncer | `PGBOUNCER_PORT`, and the port inside `WALLET_POSTGRES_DSN`, `WALLET_WORKER_POSTGRES_DSN`, `WALLET_LOAD_POSTGRES_DSN` and `PGBOUNCER_STATS_DSN` |
 | 9092 | Kafka | `KAFKA_PORT`; `make load` tells the harness to reach Kafka at `localhost:<KAFKA_PORT>` |
 | 6379 | Redis | `REDIS_PORT` |
 | 8080 | Keycloak | `KEYCLOAK_PORT` |
@@ -329,7 +362,7 @@ service has taken its port, and the database after the endpoint: the service wai
 When another program already holds a port of the stand, change it in `.env`. The port of
 PostgreSQL is written there twice: in `POSTGRES_PORT`, which the stand publishes, and
 inside `WALLET_POSTGRES_MIGRATE_DSN`, by which goose connects. The port of PgBouncer is in
-`PGBOUNCER_PORT` and inside the three connection strings that go through it. Change them
+`PGBOUNCER_PORT` and inside the four connection strings that go through it. Change them
 together, or they connect to the old port. The same holds for `POSTGRES_DB`, for the
 password of the role, `WALLET_POSTGRES_PASSWORD`, and for that of the console,
 `PGBOUNCER_STATS_PASSWORD`. The accounts of the stand
@@ -571,8 +604,8 @@ on.
 | Resettlement | `Resettle` | the difference to what the bet has paid: `house:bets` → `player:cash`, or back |
 
 - A function works in the transaction of its caller and neither commits nor rolls back.
-  No request calls the ledger yet: the bet placement of stage 5 will, and until then the
-  tests and the load harness do.
+  `PlaceBet` holds the stake with `Reserve` and `Deposit` tops up the cash, each in the
+  transaction of its request; the settlement of stage 9 will call the other four.
 - Money is `money.Amount` from `pkg/money`: a decimal with at most 18 places before and 18
   after the point, as `numeric(36,18)` holds it. The type has no way to take or give a
   float, and the linter forbids the float functions of the decimal library everywhere
@@ -594,6 +627,10 @@ on.
   only be rolled back.
 - The house accounts have entries and no balance: every bet of a brand touches the same
   house account, and with a balance to update they would all queue up on one row.
+- Every debit and credit of an account adds one to its `version`. The balance of a player
+  in a currency is its cash and its hold, and its version, which `BalanceChanged`
+  carries, is the sum of the versions of the two: it grows with every operation that
+  changes either and never goes back.
 
 ### Reconciliation
 
@@ -612,7 +649,7 @@ and counts:
 | --- | --- |
 | `ledger_invariant_violations` | The sum of the three counts of the last check that ran to its end. Anything above zero means money is wrong. |
 | `ledger_reconcile_last_success_timestamp_seconds` | Unix time of the last check that ran to its end; zero until the first one. |
-| `db_pool_acquired_connections`, `db_pool_max_connections` | Connections of the pool in use at the moment of the scrape, and the size of the pool. |
+| `db_pool_acquired_connections{pool}`, `db_pool_max_connections{pool}` | Connections of a pool in use at the moment of the scrape, and the size of the pool: `requests` and `worker`. |
 
 A check that fails, because the database is down or because it ran out of
 `WALLET_RECONCILE_TIMEOUT`, does not stop the service and is not taken for "no
@@ -625,17 +662,97 @@ the three counts. There is no alert on either metric yet; the alerts come in sta
 A check that is still running 5 s after its timeout is reported by the watchdog of the
 service: see [Shared packages](#shared-packages).
 
+## Bets
+
+`internal/wallet/betting` takes a bet in `wallet-service` (MEC-BET-PLACEMENT): the BFF calls
+the gRPC API, `WalletService` in `proto/pocketbook/wallet/v1/wallet_service.proto`, on
+`WALLET_GRPC_ADDR`. Until the BFF exists (stage 7) the tests and the load harness call it.
+
+| Call | What it does |
+| --- | --- |
+| `PlaceBet` | Takes a single bet: the key of the request, the bet, the hold of its stake and the events `BetAccepted` (`bet.events`) and `BalanceChanged` (`wallet.events`) in one transaction. A refusal by a rule is an answer, stored under the key. |
+| `GetBet`, `ListBets` | A bet of the player, or of the brand for a member of staff when `player_id` is empty; the bets newest first, 20 a page by default and 100 at the most, with a token for the next page. |
+| `GetBalance` | The balance in the currency of the request, zero when the player never had money in it; without a currency, every balance of the player. |
+| `Deposit` | A test top-up: the key of the request, the deposit of the ledger, its `BalanceChanged` and the answer in one transaction. A repeat with the key gets the answer of the first request, moves no money and writes no event; the key errors are those of `PlaceBet` below. The keys of deposits are apart from those of bets. |
+| `VoidBet` | `UNIMPLEMENTED` until stage 9. |
+
+The transaction of `PlaceBet`, at READ COMMITTED:
+
+1. The key, first: `pkg/idem` inserts it under `SET LOCAL lock_timeout` of
+   `WALLET_IDEMPOTENCY_WAIT`, and sets the wait back to that of the role right after. A
+   key answered before gives its answer again; with another request, `FAILED_PRECONDITION`
+   (REST 422 `IDEMPOTENCY_KEY_REUSED`); taken by a request that still runs, `ABORTED`
+   (REST 409) once the wait is over. A key whose bet exists while its row ran out is
+   `FAILED_PRECONDITION` too: the unique index of `bet.bets` decides.
+2. The player, from `bet.player_projection`, without a lock and without a cache: missing,
+   deleted, not active or of another brand is `PLAYER_BLOCKED`. A stake outside
+   `WALLET_STAKE_MIN`…`WALLET_STAKE_MAX` is `LIMIT_EXCEEDED`.
+3. The line, from memory: a selection the copy does not have, or a market not open, is
+   `MARKET_SUSPENDED`; a partition of `line.odds` the reader is behind for more than
+   `WALLET_LINE_STALE_AFTER` is `LINE_STALE`; odds below the requested ones are
+   `ODDS_CHANGED` with the odds now. Equal or higher odds take the bet at the requested
+   ones.
+4. Lock 1, the row of the day of the player in the currency, `bet.player_daily_stakes`
+   (UTC): a stake over what the daily limit leaves is `LIMIT_EXCEEDED`.
+5. Lock 2, the accounts of the player, smaller id first, inside `ledger.Reserve`: cash
+   short of the stake is `INSUFFICIENT_FUNDS`.
+6. The stake onto the day, under its lock and within the limit; the bet with its latch
+   `accepted_at` and its selection; the two events; the answer under the key; commit.
+
+The rows are locked in that order in every transaction that takes more than one of them:
+the key, the day, the accounts. A deposit and the settlement do not lock the day. A
+request that cannot be read, a currency the service does not take included, is
+`INVALID_ARGUMENT` and nothing is stored. A bet is accepted at most once a key: the
+primary key of the keys and the unique index of the bets keep it, not a look in the code.
+
+The database refuses the rows a bet must never have: a second bet of a key, a latch
+earlier than the acceptance, a `status` that is not the one its latches give, a second
+selection, a stake of zero or below, odds of one or below, a version of zero, a day
+below zero, a second row of a day, an answer without its moment or earlier than its key,
+an empty currency or status, the zero UUID as a brand, a player or a selection. The
+status of a bet is a projection of its latches `accepted_at`, `settled_at`, `voided_at`
+(`pkg/latch`). Two rules span two tables and are kept by the one transaction that
+writes both, not by the schema: a bet has its selection, and a hold has its bet.
+
+**The copies.** The line lives in memory: every instance reads every partition of
+`line.odds` from its start, at every start, with a consumer group of its own made up for
+that start, commits nothing, and keeps for every selection the state of the greatest
+version. It is behind a
+partition while it has not read up to the end the last fetch saw, by the time since the
+last message it read of it was written; a quiet partition at its end is not behind.
+Until it has read every partition up to the end it had at the start, the gRPC health
+service says `NOT_SERVING` and `PlaceBet` answers `UNAVAILABLE`. The players are
+`bet.player_projection`, which the consumer group `wallet-player` of `player.events`
+writes with an `UPDATE` only over an older version; a deleted player stays as a
+tombstone. A state either copy cannot keep goes to `line.odds.dlq` or
+`player.events.dlq`. Until line-service (stage 6) and player-service (stage 10) exist,
+the tests and the load harness publish their events.
+
+| Metric | What it says |
+| --- | --- |
+| `bets_total{result}` | Bets placed, by `accepted` or the code of the refusal; a repeat of a key is not counted again. |
+| `projection_lag_seconds{projection="line"}` | How far the copy of the line is behind `line.odds`, the partition furthest behind. |
+
+Every gRPC call is a server span named by its method, a child of the trace of the
+caller when its metadata carries `traceparent`; the log lines of the call and the events
+it writes carry that span on to Kafka. Every call also leaves a log line, `grpc request`,
+with its method, its code and its time. A call whose caller set no deadline gets
+`WALLET_GRPC_DEFAULT_TIMEOUT`.
+
 ## Shared packages
 
 Three packages carry an event from the service that writes it to the service that
-processes it. Stage 4 has the packages, their tables and their tests. A service starts a
-relay and a consumer in stage 5; until then the tests and the load harness run them.
+processes it, and two more keep the answers of an API and the status of an entity.
+`wallet-service` runs a relay and the consumer of `player.events`; `pkg/inbox` waits for
+the first consumer whose handler has effects of its own (stage 9).
 
 | Package | What it does |
 | --- | --- |
 | `pkg/outbox` | `Add` writes an event into the table `outbox_events` in the transaction of the change the event tells of: the two commit together or not at all. A `Relay` moves the events to Kafka. |
 | `pkg/kafkax` | The producer the relay sends with, and the consumer: a typed handler for every kind of event, workers that keep the order of a key, a bounded queue in front of every worker. |
 | `pkg/inbox` | `Record` is the first statement of a handler: the `event_id` goes into the table `inbox`, and the primary key of the table lets it in once. |
+| `pkg/idem` | The idempotency keys of an API, in the table `idempotency_keys`: the key with the hash of its request and, once it is answered, the answer, written in the transaction of the request. A key taken by another request waits for it at most `Wait`, then `ErrBusy`; the same key with another request is `ErrKeyReused`. `Cleanup` deletes the keys past their time in batches. |
+| `pkg/latch` | A status as a projection of latches: `Status` takes the first latch that is set by priority, `Transition` sets a latch with a conditional `UPDATE` that changes no row when the latch or one that forbids it is set. |
 | `pkg/obs` | The watchdog, next to the logs, metrics and traces of stage 1. |
 
 What they guarantee, and how:
@@ -715,8 +832,10 @@ What they guarantee, and how:
   `ERROR` line and counts in `watchdog_stalls_total{loop}`; the stacks of all goroutines
   are saved to a file in the directory for temporary files, at most once a minute.
 
-`outbox.Check` and `inbox.Check` tell whether the tables and the indexes are where the
-queries of the package look for them. A service calls them before it starts.
+`outbox.Check`, `inbox.Check` and `idem.Check` tell whether the tables and the indexes are
+where the queries of the package look for them. `wallet-service` calls those of the
+outbox and of the keys before it starts. Each package with a table brings a set of
+tests, `outboxtest`, `inboxtest` and `idemtest`, which the service runs on its own schema.
 
 | Metric | What it says |
 | --- | --- |
@@ -728,8 +847,9 @@ queries of the package look for them. A service calls them before it starts.
 
 ### Defaults
 
-The values are in the configuration structs of the packages. A service that uses a
-package gets environment variables for them in stage 5.
+The values are in the configuration structs of the packages. `wallet-service` takes
+those of the relay and the consumer as they are; the keys of `PlaceBet` have two
+variables, `WALLET_IDEMPOTENCY_WAIT` and `WALLET_IDEMPOTENCY_TTL`.
 
 | Where | Values |
 | --- | --- |
@@ -738,17 +858,16 @@ package gets environment variables for them in stage 5.
 | Constants of `pkg/kafkax` | The last tenth of a send, 1 s at the most, for the client to let go of the records that were not confirmed, before they are taken from it by force. 10 s for a write to a dead-letter topic. |
 | `kafkax.DefaultConsumerConfig()` | 4 workers a partition, 64 messages in the queue of a worker. 10 s for an attempt of a handler. A retry in place from 100 ms, doubling to 10 s, ±20 %, with no limit. Offsets are committed every second, at a stop and when a partition is taken away; a commit has 5 s. A fetch with nothing to return is held 500 ms. |
 | `kafkax.MaxMessageBytes` | 512 KiB. |
+| `idem.DefaultConfig()` | A key lives 24 h; a request waits 100 ms for another one with the same key. |
 | `obs.DefaultWatchdogConfig()` | A grace of 5 s past the deadline of the work. A constant next to it: one goroutine dump a minute at the most. |
-| `deploy/compose/kafka/topics.sh` | 12 partitions for each of the seven topics; `line.odds` and `player.events` compacted. |
-| `load/healthz.budgets.json`, `load/soak/pipeline.go` | The pipeline of the load: 100 events a second in the soak and 20 in the smoke, over 100 keys, 5 events of a key in a row. Four times a run, a fifth of the run apart, once a minute in the soak, a batch is sent twice. |
+| `deploy/compose/kafka/topics.sh` | 12 partitions for each of the seven topics and the two dead-letter topics; `line.odds` and `player.events` compacted. |
+| `load/healthz.budgets.json`, `load/soak/bets.go` | The bets of the load: 50 a second in the soak and 10 in the smoke, on 500 selections, by 100 players in USD, EUR and USDT. |
 | `deploy/compose/compose.yaml`, `pkg/standtest` | PostgreSQL with `fsync=off`, on the stand and in the tests. |
 
 ### Not in this stage
 
-- No service runs a relay or a consumer, and no event has a handler: stage 5.
 - The retry topic with a delayed second attempt, and the command that sends messages back
-  from a dead-letter topic. They come with the first consumer that needs them, and so do
-  the dead-letter topics on the stand.
+  from a dead-letter topic. They come with the first consumer that needs them.
 - Shards of the relay: one relay sends for the whole table.
 - The cleanup of the inbox: nothing deletes its rows yet.
 - Kafka in the kind cluster: stage 11.
@@ -760,15 +879,15 @@ commit moves. `kafka_consumer_lag` of the partition shows it.
 
 ## Tests
 
-`make test` needs Docker and says so before it runs anything. Seven packages test against
+`make test` needs Docker and says so before it runs anything. Eleven packages test against
 the real thing, in containers they start through `pkg/standtest` and remove when their
 tests end:
 
 | Package | PostgreSQL | Kafka |
 | --- | --- | --- |
-| `internal/wallet/ledger`, `internal/wallet/app`, `cmd/wallet` | yes | |
-| `pkg/inbox` | yes | |
-| `pkg/outbox`, `load/soak` | yes | yes |
+| `internal/wallet/ledger`, `internal/wallet/betting` | yes | |
+| `pkg/idem`, `pkg/inbox`, `pkg/latch` | yes | |
+| `internal/wallet/app`, `cmd/wallet`, `pkg/outbox`, `load/soak` | yes | yes |
 | `pkg/kafkax` | | yes |
 
 - the images are those of the stand, and PostgreSQL is started with the command of the
@@ -780,7 +899,7 @@ tests end:
   `make migrate`: the shared packages, then the service;
 - a PgBouncer of the image of the stand stands in front of PostgreSQL, started by
   `start.sh` with `pgbouncer.ini` of the stand and one alias more, `*`, for the databases
-  of the tests, which have no alias of their own: up to 38 server connections and 88
+  of the tests, which have no alias of their own: up to 42 server connections and 104
   clients each, what the user `wallet` has; `pg_hba.conf` of the stand gets one line
   more, which lets the user `wallet` in to them; a test fails when the tests start
   PgBouncer otherwise than `compose.yaml` does;
@@ -789,7 +908,9 @@ tests end:
   migrations of the template go to PostgreSQL directly, as `make migrate` does. A test
   that calls the ledger from 50 clients at once has 38 of them in a transaction when the
   calls start, as many as PgBouncer lends a database; the others wait in PgBouncer for a
-  server connection;
+  server connection. A test that has to see a limit of an alias at work starts a
+  PgBouncer of its own with the configuration of the stand, whose aliases lead to its
+  database (`NewStandPgBouncer`);
 - Kafka runs with the settings of the stand, and every test gets topics of its own;
 - the passwords are made up when the container starts.
 
@@ -805,9 +926,17 @@ again, under the same `event_id`. `TestFailedSendLeavesTheEventPending` is the o
 half: an event whose send failed stays `pending`, however often the send fails, and is
 sent once Kafka is back.
 
-`pkg/outbox/outboxtest` and `pkg/inbox/inboxtest` are the contracts of the two packages
-written as tests. A service runs them against its own schema, the one its whole history
-of migrations builds: `internal/wallet/app` does.
+`pkg/outbox/outboxtest`, `pkg/inbox/inboxtest` and `pkg/idem/idemtest` are the contracts
+of the three packages written as tests. A service runs them against its own schema, the
+one its whole history of migrations builds: `internal/wallet/app` does.
+
+The criteria of stage 5 are tests of `internal/wallet/betting`, over gRPC on an in-memory
+connection and PgBouncer: `TestOneKeyOneBet` sends 50 `PlaceBet` with one key at once and
+requires one bet, one hold, one key and one `BetAccepted`, and turns red without the
+unique keys; `TestEveryRefusalIsAnsweredAndStored` gets every code of refusal and its
+stored answer; `TestPlacementIsOneTransaction` cuts the transaction after every step
+that writes, by an error and by its context, and finds nothing of it after the rollback;
+`TestTheDatabaseRefusesAWrongRow` inserts every wrong row of the schema.
 
 Without Docker the tests fail; they are never skipped. After the tests of a package its
 containers are removed, and the package then fails if a goroutine is left: an open pool,
@@ -821,9 +950,11 @@ repeats one random sequence of the property test; a failure prints the seed.
 The first migration is `internal/wallet/migrations/20261209222016_ledger.sql`: the three
 tables of the ledger, `wallet.accounts`, `wallet.ledger_tx` and `wallet.ledger_entries`.
 Stage 4 adds the migrations of the two shared packages that own tables, the outbox and
-the inbox. `make up` applies the migrations once the stand is ready; `make migrate`
-applies them to a stand that is already up. Both can be run again: with nothing new to
-apply goose says so, once for each of the three histories, and the command returns 0.
+the inbox; stage 5 that of the keys, `pkg/idem`, the version of an account and the
+tables of the bets in the schema `bet`. `make up` applies the migrations once the stand
+is ready; `make migrate` applies them to a stand that is already up. Both can be run
+again: with nothing new to apply goose says so, once for each of the four histories,
+and the command returns 0.
 
 - The tool is goose. A migration is one `.sql` file with plain SQL after a `-- +goose Up`
   line.
@@ -909,217 +1040,91 @@ in your terminal.
 
 ## Soak numbers
 
-`make load PROFILE=soak` runs three loads at once for 5 minutes and samples the service
-and the pipeline every 5 seconds; with the last sample, taken after the loads, a run is
-306 s long:
+`make load PROFILE=soak` drives the service for 5 minutes and samples it and the pools of
+PgBouncer every 5 seconds; with the last sample, taken after the bets, a run is about
+306 s long. Line-service, player-service and the BFF do not exist yet, so the harness
+stands in for all three (DEC-100112):
 
 - k6 sends `GET /healthz` at 100 requests/s;
-- the harness itself runs 50 operations of the ledger a second on the database of the
-  stand, under the role of the service, the way the bet placement will: one operation in
-  one transaction. Its operations and its pipeline go through PgBouncer, to an alias of
-  their own, `wallet_load`; the service goes to its alias, `wallet`. The operations follow the life of a bet for 100 players in USD, EUR and
-  USDT: a deposit, a hold, then a release, a loss or a win, then resettlements. All six
-  operations run; some holds are refused for insufficient funds, and a resettlement that
-  takes back more than a player has left puts the rest on the debt account;
-- the service meanwhile checks the invariants of the same tables every 5 seconds instead
-  of every minute. The last sample is taken 6 seconds after the operations have ended,
-  when the service has checked the ledger once more: what the last operations left is
-  judged like the rest;
-- the harness carries 100 events a second through a pipeline of its own, the way a
-  service will from stage 5. Eight writers put the events into `wallet.outbox_events`,
-  each in a transaction of its own, over 100 keys. The events of a key are numbered and
-  written one after another, under a lock of the key, five in a row before the next key
-  has its turn: neighbours of a key travel in one batch of the relay and one fetch of
-  the consumer, which is where one could overtake the other. A relay of `pkg/outbox`
-  sends them to the topic `load.soak`, and a consumer of `pkg/kafkax` hands them to a
-  handler that starts with `inbox.Record`. The relay and the consumer run inside the
-  harness, with the defaults of their packages. Once a minute, four times in a run, the
-  producer of the harness sends a batch and then tells the relay that the send failed:
-  the relay sends the batch again, and the inbox has copies to drop. The harness follows
-  an event from its write to its effect and then forgets it. When the writers have ended
-  it waits, 30 s at the most, until every event has had its effect and the outbox is
-  empty, and then judges: an event without an effect is lost, a second effect of an
-  event is a duplicate, an event processed after a later one of its key is out of order.
-  A run in which the inbox dropped no delivery fails too: nothing would have tested its
-  zero duplicates;
-- every sample also reads `SHOW POOLS` from the console of PgBouncer: how long the oldest
-  client still waiting for a server connection has waited, `maxwait`, in the pool of the
-  service and in the pool of the load. The budget of 100 ms holds for each pool on its
-  own, and a pool that does not show fails the run: its client does not go through
-  PgBouncer. A wait that ended between two samples is not in `maxwait`, so every sample
-  reads `SHOW STATS` too, and the report shows for every pool the transactions of the
-  run, how long its clients waited in all and that per transaction; these are shown, not
-  judged.
+- the harness places 50 bets a second over gRPC, straight to the service, for a brand of
+  its own: 500 selections, 100 players in USD, EUR and USDT, 300 each to start with and
+  5 for one player in ten, a top-up of 300 whenever a bet is refused for its money. It
+  publishes 100 states of the line a second to `line.odds` and one state of a player to
+  `player.events`, as their owners will: a tenth of the markets suspended, a fifth of
+  the players blocked, three in ten with a daily limit of 150; one state in twenty sent
+  again as it was and one in twenty older than the one before it. It reads 20 balances
+  and bets a second beside the bets;
+- the scenario makes every rule answer: a bet in twenty asks for odds above the line, a
+  bet in fifty has a stake out of the bounds, one in a hundred names a selection or a
+  player the service does not know. A run in which a rule never answered fails, but
+  `LINE_STALE`: a stand that works never falls five seconds behind its line, and the
+  tests of the module get that code. One key in ten is sent again, half of them after
+  the answer and half at the same time as the first request: it must get the same
+  answer, or `ABORTED` while the first one runs. Of two calls sent at the same time
+  either may be the one that waits, so `ABORTED` to either of them is no error;
+- the service runs its relay, its consumer of `player.events` and its reader of
+  `line.odds` itself, and checks the invariants of its ledger every 5 seconds instead of
+  every minute; the last sample is taken 6 seconds after the bets, when it has checked
+  once more;
+- the harness reads `bet.events` and `wallet.events` from where they ended when the run
+  started. When the bets have ended it waits, 30 s at the most, for every bet to have
+  its `BetAccepted` and every hold and deposit its `BalanceChanged`, and judges: an
+  effect that did not come is lost, a second `event_id` for a bet or for an operation of
+  the ledger is a duplicate effect; a delivery twice is neither. The latency of an event
+  runs from the answer to `PlaceBet` to the moment the harness reads `BetAccepted`;
+- at the end the harness reads the bets of its brand from the database, through its own
+  alias `wallet_load`: every accepted bet has one row, one hold and its key, and there is
+  no bet the run did not get accepted;
+- every sample reads `SHOW POOLS` and `SHOW STATS` from the console of PgBouncer for the
+  three aliases `wallet`, `wallet_worker` and `wallet_load`: the longest wait of a client
+  still waiting, judged in every sample, and the wait per transaction over the run,
+  from the differences between one sample and the next. A total that goes back fails
+  the run: PgBouncer restarted. One more sample is taken after the check of the
+  database at the end, so that the transactions of `wallet_load` are counted.
 
-Two runs in a row of the same sources, on a stand started for them, on darwin/arm64 with
-14 CPUs and PostgreSQL and Kafka in Docker (OrbStack). Both passed all thirty-one
-budgets. Neither lost an event, processed one twice or out of order, and no watchdog
-reported a stall. No load stood still: the worst latency of a request was 11 ms and of a
-ledger operation 55 ms, and no request, operation or event was left out for want of a
-free worker. A run on a CI runner, made before five budgets of the pipeline were set
-anew, is within the new ones too; its numbers are in the notes below. Before the stand
-ran PostgreSQL with `fsync=off` a laptop often did not get through such a run: see
-[The laptop under the pipeline](#the-laptop-under-the-pipeline).
+The two runs below were made to set the harness up, on darwin/arm64 with 14 CPUs and the
+stand in Docker (OrbStack), PostgreSQL with `fsync=off`; the acceptance runs of the stage
+are the tester's. The first failed on four errors that were the harness's own: reads and
+publishes started in the last moment ran under the context of the run and failed with its
+deadline at once. The harness now lets a call started before the end run to its answer,
+and the second run passed all thirty-one budgets. Neither run lost an event, gave a key
+two answers or left a wrong row, and no watchdog reported a stall; the SSD of the laptop
+took 0.9 GB during the second run.
 
-| Measure | Run of 2026-12-10 16:49 UTC | Run of 2026-12-10 16:54 UTC | Budget |
+| Measure | Run of 2026-12-10 22:58 UTC | Run of 2026-12-10 23:11 UTC | Budget |
 | --- | --- | --- | --- |
-| Requests | 30000 | 30001 | |
-| Rate, % of the target | 100 | 100.003 | at least 95 |
-| Errors | 0 | 0 | 0 |
-| Hangs, no reply within 5 s | 0 | 0 | 0 |
-| Latency p50, ms | 0.413 | 0.401 | at most 5 |
-| Latency p95, ms | 0.67 | 0.615 | at most 20 |
-| Latency p99, ms | 1.007 | 0.872 | at most 50 |
-| Latency worst, ms | 9.88 | 11.48 | at most 1000 |
-| RSS slope, MiB/min | 0.36 | 0.128 | at most 1 |
-| RSS peak, MiB | 36.156 | 36.656 | at most 200 |
-| Goroutines slope, per minute | 0 | 0 | at most 1 |
-| Goroutines peak | 65 | 64 | at most 300 |
-| Ledger operations | 15000 | 14999 | |
-| Ledger rate, % of the target | 100 | 99.993 | at least 95 |
-| Made: deposit / hold / release | 3276 / 5057 / 597 | 3128 / 5111 / 639 | |
-| Made: loss / win / resettlement | 2552 / 1902 / 1506 | 2536 / 1892 / 1553 | |
-| Holds refused for insufficient funds | 110 | 140 | |
-| Ledger errors | 0 | 0 | 0 |
-| Ledger latency p50, ms | 4.279 | 4.487 | at most 20 |
-| Ledger latency p95, ms | 8.709 | 8.614 | at most 50 |
-| Ledger latency p99, ms | 12.59 | 11.804 | at most 100 |
-| Ledger latency worst, ms | 54.612 | 43.431 | at most 2000 |
-| Ledger invariant violations, highest in a sample | 0 | 0 | 0 |
-| Age of the last successful ledger check, oldest in a sample, s | 1.217 | 1.16 | at most 15 |
-| Pool of the service in use, highest in a sample, % | 0 | 0 | at most 90 |
-| Events written | 29999 | 30000 | |
-| Pipeline rate, % of the target | 99.997 | 100 | at least 95 |
-| Events lost | 0 | 0 | 0 |
-| Duplicate effects | 0 | 0 | 0 |
-| Events processed out of the order of their key | 0 | 0 | 0 |
-| Batches the relay was told to send again | 4 | 4 | |
-| Deliveries the inbox dropped as repeated | 40 | 40 | |
-| Effects taken on the word of the inbox | 0 | 0 | |
-| Watchdog stalls, wallet-service and harness together | 0 | 0 | 0 |
-| Pipeline latency p50, ms | 58.159 | 57.524 | at most 150 |
-| Pipeline latency p95, ms | 104.686 | 103.924 | |
-| Pipeline latency p99, ms | 109.184 | 107.341 | at most 500 |
-| Pipeline latency worst, ms | 254.843 | 259.061 | |
-| Oldest event waiting in the outbox, worst sample, s | 0.096 | 0.102 | at most 1 |
-| Events waiting in the outbox, highest in a sample | 10 | 11 | |
-| Consumer lag, highest in a sample, messages | 11 | 8 | at most 100 |
-| Harness RSS slope, MiB/min | 0.312 | 0.54 | at most 2 |
-| Harness RSS peak, MiB | 38.109 | 37.891 | |
-| Harness goroutines slope, per minute | 0 | 0 | at most 1 |
-| Harness goroutines peak | 103 | 102 | |
+| Requests, rate % of the target | 30001, 100 | 30000, 100 | at least 95 |
+| Request latency p50 / p95 / p99 / worst, ms | 0.43 / 0.68 / 1.33 / 361.5 | 0.36 / 0.56 / 0.83 / 5.2 | 5 / 20 / 50 / 1000 |
+| Errors, hangs | 0, 0 | 0, 0 | 0, 0 |
+| RSS of the service: slope MiB/min, peak MiB | 0.3, 45.3 | 0.11, 70.1 | 1, 200 |
+| Goroutines: slope per minute, peak | 0, 144 | 0, 143 | 1, 400 |
+| Bets, rate % of the target | 15000, 100 | 14999, 100 | at least 95 |
+| Accepted / INSUFFICIENT_FUNDS / LIMIT_EXCEEDED / MARKET_SUSPENDED / ODDS_CHANGED / PLAYER_BLOCKED | 8254 / 243 / 2104 / 1287 / 604 / 2507 | 8545 / 260 / 1909 / 1314 / 603 / 2368 | each at least once |
+| Keys sent again, of them ABORTED | 1493, 0 | 1524, 0 | |
+| PlaceBet latency p50 / p95 / p99 / worst, ms | 6.8 / 12.3 / 14.9 / 40.4 | 6.8 / 12.1 / 14.2 / 37.8 | 20 / 50 / 100 / 2000 |
+| Errors of the calls | 4 | 0 | 0 |
+| Idempotency violations | 0 | 0 | 0 |
+| Events lost, duplicate effects | 0, 0 | 0, 0 | 0, 0 |
+| BetAccepted latency p50 / p99, ms | 51.0 / 100.8 | 51.5 / 100.6 | 150 / 500 |
+| Ledger invariant violations; oldest ledger check, s | 0; 1.6 | 0; 1.5 | 0; 15 |
+| Pools of the service in use, peak: requests / worker | 30 % / 50 % | 20 % / 50 % | 90 % |
+| Oldest event in the outbox, s; lag of the consumer; lag of the line, s | 0.10; 1; 0 | 0.10; 1; 0 | 1; 100; 5 |
+| PgBouncer, longest wait, ms; wait per transaction, ms: wallet / wallet_worker | 0; 0.00006 / 0.00002 | 0; 0 / 0 | 100; 5 |
+| Watchdog stalls | 0 | 0 | 0 |
 
-How to read the numbers:
-
-- A slope is the median of the slopes between all pairs of samples (Theil-Sen) over the
-  last two thirds of the run; a peak is taken over the whole run.
-- The latency of a ledger operation runs from the begin of its transaction to the end of
-  its commit, and an operation is 7 to 12 round trips to the database. The median follows
-  the rate more than the ledger: at 50 operations a second alone, in stage 3, each round
-  trip into the Docker VM of a laptop cost close to a millisecond and the median was
-  7 ms; with the pipeline keeping the database busy it is under 5 ms; the test of the
-  load, which runs 400 operations a second on the same machine, measures a median under
-  2 ms. That is why the budget of the median is 20 ms and not the 10 it started with: on
-  a laptop 10 left a margin of a fifth. The slope of the RSS of the service is the
-  measure that moves most between runs of one build: from 0.08 to 0.75 MiB/min in the
-  runs of stages 3 and 4, and 1.33, over its budget, in one run of this stage that was
-  made to measure the memory of the harness.
-- The age of the last successful check is what says that zero violations were looked
-  for: a service whose checks fail keeps the violations at zero and lets the age grow.
-- The pool is read at the moment of a sample. The service uses a connection only for a
-  check, a few times a minute and for milliseconds, so a sample finds the pool idle
-  unless it lands on a check: one of fourteen connections, 7%, is the most it can show.
-  The budget will mean more once requests go through the pool, in stage 5.
-- The latency of an event runs from the commit that wrote it to the commit of the
-  handler that processed it. It is mostly the relay waiting. A turn that finds the queue
-  empty costs the relay a pause of 100 ms, and at 100 events a second nearly every batch
-  is followed by such a turn: an event waits for the relay 50 ms on average and 100 ms
-  at the most, and the send, the fetch and the transaction of the handler add less than
-  ten. The worst latency, 250 ms, belongs to the batches that are sent twice: a relay
-  that is told its send failed pauses 200 ms before it sends again.
-- The budgets of the pipeline follow one rule: the worst that a laptop and a CI runner
-  measured, times two to three, rounded. The runner measured a median of 54.5 ms and a
-  p99 of 103 ms, an oldest event that had waited 0.095 s and a consumer 10 messages
-  behind; the laptop 57 to 58 ms, 107 to 114 ms, up to 0.12 s and up to 11 messages.
-  The batches that are sent twice on purpose are counted in. A relay that is told its
-  send failed pauses 200 ms: an event of such a batch takes up to 400 ms, a sample can
-  find an event that has waited in the outbox as long, and what gathered during the
-  pause reaches the consumer at once. So the p99 has 500 ms where the rule alone gives
-  300, the age of the outbox has a second and the lag 100 messages. The budgets of the
-  requests and of the ledger operations are older and were left as they are.
-- The budget of the watchdogs counts the stalls of the service and of the harness
-  together. It stands in a profile without a pipeline as well: the service has a
-  watchdog of its own, on the checks of its ledger.
-- The memory of the harness grows over a run: its RSS by 0.31 to 0.84 MiB a minute on
-  the laptop and by 0.72 on a CI runner. The budget, 2 MiB/min, is the worst of them by
-  the rule above. What grows was measured in two runs, with heap profiles at the 60th
-  and the 300th second and the statistics of the Go runtime. In the first the live heap
-  grew by 1.0 MiB in those four minutes, and 0.4 MiB of it were the lists the ledger
-  load picks its operations from; they are cut at 512 entries now. In the second, after
-  the cut, it grew by 0.7 MiB: 0.4 MiB are connections that the database pools opened
-  in the middle of the run, each with its cache of statements, 0.2 MiB the latencies of
-  the events and 0.1 MiB those of the ledger operations, 8 bytes each. The relay, the
-  consumer and the Kafka client together grew by less than 0.1 MiB in both. The larger
-  part, more than 2 MiB in the four minutes, is memory the Go runtime holds beyond the
-  live heap: the harness makes 1.8 MiB of garbage a second over a live heap of 5 MiB.
-  So the cut took a third off the growth of the live heap and less off the slope: 0.45
-  to 0.84 MiB a minute in the ten runs before it, 0.31 and 0.54 in the two of the
-  table. A relay or a consumer that kept 300 bytes of every event would add 1.7 MiB a
-  minute to the heap alone and break the budget; one that kept 100 could pass under
-  it. The goroutines, which do not grow at all, have the sharper budget.
-- Zero duplicate effects are tested in every run. Four times in each of these two the
-  relay sent a batch twice, the consumer got its 40 events a second time, and the
-  inbox dropped every one of them: the handler had no second effect. The harness plays
-  a send whose answer was lost. That a relay killed between the send and the mark
-  delivers an event twice the same way is what the tests of the packages show.
-- An effect taken on the word of the inbox is an event the inbox called processed
-  before the harness saw its handler finish. A handler that committed and lost the
-  answer of the database looks so, and so would an inbox that turned a new event away:
-  the harness counts such an event as processed and shows the count. A run that goes
-  well has none.
+- The first run started on a stand where only the smoke runs had been; the second on
+  one with the states of four runs in `line.odds`, which the copy of the line reads at
+  its start: that is the higher peak of memory, flat over the run.
+- The median of `BetAccepted`, about 50 ms, is the pause of the relay on an empty queue,
+  100 ms, half of it on average; the p99 is that pause whole.
+- The budgets are those of the plan; DEC-100104 sets them anew once two runs of one build
+  are in. The budgets of the ledger operations and of the pipeline of the harness are
+  gone with them (DEC-100112).
 
 The budgets are in `load/healthz.budgets.json`; a soak profile without any one of the
-thirty-two is refused before it starts. Reports go to `load/reports/`, which git does
-not track, with the log of the pipeline next to them; CI attaches them to the run as the
+thirty-one is refused before it starts. Reports go to `load/reports/`, which git does not
+track, with the log of the service next to them; CI attaches them to the run as the
 artifact `load-reports`.
-
-### How much the pipeline carries
-
-Measured once, not a budget: the same harness at higher rates of events, 45 s each, on
-the same laptop, with requests at 20 a second and no ledger load.
-
-| Asked for, events/s | Written and carried, events/s | Pipeline latency p50 / p99, ms | Outbox, most rows waiting | Consumer lag, most messages |
-| --- | --- | --- | --- | --- |
-| 200 | 200 | 56.5 / 120 | 19 | 0 |
-| 500 | 500 | 54 / 110 | 49 | 45 |
-| 1000 | 1000 | 52 / 107 | 101 | 0 |
-| 1500 | 1498 | 50 / 129 | 149 | 0 |
-| 2000 | 1979 | 50 / 185 | 189 | 147 |
-| 3000 | 2956 | 1.5 / 152 | 250 | 4 |
-
-Up to some 2950 events a second, thirty times the rate of the soak, nothing queued: no
-event lost, processed twice or out of order, with four batches sent twice in every run;
-the outbox held what comes in during one pause of the relay at the most. What fell short
-of the rate asked for is the eight writers of the harness, which drop an event when all
-of them are busy.
-
-The median tells how the relay waits, not how fast it is. A turn of the relay, a read,
-a send and a mark, takes about a millisecond on this stand, and a turn that finds the
-queue empty costs a pause of 100 ms. Up to 2000 events a second the relay still finds
-the queue empty between two events several times a second: by the times it marked its
-batches it spent 81 to 93 % of those runs in pauses, and an event waited 50 ms for it in
-the middle. At 3000 events a second the queue is seldom empty: 16 % of the run in
-pauses, batches of two or three events a thousand times a second, a median of 1.5 ms.
-
-Where the pipeline itself ends was measured earlier in this stage, on a stand that
-flushed at every commit, and is not repeated here. A build of the harness with 48
-writers, made for that measurement only,
-carried 3950 events a second (p99 32 ms). Asked for 5000, on a machine that was also
-running the tests, it wrote 3700, and the consumer fell behind: the lag grew to 5000
-messages and the p99 to 7 s, while the outbox stayed under 70 rows. So on this laptop
-the consumer, which takes one record at a time from the client and commits a
-transaction for each, was the first to fall behind, at about forty times the rate of
-the soak.
 
 ### The laptop under the pipeline
 
@@ -1191,12 +1196,14 @@ installs nothing itself except Go.
   compares the contracts with. `make test` uses the Docker of the runner for the
   PostgreSQL and Kafka containers of the tests.
 - `stand`: `make up`, which declares the topics and applies the migrations to an empty
-  database; `make migrate` again, which must find nothing to apply in any of the three
-  histories; a step that looks for the tables of the shared packages in the schema
-  `wallet` and for none in `public`; a step that sends to a topic nothing declares and
-  fails if the broker created it; `make load`; the soak run, with its reports, the log of
-  its pipeline and any goroutine dump of its watchdog attached; `make down`, and a step
-  that fails when a container of the stand is left.
+  database; a step that asks the running stand for the limits of the roles, the mode of
+  PgBouncer, its three aliases of the role `wallet` and the limits of `wallet_worker`;
+  `make migrate` again, which must find nothing to apply in any of the four histories; a
+  step that looks for the tables of the shared packages in the schema `wallet`, for the
+  tables of the bets in `bet` and for none in `public`; a step that sends to a topic
+  nothing declares and fails if the broker created it; `make load`; the soak run, with
+  its reports, the log of the service and any goroutine dump of its watchdog attached;
+  `make down`, and a step that fails when a container of the stand is left.
   Then, for a pull request, the second pass of the migrations: a new stand gets the
   migrations of `main` (`make up MIGRATIONS_ROOT=<a copy of the directories internal/ and
   pkg/ of main>`), a plain `make migrate` puts those of the branch on top, `make down`
@@ -1228,35 +1235,34 @@ judges such a file by its modification time and a checkout makes it new.
   `make up` applies the migrations, so the stand always has the tables.
 - A service that is stopped while its database hangs waits at most a second for its
   connections to close, then stops with a warning.
-- The pipeline of a load run uses the same topic, `load.soak`, and the same consumer
-  group, `load-soak`, every time: a run goes on from the offsets the run before it
-  committed, and its events stay in the tables `wallet.outbox_events` and `wallet.inbox`
-  of the stand until `make down`. Ctrl+C stops the harness cleanly. A harness that was
-  killed leaves its relay lease for up to 15 s and its place in the consumer group for up
-  to a minute. A run started in that time refuses to start, with a line that says to try
-  again, or starts with a relay that waits for the lease while its first events grow old
-  in the outbox, and fails its budget on their age.
+- A load run is a brand of its own, with players and selections of its own, so runs on
+  one stand do not see each other's bets; the topics `line.odds` and `player.events`
+  keep the states of every run until `make down`, and the copy of the line of a service
+  started later reads them all, which shows in its memory.
 - The data of the stand does not survive `make down`.
 
 ## Where things are
 
 | Path | What |
 | --- | --- |
-| `cmd/wallet/`, `internal/wallet/app/` | The `wallet` service: an HTTP server with `/healthz` and `/metrics`, the pool of PostgreSQL connections and the background checks of the ledger. |
-| `internal/wallet/ledger/` | The ledger: the six operations, their SQL in `queries.sql`, the reconciliation. |
+| `cmd/wallet/`, `internal/wallet/app/` | The `wallet` service: the gRPC API with the health service, an HTTP server with `/healthz` and `/metrics`, the two pools of PostgreSQL connections, the reader of `line.odds`, the relay, the consumer of `player.events`, the checks of the ledger and the cleanup of the keys. |
+| `internal/wallet/betting/` | The bets: `PlaceBet` and the other calls of `WalletService`, the copy of the line, the projection of the players, their SQL in `queries.sql`. |
+| `internal/wallet/ledger/` | The ledger: the six operations, the balances, their SQL in `queries.sql`, the reconciliation. |
 | `internal/wallet/migrations/`, `internal/wallet/sqlc.yaml` | The migrations of the service, and how sqlc turns its queries into Go code. |
 | `pkg/outbox/` | The outbox: `Add`, the relay, the migrations of its tables, and its contract as tests in `outboxtest/`. |
 | `pkg/inbox/` | The inbox: `Record`, the migration of its table, and its contract as tests in `inboxtest/`. |
+| `pkg/idem/` | The idempotency keys of an API, the migration of their table, and its contract as tests in `idemtest/`. |
+| `pkg/latch/` | A status as a projection of latches, and the conditional transition that sets one. |
 | `pkg/kafkax/` | The Kafka producer and the consumer with workers by key. |
 | `pkg/standtest/` | PostgreSQL and Kafka in containers for the tests. |
 | `pkg/money/` | The money type. |
 | `pkg/obs/` | Logs, metrics and traces shared by all services, and the watchdog. |
 | `proto/` | The contracts, gRPC services and Kafka events, and the tests of the contracts. |
-| `gen/`, `internal/wallet/ledger/ledgerdb/`, `pkg/outbox/outboxdb/`, `pkg/inbox/inboxdb/` | The Go code generated from the contracts and from the SQL queries. Not in the repository: `make proto`, `make test`, `make lint` and `make load` write it. |
+| `gen/`, `internal/wallet/ledger/ledgerdb/`, `internal/wallet/betting/betdb/`, `pkg/idem/idemdb/`, `pkg/outbox/outboxdb/`, `pkg/inbox/inboxdb/` | The Go code generated from the contracts and from the SQL queries. Not in the repository: `make proto`, `make test`, `make lint` and `make load` write it. |
 | `buf.yaml`, `buf.gen.yaml` | The lint and breaking rules buf applies to the contracts, and how the Go code is generated. |
-| `deploy/compose/` | The local stand and the configuration of its containers; `postgres/init.sh` creates the role and the schema of a service, `kafka/topics.sh` declares the topics. |
+| `deploy/compose/` | The local stand and the configuration of its containers; `postgres/init.sh` creates the role and the schemas of a service, `pgbouncer/` holds the aliases and their limits, `kafka/topics.sh` declares the topics. |
 | `infra/` | Terraform: the full stand in kind. |
-| `load/` | The k6 scenario, the budgets and the harness that runs the ledger operations and the pipeline of events and judges a run. |
+| `load/` | The k6 scenario, the budgets and the harness that places the bets, publishes the line and the players, reads the events and judges a run. |
 | `.github/workflows/ci.yml` | CI. |
 | `docs/spec/` | How the system works: domains and mechanisms (in Russian). |
 | `docs/features/` | The plan: stages `RM-0001` to `RM-0011` with acceptance criteria (in Russian). |
