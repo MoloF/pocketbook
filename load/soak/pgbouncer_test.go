@@ -214,7 +214,7 @@ func TestPoolsToWatch(t *testing.T) {
 		load    = "postgres://wallet:" + passwordOfTheTest + "@127.0.0.1:6432/wallet_load?sslmode=disable"
 		console = "postgres://pgbouncer_stats:" + passwordOfTheTest + "@127.0.0.1:6432/pgbouncer?sslmode=disable"
 	)
-	withBets := profile{Name: "soak", BetRate: 50, ReadRate: 20, LineRate: 100, PlayerRate: 1}
+	withBets := profile{Name: "soak", BetRate: 50, ReadRate: 20, FeedRate: 100, PlayerRate: 1}
 	requestsOnly := profile{Name: "smoke"}
 	tests := []struct {
 		name    string
@@ -361,19 +361,22 @@ func TestReadPoolsFromTheConsole(t *testing.T) {
 }
 
 // The service gets its own two connection strings and none of the others:
-// the one of the load and the one of the console are of no use to it.
+// the one of the load, the one of the console and the passwords of Redis are
+// of no use to it.
 func TestServiceEnvKeepsTheOtherConnectionStringsOut(t *testing.T) {
 	t.Setenv(serviceDSNVariable, "postgres://wallet:from-make@db/wallet")
 	t.Setenv(workerDSNVariable, "postgres://wallet:from-make@db/wallet_worker")
 	t.Setenv(loadDSNVariable, "postgres://wallet:secret@db/wallet_load")
 	t.Setenv(statsDSNVariable, "postgres://pgbouncer_stats:secret@db/pgbouncer")
+	t.Setenv(lineRedisPasswordVariable, passwordOfTheTest)
+	t.Setenv(redisPasswordVariable, passwordOfTheTest)
 
 	env := serviceEnv(config{ServiceDSN: "postgres://wallet:given@db/wallet", WorkerDSN: "postgres://wallet:given@db/wallet_worker"})
 	got := map[string][]string{}
 	for _, entry := range env {
 		name, value, _ := strings.Cut(entry, "=")
 		switch name {
-		case loadDSNVariable, statsDSNVariable:
+		case loadDSNVariable, statsDSNVariable, lineRedisPasswordVariable, redisPasswordVariable:
 			t.Errorf("the service gets %s", name)
 		case serviceDSNVariable, workerDSNVariable:
 			got[name] = append(got[name], value)

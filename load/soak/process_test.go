@@ -75,7 +75,7 @@ func TestHaltStopsTheChild(t *testing.T) {
 			client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: time.Second}
 			healthzURL := "http://" + addr + "/healthz"
 			// Once the child answers, it has decided what SIGTERM does to it.
-			if err := waitReady(context.Background(), client, c, healthzURL); err != nil {
+			if err := waitReady(context.Background(), client, c, "the child", healthzURL, startTimeout); err != nil {
 				t.Fatalf("the child did not start: %v", err)
 			}
 

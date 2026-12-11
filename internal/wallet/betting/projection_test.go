@@ -12,6 +12,7 @@ import (
 
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
 	playerv1 "github.com/MoloF/pocketbook/gen/pocketbook/player/v1"
+	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
@@ -126,6 +127,42 @@ func TestLineStatesInAnyOrderGiveOneState(t *testing.T) {
 		if code, current := line.check(selection, mustAmount("2")); current.String() != "1.9" {
 			t.Fatalf("round %d: a bet at 2 = %s with the odds %s now, want ODDS_CHANGED with 1.9", round, code, current)
 		}
+	}
+}
+
+// DEC-100115: a tombstone of line.odds takes its selection out of the copy,
+// whatever version it had, and a bet on it is refused as on a market that
+// takes no bets. The copy holds one selection fewer: its memory is bounded by
+// the selections line-service still has.
+func TestTombstoneRemovesTheSelection(t *testing.T) {
+	f := newFixture(t)
+	if response, err := f.place(f.request()); err != nil || response.GetAccepted() == nil {
+		t.Fatalf("PlaceBet before the tombstone = %v, %v; want it accepted", response, err)
+	}
+	before := f.line.Selections()
+
+	at := Position{Partition: 0, Offset: f.offset, Written: f.clock.Now(), End: f.offset + 1}
+	if err := f.line.Remove(f.selection.String(), at); err != nil {
+		t.Fatalf("Remove = %v", err)
+	}
+	if got := f.line.Selections(); got != before-1 {
+		t.Errorf("the copy holds %d selections after the tombstone, want %d", got, before-1)
+	}
+	response, err := f.place(f.request())
+	if err != nil {
+		t.Fatalf("PlaceBet after the tombstone: %v", err)
+	}
+	if code := response.GetRejected().GetCode(); code != walletv1.PlaceBetRejectionCode_PLACE_BET_REJECTION_CODE_MARKET_SUSPENDED {
+		t.Errorf("PlaceBet after the tombstone = %v, want MARKET_SUSPENDED", response)
+	}
+	// A tombstone of a selection the copy does not have changes nothing and
+	// is no error: the copy may have started after the market closed.
+	if err := f.line.Remove(uuid.NewString(), Position{Offset: at.Offset + 1, End: at.Offset + 2}); err != nil {
+		t.Errorf("Remove of an unknown selection = %v, want nil", err)
+	}
+	// A tombstone whose key is no selection cannot be read.
+	if err := f.line.Remove("home", Position{Offset: at.Offset + 2, End: at.Offset + 3}); !errors.Is(err, ErrInvalidState) {
+		t.Errorf("Remove of the key \"home\" = %v, want ErrInvalidState", err)
 	}
 }
 

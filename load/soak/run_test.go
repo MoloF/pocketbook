@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -24,9 +25,12 @@ import (
 )
 
 // The tests of run start real processes. The test binary plays all of them:
-// started with childEnv set, it is wallet-service when it has no arguments,
-// k6 when its first argument is "run" and the harness itself when it is
-// harnessArg. The other variables tell the stand-ins how to misbehave.
+// started with childEnv set, it is k6 when its first argument is "run", the
+// harness itself when it is harnessArg, and otherwise the service whose
+// address it was given — line-service with LINE_HTTP_ADDR, feed-simulator
+// with FEED_HTTP_ADDR, wallet-service with WALLET_HTTP_ADDR. The harness
+// gives each child exactly one of the three. The other variables tell the
+// stand-ins how to misbehave.
 const (
 	childEnv = "SOAK_TEST_CHILD"
 	// harnessArg comes before the flags of the harness; the rest of the
@@ -65,6 +69,12 @@ const (
 	// k6SawTheConnectionString is the exit code of the stand-in k6 that
 	// finds the connection string of the service in its environment.
 	k6SawTheConnectionString = 9
+	// childSawASecret is the exit code of a stand-in that finds a secret of
+	// the run in its environment that it has no use for.
+	childSawASecret = 8
+	// lineSelectionsEnv is what the stand-in line-service reports as
+	// line_selections; 0 unless set.
+	lineSelectionsEnv = "SOAK_TEST_LINE_SELECTIONS"
 
 	// standInLifetime is how long the stand-in service runs at the most. No
 	// test needs it for longer than its load of 30 s.
@@ -91,6 +101,12 @@ func TestMain(m *testing.M) {
 			os.Args = append(os.Args[:1], os.Args[2:]...)
 			os.Exit(realMain())
 		}
+		if addr := os.Getenv("LINE_HTTP_ADDR"); addr != "" {
+			os.Exit(standInLine(addr))
+		}
+		if addr := os.Getenv("FEED_HTTP_ADDR"); addr != "" {
+			os.Exit(standInFeed(addr))
+		}
 		os.Exit(standInService())
 	}
 	os.Exit(standtest.Run(m, standtest.Config{
@@ -100,7 +116,93 @@ func TestMain(m *testing.M) {
 			Histories: standtest.ServiceHistories("wallet", "idem", "inbox", "outbox"),
 		},
 		Kafka: true,
+		Redis: true,
 	}, func(stand *standtest.Stand) { theStand = stand }))
+}
+
+// chainTopicsOnce makes the two topics of the chain in the Kafka of the
+// package: the harness reads them from their ends, and the broker of the
+// tests creates no topic by itself.
+var chainTopicsOnce sync.Once
+
+func chainTopics(t *testing.T) {
+	t.Helper()
+	chainTopicsOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		for _, topic := range []string{feedTopic, lineTopic} {
+			theStand.CreateTopic(ctx, t, topic, 1)
+		}
+	})
+}
+
+// serveUntilStopped answers the routes on addr until SIGTERM, and returns
+// the exit code of the stand-in.
+func serveUntilStopped(addr string, mux *http.ServeMux) int {
+	terminated := make(chan os.Signal, 1)
+	signal.Notify(terminated, syscall.SIGTERM)
+
+	var listenConfig net.ListenConfig
+	listener, err := listenConfig.Listen(context.Background(), "tcp", addr)
+	if err != nil {
+		return 2
+	}
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: time.Second}
+	go func() { _ = server.Serve(listener) }()
+
+	select {
+	case <-terminated:
+		return 0
+	case <-time.After(standInLifetime):
+		return 5
+	}
+}
+
+// sawASecret reports whether the environment holds one of the secrets of the
+// run: a stand-in that must not have it exits with childSawASecret.
+func sawASecret(variables ...string) bool {
+	for _, variable := range variables {
+		if os.Getenv(variable) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// standInLine answers /healthz and /metrics like line-service. It needs the
+// password of its user of Redis and no connection string, and none of the
+// harness's own secrets.
+func standInLine(addr string) int {
+	if sawASecret(serviceDSNVariable, workerDSNVariable, loadDSNVariable, statsDSNVariable, redisPasswordVariable) ||
+		os.Getenv(lineRedisPasswordVariable) == "" {
+		return childSawASecret
+	}
+	selections, _ := strconv.Atoi(os.Getenv(lineSelectionsEnv))
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, fmt.Sprintf(lineMetricsFormat, selections, float64(time.Now().UnixNano())/float64(time.Second)))
+	})
+	return serveUntilStopped(addr, mux)
+}
+
+// standInFeed answers /healthz and /metrics like feed-simulator. It needs a
+// seed and nothing secret at all.
+func standInFeed(addr string) int {
+	if sawASecret(serviceDSNVariable, workerDSNVariable, loadDSNVariable, statsDSNVariable,
+		redisPasswordVariable, lineRedisPasswordVariable) || os.Getenv("FEED_SEED") == "" {
+		return childSawASecret
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, feedMetricsText)
+	})
+	if code := serveUntilStopped(addr, mux); code != 0 {
+		return code
+	}
+	stopCode, _ := strconv.Atoi(os.Getenv(feedStopCodeEnv))
+	return stopCode
 }
 
 // newDatabase gives the test a database of its own and returns the
@@ -126,6 +228,7 @@ func standInService() int {
 		signal.Notify(terminated, syscall.SIGTERM)
 	}
 
+	selections, _ := strconv.Atoi(os.Getenv(lineSelectionsEnv))
 	failedScrape, _ := strconv.ParseInt(os.Getenv(serviceFailScrapeEnv), 10, 64)
 	var scrapes atomic.Int64
 	violations, _ := strconv.Atoi(os.Getenv(serviceViolationsEnv))
@@ -152,7 +255,7 @@ func standInService() int {
 		if time.Now().Before(violationsFrom) {
 			found = 0
 		}
-		_, _ = io.WriteString(w, processMetricsText+fmt.Sprintf(ledgerMetricsFormat, found, lastCheck)+watchdogText)
+		_, _ = io.WriteString(w, processMetricsText+fmt.Sprintf(ledgerMetricsFormat, found, lastCheck, selections)+watchdogText)
 	})
 
 	var listenConfig net.ListenConfig
@@ -225,7 +328,8 @@ func standInK6(args []string) int {
 const passwordOfTheTest = "pa55word-of-the-test"
 
 // harness is a run of the harness prepared by a test: a stand that answers,
-// a free address for the service and the test binary in both roles.
+// a free address for every process it starts and the test binary in all of
+// their roles.
 type harness struct {
 	cfg config
 }
@@ -250,13 +354,26 @@ func newHarness(t *testing.T, profileName, profiles string) *harness {
 		ServicePath:        self,
 		ServiceAddr:        freeAddr(t),
 		ServiceGRPCAddr:    freeAddr(t),
+		LinePath:           self,
+		LineAddr:           freeAddr(t),
+		FeedPath:           self,
+		FeedAddr:           freeAddr(t),
 		K6Path:             self,
 		TracesEndpoint:     "http://127.0.0.1:4318/v1/traces",
 		CollectorHealthURL: collector.URL,
 		ReportsDir:         filepath.Join(t.TempDir(), "reports"),
 		SampleEvery:        20 * time.Millisecond,
 		ReconcileEvery:     20 * time.Millisecond,
-		KafkaBroker:        theStand.KafkaBrokers(t)[0],
+		// The waits at the end of a run are the service's own numbers: the
+		// tests use short ones, as with the checks of the ledger.
+		LineRemoveAfter:   200 * time.Millisecond,
+		CatalogSyncEvery:  20 * time.Millisecond,
+		KafkaBroker:       theStand.KafkaBrokers(t)[0],
+		RedisAddr:         theStand.RedisAddr(t),
+		RedisUser:         "line_load",
+		RedisPoolSize:     2,
+		RedisPassword:     theStand.RedisPassword(t, "line_load"),
+		LineRedisPassword: theStand.RedisPassword(t, "line"),
 	}}
 }
 
@@ -275,14 +392,21 @@ func freeAddr(t *testing.T) string {
 	return addr
 }
 
-// run runs the harness and fails the test if it leaves the service running.
+// run runs the harness and fails the test if it leaves any of the processes
+// it started running.
 func (h *harness) run(ctx context.Context, t *testing.T) (passed bool, err error) {
 	t.Helper()
 	passed, err = run(ctx, h.cfg, log.New(io.Discard, "", 0))
 
 	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: time.Second}
-	if answers(context.Background(), client, "http://"+h.cfg.ServiceAddr+"/healthz") == nil {
-		t.Error("the service still answers after the run: the harness left it running")
+	for name, addr := range map[string]string{
+		walletProcess: h.cfg.ServiceAddr,
+		lineProcess:   h.cfg.LineAddr,
+		feedProcess:   h.cfg.FeedAddr,
+	} {
+		if answers(context.Background(), client, "http://"+addr+"/healthz") == nil {
+			t.Errorf("%s still answers after the run: the harness left it running", name)
+		}
 	}
 	return passed, err
 }
@@ -338,9 +462,9 @@ const (
 	withLedgerBudgets = `{"smoke": {"rate": 10, "duration": "1s", "budgets": {
 		"errors": 0, "ledger_invariant_violations": 0, "reconcile_age_worst_s": 0.5, "pool_in_use_share": 0.9}}}`
 
-	// A profile that places bets: what the stand-in service, which has no
-	// gRPC API, cannot take.
-	withBets = `{"smoke": {"rate": 10, "bet_rate": 10, "read_rate": 1, "line_rate": 1, "player_rate": 1, "duration": "1s", "budgets": {
+	// A profile that places bets, and so has a feed: what the stand-in
+	// service, which has no gRPC API, cannot take.
+	withBets = `{"smoke": {"rate": 10, "bet_rate": 10, "read_rate": 1, "feed_rate": 1, "player_rate": 1, "duration": "1s", "budgets": {
 		"errors": 0, "bet_errors": 0}}}`
 )
 
@@ -492,7 +616,7 @@ func TestRunJudgesTheLoad(t *testing.T) {
 
 func TestLastSample(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, processMetricsText+fmt.Sprintf(ledgerMetricsFormat, 3, 0))
+		_, _ = io.WriteString(w, processMetricsText+fmt.Sprintf(ledgerMetricsFormat, 3, 0, 480))
 	}))
 	defer server.Close()
 	client := &http.Client{Transport: &http.Transport{}, Timeout: 5 * time.Second}
@@ -571,6 +695,111 @@ func TestK6EnvLeavesTheConnectionStringsOut(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Every child gets the secrets it needs and no other: a password or a
+// connection string is not handed to a process that has no use for it. The
+// password of the harness's own user of Redis stays with the harness.
+func TestEachChildGetsOnlyTheSecretsItNeeds(t *testing.T) {
+	// The environment of the harness holds every secret, as `make load`
+	// hands it over.
+	for _, variable := range secretVariables {
+		t.Setenv(variable, "from-the-environment")
+	}
+	cfg := config{
+		ServiceDSN:        "postgres://wallet:given@db/wallet",
+		WorkerDSN:         "postgres://wallet:given@db/wallet_worker",
+		LineRedisPassword: "the-password-of-line",
+		RedisPassword:     "the-password-of-the-load",
+		ServiceAddr:       "0.0.0.0:8081",
+		LineAddr:          "0.0.0.0:8082",
+		FeedAddr:          "0.0.0.0:8083",
+		KafkaBroker:       "localhost:9092",
+		LineRemoveAfter:   30 * time.Second,
+		CatalogSyncEvery:  time.Second,
+	}
+	p := profile{FeedRate: 100}
+
+	tests := []struct {
+		name string
+		env  []string
+		// want are the variables the child must have, with their values;
+		// wantAbsent those it must not have at all.
+		want       map[string]string
+		wantAbsent []string
+	}{
+		{
+			name: "wallet-service: its two connection strings",
+			env:  serviceEnv(cfg),
+			want: map[string]string{
+				serviceDSNVariable: cfg.ServiceDSN,
+				workerDSNVariable:  cfg.WorkerDSN,
+				"WALLET_HTTP_ADDR": cfg.ServiceAddr,
+			},
+			wantAbsent: []string{loadDSNVariable, statsDSNVariable, lineRedisPasswordVariable, redisPasswordVariable},
+		},
+		{
+			name: "line-service: the password of its user of Redis",
+			env:  lineEnv(cfg),
+			want: map[string]string{
+				lineRedisPasswordVariable:    cfg.LineRedisPassword,
+				"LINE_HTTP_ADDR":             cfg.LineAddr,
+				"LINE_KAFKA_BROKERS":         cfg.KafkaBroker,
+				"LINE_REMOVE_AFTER":          "30s",
+				"LINE_CATALOG_SYNC_INTERVAL": "1s",
+				"LINE_SHUTDOWN_TIMEOUT":      serviceShutdown.String(),
+			},
+			wantAbsent: []string{serviceDSNVariable, workerDSNVariable, loadDSNVariable, statsDSNVariable, redisPasswordVariable},
+		},
+		{
+			name: "feed-simulator: no secret at all, and the scenario of the run",
+			env:  feedEnv(cfg, p, 7),
+			want: map[string]string{
+				"FEED_SEED":          "7",
+				"FEED_RATE":          "100",
+				"FEED_HTTP_ADDR":     cfg.FeedAddr,
+				"FEED_KAFKA_BROKERS": cfg.KafkaBroker,
+			},
+			wantAbsent: []string{
+				serviceDSNVariable, workerDSNVariable, loadDSNVariable, statsDSNVariable,
+				lineRedisPasswordVariable, redisPasswordVariable,
+			},
+		},
+		{
+			name: "k6: nothing but the requests it sends",
+			env:  k6Env(os.Environ()),
+			wantAbsent: []string{
+				serviceDSNVariable, workerDSNVariable, loadDSNVariable, statsDSNVariable,
+				lineRedisPasswordVariable, redisPasswordVariable,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for name, want := range tt.want {
+				if got, set := lastValueOf(tt.env, name); !set || got != want {
+					t.Errorf("%s = %q (set: %v), want %q", name, got, set, want)
+				}
+			}
+			for _, name := range tt.wantAbsent {
+				if got, set := lastValueOf(tt.env, name); set {
+					t.Errorf("the child gets %s = %q, want it left out", name, got)
+				}
+			}
+		})
+	}
+}
+
+// lastValueOf is the value a list of KEY=value strings gives a variable: the
+// last one, as the environment of a process takes it.
+func lastValueOf(environ []string, name string) (value string, set bool) {
+	for _, entry := range environ {
+		if key, found, _ := strings.Cut(entry, "="); key == name {
+			value, set = found, true
+		}
+	}
+	return value, set
 }
 
 // An interrupt must stop both processes and end the run without waiting for
@@ -706,11 +935,13 @@ func TestRunRefuses(t *testing.T) {
 		},
 		{
 			// The stand-in service has no gRPC API: a service that never
-			// opens to bets is not waited for longer than its start.
+			// opens to bets is not waited for longer than its start. The
+			// chain is up by then, and the harness stops it with the rest.
 			name:    "bets with a service that never takes them",
 			profile: "smoke",
 			change: func(t *testing.T, h *harness) {
 				t.Setenv(k6SummaryEnv, cleanSummary)
+				chainTopics(t)
 				h.cfg.BudgetsPath = writeBudgets(t, withBets)
 				h.cfg.WorkerDSN = "postgres://wallet@db/wallet_worker"
 				h.cfg.LoadDSN = newDatabase(t)

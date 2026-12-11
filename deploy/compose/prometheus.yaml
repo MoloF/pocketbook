@@ -10,3 +10,9 @@ scrape_configs:
   - job_name: wallet
     static_configs:
       - targets: ["host.docker.internal:8081"]
+  - job_name: line
+    static_configs:
+      - targets: ["host.docker.internal:8082"]
+  - job_name: feed-simulator
+    static_configs:
+      - targets: ["host.docker.internal:8083"]

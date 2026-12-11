@@ -37,12 +37,16 @@ func realMain() int {
 	logger := log.New(os.Stdout, "load: ", 0)
 
 	cfg := config{
-		SampleEvery:    sampleEvery,
-		ReconcileEvery: reconcileEvery,
-		ServiceDSN:     os.Getenv(serviceDSNVariable),
-		WorkerDSN:      os.Getenv(workerDSNVariable),
-		LoadDSN:        os.Getenv(loadDSNVariable),
-		StatsDSN:       os.Getenv(statsDSNVariable),
+		SampleEvery:       sampleEvery,
+		ReconcileEvery:    reconcileEvery,
+		LineRemoveAfter:   lineRemoveAfter,
+		CatalogSyncEvery:  catalogSyncEvery,
+		ServiceDSN:        os.Getenv(serviceDSNVariable),
+		WorkerDSN:         os.Getenv(workerDSNVariable),
+		LoadDSN:           os.Getenv(loadDSNVariable),
+		StatsDSN:          os.Getenv(statsDSNVariable),
+		RedisPassword:     os.Getenv(redisPasswordVariable),
+		LineRedisPassword: os.Getenv(lineRedisPasswordVariable),
 	}
 	flag.StringVar(&cfg.Profile, "profile", "smoke", "profile of the budgets file to run: smoke or soak")
 	flag.StringVar(&cfg.BudgetsPath, "budgets", "load/healthz.budgets.json", "file with the profiles and their budgets")
@@ -53,6 +57,15 @@ func realMain() int {
 	// the bridge gateway, where a service bound to 127.0.0.1 does not listen.
 	flag.StringVar(&cfg.ServiceAddr, "service-addr", "0.0.0.0:8081", "address the service is started on")
 	flag.StringVar(&cfg.ServiceGRPCAddr, "service-grpc-addr", "127.0.0.1:9081", "address the gRPC API of the service is started on")
+	flag.StringVar(&cfg.LinePath, "line", "bin/line", "line-service binary")
+	// Every interface, as the service: the Prometheus of the stand scrapes
+	// both from a container (deploy/compose/prometheus.yaml).
+	flag.StringVar(&cfg.LineAddr, "line-addr", "0.0.0.0:8082", "address line-service is started on")
+	flag.StringVar(&cfg.FeedPath, "feed", "bin/feed-simulator", "feed-simulator binary")
+	flag.StringVar(&cfg.FeedAddr, "feed-addr", "0.0.0.0:8083", "address feed-simulator is started on")
+	flag.StringVar(&cfg.RedisAddr, "redis", "localhost:6379", "address of the shared Redis of the stand")
+	flag.StringVar(&cfg.RedisUser, "redis-user", "line_load", "ACL user of Redis the harness reads the catalog as")
+	flag.IntVar(&cfg.RedisPoolSize, "redis-pool", 2, "connections to Redis the harness may open")
 	flag.StringVar(&cfg.K6Path, "k6", "bin/k6", "k6 binary")
 	flag.StringVar(&cfg.TracesEndpoint, "traces-endpoint", "http://localhost:4318/v1/traces", "Collector endpoint the service exports spans to")
 	flag.StringVar(&cfg.CollectorHealthURL, "collector-health", "http://127.0.0.1:13133/", "health endpoint of the Collector of the stand")

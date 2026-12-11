@@ -198,6 +198,33 @@ func TestSendHeaders(t *testing.T) {
 	}
 }
 
+// A message without a payload is a tombstone: a record with no value, which
+// compaction takes for the removal of its key, and with the event-type header
+// like any other message of its topic. line-service removes a selection from
+// line.odds this way. A record with an empty value instead of none would be
+// kept by compaction as the last state of the key.
+func TestSendWritesAMessageWithoutPayloadAsATombstone(t *testing.T) {
+	ctx := testContext(t)
+	topic := theStand.NewTopic(ctx, t, 1)
+	producer := newTestProducer(t)
+
+	confirmed, err := producer.Send(ctx, []Message{{Topic: topic, Key: "selection-1", EventType: stringEvent}})
+	if err != nil || confirmed != 1 {
+		t.Fatalf("Send = %d, %v; want 1, nil", confirmed, err)
+	}
+
+	record := readAll(ctx, t, topic, 1)[0]
+	if record.Value != nil {
+		t.Errorf("the value of the record is %q, want none: a record with an empty value is no tombstone", record.Value)
+	}
+	if string(record.Key) != "selection-1" {
+		t.Errorf("the key of the record is %q, want selection-1", record.Key)
+	}
+	if got := header(record, HeaderEventType); got != stringEvent {
+		t.Errorf("%s header = %q, want %q", HeaderEventType, got, stringEvent)
+	}
+}
+
 // A message that could not be consumed is not sent, and neither is anything
 // else of its batch.
 func TestSendRejectsAMessageItMustNotSend(t *testing.T) {

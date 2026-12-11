@@ -116,10 +116,14 @@ func TestBufRejectsBreakingChanges(t *testing.T) {
 			wantRule: "MESSAGE_NO_DELETE",
 		},
 		{
+			// A file no other file refers to: the package of one that another
+			// file uses, such as the events of the line with the status the
+			// catalog names, would leave that one without its types, and buf
+			// would stop at compiling it.
 			name: "the package of a file changes",
-			file: "pocketbook/line/v1/events.proto",
+			file: "pocketbook/feed/v1/events.proto",
 			edits: []edit{
-				{old: "package pocketbook.line.v1;", new: "package pocketbook.line.v2;"},
+				{old: "package pocketbook.feed.v1;", new: "package pocketbook.feed.v2;"},
 			},
 			wantCode: bufReportedFindings,
 			wantRule: "FILE_SAME_PACKAGE",

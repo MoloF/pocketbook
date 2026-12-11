@@ -3,15 +3,18 @@
 A bet acceptance and settlement core in Go. The project rests on one rule: money and
 events are neither lost nor duplicated, whatever fails.
 
-**Status: stage 5 of 11, bet placement.** `wallet-service` takes a bet over gRPC: it checks
-the bet against its copies of the line and of the player, and writes the idempotency key,
-the bet, the hold of its stake and the events `BetAccepted` and `BalanceChanged` in one
-transaction; Kafka starts after the answer. What works:
+**Status: stage 6 of 11, the feed and the line.** `feed-simulator` publishes a reproducible
+feed of odds and results, `line-service` turns it into the line in memory, writes it to
+`line.odds` and keeps a catalog of the matches in Redis, and `wallet-service` takes a bet
+over gRPC against its copy of that line: it checks the bet against its copies of the line
+and of the player, and writes the idempotency key, the bet, the hold of its stake and the
+events `BetAccepted` and `BalanceChanged` in one transaction; Kafka starts after the
+answer. What works:
 
 - a local stand in one command: PostgreSQL with the schemas, the role and the tables of
   `wallet-service`, PgBouncer in transaction mode, Kafka with the seven topics of the
-  services and the two dead-letter topics of `wallet-service`, Redis, Keycloak and the
-  observability stack;
+  services and the dead-letter topics of their consumers, Redis with a user and a pool
+  of its own for every program, Keycloak and the observability stack;
 - the ledger, `internal/wallet/ledger`: double-entry accounts in `numeric(36,18)`, six
   operations, each idempotent by its key, a balance per player and currency, and the
   money type `pkg/money` that has no float in it;
@@ -28,15 +31,21 @@ transaction; Kafka starts after the answer. What works:
 - the service checks the invariants of the ledger in the background and publishes what
   it finds as metrics, next to `/healthz`, `/metrics`, a trace for every HTTP request and
   JSON logs that carry the trace identifiers; a watchdog reports a loop that hangs;
+- the line, `internal/feedsim` and `internal/line`: a feed simulator whose scenario is a
+  function of its seed, and line-service, which applies an update only over an older
+  version of the feed, puts the margin on the odds, decides the status of a market itself,
+  forgets a closed market with tombstones, reads the line back from `line.odds` at every
+  start and keeps the catalog in Redis (see [Line](#line));
 - the contracts the services talk through, in `proto/`: the gRPC API of
   `wallet-service` and `player-service` and the nine Kafka events, with the Go code
   generated from them and a check that rejects a breaking change;
-- a smoke and a soak load profile that place bets through the service while k6 sends
-  requests: the harness publishes the line and the players in place of their owners,
-  calls the gRPC API in place of the BFF, reads the events the service sends and checks
-  every bet in the database at the end; the soak run writes a report and fails when a
-  recorded budget is exceeded, a key gets two answers, an event is lost or has a second
-  effect;
+- a smoke and a soak load profile that run the chain feed-simulator, line-service and
+  wallet-service and place bets through it while k6 sends requests: the harness
+  publishes the players in place of their owner, calls the gRPC API in place of the BFF,
+  reads the line, the feed and the events the services send, checks every bet in the
+  database and the catalog in Redis at the end, and waits until the line is empty; the
+  soak run writes a report and fails when a recorded budget is exceeded, a key gets two
+  answers, an event or an update of the feed is lost;
 - a kind cluster created through Terraform, the first layer of the full stand;
 - CI that runs all of the above on every pull request.
 
@@ -95,8 +104,8 @@ something already answers there, so a service started by hand has to be stopped 
 | `make lint` | Generates the same code; then golangci-lint with the import boundaries, a proof that every fixture breaking a boundary is rejected, and a proof that every call that builds money from a float or turns it into one is rejected; then `terraform fmt -check`, `terraform validate` and tflint for `infra/`. |
 | `make proto` | Generates the same code, then `buf lint` and `buf breaking` against the local branch `main`. See [Contracts](#contracts). |
 | `make migrate` | For every `internal/<service>/migrations/`: applies with goose the migrations of the shared packages the service uses, then those of the service, each as a history of its own in the schema of the service, by the connection string of the migrations, to PostgreSQL directly. With nothing new to apply it says so, once a history, and returns 0. Needs `make up`, which also calls it. See [Migrations](#migrations). |
-| `make load` | Smoke profile: 30 s of `GET /healthz` at 20 requests/s and 10 bets a second over gRPC, with the line and the players the harness publishes; then 6 s until the last sample, 36 s in all. Nine budgets: zero errors of the requests and of the calls of the API, no key with two answers, no event lost or with a second effect, zero violations of the ledger invariants, a last successful check of them no older than 15 s, no stall of the watchdog, no client waiting over 100 ms for a server connection in any pool of PgBouncer; and every rule of `PlaceBet` but `LINE_STALE` has to answer once. Generates the code first. Needs `make up`. |
-| `make load PROFILE=soak` | Soak run: 5 minutes of 100 requests/s and 50 bets a second, 306 s with the last sample; a report in `load/reports/`, a non-zero exit code when one of the thirty-one budgets is exceeded. Needs `make up`. See [Soak numbers](#soak-numbers). |
+| `make load` | Smoke profile: starts line-service, feed-simulator at 20 updates/s and wallet-service; 30 s of `GET /healthz` at 20 requests/s and 10 bets a second over gRPC against the line the harness reads from `line.odds`, with the players it publishes; then 6 s until the last sample, the end of the feed, the comparison of the catalog and the wait for an empty line, about two minutes in all. Thirteen budgets: zero errors of the requests and of the calls of the API, no key with two answers, no event lost or with a second effect, zero violations of the ledger invariants, a last successful check of them no older than 15 s, no stall of a watchdog, no message sent to a dead-letter topic by any consumer group, no client waiting over 100 ms for a server connection in any pool of PgBouncer, no update of the feed lost, no version of the line that goes back, no difference between the catalog and the line; and every rule of `PlaceBet` but `LINE_STALE` has to answer once. Generates the code first. Needs `make up`. |
+| `make load PROFILE=soak` | Soak run: the same chain, 5 minutes of 100 requests/s, 50 bets and 100 updates of the feed a second; a report in `load/reports/`, a non-zero exit code when one of the fifty-one budgets is exceeded. Needs `make up`. See [Soak numbers](#soak-numbers). |
 | `make infra-up` | Creates the kind cluster `pocketbook` through Terraform and returns 0 only when its node is Ready. |
 | `make infra-down` | Removes the cluster. |
 
@@ -199,11 +208,43 @@ PgBouncer of the stand, holds the four server connections of `wallet_worker` in 
 transactions and requires a bet to pass within 200 ms without a wait in the pool of the
 requests, while the relay waits.
 
+### Redis
+
+One Redis serves every program of the stand that needs it (DEC-100116); `line-service`
+is its first writer, with the catalog of the line under the keys `catalog:*`. Its limits
+are written out in `deploy/compose/redis/redis.conf`: `maxclients` 32, `maxmemory` 64mb
+with `noeviction`, an output buffer of a client cut at 16 MB at once or 8 MB for 30 s, no
+snapshot and no append-only file. What one server does not give is isolation: until
+stage 7 a program can take the memory or the connections of another, and that risk is
+accepted.
+
+A program logs in as an ACL user of its own, `deploy/compose/redis/users.acl`, with the
+keys it may touch and the commands it may run; `start.sh` writes the file with the
+passwords of `.env` when the container starts. Pub/sub is open to nobody.
+
+| User | Keys | Commands | Pool |
+| --- | --- | --- | --- |
+| `default` | none | `PING`: the healthcheck, without a password | — |
+| `line` | `catalog:*` | `PING`, `GET`, `SET`, `DEL`, `MULTI`, `EXEC`, `DISCARD` | `LINE_REDIS_POOL_SIZE` 4 |
+| `line_load` | `catalog:*` | `PING`, `GET`, `MGET`, `INFO`: the load harness reads the catalog and the memory of the server | `LINE_LOAD_REDIS_POOL_SIZE` 2 |
+| `admin` | all | all: the job `stand` of CI and the tests | `ADMIN_REDIS_POOL_SIZE` 1 |
+
+Redis limits the clients of the whole server and not those of a user, so the pools are
+counted out: 4 + 2 + 1 = 7 of the 28 that `maxclients` leaves once 4 are kept for the
+healthcheck and a `redis-cli`. `TestRedisLimitsOfTheStand` in `pkg/standtest` reads
+`compose.yaml`, `redis.conf`, `users.acl` and `.env.example` and fails when a limit is
+missing, the server keeps data, `default` may do more than `PING`, a user other than
+`admin` has every key or every command, a user has no pool or no password variable, or
+the pools no longer fit; each rule is proved by breaking a copy of the files. The tests
+of the packages start Redis of the same image with the same files, and the job `stand`
+asks the running server once more.
+
 ### Topics
 
 `make up` declares the seven topics of the services (the table in
-[Contracts](#contracts)) and the two dead-letter topics of `wallet-service`,
-`player.events.dlq` and `line.odds.dlq`: once the broker is ready, it runs
+[Contracts](#contracts)) and the dead-letter topics of the consumers that run:
+`player.events.dlq` and `line.odds.dlq` of `wallet-service`, `feed.odds.dlq` and
+`feed.results.dlq` of `line-service`. Once the broker is ready, it runs
 `deploy/compose/kafka/topics.sh` inside the Kafka container.
 
 - Every topic has 12 partitions and one replica. `line.odds` and `player.events` are
@@ -211,10 +252,16 @@ requests, while the relay waits.
   needs only the last value of a key. The others are not (`delete`): a dead-letter
   topic neither, whatever its source, because every message in it is an alert of its
   own.
+- `line.odds` carries its compaction on the topic itself: `segment.ms` 600000, so the
+  segment written last, which is never compacted, is closed every ten minutes and the
+  reading at a start does not grow with the uptime; `min.cleanable.dirty.ratio` 0.1;
+  `delete.retention.ms` 3600000, so a tombstone stays an hour, longer than any reading
+  from the start, and no reader misses the removal of a selection.
 - The list is in the script. It creates what is missing and then checks every topic of
-  the list: a topic that exists with other partitions or another policy fails `make up`
-  with a line that names it. The stand keeps no data, so `make down` and `make up` put
-  it right.
+  the list: a topic that exists with other partitions, another policy or other settings
+  fails `make up` with a line that names it. The stand keeps no data, so `make down` and
+  `make up` put it right. A test of `pkg/standtest` runs the script against a broker of
+  the image of the stand.
 - The broker creates no topic by itself (`KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"` in
   `compose.yaml`). A mistyped name in a client is an error, not a new topic with the
   defaults of the broker.
@@ -346,6 +393,8 @@ service has taken its port, and the database after the endpoint: the service wai
 | Port | Who listens | Variable |
 | --- | --- | --- |
 | 8081 | `wallet` service, on the host | `WALLET_HTTP_ADDR`; fixed under `make load` |
+| 8082 | `line` service, on the host | `LINE_HTTP_ADDR` |
+| 8083 | `feed-simulator`, on the host | `FEED_HTTP_ADDR` |
 | 9081 | `wallet` service, gRPC, on the host | `WALLET_GRPC_ADDR`; `make load` gives it to the harness and the service |
 | 5432 | PostgreSQL | `POSTGRES_PORT`, and the port inside `WALLET_POSTGRES_MIGRATE_DSN` |
 | 6432 | PgBouncer | `PGBOUNCER_PORT`, and the port inside `WALLET_POSTGRES_DSN`, `WALLET_WORKER_POSTGRES_DSN`, `WALLET_LOAD_POSTGRES_DSN` and `PGBOUNCER_STATS_DSN` |
@@ -374,6 +423,43 @@ listens where `WALLET_HTTP_ADDR` in its own environment says. `make load` always
 the service on `0.0.0.0:8081`, whatever `.env` and the environment say, so that
 Prometheus inside the stand can scrape it at `host.docker.internal:8081`. A load run
 therefore needs port 8081 free.
+
+### line-service and feed-simulator
+
+The two programs read their configuration the same way as `wallet-service`: `Config` in
+`internal/line/config.go` and in `internal/feedsim`, filled from the environment by the
+tags, with the defaults of `.env.example` and a `Validate()` that names the variable of a
+broken rule. Neither reads `.env` itself:
+
+```bash
+(set -a; . ./.env; go run ./cmd/line)            # needs LINE_REDIS_PASSWORD
+(set -a; . ./.env; go run ./cmd/feed-simulator)  # needs FEED_SEED
+```
+
+| Variable | Value in `.env.example` | Meaning |
+| --- | --- | --- |
+| `LINE_HTTP_ADDR` | `127.0.0.1:8082` | `/healthz`, 200 once the line is read back, and `/metrics`. |
+| `LINE_SHUTDOWN_TIMEOUT` | `10s` | Time the service has to stop. |
+| `LINE_KAFKA_BROKERS` | `localhost:9092` | The brokers of Kafka. |
+| `LINE_MARGIN` | `0.05` | The margin of the house: `raw / (1 + margin)`, rounded down to two places, 1.01 at the least; from 0 up to 1. |
+| `LINE_SUSPEND_AFTER` | `10s` | How long the feed may be silent about a match before its open selections are suspended; 1 s at least. |
+| `LINE_REMOVE_AFTER` | `30s` | How long a market with its result stays in the line before its tombstones; more than 6 s, the commit interval and the commit timeout of the consumer of the feed. |
+| `LINE_FORGET_AFTER` | `10m` | How long the feed may be silent about a match before it is forgotten with its tombstones; longer than the two above, and than `FEED_SILENCE`, which a test of `cmd/line` checks in `.env.example`. |
+| `LINE_CATALOG_SYNC_INTERVAL` | `1s` | How often the changes of the line are written to the catalog. |
+| `LINE_REDIS_ADDR`, `LINE_REDIS_USER`, `LINE_REDIS_TIMEOUT` | `localhost:6379`, `line`, `2s` | The Redis of the stand, the ACL user of the service, the time a connection, read or write has. |
+| `LINE_REDIS_PASSWORD` | `line` | **Required, no default in the code.** Password of the user `line`; the stand gives it to Redis too. |
+| `LINE_REDIS_POOL_SIZE` | `4` | Most connections the service opens to Redis: its share of `maxclients`. |
+| `FEED_SEED` | `1` | **Required, no default in the code.** The scenario: one number names the whole feed. |
+| `FEED_RATE` | `100` | `OddsReceived` a second; the results come on top. |
+| `FEED_EVENTS`, `FEED_MARKETS`, `FEED_SELECTIONS` | `50`, `5`, `2` | Matches live at a time, markets of a match, selections of a market. |
+| `FEED_EVENT_LIFETIME` | `120s` | How long a match lives before its results; turned into updates by `FEED_RATE`. |
+| `FEED_SILENT_SHARE`, `FEED_SILENCE` | `0.10`, `20s` | The share of matches the feed falls silent about once, and for how long. |
+| `FEED_REPEAT_SHARE`, `FEED_STALE_SHARE` | `0.05`, `0.05` | Updates sent again as they were, and with the version before. |
+| `FEED_RAW_ODDS_MIN`, `FEED_RAW_ODDS_MAX` | `1.10`, `8.00` | The bounds of the raw odds. |
+| `FEED_KAFKA_BROKERS`, `FEED_HTTP_ADDR`, `FEED_SHUTDOWN_TIMEOUT` | `localhost:9092`, `127.0.0.1:8083`, `10s` | The brokers, `/healthz` and `/metrics`, the time to stop and publish the last results. |
+
+The topics of both are those of the stand: no variable changes them. `make load` starts
+both with values of its own (see [Soak numbers](#soak-numbers)).
 
 ## Pinned versions
 
@@ -717,7 +803,12 @@ writes both, not by the schema: a bet has its selection, and a hold has its bet.
 **The copies.** The line lives in memory: every instance reads every partition of
 `line.odds` from its start, at every start, with a consumer group of its own made up for
 that start, commits nothing, and keeps for every selection the state of the greatest
-version. It is behind a
+version. A tombstone of `line.odds`, a message with the key of a selection and no value,
+takes the selection out of the copy, and nothing of it stays behind: line-service writes
+it once the market has been closed for a while, as the last message of its key (see
+[Line](#line)). The copy goes by the position of its reader in a partition, the offset
+after the last record it was given, a control record of a transaction included
+(`KeepControlRecords`), so a partition ends where the broker says it does. It is behind a
 partition while it has not read up to the end the last fetch saw, by the time since the
 last message it read of it was written; a quiet partition at its end is not behind.
 Until it has read every partition up to the end it had at the start, the gRPC health
@@ -725,19 +816,98 @@ service says `NOT_SERVING` and `PlaceBet` answers `UNAVAILABLE`. The players are
 `bet.player_projection`, which the consumer group `wallet-player` of `player.events`
 writes with an `UPDATE` only over an older version; a deleted player stays as a
 tombstone. A state either copy cannot keep goes to `line.odds.dlq` or
-`player.events.dlq`. Until line-service (stage 6) and player-service (stage 10) exist,
-the tests and the load harness publish their events.
+`player.events.dlq`. Until player-service (stage 10) exists, the tests and the load
+harness publish its events.
 
 | Metric | What it says |
 | --- | --- |
 | `bets_total{result}` | Bets placed, by `accepted` or the code of the refusal; a repeat of a key is not counted again. |
 | `projection_lag_seconds{projection="line"}` | How far the copy of the line is behind `line.odds`, the partition furthest behind. |
+| `line_selections` | Selections the copy of the line holds: bounded by the tombstones line-service writes. |
 
 Every gRPC call is a server span named by its method, a child of the trace of the
 caller when its metadata carries `traceparent`; the log lines of the call and the events
 it writes carry that span on to Kafka. Every call also leaves a log line, `grpc request`,
 with its method, its code and its time. A call whose caller set no deadline gets
 `WALLET_GRPC_DEFAULT_TIMEOUT`.
+
+## Line
+
+Two programs make the line the bets are checked against (MEC-LINE): `feed-simulator`
+stands in for the feed of a bookmaker, and `line-service` turns its raw odds into the
+line. Neither has a database.
+
+**feed-simulator** (`cmd/feed-simulator`, `internal/feedsim`) publishes `OddsReceived` to
+`feed.odds` at `FEED_RATE` messages a second and `ResultReported` to `feed.results` when a
+match ends, both under the key of the match. The scenario is a function of `FEED_SEED`
+and the other `FEED_*` values alone: the matches, their markets and selections, the order,
+the odds, the versions, the repeats and the older versions, the silences and the results.
+Only the `event_id` of the envelope and `occurred_at` come from the clock: a second run of
+the same scenario on the same stand must not be taken for a repeat by an inbox. On a stop
+it publishes the results of every match still live, so the line it leaves behind empties.
+
+**line-service** (`cmd/line`, `internal/line`) reads `feed.odds` and `feed.results` with
+the consumer group `line` and decides the status of a market itself (DEC-100114):
+
+| What happens | What the line does |
+| --- | --- |
+| Odds of a version of the feed greater than the one the line has | The odds with the margin, `raw / (1 + LINE_MARGIN)` rounded down to two places and 1.01 at the least; the selection is `OPEN`. |
+| Odds of a version not greater, a repeat included | Nothing: no state, no message to `line.odds` (`line_stale_updates_total`). |
+| The feed silent about a match for `LINE_SUSPEND_AFTER` | Every open selection of it is `SUSPENDED`; a selection opens again with its next odds. |
+| `ResultReported` of a market | Its selections are `CLOSED`, for good: later odds change nothing. |
+| `LINE_REMOVE_AFTER` after the result | A tombstone for every selection of the market, which leaves the line and the catalog; the match leaves with its last market. |
+| The feed silent about a match for `LINE_FORGET_AFTER` | The match is forgotten the same way, whatever its markets: a match the feed dropped or never got the result of would stay suspended for ever (DEC-100118). Fresh odds bring it back. |
+| Odds of a selection the line does not know, sent more than `LINE_REMOVE_AFTER` ago | Nothing: the feed sends no odds of a market after its result, so they belong to a market the line has forgotten (`line_late_updates_total`). |
+| Odds that can never be applied: an identifier that is no UUID, a version below 1, raw odds that are no number above 1 | `feed.odds.dlq`, as every consumer of `kafkax` does. |
+
+Every state goes to `line.odds` with the key of the selection, and the version of the
+line, one more than the last one, in the envelope; `feed_version` carries the version of
+the feed beside it. The handler returns once Kafka has confirmed the state, and the
+offset of `feed.odds` is committed after that: a failure in between brings the message
+again, and the version of the feed drops it. A version handed to Kafka is never used
+twice, even when Kafka did not confirm it: it may be in the topic all the same. For the
+same reason a selection whose first state Kafka did not confirm stays in the line with
+that state, so that the line can suspend, close and forget what the copies may have; the
+update tried again writes it once more. One change of the line is decided, written and
+kept at a time; the producer writes one batch at a time anyway. There are no
+transactions.
+
+The line lives in memory, bounded by the live matches and the markets closed a moment
+ago (`line_selections`): no tombstone is kept. At every start the service reads
+`line.odds` back from the start of every partition to the end it has then, by the
+position of its reader with the control records of transactions, a tombstone taking its
+selection out; a market read back closed waits `LINE_REMOVE_AFTER` from then. A match
+read back counts as heard of when its last state was written, so a service that
+restarts more often than `LINE_FORGET_AFTER` still forgets a match the feed dropped. A fetch of the reading brings 256 KiB at the most, so its memory does
+not grow with what the topic holds. Only then does it read the feed, and only then does
+`/healthz` answer 200, 503 before. When the reading back or the consumer of the feed
+cannot start, the service stops with the error and a code that is not zero: it does not
+stand unready for ever, or ready without its feed. `line.odds`
+is compacted every ten minutes or so, and a tombstone stays an hour, longer than any
+reading from the start (see [Topics](#topics)). One instance runs: a second one would
+read the feed of the partitions it is given with no line of them.
+
+**The catalog** is in the Redis of the stand, under the ACL user `line`: the key
+`catalog:events` lists the matches, `catalog:event:<id>` holds a match with its markets,
+the status of each and its selections, as `CatalogIndex` and `CatalogEvent` of
+`proto/pocketbook/line/v1/catalog.proto`; no odds, no names. Every
+`LINE_CATALOG_SYNC_INTERVAL` the matches that changed are written, and the index with
+them, in one `MULTI`. The first sync after a start writes the whole catalog and takes out
+of it what the line does not have. The BFF will read it (stage 7); until then nothing
+does but the load harness.
+
+| Metric | What it says |
+| --- | --- |
+| `line_selections` | Selections the line holds in memory. |
+| `line_stale_updates_total` | Updates of the feed that changed nothing: not newer than the line, or of a closed market. |
+| `line_late_updates_total` | Updates refused by their age: a run of them shows that the service was away, or behind the feed, for longer than `LINE_REMOVE_AFTER`. |
+| `catalog_synced_timestamp_seconds` | When the catalog was last found or made up to date. |
+| `feed_published_total{topic}` | Messages feed-simulator has published, by topic. |
+
+The watchdog of `pkg/obs` watches the reading back (`line-restore`), every attempt of the
+handlers (`kafka-consumer`), the pass over the line that suspends and forgets
+(`line-pass`, once a second), the syncs of the catalog (`catalog-sync`) and every batch
+of feed-simulator (`feed-publisher`).
 
 ## Shared packages
 
@@ -860,7 +1030,7 @@ variables, `WALLET_IDEMPOTENCY_WAIT` and `WALLET_IDEMPOTENCY_TTL`.
 | `kafkax.MaxMessageBytes` | 512 KiB. |
 | `idem.DefaultConfig()` | A key lives 24 h; a request waits 100 ms for another one with the same key. |
 | `obs.DefaultWatchdogConfig()` | A grace of 5 s past the deadline of the work. A constant next to it: one goroutine dump a minute at the most. |
-| `deploy/compose/kafka/topics.sh` | 12 partitions for each of the seven topics and the two dead-letter topics; `line.odds` and `player.events` compacted. |
+| `deploy/compose/kafka/topics.sh` | 12 partitions for each of the seven topics and the four dead-letter topics; `line.odds` and `player.events` compacted, `line.odds` with its own settings of compaction. |
 | `load/healthz.budgets.json`, `load/soak/bets.go` | The bets of the load: 50 a second in the soak and 10 in the smoke, on 500 selections, by 100 players in USD, EUR and USDT. |
 | `deploy/compose/compose.yaml`, `pkg/standtest` | PostgreSQL with `fsync=off`, on the stand and in the tests. |
 
@@ -1040,91 +1210,140 @@ in your terminal.
 
 ## Soak numbers
 
-`make load PROFILE=soak` drives the service for 5 minutes and samples it and the pools of
-PgBouncer every 5 seconds; with the last sample, taken after the bets, a run is about
-306 s long. Line-service, player-service and the BFF do not exist yet, so the harness
-stands in for all three (DEC-100112):
+`make load PROFILE=soak` runs the chain feed-simulator, line-service and wallet-service
+for 5 minutes and samples the three of them, the Redis of the stand and the pools of
+PgBouncer every 5 seconds. Player-service and the BFF do not exist yet, so the harness
+stands in for both (DEC-100112):
 
+- the harness starts line-service and waits for its `/healthz`, notes where `feed.odds`
+  and `line.odds` end and reads both from there, starts feed-simulator at 100 updates a
+  second with a new seed, which the report names, and then wallet-service;
 - k6 sends `GET /healthz` at 100 requests/s;
 - the harness places 50 bets a second over gRPC, straight to the service, for a brand of
-  its own: 500 selections, 100 players in USD, EUR and USDT, 300 each to start with and
-  5 for one player in ten, a top-up of 300 whenever a bet is refused for its money. It
-  publishes 100 states of the line a second to `line.odds` and one state of a player to
-  `player.events`, as their owners will: a tenth of the markets suspended, a fifth of
-  the players blocked, three in ten with a daily limit of 150; one state in twenty sent
-  again as it was and one in twenty older than the one before it. It reads 20 balances
-  and bets a second beside the bets;
-- the scenario makes every rule answer: a bet in twenty asks for odds above the line, a
-  bet in fifty has a stake out of the bounds, one in a hundred names a selection or a
-  player the service does not know. A run in which a rule never answered fails, but
+  its own: 100 players in USD, EUR and USDT, 300 each to start with and 5 for one player
+  in ten, a top-up of 300 whenever a bet is refused for its money. A bet takes a
+  selection of the line as the harness reads it from `line.odds`, with its odds and
+  version, whatever its status: suspended, closed and forgotten selections answer
+  `MARKET_SUSPENDED`. The harness publishes one state of a player a second to
+  `player.events`, as player-service will: a fifth of the players blocked, three in ten
+  with a daily limit of 150; one state in twenty sent again and one in twenty older than
+  the one before it. It reads 20 balances and bets a second beside the bets;
+- the scenario makes every rule answer: a bet in twenty asks for odds 0.05 above the
+  line, a bet in fifty has a stake out of the bounds, one in a hundred names a selection
+  or a player the service does not know. A run in which a rule never answered fails, but
   `LINE_STALE`: a stand that works never falls five seconds behind its line, and the
   tests of the module get that code. One key in ten is sent again, half of them after
   the answer and half at the same time as the first request: it must get the same
-  answer, or `ABORTED` while the first one runs. Of two calls sent at the same time
-  either may be the one that waits, so `ABORTED` to either of them is no error;
-- the service runs its relay, its consumer of `player.events` and its reader of
-  `line.odds` itself, and checks the invariants of its ledger every 5 seconds instead of
-  every minute; the last sample is taken 6 seconds after the bets, when it has checked
-  once more;
-- the harness reads `bet.events` and `wallet.events` from where they ended when the run
-  started. When the bets have ended it waits, 30 s at the most, for every bet to have
-  its `BetAccepted` and every hold and deposit its `BalanceChanged`, and judges: an
-  effect that did not come is lost, a second `event_id` for a bet or for an operation of
-  the ledger is a duplicate effect; a delivery twice is neither. The latency of an event
-  runs from the answer to `PlaceBet` to the moment the harness reads `BetAccepted`;
-- at the end the harness reads the bets of its brand from the database, through its own
-  alias `wallet_load`: every accepted bet has one row, one hold and its key, and there is
-  no bet the run did not get accepted;
-- every sample reads `SHOW POOLS` and `SHOW STATS` from the console of PgBouncer for the
-  three aliases `wallet`, `wallet_worker` and `wallet_load`: the longest wait of a client
-  still waiting, judged in every sample, and the wait per transaction over the run,
-  from the differences between one sample and the next. A total that goes back fails
-  the run: PgBouncer restarted. One more sample is taken after the check of the
-  database at the end, so that the transactions of `wallet_load` are counted.
+  answer, or `ABORTED` while the first one runs;
+- the harness reads `bet.events` and `wallet.events` too. When the bets have ended it
+  waits, 30 s at the most, for every bet to have its `BetAccepted` and every hold and
+  deposit its `BalanceChanged`: an effect that did not come is lost, a second `event_id`
+  for a bet or for an operation of the ledger is a duplicate effect. At the end it reads
+  the bets of its brand from the database through `wallet_load`;
+- the line is judged from what the harness read of the two topics. The latency runs from
+  the Kafka time of an `OddsReceived` of a new version of the feed to that of the first
+  `LineUpdated` carrying that version (`feed_version`). An update of a new version with
+  no such state within 30 s is lost, unless the market of its selection closed less than
+  5 s after it was sent: the line drops the odds of a closed market, and odds and results
+  travel on two topics. A state whose version of the line is not above the one before it
+  is a regression; a tombstone forgets the selection;
+- at the end the harness stops feed-simulator, which publishes the results of every
+  match still live, waits until no selection it read is open or suspended, and compares
+  the catalog in Redis, read as `line_load`, with the line, match by match and market by
+  market; a match it has just read a message about is left to settle, one sync at the
+  most. Then it waits until `line_selections` of line-service and of wallet-service are
+  both zero: the tombstones are what bounds the memory of the line, and the next run
+  starts on an empty line. A line that does not empty fails the run.
 
-The two runs below were made to set the harness up, on darwin/arm64 with 14 CPUs and the
-stand in Docker (OrbStack), PostgreSQL with `fsync=off`; the acceptance runs of the stage
-are the tester's. The first failed on four errors that were the harness's own: reads and
-publishes started in the last moment ran under the context of the run and failed with its
-deadline at once. The harness now lets a call started before the end run to its answer,
-and the second run passed all thirty-one budgets. Neither run lost an event, gave a key
-two answers or left a wrong row, and no watchdog reported a stall; the SSD of the laptop
-took 0.9 GB during the second run.
+The two runs below were made on one build to set the budgets of the chain, on
+darwin/arm64 with 14 CPUs and the stand in Docker (OrbStack), PostgreSQL with
+`fsync=off`; the acceptance runs of the stage are the tester's. Both passed all fifty
+budgets. Neither lost an event or an update of the feed, gave a key two answers, left a
+wrong row or a difference in the catalog, and no watchdog of the three services reported
+a stall. The SSD of the laptop took 1.1 GB and 0.8 GB during the two runs.
 
-| Measure | Run of 2026-12-10 22:58 UTC | Run of 2026-12-10 23:11 UTC | Budget |
+| Measure | Run of 2026-12-11 03:53 UTC | Run of 2026-12-11 03:59 UTC | Budget |
 | --- | --- | --- | --- |
-| Requests, rate % of the target | 30001, 100 | 30000, 100 | at least 95 |
-| Request latency p50 / p95 / p99 / worst, ms | 0.43 / 0.68 / 1.33 / 361.5 | 0.36 / 0.56 / 0.83 / 5.2 | 5 / 20 / 50 / 1000 |
-| Errors, hangs | 0, 0 | 0, 0 | 0, 0 |
-| RSS of the service: slope MiB/min, peak MiB | 0.3, 45.3 | 0.11, 70.1 | 1, 200 |
-| Goroutines: slope per minute, peak | 0, 144 | 0, 143 | 1, 400 |
-| Bets, rate % of the target | 15000, 100 | 14999, 100 | at least 95 |
-| Accepted / INSUFFICIENT_FUNDS / LIMIT_EXCEEDED / MARKET_SUSPENDED / ODDS_CHANGED / PLAYER_BLOCKED | 8254 / 243 / 2104 / 1287 / 604 / 2507 | 8545 / 260 / 1909 / 1314 / 603 / 2368 | each at least once |
-| Keys sent again, of them ABORTED | 1493, 0 | 1524, 0 | |
-| PlaceBet latency p50 / p95 / p99 / worst, ms | 6.8 / 12.3 / 14.9 / 40.4 | 6.8 / 12.1 / 14.2 / 37.8 | 20 / 50 / 100 / 2000 |
-| Errors of the calls | 4 | 0 | 0 |
-| Idempotency violations | 0 | 0 | 0 |
-| Events lost, duplicate effects | 0, 0 | 0, 0 | 0, 0 |
-| BetAccepted latency p50 / p99, ms | 51.0 / 100.8 | 51.5 / 100.6 | 150 / 500 |
-| Ledger invariant violations; oldest ledger check, s | 0; 1.6 | 0; 1.5 | 0; 15 |
+| Seed of the feed | 6243055665442386542 | 14375250001144783107 | |
+| Requests, rate % of the target | 30000, 100 | 30001, 100 | at least 95 |
+| Request latency p50 / p95 / p99 / worst, ms | 0.35 / 0.57 / 0.98 / 16.1 | 0.30 / 0.43 / 0.63 / 7.2 | 5 / 20 / 50 / 1000 |
+| RSS of wallet-service: slope MiB/min, peak MiB | 0.26, 45.3 | 0.20, 47.3 | 1, 200 |
+| Goroutines of wallet-service: slope per minute, peak | 0, 145 | 0, 143 | 1, 400 |
+| Bets, rate % of the target | 14999, 100 | 15000, 100 | at least 95 |
+| Accepted / INSUFFICIENT_FUNDS / LIMIT_EXCEEDED / MARKET_SUSPENDED / ODDS_CHANGED / PLAYER_BLOCKED | 7509 / 220 / 1982 / 2704 / 516 / 2068 | 7684 / 225 / 2065 / 2777 / 541 / 1708 | each at least once |
+| PlaceBet latency p50 / p95 / p99 / worst, ms | 5.6 / 11.5 / 13.6 / 40.8 | 5.3 / 10.7 / 12.7 / 33.3 | 20 / 50 / 100 / 2000 |
+| Errors of the calls, idempotency violations, events lost, duplicate effects | 0, 0, 0, 0 | 0, 0, 0, 0 | 0, 0, 0, 0 |
+| BetAccepted latency p50 / p99, ms | 51.5 / 100.9 | 51.8 / 100.6 | 150 / 500 |
+| Updates of the feed, rate % of the target | 29988, 99.96 | 29998, 99.99 | at least 95 |
+| Line latency p50 / p99, ms | 1 / 3 | 1 / 2 | 3 / 9 |
+| Updates lost, excused by a close; regressions | 0, 0; 0 | 0, 1; 0 | 0; 0 |
+| Lag of the consumer of line-service, messages | 1 | 0 | 10 |
+| Selections, peak: line-service / wallet-service | 615 / 615 | 618 / 618 | 1500 |
+| Reading the line back at the start, s: line-service / wallet-service | 0.11 / 0.11 | 0.10 / 0.10 | 1 |
+| Catalog: oldest sync, s; mismatches | 0.66; 0 | 0.62; 0 | 3; 0 |
+| Memory of Redis, peak MiB | 1.6 | 1.6 | 5 |
+| line-service: RSS slope MiB/min, peak MiB; goroutines slope, peak | 0.37, 38.5; 0, 126 | 0.07, 42.1; 0, 123 | 1, 100; 1, 300 |
+| feed-simulator: RSS slope MiB/min, peak MiB; goroutines slope, peak | 0.43, 32.9; 0, 17 | 0.12, 32.8; 0, 18 | 1, 80; 1, 40 |
+| Ledger invariant violations; oldest ledger check, s | 0; 1.4 | 0; 1.4 | 0; 15 |
 | Pools of the service in use, peak: requests / worker | 30 % / 50 % | 20 % / 50 % | 90 % |
-| Oldest event in the outbox, s; lag of the consumer; lag of the line, s | 0.10; 1; 0 | 0.10; 1; 0 | 1; 100; 5 |
-| PgBouncer, longest wait, ms; wait per transaction, ms: wallet / wallet_worker | 0; 0.00006 / 0.00002 | 0; 0 / 0 | 100; 5 |
-| Watchdog stalls | 0 | 0 | 0 |
+| Oldest event in the outbox, s; lag of its consumer; lag of its line, s | 0.10; 1; 0 | 0.10; 1; 0 | 1; 100; 5 |
+| PgBouncer, longest wait, ms; wait per transaction, ms | 0; at most 0.11 | 0; at most 0.11 | 100; 5 |
+| Watchdog stalls, the three services | 0 | 0 | 0 |
 
-- The first run started on a stand where only the smoke runs had been; the second on
-  one with the states of four runs in `line.odds`, which the copy of the line reads at
-  its start: that is the higher peak of memory, flat over the run.
-- The median of `BetAccepted`, about 50 ms, is the pause of the relay on an empty queue,
-  100 ms, half of it on average; the p99 is that pause whole.
-- The budgets are those of the plan; DEC-100104 sets them anew once two runs of one build
-  are in. The budgets of the ledger operations and of the pipeline of the harness are
-  gone with them (DEC-100112).
+- The line holds about 500 live selections and those of the markets closed in the last
+  30 s; it does not grow over the run, and both copies were empty a minute after the
+  feed stopped.
+- line-service runs about 120 goroutines whatever the load: four workers for each of
+  the 24 partitions of `feed.odds` and `feed.results`.
+- The budgets of the chain are the worst of six soaks on the laptop and of the first
+  soak of the runner of CI, times two to three (DEC-100104); the plan had started them
+  far above it. Three of the plan were below twice the worst: the peaks of the
+  selections (800), of the goroutines of line-service (150) and of the memory of
+  feed-simulator (64 MiB) are 1500, 300 and 80. Seven were far above it, and are now:
+  - the latency of the line, p50 3 ms and p99 9 ms, from 50 and 200: the worst was
+    1 ms and 3 ms; Kafka counts its timestamps in whole milliseconds;
+  - the lag of the consumer of line-service, 10 messages, from 100: the worst was 1,
+    and three times that would fail on one pause of the consumer, because a sample is
+    an instant and at 100 updates a second a tenth of a second of pause leaves 10
+    behind;
+  - reading the line back at the start, 1 s, from 10: the worst was 0.106 s, but the
+    stand can hold ten minutes of feed that is not compacted yet, 60 000 states, and
+    32 596 of them took 65 ms to read, with a consumer group to join first;
+  - the oldest sync of the catalog, 3 s, from 5: the worst was 0.9 s on the runner, and
+    the age runs up to one interval of sync, 1 s, between two syncs, so 3 s lets one
+    sync come late and not two;
+  - the memory of Redis, 5 MiB, from 32: the worst was 1.65 MiB, 1.5 of it an empty
+    server, the catalog a few tens of KiB;
+  - the goroutines of feed-simulator, 40, from 50: the worst was 18.
+
+  The empty line at the end, not the peak, is the proof that the memory of the line is
+  bounded.
+
+- A dead letter of any consumer fails a run, under its group: `wallet-line` and
+  `wallet-player` of wallet-service, `line` of line-service (`dlq_messages`, the
+  fifty-first budget, added after these runs).
+- Both copies of the line read `line.odds` from its start at every start. With the
+  defaults of the Kafka client, 50 MB a fetch, the reading of 32 596 records of earlier
+  runs, not compacted yet, left line-service at 64 MiB of RSS after the reading instead
+  of 29: the heap the line keeps was about nothing, the rest was the garbage of the
+  reading, which the process kept. A fetch of both readers now brings 256 KiB at the
+  most; the same reading leaves 32 MiB and takes as long, 65 ms, and its memory no longer
+  grows with what the topic holds, which compaction bounds anyway.
+- A third run, on a stand whose `line.odds` held those 32 596 records, started
+  wallet-service at 36 MiB instead of 71. It failed one budget, the lag of the consumer
+  of line-service, 12 087 messages in the first sample: `feed.odds` held 24 000 updates
+  a feed-simulator had written alone while no line-service ran, and line-service read
+  them in its first seconds, refusing them as late. Its memory rose to 73 MiB over that
+  catch-up: its consumer of the feed fetches with the defaults of the client, which
+  bound a fetch at 50 MB.
+- The memory of feed-simulator grows once, when the runtime takes a new piece of heap,
+  and then creeps to a plateau: its live heap stays at 1 to 2 MB after every collection
+  over a run of four minutes, and the scenario keeps a fixed number of matches.
 
 The budgets are in `load/healthz.budgets.json`; a soak profile without any one of the
-thirty-one is refused before it starts. Reports go to `load/reports/`, which git does not
-track, with the log of the service next to them; CI attaches them to the run as the
-artifact `load-reports`.
+fifty-one is refused before it starts. Reports go to `load/reports/`, which git does not
+track, with the logs of the three services next to them; CI attaches them to the run as
+the artifact `load-reports`.
 
 ### The laptop under the pipeline
 
@@ -1194,15 +1413,18 @@ installs nothing itself except Go.
 - `checks`: `make lint`, `make test`, `make proto`. Each of them generates the Go code
   itself; for a pull request the workflow fetches the branch `main`, which `make proto`
   compares the contracts with. `make test` uses the Docker of the runner for the
-  PostgreSQL and Kafka containers of the tests.
+  PostgreSQL, Kafka and Redis containers of the tests.
 - `stand`: `make up`, which declares the topics and applies the migrations to an empty
   database; a step that asks the running stand for the limits of the roles, the mode of
-  PgBouncer, its three aliases of the role `wallet` and the limits of `wallet_worker`;
+  PgBouncer, its three aliases of the role `wallet` and the limits of `wallet_worker`; a
+  step that asks the running Redis for its limits, its four users and the rights of
+  `default`;
   `make migrate` again, which must find nothing to apply in any of the four histories; a
   step that looks for the tables of the shared packages in the schema `wallet`, for the
   tables of the bets in `bet` and for none in `public`; a step that sends to a topic
   nothing declares and fails if the broker created it; `make load`; the soak run, with
-  its reports, the log of the service and any goroutine dump of its watchdog attached;
+  its reports, the logs of the three services and any goroutine dump of a watchdog
+  attached;
   `make down`, and a step that fails when a container of the stand is left.
   Then, for a pull request, the second pass of the migrations: a new stand gets the
   migrations of `main` (`make up MIGRATIONS_ROOT=<a copy of the directories internal/ and
@@ -1249,20 +1471,22 @@ judges such a file by its modification time and a checkout makes it new.
 | `internal/wallet/betting/` | The bets: `PlaceBet` and the other calls of `WalletService`, the copy of the line, the projection of the players, their SQL in `queries.sql`. |
 | `internal/wallet/ledger/` | The ledger: the six operations, the balances, their SQL in `queries.sql`, the reconciliation. |
 | `internal/wallet/migrations/`, `internal/wallet/sqlc.yaml` | The migrations of the service, and how sqlc turns its queries into Go code. |
+| `cmd/line/`, `internal/line/` | The `line` service: the line in memory and its rules, the reading back of `line.odds`, the consumer of the feed, the pass that suspends and forgets, the catalog in Redis. |
+| `cmd/feed-simulator/`, `internal/feedsim/` | The feed simulator: the scenario of a seed and the publisher at its rate. |
 | `pkg/outbox/` | The outbox: `Add`, the relay, the migrations of its tables, and its contract as tests in `outboxtest/`. |
 | `pkg/inbox/` | The inbox: `Record`, the migration of its table, and its contract as tests in `inboxtest/`. |
 | `pkg/idem/` | The idempotency keys of an API, the migration of their table, and its contract as tests in `idemtest/`. |
 | `pkg/latch/` | A status as a projection of latches, and the conditional transition that sets one. |
 | `pkg/kafkax/` | The Kafka producer and the consumer with workers by key. |
-| `pkg/standtest/` | PostgreSQL and Kafka in containers for the tests. |
+| `pkg/standtest/` | PostgreSQL, Kafka and Redis in containers for the tests, and the static checks of the limits of the stand. |
 | `pkg/money/` | The money type. |
 | `pkg/obs/` | Logs, metrics and traces shared by all services, and the watchdog. |
 | `proto/` | The contracts, gRPC services and Kafka events, and the tests of the contracts. |
 | `gen/`, `internal/wallet/ledger/ledgerdb/`, `internal/wallet/betting/betdb/`, `pkg/idem/idemdb/`, `pkg/outbox/outboxdb/`, `pkg/inbox/inboxdb/` | The Go code generated from the contracts and from the SQL queries. Not in the repository: `make proto`, `make test`, `make lint` and `make load` write it. |
 | `buf.yaml`, `buf.gen.yaml` | The lint and breaking rules buf applies to the contracts, and how the Go code is generated. |
-| `deploy/compose/` | The local stand and the configuration of its containers; `postgres/init.sh` creates the role and the schemas of a service, `pgbouncer/` holds the aliases and their limits, `kafka/topics.sh` declares the topics. |
+| `deploy/compose/` | The local stand and the configuration of its containers; `postgres/init.sh` creates the role and the schemas of a service, `pgbouncer/` holds the aliases and their limits, `kafka/topics.sh` declares the topics, `redis/` holds the limits and the users of Redis. |
 | `infra/` | Terraform: the full stand in kind. |
-| `load/` | The k6 scenario, the budgets and the harness that places the bets, publishes the line and the players, reads the events and judges a run. |
+| `load/` | The k6 scenario, the budgets and the harness that starts the chain, places the bets, publishes the players, reads the feed, the line and the events, and judges a run. |
 | `.github/workflows/ci.yml` | CI. |
 | `docs/spec/` | How the system works: domains and mechanisms (in Russian). |
 | `docs/features/` | The plan: stages `RM-0001` to `RM-0011` with acceptance criteria (in Russian). |

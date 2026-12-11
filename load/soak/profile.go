@@ -19,9 +19,10 @@ const minGrowthRun = 5 * time.Minute
 
 const soakProfile = "soak"
 
-// maxBetRate is the highest rate of bets, reads, states of the line or of
-// the players a profile may ask for: the harness hands each out by a
-// ticker, one tick a call.
+// maxBetRate is the highest rate of bets, reads, updates of the feed or
+// states of the players a profile may ask for: the harness hands the bets,
+// the reads and the states out by a ticker, one tick a call, and
+// feed-simulator paces the feed itself.
 const maxBetRate = 1000
 
 // profile is one way to run the scenario: how hard, for how long, and what
@@ -38,9 +39,10 @@ type profile struct {
 	BetRate int `json:"bet_rate,omitempty"`
 	// ReadRate is the number of GetBalance and GetBet calls per second.
 	ReadRate int `json:"read_rate,omitempty"`
-	// LineRate is the number of states of the line, LineUpdated, the
-	// harness publishes per second to line.odds, in place of line-service.
-	LineRate int `json:"line_rate,omitempty"`
+	// FeedRate is the number of updates of odds, OddsReceived, that
+	// feed-simulator publishes per second to feed.odds; line-service turns
+	// them into the line the bets are placed against.
+	FeedRate int `json:"feed_rate,omitempty"`
 	// PlayerRate is the number of states of a player, PlayerUpdated, the
 	// harness publishes per second to player.events, in place of
 	// player-service.
@@ -58,7 +60,10 @@ type profile struct {
 // of its pools of connections, then the stalls of its watchdog, the age of
 // its outbox and the lag of its consumer, the lag of its copy of the line.
 // Eleven are about the bets and their events, and are set only by a profile
-// that places bets. The last two are about the waits in PgBouncer.
+// that places bets. Two are about the waits in PgBouncer. The last
+// nineteen are about the chain the feed drives — feed-simulator,
+// line-service and the catalog in Redis — and are set only by a profile
+// with a feed.
 type budgets struct {
 	LatencyP50Ms   *float64 `json:"latency_p50_ms,omitempty"`
 	LatencyP95Ms   *float64 `json:"latency_p95_ms,omitempty"`
@@ -91,6 +96,12 @@ type budgets struct {
 	// WatchdogStalls is the number of stalls the watchdog of the service may
 	// report, all its loops together.
 	WatchdogStalls *float64 `json:"watchdog_stalls,omitempty"`
+	// DeadLetters is the number of messages a consumer may send to a
+	// dead-letter topic, for every consumer group on its own: the readers
+	// of the line and of the players of wallet-service, and the consumer of
+	// the feed of line-service. A message there is one the service can never
+	// process, and the run names the group that sent it.
+	DeadLetters *float64 `json:"dlq_messages,omitempty"`
 	// OutboxAgeWorstS is how long, in seconds, the oldest event of the
 	// outbox of the service that is not sent yet may have waited in a
 	// sample.
@@ -139,6 +150,54 @@ type budgets struct {
 	// every pool on its own: total_wait_time over total_xact_count of SHOW
 	// STATS, from the first sample to the last.
 	PgBouncerWaitPerXactMs *float64 `json:"pgbouncer_wait_per_xact_ms,omitempty"`
+
+	// FeedRateShare is the share of the target rate of the feed the run must
+	// reach at least: the updates of odds the harness read from feed.odds
+	// with a timestamp inside the load, over feed_rate times the duration.
+	FeedRateShare *float64 `json:"feed_rate_share,omitempty"`
+	// The time one update of the feed takes to reach line.odds, from the
+	// timestamp of the OddsReceived to that of the first LineUpdated which
+	// carries its version of the feed.
+	LineLatencyP50Ms *float64 `json:"line_latency_p50_ms,omitempty"`
+	LineLatencyP99Ms *float64 `json:"line_latency_p99_ms,omitempty"`
+	// LineUpdatesLost is the number of updates of the feed that may reach
+	// line.odds in no state at all; LineVersionRegressions the number of
+	// states whose version of the line does not count up.
+	LineUpdatesLost        *float64 `json:"line_updates_lost,omitempty"`
+	LineVersionRegressions *float64 `json:"line_version_regressions,omitempty"`
+	// LineConsumerLagWorst is the number of messages the consumer of the
+	// feed of line-service may be behind in a sample, all its partitions
+	// together.
+	LineConsumerLagWorst *float64 `json:"line_consumer_lag_worst,omitempty"`
+	// LineSelectionsPeak is the number of selections a copy of the line may
+	// hold in a sample: for line-service and for wallet-service, each on its
+	// own. The tombstones of the closed markets are what keeps it bounded.
+	LineSelectionsPeak *float64 `json:"line_selections_peak,omitempty"`
+	// LineRestoreWorstS is how long, in seconds, a service may take to read
+	// its line back and open: for line-service, from its start to its first
+	// 200 on /healthz, and for wallet-service, from its start to SERVING.
+	LineRestoreWorstS *float64 `json:"line_restore_worst_s,omitempty"`
+	// CatalogAgeWorstS is how old, in seconds, the last sync of the catalog
+	// in Redis may be in a sample.
+	CatalogAgeWorstS *float64 `json:"catalog_age_worst_s,omitempty"`
+	// CatalogMismatches is the number of matches, markets, statuses and sets
+	// of selections the catalog in Redis may differ from the line in at the
+	// end of the run.
+	CatalogMismatches *float64 `json:"catalog_mismatches,omitempty"`
+	// RedisUsedMemoryPeakMiB is the memory the shared Redis of the stand may
+	// use in a sample: used_memory of INFO memory.
+	RedisUsedMemoryPeakMiB *float64 `json:"redis_used_memory_peak_mib,omitempty"`
+	// The memory and the goroutines of line-service and of feed-simulator,
+	// as those of the service: the slopes over the last two thirds of the
+	// run, the peaks over all of it.
+	LineRSSSlopeMiBPerMin     *float64 `json:"line_rss_slope_mib_per_min,omitempty"`
+	LineRSSPeakMiB            *float64 `json:"line_rss_peak_mib,omitempty"`
+	LineGoroutinesSlopePerMin *float64 `json:"line_goroutines_slope_per_min,omitempty"`
+	LineGoroutinesPeak        *float64 `json:"line_goroutines_peak,omitempty"`
+	FeedRSSSlopeMiBPerMin     *float64 `json:"feed_rss_slope_mib_per_min,omitempty"`
+	FeedRSSPeakMiB            *float64 `json:"feed_rss_peak_mib,omitempty"`
+	FeedGoroutinesSlopePerMin *float64 `json:"feed_goroutines_slope_per_min,omitempty"`
+	FeedGoroutinesPeak        *float64 `json:"feed_goroutines_peak,omitempty"`
 }
 
 // named lists the budgets with the names they have in the budgets file.
@@ -159,6 +218,7 @@ func (b budgets) named() []namedBudget {
 		{"reconcile_age_worst_s", b.ReconcileAgeWorstS},
 		{"pool_in_use_share", b.PoolInUseShare},
 		{"watchdog_stalls", b.WatchdogStalls},
+		{"dlq_messages", b.DeadLetters},
 		{"outbox_age_worst_s", b.OutboxAgeWorstS},
 		{"consumer_lag_worst", b.ConsumerLagWorst},
 		{"projection_lag_worst_s", b.ProjectionLagWorstS},
@@ -175,6 +235,51 @@ func (b budgets) named() []namedBudget {
 		{"event_latency_p99_ms", b.EventLatencyP99Ms},
 		{"pgbouncer_wait_worst_ms", b.PgBouncerWaitWorstMs},
 		{"pgbouncer_wait_per_xact_ms", b.PgBouncerWaitPerXactMs},
+		{"feed_rate_share", b.FeedRateShare},
+		{"line_latency_p50_ms", b.LineLatencyP50Ms},
+		{"line_latency_p99_ms", b.LineLatencyP99Ms},
+		{"line_updates_lost", b.LineUpdatesLost},
+		{"line_version_regressions", b.LineVersionRegressions},
+		{"line_consumer_lag_worst", b.LineConsumerLagWorst},
+		{"line_selections_peak", b.LineSelectionsPeak},
+		{"line_restore_worst_s", b.LineRestoreWorstS},
+		{"catalog_age_worst_s", b.CatalogAgeWorstS},
+		{"catalog_mismatches", b.CatalogMismatches},
+		{"redis_used_memory_peak_mib", b.RedisUsedMemoryPeakMiB},
+		{"line_rss_slope_mib_per_min", b.LineRSSSlopeMiBPerMin},
+		{"line_rss_peak_mib", b.LineRSSPeakMiB},
+		{"line_goroutines_slope_per_min", b.LineGoroutinesSlopePerMin},
+		{"line_goroutines_peak", b.LineGoroutinesPeak},
+		{"feed_rss_slope_mib_per_min", b.FeedRSSSlopeMiBPerMin},
+		{"feed_rss_peak_mib", b.FeedRSSPeakMiB},
+		{"feed_goroutines_slope_per_min", b.FeedGoroutinesSlopePerMin},
+		{"feed_goroutines_peak", b.FeedGoroutinesPeak},
+	}
+}
+
+// ofChain lists the budgets that only a run with a feed can be judged by:
+// without feed-simulator and line-service there is no chain to measure.
+func (b budgets) ofChain() []namedBudget {
+	return []namedBudget{
+		{"feed_rate_share", b.FeedRateShare},
+		{"line_latency_p50_ms", b.LineLatencyP50Ms},
+		{"line_latency_p99_ms", b.LineLatencyP99Ms},
+		{"line_updates_lost", b.LineUpdatesLost},
+		{"line_version_regressions", b.LineVersionRegressions},
+		{"line_consumer_lag_worst", b.LineConsumerLagWorst},
+		{"line_selections_peak", b.LineSelectionsPeak},
+		{"line_restore_worst_s", b.LineRestoreWorstS},
+		{"catalog_age_worst_s", b.CatalogAgeWorstS},
+		{"catalog_mismatches", b.CatalogMismatches},
+		{"redis_used_memory_peak_mib", b.RedisUsedMemoryPeakMiB},
+		{"line_rss_slope_mib_per_min", b.LineRSSSlopeMiBPerMin},
+		{"line_rss_peak_mib", b.LineRSSPeakMiB},
+		{"line_goroutines_slope_per_min", b.LineGoroutinesSlopePerMin},
+		{"line_goroutines_peak", b.LineGoroutinesPeak},
+		{"feed_rss_slope_mib_per_min", b.FeedRSSSlopeMiBPerMin},
+		{"feed_rss_peak_mib", b.FeedRSSPeakMiB},
+		{"feed_goroutines_slope_per_min", b.FeedGoroutinesSlopePerMin},
+		{"feed_goroutines_peak", b.FeedGoroutinesPeak},
 	}
 }
 
@@ -265,7 +370,7 @@ func (p profile) validate() error {
 	}{
 		{"bet_rate", p.BetRate},
 		{"read_rate", p.ReadRate},
-		{"line_rate", p.LineRate},
+		{"feed_rate", p.FeedRate},
 		{"player_rate", p.PlayerRate},
 	} {
 		if rate.value < 0 || rate.value > maxBetRate {
@@ -275,9 +380,9 @@ func (p profile) validate() error {
 	// The bets need the line and the players to be placed against: a run
 	// with one of them and not the other has nothing sensible to measure.
 	placesBets := p.BetRate > 0
-	for _, rate := range []int{p.ReadRate, p.LineRate, p.PlayerRate} {
+	for _, rate := range []int{p.ReadRate, p.FeedRate, p.PlayerRate} {
 		if (rate > 0) != placesBets {
-			return errors.New("bet_rate, read_rate, line_rate and player_rate are all set or all zero")
+			return errors.New("bet_rate, read_rate, feed_rate and player_rate are all set or all zero")
 		}
 	}
 	if p.Duration <= 0 {
@@ -304,6 +409,7 @@ func (p profile) validate() error {
 		{"rate_share", p.Budgets.RateShare},
 		{"bet_rate_share", p.Budgets.BetRateShare},
 		{"pool_in_use_share", p.Budgets.PoolInUseShare},
+		{"feed_rate_share", p.Budgets.FeedRateShare},
 	} {
 		if share.value != nil && *share.value > 1 {
 			return fmt.Errorf("budget %s is %v, want a share between 0 and 1", share.name, *share.value)
@@ -314,6 +420,15 @@ func (p profile) validate() error {
 		for _, budget := range p.Budgets.ofBets() {
 			if budget.value != nil {
 				return fmt.Errorf("budget %s is set and bet_rate is not: the run would have no bet to judge", budget.name)
+			}
+		}
+	}
+	// The same for the chain: without the feed neither feed-simulator nor
+	// line-service runs, and nothing of them is measured.
+	if p.FeedRate == 0 {
+		for _, budget := range p.Budgets.ofChain() {
+			if budget.value != nil {
+				return fmt.Errorf("budget %s is set and feed_rate is not: the run would have no feed to judge", budget.name)
 			}
 		}
 	}
