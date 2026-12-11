@@ -1,6 +1,6 @@
 ---
 id: MEC-OBSERVABILITY
-rev: 5
+rev: 6
 class: canon
 tier: 2
 title: "Observability"
@@ -25,7 +25,7 @@ reviewed: 2026-12-09
 
 Запрос, обработчик которого запаниковал, получает завершённый спан с ошибкой, отметку 500 в счётчике по статусам и строку уровня error с `trace_id`. Статус в телеметрии — 500 при любой панике, в том числе когда обработчик уже начал ответ. У спана, как и у любого запроса, один атрибут — код ответа; событий с текстом паники в нём нет. Строку о панике пишет сам middleware `pkg/obs`: сверх обычных полей строки о запросе (маршрут, код ответа, длительность, `trace_id`, `span_id`) в ней два поля — текст паники и стек. Текст паники задаёт код сервиса: данные игрока, положенные в него, попадут в лог. Записав телеметрию, middleware обрывает ответ стандартным сигналом (`http.ErrAbortHandler`), при котором net/http закрывает соединение молча и своей строки с адресом клиента не пишет. Клиент видит обрыв соединения, ответа 500 он не получает.
 
-Каждый вызов gRPC получает серверный спан. Если в метаданных вызова пришёл `traceparent`, спан становится дочерним к трейсу вызывающего; строки лога вызова и события, которые он пишет в outbox, несут этот спан дальше. Имя спана — метод, атрибут один — код ответа `rpc.status_code`. Ошибкой спан помечается только на кодах, которыми не справился сервер: `UNKNOWN`, `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`, `INTERNAL`, `UNAVAILABLE`, `DATA_LOSS` — как 5xx у HTTP, и такой трейс Collector сохраняет. Остальные коды значат, что запрос клиента неверен или пришёл не ко времени (ключ занят или переиспользован): по соглашениям OpenTelemetry для gRPC-сервера это не ошибка сервера. Отказ по правилу — вовсе не код, а ответ. Каждый вызов оставляет строку лога: метод, код, длительность. Обработчик, который запаниковал, отвечает `INTERNAL` и пишет строку уровня error со стеком; сервер работает дальше (PR-100196).
+Каждый вызов gRPC получает серверный спан. Если в метаданных вызова пришёл `traceparent`, спан становится дочерним к трейсу вызывающего; строки лога вызова и события, которые он пишет в outbox, несут этот спан дальше. Имя спана — метод, атрибут один — код ответа `rpc.status_code`. Ошибкой спан помечается только на кодах, которыми не справился сервер: `UNKNOWN`, `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`, `INTERNAL`, `UNAVAILABLE`, `DATA_LOSS` — как 5xx у HTTP, и такой трейс Collector сохраняет. Остальные коды значат, что запрос клиента неверен или пришёл не ко времени (ключ занят или переиспользован): по соглашениям OpenTelemetry для gRPC-сервера это не ошибка сервера. Отказ по правилу — вовсе не код, а ответ. Каждый вызов оставляет строку лога: метод, код, длительность. Обработчик, который запаниковал, отвечает `INTERNAL` и пишет строку уровня error со стеком; сервер работает дальше (DEC-100113).
 
 ## Выборка трейсов
 
@@ -42,9 +42,10 @@ reviewed: 2026-12-09
 | --- | --- |
 | Приём ставок | `bets_total{result}`, `bet_rejections_total{reason}`, `bet_placement_duration_seconds`, `idempotency_replays_total` |
 | Деньги | `ledger_tx_total{kind}`, `wallet_hold_duration_seconds`, `insufficient_funds_total`, `ledger_invariant_violations`, `ledger_reconcile_last_success_timestamp_seconds` |
-| Outbox и Kafka | `outbox_pending_rows`, `outbox_oldest_age_seconds`, lag по consumer group, `inbox_duplicates_total`, `dlq_messages_total`, `projection_lag_seconds{projection}` |
+| Outbox и Kafka | `outbox_pending_rows`, `outbox_oldest_age_seconds`, lag по consumer group, `inbox_duplicates_total`, `dlq_messages_total{group,topic}`, `projection_lag_seconds{projection}` |
 | Расчёт | `settlement_duration_seconds` от результата до последней проводки, `settlement_batch_size`, `resettlements_total` |
-| Линия | `odds_propagation_seconds` от метки времени фида до отправки клиенту, `ws_clients`, `ws_subscriptions`, `ws_conflated_total`, `ws_dropped_clients_total` |
+| Фид и линия в памяти | `feed_published_total{topic}`, `line_selections`, `line_stale_updates_total`, `line_late_updates_total`, `catalog_synced_timestamp_seconds` |
+| Доставка линии | `odds_propagation_seconds` от метки времени фида до отправки клиенту, `ws_clients`, `ws_subscriptions`, `ws_conflated_total`, `ws_dropped_clients_total` |
 | Рантайм и база | Горутины, паузы GC, heap; пул pgx: `db_pool_acquired_connections{pool}`, `db_pool_max_connections{pool}`; длительность запросов |
 
 В метках метрик нет `player_id` и `bet_id`: высокая кардинальность положит Prometheus. Идентификаторы живут в трейсах и логах.
@@ -52,6 +53,16 @@ reviewed: 2026-12-09
 `bets_total{result}`: `result` — `accepted` или код отказа, как его называет контракт (`PLACE_BET_REJECTION_CODE_…`); повтор запроса по ключу второй раз не считается. Из метрик приёма RM-0005 построил только её, и отказы считает она же, меткой. `bet_rejections_total{reason}`, `bet_placement_duration_seconds` и `idempotency_replays_total` пока не построены.
 
 `ledger_invariant_violations` — сумма трёх счётчиков сверки ledger, без меток: значение последнего прохода, дошедшего до конца. Одна эта метрика не отличает «нарушений нет» от «сверка не идёт», поэтому рядом стоит `ledger_reconcile_last_success_timestamp_seconds`: проход, который упал или не уложился в срок, не меняет ни одной из двух, и время перестаёт расти (MEC-LEDGER, DEC-100062). Занятость пула — отношение `db_pool_acquired_connections` к `db_pool_max_connections` (DEC-100081), для каждого пула отдельно: метка `pool` у wallet-service — `requests` для запросов и `worker` для фона.
+
+`dlq_messages_total{group,topic}`: `group` — потребитель, `topic` — топик, откуда пришло сообщение. Метрика одна, с одним именем и одной подсказкой у всех читателей, поэтому алерт «Сообщения в DLQ» покрывает каждого. Метки `group` сейчас три: `line` у line-service, `wallet-line` и `wallet-player` у читателей wallet-service. Выдержка судит каждую группу отдельно, бюджетом 0, и в отчёте называет группу, которая отправила сообщение (PRA-STAB-SOAK).
+
+Метрики фида и линии в памяти (RM-0006, MEC-LINE):
+
+- `feed_published_total{topic}` у feed-simulator — сообщения фида, которые подтвердили брокеры, по топику. Обе серии, `feed.odds` и `feed.results`, есть с первой секунды: топик, куда ещё ничего не записано, показывает ноль, а не пропадает.
+- `line_selections` — исходы в памяти. У line-service это линия: живые исходы, исходы закрытых рынков в паузе и молчащих событий до забвения; у wallet-service — его копия линии. Её ограничивают tombstone-записи, выдержка судит её пик (PRA-STAB-SOAK).
+- `line_stale_updates_total` — обновления фида, которые ничего не изменили: не новее того, что у исхода в линии, или для закрытого рынка. Повторы и устаревшие версии сценария растят её штатно.
+- `line_late_updates_total` — обновления, которые отвергла защита по возрасту: исхода в линии нет, а фид отправил коэффициент больше чем за `LINE_REMOVE_AFTER` до обработки. Это отдельный счётчик, а не причина в предыдущем: его рост значит, что line-service отстал от фида или простоял дольше паузы.
+- `catalog_synced_timestamp_seconds` — когда каталог в Redis последний раз оказался или стал в ладу с линией, время Unix. Синхронизация, которая упала или не уложилась в срок, её не меняет, и время перестаёт расти: возраст каталога — текущее время минус эта метрика, как у сверки ledger. Худший возраст за прогон судит выдержка (PRA-STAB-SOAK).
 
 ## Дашборды
 
