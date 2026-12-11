@@ -22,7 +22,11 @@
       "catalog_mismatches": 0,
       "rate_limited_unexpected": 0,
       "bff_rate_limit_failures": 0,
-      "bff_redis_pool_timeouts": 0
+      "bff_redis_pool_timeouts": 0,
+      "realtime_events_missed": 0,
+      "realtime_seq_violations": 0,
+      "realtime_unexpected_closes": 0,
+      "realtime_messages_skipped": 0
     }
   },
   "soak": {
@@ -90,7 +94,22 @@
       "feed_rss_slope_mib_per_min": 1,
       "feed_rss_peak_mib": 80,
       "feed_goroutines_slope_per_min": 1,
-      "feed_goroutines_peak": 40
+      "feed_goroutines_peak": 40,
+      "realtime_rss_slope_mib_per_min": 1,
+      "realtime_rss_peak_mib": 100,
+      "realtime_goroutines_slope_per_min": 1,
+      "realtime_goroutines_peak": 600,
+      "realtime_goroutines_end_excess": 1,
+      "realtime_connections_end": 0,
+      "realtime_delta_latency_p50_ms": 5,
+      "realtime_delta_latency_p99_ms": 10,
+      "realtime_event_latency_p99_ms": 300,
+      "realtime_events_missed": 0,
+      "realtime_seq_violations": 0,
+      "realtime_unexpected_closes": 0,
+      "realtime_messages_skipped": 0,
+      "realtime_projection_lag_worst_s": 5,
+      "realtime_shutdown_worst_s": 1
     }
   }
 }

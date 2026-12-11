@@ -47,9 +47,11 @@ type chainRun struct {
 	feedLog    string
 	// The URLs of the two services as the harness reads them.
 	lineMetricsURL, feedMetricsURL string
-	// bffMetricsURL is set once BFF runs: from then on the samples of the
-	// chain read it too.
-	bffMetricsURL string
+	// bffMetricsURL is set once BFF runs, realtimeMetricsURL once
+	// realtime-service does: from then on the samples of the chain read them
+	// too.
+	bffMetricsURL      string
+	realtimeMetricsURL string
 	// seed is the scenario of feed-simulator.
 	seed uint64
 	// started is when line-service was started, restore how long it took to
@@ -192,10 +194,19 @@ func (c *chainRun) read(ctx context.Context, client *http.Client, at time.Durati
 		}
 		bff = &scraped
 	}
+	var realtime *realtimeScraped
+	if c.realtimeMetricsURL != "" {
+		scraped, err := scrapeRealtime(ctx, client, c.realtimeMetricsURL)
+		if err != nil {
+			return chainSample{}, fmt.Errorf("realtime-service: %w", err)
+		}
+		realtime = &scraped
+	}
 	return chainSample{
-		BFF:  bff,
-		At:   at,
-		Line: line,
+		BFF:      bff,
+		Realtime: realtime,
+		At:       at,
+		Line:     line,
 		// Before the first sync the gauge is zero, and the age is counted
 		// from the start of line-service, so that a catalog that is never
 		// synced grows as old as the run.
@@ -247,7 +258,7 @@ func (c *chainRun) finish(ctx context.Context, client *http.Client, serviceMetri
 		fail("the line did not empty: %s", err)
 		return
 	}
-	logger.Print("both copies of the line are empty: the tombstones of the closed markets bound them")
+	logger.Print("every copy of the line is empty: the tombstones of the closed markets bound them")
 }
 
 // compare reads the catalog of matches from Redis and compares it with the
@@ -268,10 +279,10 @@ func (c *chainRun) compare(ctx context.Context, logger *log.Logger) {
 		len(inRedis), len(wanted), len(c.mismatches), c.settling)
 }
 
-// emptied returns once line-service and wallet-service both report no
-// selection in their copy of the line.
+// emptied returns once line-service, wallet-service and, when it runs,
+// realtime-service all report no selection in their copy of the line.
 func (c *chainRun) emptied(ctx context.Context, client *http.Client, serviceMetricsURL string) error {
-	var ofLine, ofService float64
+	var ofLine, ofService, ofRealtime float64
 	var readErr error
 	err := until(ctx, c.emptyWait, func() bool {
 		readCtx, cancel := context.WithTimeout(ctx, hangAfter)
@@ -286,9 +297,18 @@ func (c *chainRun) emptied(ctx context.Context, client *http.Client, serviceMetr
 			readErr = err
 			return false
 		}
+		ofRealtime = 0
+		if c.realtimeMetricsURL != "" {
+			realtime, err := scrapeRealtime(readCtx, client, c.realtimeMetricsURL)
+			if err != nil {
+				readErr = err
+				return false
+			}
+			ofRealtime = realtime.LineSelections
+		}
 		readErr = nil
 		ofLine, ofService = line.Selections, service.LineSelections
-		return ofLine == 0 && ofService == 0
+		return ofLine == 0 && ofService == 0 && ofRealtime == 0
 	}, func() error {
 		if readErr != nil {
 			return fmt.Errorf("the selections of the line could not be read: %w", readErr)
@@ -296,9 +316,9 @@ func (c *chainRun) emptied(ctx context.Context, client *http.Client, serviceMetr
 		// As with the markets that do not close: selections of an earlier
 		// run stay in the line, because no result closes them and nothing
 		// removes them.
-		return fmt.Errorf("line-service still holds %s selections and wallet-service %s, %s after the markets closed;"+
+		return fmt.Errorf("line-service still holds %s selections, wallet-service %s and realtime-service %s, %s after the markets closed;"+
 			" a stand an earlier run left dirty keeps selections no tombstone removes",
-			number(ofLine), number(ofService), c.emptyWait)
+			number(ofLine), number(ofService), number(ofRealtime), c.emptyWait)
 	})
 	return err
 }

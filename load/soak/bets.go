@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"sync"
@@ -473,6 +474,9 @@ type betTally struct {
 	// accepted has every bet accepted, by bet_id, with the moment its
 	// answer came: its BetAccepted is waited for from then on.
 	accepted map[string]time.Time
+	// placedBy has the player of every bet accepted and the moment it was
+	// sent: realtime-service shows the player the bet.
+	placedBy map[string]acceptedBet
 	// betIDs keeps the ids of the accepted bets in their order, for the
 	// reads of GetBet.
 	betIDs    []string
@@ -493,7 +497,7 @@ type betTally struct {
 }
 
 func newBetTally() *betTally {
-	return &betTally{answers: map[string]int{}, answerOf: map[string]string{}, accepted: map[string]time.Time{}}
+	return &betTally{answers: map[string]int{}, answerOf: map[string]string{}, accepted: map[string]time.Time{}, placedBy: map[string]acceptedBet{}}
 }
 
 // answerText is what an answer is compared by: the bet it accepted, or the
@@ -533,6 +537,7 @@ func (t *betTally) called(req *walletv1.PlaceBetRequest, response *walletv1.Plac
 	if bet := response.GetAccepted().GetBet(); bet != nil {
 		t.answers["accepted"]++
 		t.accepted[bet.GetBetId()] = answered
+		t.placedBy[bet.GetBetId()] = acceptedBet{player: req.GetPlayerId(), sent: answered.Add(-took)}
 		t.betIDs = append(t.betIDs, bet.GetBetId())
 	} else {
 		t.answers[response.GetRejected().GetCode().String()]++
@@ -634,6 +639,19 @@ func (t *betTally) acceptedBets() map[string]time.Time {
 		accepted[id] = at
 	}
 	return accepted
+}
+
+// acceptedBet is a bet accepted: its player and the moment it was sent.
+type acceptedBet struct {
+	player string
+	sent   time.Time
+}
+
+// acceptedByPlayers returns the bets accepted so far with their players.
+func (t *betTally) acceptedByPlayers() map[string]acceptedBet {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return maps.Clone(t.placedBy)
 }
 
 func (t *betTally) depositCount() int {

@@ -61,9 +61,10 @@ type profile struct {
 // its outbox and the lag of its consumer, the lag of its copy of the line.
 // Eighteen are about the bets, their events and BFF, which they go through,
 // and are set only by a profile that places bets. Two are about the waits
-// in PgBouncer. The last nineteen are about the chain the feed drives —
+// in PgBouncer. Nineteen are about the chain the feed drives —
 // feed-simulator, line-service and the catalog in Redis — and are set only
-// by a profile with a feed.
+// by a profile with a feed. The last fifteen are about realtime-service and
+// its clients, and are set only by a profile that places bets.
 type budgets struct {
 	LatencyP50Ms   *float64 `json:"latency_p50_ms,omitempty"`
 	LatencyP95Ms   *float64 `json:"latency_p95_ms,omitempty"`
@@ -213,6 +214,47 @@ type budgets struct {
 	FeedRSSPeakMiB            *float64 `json:"feed_rss_peak_mib,omitempty"`
 	FeedGoroutinesSlopePerMin *float64 `json:"feed_goroutines_slope_per_min,omitempty"`
 	FeedGoroutinesPeak        *float64 `json:"feed_goroutines_peak,omitempty"`
+
+	// The memory and the goroutines of realtime-service, as those of the
+	// service: the slopes over the last two thirds of the run, the peaks
+	// over all of it.
+	RealtimeRSSSlopeMiBPerMin     *float64 `json:"realtime_rss_slope_mib_per_min,omitempty"`
+	RealtimeRSSPeakMiB            *float64 `json:"realtime_rss_peak_mib,omitempty"`
+	RealtimeGoroutinesSlopePerMin *float64 `json:"realtime_goroutines_slope_per_min,omitempty"`
+	RealtimeGoroutinesPeak        *float64 `json:"realtime_goroutines_peak,omitempty"`
+	// RealtimeGoroutinesEndExcess is how many goroutines the service may
+	// have above the ones it had before its first client, once every client
+	// has gone; RealtimeConnectionsEnd how many connections it may still
+	// count then. A goroutine of a connection that does not end shows here.
+	RealtimeGoroutinesEndExcess *float64 `json:"realtime_goroutines_end_excess,omitempty"`
+	RealtimeConnectionsEnd      *float64 `json:"realtime_connections_end,omitempty"`
+	// The time of a delta, from the timestamp of the LineUpdated in
+	// line.odds to the moment a client reads the delta with its version.
+	RealtimeDeltaLatencyP50Ms *float64 `json:"realtime_delta_latency_p50_ms,omitempty"`
+	RealtimeDeltaLatencyP99Ms *float64 `json:"realtime_delta_latency_p99_ms,omitempty"`
+	// RealtimeEventLatencyP99Ms is the time of the event of an accepted bet,
+	// from the answer to POST /bets to the moment a connection of its
+	// player reads it; RealtimeEventsMissed the number of such events a
+	// player connected all along may not get.
+	RealtimeEventLatencyP99Ms *float64 `json:"realtime_event_latency_p99_ms,omitempty"`
+	RealtimeEventsMissed      *float64 `json:"realtime_events_missed,omitempty"`
+	// RealtimeSeqViolations is the number of messages a client may get
+	// against the protocol: a delta before its snapshot, a seq that does not
+	// grow, a topic not asked for, an error. RealtimeUnexpectedCloses the
+	// number of connections of the players that may end, or not open, for
+	// any reason but their client, the end of their session or the stop of
+	// the service.
+	RealtimeSeqViolations    *float64 `json:"realtime_seq_violations,omitempty"`
+	RealtimeUnexpectedCloses *float64 `json:"realtime_unexpected_closes,omitempty"`
+	// RealtimeMessagesSkipped is the number of messages of Kafka the service
+	// may pass by unread: realtime_messages_skipped_total.
+	RealtimeMessagesSkipped *float64 `json:"realtime_messages_skipped,omitempty"`
+	// RealtimeProjectionLagWorstS is how far behind line.odds its copy of the
+	// line may be in a sample.
+	RealtimeProjectionLagWorstS *float64 `json:"realtime_projection_lag_worst_s,omitempty"`
+	// RealtimeShutdownWorstS is how long the service may take to stop with
+	// clients connected, from SIGTERM to its exit.
+	RealtimeShutdownWorstS *float64 `json:"realtime_shutdown_worst_s,omitempty"`
 }
 
 // named lists the budgets with the names they have in the budgets file.
@@ -276,6 +318,44 @@ func (b budgets) named() []namedBudget {
 		{"feed_rss_peak_mib", b.FeedRSSPeakMiB},
 		{"feed_goroutines_slope_per_min", b.FeedGoroutinesSlopePerMin},
 		{"feed_goroutines_peak", b.FeedGoroutinesPeak},
+		{"realtime_rss_slope_mib_per_min", b.RealtimeRSSSlopeMiBPerMin},
+		{"realtime_rss_peak_mib", b.RealtimeRSSPeakMiB},
+		{"realtime_goroutines_slope_per_min", b.RealtimeGoroutinesSlopePerMin},
+		{"realtime_goroutines_peak", b.RealtimeGoroutinesPeak},
+		{"realtime_goroutines_end_excess", b.RealtimeGoroutinesEndExcess},
+		{"realtime_connections_end", b.RealtimeConnectionsEnd},
+		{"realtime_delta_latency_p50_ms", b.RealtimeDeltaLatencyP50Ms},
+		{"realtime_delta_latency_p99_ms", b.RealtimeDeltaLatencyP99Ms},
+		{"realtime_event_latency_p99_ms", b.RealtimeEventLatencyP99Ms},
+		{"realtime_events_missed", b.RealtimeEventsMissed},
+		{"realtime_seq_violations", b.RealtimeSeqViolations},
+		{"realtime_unexpected_closes", b.RealtimeUnexpectedCloses},
+		{"realtime_messages_skipped", b.RealtimeMessagesSkipped},
+		{"realtime_projection_lag_worst_s", b.RealtimeProjectionLagWorstS},
+		{"realtime_shutdown_worst_s", b.RealtimeShutdownWorstS},
+	}
+}
+
+// ofRealtime lists the budgets of realtime-service. It runs with the bets:
+// its clients are the players of the run, with tickets of BFF, and their
+// events are those of the bets.
+func (b budgets) ofRealtime() []namedBudget {
+	return []namedBudget{
+		{"realtime_rss_slope_mib_per_min", b.RealtimeRSSSlopeMiBPerMin},
+		{"realtime_rss_peak_mib", b.RealtimeRSSPeakMiB},
+		{"realtime_goroutines_slope_per_min", b.RealtimeGoroutinesSlopePerMin},
+		{"realtime_goroutines_peak", b.RealtimeGoroutinesPeak},
+		{"realtime_goroutines_end_excess", b.RealtimeGoroutinesEndExcess},
+		{"realtime_connections_end", b.RealtimeConnectionsEnd},
+		{"realtime_delta_latency_p50_ms", b.RealtimeDeltaLatencyP50Ms},
+		{"realtime_delta_latency_p99_ms", b.RealtimeDeltaLatencyP99Ms},
+		{"realtime_event_latency_p99_ms", b.RealtimeEventLatencyP99Ms},
+		{"realtime_events_missed", b.RealtimeEventsMissed},
+		{"realtime_seq_violations", b.RealtimeSeqViolations},
+		{"realtime_unexpected_closes", b.RealtimeUnexpectedCloses},
+		{"realtime_messages_skipped", b.RealtimeMessagesSkipped},
+		{"realtime_projection_lag_worst_s", b.RealtimeProjectionLagWorstS},
+		{"realtime_shutdown_worst_s", b.RealtimeShutdownWorstS},
 	}
 }
 
@@ -450,6 +530,13 @@ func (p profile) validate() error {
 		for _, budget := range p.Budgets.ofBets() {
 			if budget.value != nil {
 				return fmt.Errorf("budget %s is set and bet_rate is not: the run would have no bet to judge", budget.name)
+			}
+		}
+	}
+	if !placesBets {
+		for _, budget := range p.Budgets.ofRealtime() {
+			if budget.value != nil {
+				return fmt.Errorf("budget %s is set and bet_rate is not: realtime-service runs with the bets", budget.name)
 			}
 		}
 	}

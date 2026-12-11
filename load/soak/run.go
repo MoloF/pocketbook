@@ -155,6 +155,14 @@ type config struct {
 	KeycloakSecret   string
 	BFFRedisPassword string
 	TicketKey        string
+	// RealtimePath is the binary of realtime-service, RealtimeAddr the
+	// address of its WebSocket and RealtimeAdminAddr the one of its
+	// /healthz and /metrics; RealtimeOrigins are the origins it allows. A
+	// profile with bets starts it after BFF.
+	RealtimePath      string
+	RealtimeAddr      string
+	RealtimeAdminAddr string
+	RealtimeOrigins   string
 }
 
 // run does one load run: it starts the chain of the feed when the profile
@@ -307,6 +315,16 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		}
 		defer bets.close()
 	}
+	// realtime-service once BFF runs: its clients are the players of the
+	// run, with tickets of BFF.
+	var rt *realtimeRun
+	if bets != nil {
+		if rt, err = startRealtime(ctx, cfg, client, base, bets, chain, bets.players, bets.probe, logger); err != nil {
+			return false, err
+		}
+		defer rt.halt()
+		rt.run()
+	}
 
 	loadCtx, stopLoads := context.WithCancel(ctx)
 	var betsEnded chan struct{}
@@ -353,6 +371,8 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		abandoned = "the service exited during the run: " + service.ending()
 	case bets != nil && bets.bff.hasExited():
 		abandoned = "BFF exited during the run: " + bets.bff.ending()
+	case rt != nil && rt.child.hasExited():
+		abandoned = "realtime-service exited during the run: " + rt.child.ending()
 	}
 
 	k6.halt()
@@ -368,6 +388,14 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		// The events of the last bets are still on their way.
 		if loadEnded && bets.events.drain(ctx, bets.load.tally.acceptedBets(), bets.load.tally.depositCount()) != nil {
 			abandoned, loadEnded = errInterrupted.Error(), false
+		}
+	}
+	// The clients of realtime-service stop changing their topics and stay
+	// connected; the events of the last bets reach them.
+	if rt != nil {
+		rt.stop()
+		if loadEnded {
+			rt.drain(ctx, bets.load.tally.acceptedByPlayers())
 		}
 	}
 
@@ -413,6 +441,14 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	// its copy of the line empties as well, and is stopped after it.
 	if chain != nil && loadEnded {
 		chain.finish(ctx, client, serviceURL+"/metrics", logger)
+		if ctx.Err() != nil {
+			abandoned, loadEnded = errInterrupted.Error(), false
+		}
+	}
+	// The clients of realtime-service go, then twenty come back and the
+	// service is stopped under them; their tickets come from BFF.
+	if rt != nil && loadEnded {
+		rt.finish(ctx, client, logger)
 		if ctx.Err() != nil {
 			abandoned, loadEnded = errInterrupted.Error(), false
 		}
@@ -480,6 +516,11 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	for _, failure := range betFailures {
 		fail("%s", failure)
 	}
+	if rt != nil && loadEnded {
+		for _, failure := range rt.realtimeFailures() {
+			fail("%s", failure)
+		}
+	}
 
 	if loadEnded {
 		var measuredChain *chainOutcome
@@ -492,7 +533,14 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 			measuredChain = chain.measured(p, window{from: loadStarted, to: loadStarted.Add(time.Duration(p.Duration))}, restore)
 			chainSamples = chain.samples
 		}
-		measured, err := readAndMeasure(p, summaryPath, samples, betsMeasured, measuredChain, chainSamples)
+		var measuredRealtime *realtimeOutcome
+		if rt != nil {
+			measuredRealtime = rt.measured(chain.lineRecords, bets.load.tally.acceptedBets(), bets.load.tally.acceptedByPlayers())
+			if measuredChain != nil {
+				measuredChain.RestoreS[realtimeProcess] = rt.restore.Seconds()
+			}
+		}
+		measured, err := readAndMeasure(p, summaryPath, samples, betsMeasured, measuredChain, chainSamples, measuredRealtime)
 		if err == nil && pools != nil {
 			measured.PgBouncer, err = measurePgBouncer(seen.pgbouncer)
 		}
@@ -538,6 +586,10 @@ type betRun struct {
 	bffLog string
 	// catalogUsers are the users k6 asks for the catalog as.
 	catalogUsers []string
+	// players are the ids of the players the run publishes, the clients of
+	// realtime-service; probe is the user its probes connect as.
+	players []string
+	probe   string
 	// bffClient sends the requests of the scenario to BFF. It keeps a
 	// connection for every request that may run at once, so that the
 	// requests do not open a connection each.
@@ -587,12 +639,14 @@ func prepareBets(ctx context.Context, cfg config, p profile, client *http.Client
 		{count: 1, path: playersGroup, prefix: "noisy"},
 		{count: 1, path: supportsGroup, prefix: "support"},
 		{count: catalogUserCount(p.Rate), path: playersGroup, prefix: "catalog"},
+		{count: 1, path: playersGroup, prefix: "probe"},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("the users of the run in Keycloak: %w", err)
 	}
 	players, strangers, noisy, support := users[0], users[1], users[2][0], users[3][0]
 	b.catalogUsers = users[4]
+	b.players, b.probe = players, users[5][0]
 	var renewCtx context.Context
 	renewCtx, b.stopRenew = context.WithCancel(context.Background())
 	b.renewDone = make(chan struct{})
@@ -1002,7 +1056,7 @@ func waitReady(ctx context.Context, client *http.Client, started *child, name, h
 
 // readAndMeasure reads the summary k6 has written and turns it, with the
 // samples, the bets and the chain, into the outcome of the run.
-func readAndMeasure(p profile, summaryPath string, samples []sample, bets *betsOutcome, chain *chainOutcome, chainSamples []chainSample) (outcome, error) {
+func readAndMeasure(p profile, summaryPath string, samples []sample, bets *betsOutcome, chain *chainOutcome, chainSamples []chainSample, realtime *realtimeOutcome) (outcome, error) {
 	data, err := os.ReadFile(summaryPath)
 	if err != nil {
 		return outcome{}, fmt.Errorf("read the summary of k6: %w", err)
@@ -1011,7 +1065,7 @@ func readAndMeasure(p profile, summaryPath string, samples []sample, bets *betsO
 	if err := json.Unmarshal(data, &summary); err != nil {
 		return outcome{}, fmt.Errorf("summary of k6 in %s: %w", summaryPath, err)
 	}
-	return measure(p, summary, samples, bets, chain, chainSamples)
+	return measure(p, summary, samples, bets, chain, chainSamples, realtime)
 }
 
 // localURL returns the URL at which the harness reaches a service that

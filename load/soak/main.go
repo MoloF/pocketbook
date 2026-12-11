@@ -71,6 +71,12 @@ func realMain() int {
 	// Every interface, as the services: the Prometheus of the stand scrapes
 	// /metrics of BFF from a container.
 	flag.StringVar(&cfg.BFFAdminAddr, "bff-admin-addr", "0.0.0.0:8085", "address /healthz and /metrics of BFF are started on")
+	flag.StringVar(&cfg.RealtimePath, "realtime", "bin/realtime", "realtime-service binary")
+	flag.StringVar(&cfg.RealtimeAddr, "realtime-addr", "127.0.0.1:8086", "address the WebSocket of realtime-service is started on")
+	// Every interface, as the services: the Prometheus of the stand scrapes
+	// /metrics of realtime-service from a container.
+	flag.StringVar(&cfg.RealtimeAdminAddr, "realtime-admin-addr", "0.0.0.0:8087", "address /healthz and /metrics of realtime-service are started on")
+	flag.StringVar(&cfg.RealtimeOrigins, "realtime-origins", "http://localhost:5173", "origins realtime-service allows; its clients in the run send none")
 	flag.StringVar(&cfg.KeycloakURL, "keycloak", "http://localhost:8080", "Keycloak of the stand, where a run makes its brand and its users")
 	flag.StringVar(&cfg.RedisAddr, "redis", "localhost:6379", "address of the shared Redis of the stand")
 	flag.StringVar(&cfg.RedisUser, "redis-user", "line_load", "ACL user of Redis the harness reads the catalog as")
