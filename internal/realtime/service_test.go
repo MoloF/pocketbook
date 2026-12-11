@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -162,19 +163,30 @@ func TestPersonalEventsFromTheEndToTheirPlayerOnly(t *testing.T) {
 	kafka.publish(cfg.topics.wallet, owner.id, balanceChangedType, &walletv1.BalanceChanged{Envelope: envelope(owner.brand), PlayerId: owner.id, Currency: "USD", Available: "90", Held: "10"})
 	kafka.publish(cfg.topics.bets, owner.id, betVoidedType, &betv1.BetVoided{Envelope: envelope(owner.brand), BetId: "b1", PlayerId: owner.id})
 
-	var got []string
-	for len(got) < 3 {
+	// Kafka keeps the order within a partition and no order across topics:
+	// the events of the bet, of one key and so of one partition, come in
+	// their order, and the balance at any moment among them. The event
+	// before the start is in that partition ahead of b1: once b1 voided has
+	// come, it would have come before it.
+	balance := `{"kind":"balance","currency":"USD","available":"90","held":"10","version":1}`
+	var bets []string
+	balances := 0
+	for balances == 0 || len(bets) == 0 || !strings.Contains(bets[len(bets)-1], `"status":"voided"`) {
 		m := mine.next(30 * time.Second)
-		if m.Type == "event" {
-			got = append(got, string(m.Data))
+		switch data := string(m.Data); {
+		case m.Type != "event":
+		case data == balance:
+			balances++
+		default:
+			bets = append(bets, data)
 		}
 	}
-	if !strings.Contains(got[0], `"bet_id":"b1","status":"accepted"`) {
-		t.Errorf("the first event = %s, want b1 accepted: the one before the start is not shown", got[0])
+	want := []string{
+		`{"kind":"bet","bet_id":"b1","status":"accepted"}`,
+		`{"kind":"bet","bet_id":"b1","status":"voided"}`,
 	}
-	balance := `{"kind":"balance","currency":"USD","available":"90","held":"10","version":1}`
-	if !strings.Contains(strings.Join(got, " "), balance) || !strings.Contains(strings.Join(got, " "), `"status":"voided"`) {
-		t.Errorf("the events = %v, want the balance %s and b1 voided", got, balance)
+	if !slices.Equal(bets, want) || balances != 1 {
+		t.Errorf("the events of the bet = %v and %d balances, want %v in that order and the balance once: the one before the start is not shown", bets, balances, want)
 	}
 	for _, c := range strangers {
 		c.send(`{"id":1,"op":"ping"}`)
