@@ -14,6 +14,7 @@ coverage.*
 /internal/wallet/ledger/ledgerdb/
 /internal/wallet/betting/betdb/
 /internal/settlement/settlementdb/
+/internal/player/playerdb/
 /pkg/idem/idemdb/
 /pkg/inbox/inboxdb/
 /pkg/outbox/outboxdb/

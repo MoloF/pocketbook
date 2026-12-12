@@ -4,8 +4,9 @@
 # environment, while the passwords live in .env. So the script writes that
 # file from the environment of the container and then becomes PgBouncer.
 #
-# Three users: wallet and settlement, the roles of wallet-service and of
-# settlement-service, each with the password the role has in PostgreSQL,
+# Four users: wallet, settlement and player, the roles of wallet-service,
+# settlement-service and player-service, each with the password the role has
+# in PostgreSQL,
 # which PgBouncer also logs in to PostgreSQL with; and pgbouncer_stats, the
 # account of the console of statistics, which exists in PgBouncer only.
 #
@@ -25,9 +26,10 @@ umask 077
 {
 	printf '%s %s\n' "$(quote wallet)" "$(quote "${WALLET_POSTGRES_PASSWORD:?}")"
 	printf '%s %s\n' "$(quote settlement)" "$(quote "${SETTLEMENT_POSTGRES_PASSWORD:?}")"
+	printf '%s %s\n' "$(quote player)" "$(quote "${PLAYER_POSTGRES_PASSWORD:?}")"
 	printf '%s %s\n' "$(quote pgbouncer_stats)" "$(quote "${PGBOUNCER_STATS_PASSWORD:?}")"
 } >"$auth_file"
 
 # PgBouncer has the file now and no use for the passwords themselves.
-unset WALLET_POSTGRES_PASSWORD SETTLEMENT_POSTGRES_PASSWORD PGBOUNCER_STATS_PASSWORD
+unset WALLET_POSTGRES_PASSWORD SETTLEMENT_POSTGRES_PASSWORD PLAYER_POSTGRES_PASSWORD PGBOUNCER_STATS_PASSWORD
 exec pgbouncer /etc/pgbouncer/pgbouncer.ini

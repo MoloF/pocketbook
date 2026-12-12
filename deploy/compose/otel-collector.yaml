@@ -1,5 +1,7 @@
 # OpenTelemetry Collector of the local stand. The services send every span
 # here; the Collector decides which traces to keep and passes them to Tempo.
+# A second pipeline writes every span to a file for the canary of the load
+# runs, which searches it for the personal data of the run (MEC-PII).
 
 receivers:
   otlp:
@@ -8,6 +10,16 @@ receivers:
         endpoint: 0.0.0.0:4318
 
 processors:
+  # The second line of defence for personal data, apart from the code of the
+  # services (MEC-PII): an attribute whose name ends with one of these, after
+  # the last dot and in any case, is deleted from every span before anything
+  # else sees it. The names are SensitiveKeys of pkg/pii, and a test of that
+  # package holds the two lists equal.
+  attributes/pii:
+    actions:
+      - action: delete
+        pattern: '(?i)(^|\.)(email|full_name|first_name|last_name|document_number|phone|address|birth_date|password|authorization)$'
+
   # The decision is taken after the trace has ended, because whether a request
   # fails or runs slow is not known when its first span starts. A trace is
   # kept if at least one policy votes for it. The three values come from .env.
@@ -28,6 +40,20 @@ processors:
           sampling_percentage: ${env:TRACE_SAMPLING_REST_PERCENT}
 
 exporters:
+  # Every span, not a sample of the traces, for the canary of `make load`: it
+  # reads the files of a run and fails the run on a marker of its personal
+  # data. JSON compressed with zstd, a new file every 100 MB, ten of them at
+  # most: a soak run writes some tens of MB. The directory is load/reports/spans
+  # of the repository (compose.yaml).
+  file/canary:
+    path: /spans/spans.json
+    format: json
+    compression: zstd
+    flush_interval: 1s
+    rotation:
+      max_megabytes: 100
+      max_backups: 10
+
   otlp_grpc:
     endpoint: tempo:4317
     tls:
@@ -45,5 +71,9 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [tail_sampling]
+      processors: [attributes/pii, tail_sampling]
       exporters: [otlp_grpc]
+    traces/canary:
+      receivers: [otlp]
+      processors: [attributes/pii]
+      exporters: [file/canary]

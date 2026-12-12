@@ -40,6 +40,14 @@ linters:
         - pattern: ^decimal\.Decimal\.(Float64|InexactFloat64|BigFloat)$
           pkg: ^github\.com/shopspring/decimal$
           msg: a decimal must not be turned into a binary floating-point number
+        # Only BFF calls player-service (MEC-BFF, review #12): a client of
+        # its API is made in internal/bff alone, and in the tests of the
+        # service, which call it through its own server. The exclusion below
+        # lets those two places through; the fixture in testdata/playerclient
+        # makes one elsewhere, which is how `make lint` proves the rule.
+        - pattern: ^playerv1\.NewPlayerServiceClient$
+          pkg: ^github\.com/MoloF/pocketbook/gen/pocketbook/player/v1$
+          msg: only BFF calls player-service; a domain service never calls another (MEC-BFF)
 
     # Import boundaries (PRA-ENG-BOUNDARIES). The file globs are matched
     # against absolute paths and are not anchored to the repository root on
@@ -118,7 +126,11 @@ linters:
           deny:
             - pkg: github.com/MoloF/pocketbook/internal/
               desc: a service must not import the internal/ of another service
+          # The service is one package, internal/player itself, and the
+          # code sqlc generates under it: `$` allows that path exactly, the
+          # other entry the packages under it.
           allow:
+            - github.com/MoloF/pocketbook/internal/player$
             - github.com/MoloF/pocketbook/internal/player/
         feed-simulator-own-internal-only:
           list-mode: lax
@@ -223,7 +235,18 @@ linters:
             - pkg: google.golang.org/grpc
               desc: settlement-service calls no service and serves no gRPC
 
-        # 8. internal/ is imported by its own service and by nothing else
+        # 8. player-service keeps the personal data in its own schema and
+        #    nowhere else: no Redis, where a copy of a profile would sit
+        #    unencrypted beside the data of every other service (MEC-PII).
+        player-no-redis:
+          files:
+            - "**/cmd/player/**"
+            - "**/internal/player/**"
+          deny:
+            - pkg: github.com/redis/go-redis
+              desc: player-service keeps personal data in its own schema only, never in Redis
+
+        # 9. internal/ is imported by its own service and by nothing else
         #    but the tests in e2e/, which put the path of a request through
         #    two services in one process. A file there that is not a test is
         #    held to the rule like any other. pkg/ has its own rule, 1.
@@ -237,6 +260,14 @@ linters:
           deny:
             - pkg: github.com/MoloF/pocketbook/internal/
               desc: only a service and the tests in e2e/ import internal/
+
+  exclusions:
+    rules:
+      # The client of player-service is made in BFF and in the tests of the
+      # service (forbidigo above).
+      - linters: [forbidigo]
+        path: (internal/bff/|_test\.go$)
+        text: NewPlayerServiceClient
 
 formatters:
   enable:

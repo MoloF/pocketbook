@@ -172,12 +172,12 @@ func TestRolesOfTheTestsAreTheRolesOfInitScript(t *testing.T) {
 
 	// A service without a role of its own is refused before a container
 	// starts.
-	stand, err := start(Config{RepoRoot: repoRoot, Postgres: &Postgres{Service: "player"}})
+	stand, err := start(Config{RepoRoot: repoRoot, Postgres: &Postgres{Service: "nobody"}})
 	if err == nil {
 		_ = stand.terminate()
 		t.Fatal("start returned no error for a service init.sh creates no role for")
 	}
-	if !strings.Contains(err.Error(), `creates no role "player"`) {
+	if !strings.Contains(err.Error(), `creates no role "nobody"`) {
 		t.Errorf("start = %v, want it to name the role init.sh does not create", err)
 	}
 }
