@@ -29,3 +29,8 @@ scrape_configs:
   - job_name: settlement
     static_configs:
       - targets: ["host.docker.internal:8088"]
+  # player-service serves /healthz and /metrics on PLAYER_ADMIN_ADDR, apart
+  # from its gRPC API.
+  - job_name: player
+    static_configs:
+      - targets: ["host.docker.internal:8089"]

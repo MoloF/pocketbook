@@ -42,6 +42,7 @@ services:
       # Not variables of the image: postgres/init.sh reads them.
       WALLET_POSTGRES_PASSWORD: ${WALLET_POSTGRES_PASSWORD:?}
       SETTLEMENT_POSTGRES_PASSWORD: ${SETTLEMENT_POSTGRES_PASSWORD:?}
+      PLAYER_POSTGRES_PASSWORD: ${PLAYER_POSTGRES_PASSWORD:?}
     volumes:
       # Schemas and roles of the services. The image runs the script while
       # it creates the database, that is once per container.
@@ -74,6 +75,7 @@ services:
     environment:
       WALLET_POSTGRES_PASSWORD: ${WALLET_POSTGRES_PASSWORD:?}
       SETTLEMENT_POSTGRES_PASSWORD: ${SETTLEMENT_POSTGRES_PASSWORD:?}
+      PLAYER_POSTGRES_PASSWORD: ${PLAYER_POSTGRES_PASSWORD:?}
       PGBOUNCER_STATS_PASSWORD: ${PGBOUNCER_STATS_PASSWORD:?}
     volumes:
       - ./pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
@@ -189,6 +191,12 @@ services:
       KC_HEALTH_ENABLED: "true"
       KEYCLOAK_TEST_USER_PASSWORD: ${KEYCLOAK_TEST_USER_PASSWORD:?}
       KEYCLOAK_LOAD_CLIENT_SECRET: ${KEYCLOAK_LOAD_CLIENT_SECRET:?}
+      KEYCLOAK_BFF_ADMIN_CLIENT_SECRET: ${KEYCLOAK_BFF_ADMIN_CLIENT_SECRET:?}
+      KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET: ${KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET:?}
+      # The lifetimes of the tokens of a player, in seconds (PR-100308).
+      KEYCLOAK_PLAYER_ACCESS_TOKEN_LIFESPAN: ${KEYCLOAK_PLAYER_ACCESS_TOKEN_LIFESPAN:?}
+      KEYCLOAK_PLAYER_REFRESH_IDLE: ${KEYCLOAK_PLAYER_REFRESH_IDLE:?}
+      KEYCLOAK_PLAYER_REFRESH_MAX: ${KEYCLOAK_PLAYER_REFRESH_MAX:?}
     volumes:
       - ./keycloak/pocketbook-realm.json:/opt/keycloak/data/import/pocketbook-realm.json:ro
     ports:
@@ -216,8 +224,17 @@ services:
       TRACE_SAMPLING_DECISION_WAIT: ${TRACE_SAMPLING_DECISION_WAIT:?}
       TRACE_SAMPLING_SLOW_THRESHOLD_MS: ${TRACE_SAMPLING_SLOW_THRESHOLD_MS:?}
       TRACE_SAMPLING_REST_PERCENT: ${TRACE_SAMPLING_REST_PERCENT:?}
+    # The user that runs make, which passes HOST_UID and HOST_GID; without
+    # them, the user of the image. The file exporter creates its files
+    # readable by their owner only, and the load harness, which runs as that
+    # user, reads them for the canary and deletes the old ones.
+    user: "${HOST_UID:-10001}:${HOST_GID:-10001}"
     volumes:
       - ./otel-collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+      # Every span, for the canary of `make load`: the pipeline
+      # traces/canary writes them here. `make up` makes the directory as the
+      # user that runs it.
+      - ../../load/reports/spans:/spans
     ports:
       - "127.0.0.1:${OTELCOL_OTLP_HTTP_PORT:?}:4318"
       - "127.0.0.1:${OTELCOL_HEALTH_PORT:?}:13133"

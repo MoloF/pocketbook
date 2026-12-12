@@ -45,7 +45,7 @@ const initScript = "deploy/compose/postgres/init.sh"
 // containers of every test package get them all, whichever service the
 // package tests. A test of this package fails when init.sh creates another
 // list.
-var standRoles = []string{"settlement", "wallet"}
+var standRoles = []string{"player", "settlement", "wallet"}
 
 // rolePasswordVariable is the variable init.sh and start.sh take the password
 // of a role from.

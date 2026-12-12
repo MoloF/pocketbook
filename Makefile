@@ -70,11 +70,21 @@ PROTOC_GEN_GO_GRPC_STAMP := $(BIN)/.protoc-gen-go-grpc-$(PROTOC_GEN_GO_GRPC_VERS
 # containers and nothing else that runs in Docker.
 COMPOSE := docker compose --env-file .env --file deploy/compose/compose.yaml
 
+# The user and the group that run make. The Collector of the stand runs as
+# them (compose.yaml): the span files it writes for the canary of the load
+# runs are created readable by their owner only, and the harness, which runs
+# as this user, reads and deletes them.
+export HOST_UID := $(shell id -u)
+export HOST_GID := $(shell id -g)
+
 # Seconds `make up` waits for the containers to become ready.
 UP_TIMEOUT := 300
 
-# Profile of `make load`: smoke or soak.
+# Profile of `make load`: smoke or soak, and the file of the profiles and
+# their budgets. Another file runs a profile of its own length, a soak of
+# ten minutes to tell a slow leak from the warm-up of a process.
 PROFILE ?= smoke
+BUDGETS ?= load/healthz.budgets.json
 
 # The full stand is built in kind by Terraform, layer by layer. So far there
 # is the first layer, and in it only the cluster.
@@ -100,6 +110,7 @@ export CHECKPOINT_DISABLE := 1
 #   - the code of the SQL queries: internal/wallet/ledger/ledgerdb/ and
 #     internal/wallet/betting/betdb/ of wallet-service,
 #     internal/settlement/settlementdb/ of settlement-service,
+#     internal/player/playerdb/ of player-service,
 #     pkg/idem/idemdb/, pkg/inbox/inboxdb/ and pkg/outbox/outboxdb/ of the
 #     three shared packages that own tables. Each has a sqlc.yaml of its
 #     own: sqlc checks every query against the tables the migrations next
@@ -114,6 +125,7 @@ gen-ready: $(BUF_STAMP) $(PROTOC_GEN_GO_STAMP) $(PROTOC_GEN_GO_GRPC_STAMP) $(SQL
 	$(BUF) generate
 	$(SQLC) generate --file internal/wallet/sqlc.yaml
 	$(SQLC) generate --file internal/settlement/sqlc.yaml
+	$(SQLC) generate --file internal/player/sqlc.yaml
 	$(SQLC) generate --file pkg/idem/sqlc.yaml
 	$(SQLC) generate --file pkg/inbox/sqlc.yaml
 	$(SQLC) generate --file pkg/outbox/sqlc.yaml
@@ -147,7 +159,9 @@ test: docker-ready gen-ready $(BUF_STAMP)
 # shared packages that keep tables, none of which it may reach.
 # settlement-service has one fixture for its two: it imports the bets of
 # wallet-service, and the clients of Redis and gRPC, which it has no use
-# for: it reads and writes Kafka and its own schema only. A rule that
+# for: it reads and writes Kafka and its own schema only. player-service has
+# one for its two as well: it imports the bets of wallet-service, and the
+# client of Redis, which it has no use for. A rule that
 # denies several packages has a fixture that imports each of them, and
 # the step counts the rejections, BOUNDARY_FIXTURE_IMPORTS in all: a package
 # dropped from a rule leaves one import accepted, and the rule still has its
@@ -162,9 +176,10 @@ test: docker-ready gen-ready $(BUF_STAMP)
 # The last four steps check the Terraform code: its format, the layer as a
 # whole (`validate` needs the provider, so `init` downloads it first) and the
 # tflint rules in every directory under infra/.
-BOUNDARY_FIXTURE_RULES   := pkg-no-internal ledger-no-betting line-own-internal-only feed-simulator-own-internal-only bff-no-kafka bff-no-postgres realtime-own-internal-only realtime-no-redis-postgres-grpc settlement-own-internal-only settlement-no-redis-grpc internal-in-services-and-e2e-tests-only
-BOUNDARY_FIXTURE_IMPORTS := 23
+BOUNDARY_FIXTURE_RULES   := pkg-no-internal ledger-no-betting line-own-internal-only feed-simulator-own-internal-only bff-no-kafka bff-no-postgres realtime-own-internal-only realtime-no-redis-postgres-grpc settlement-own-internal-only settlement-no-redis-grpc player-own-internal-only player-no-redis internal-in-services-and-e2e-tests-only
+BOUNDARY_FIXTURE_IMPORTS := 25
 FLOAT_FIXTURE_CALLS      := 7
+PLAYER_CLIENT_FIXTURE_CALLS := 1
 
 lint: gen-ready $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP)
 	$(GOLANGCI_LINT) run ./...
@@ -198,6 +213,15 @@ lint: gen-ready $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP)
 	fi; \
 	printf '%s\n' "$$out" | grep '(forbidigo)'; \
 	echo "lint: float fixture rejected, as it must be"
+	@out=$$($(GOLANGCI_LINT) run --enable-only forbidigo ./testdata/playerclient/... 2>&1); code=$$?; \
+	rejected=$$(printf '%s\n' "$$out" | grep -c 'NewPlayerServiceClient.*(forbidigo)'); \
+	if [ $$code -ne 1 ] || [ "$$rejected" -ne $(PLAYER_CLIENT_FIXTURE_CALLS) ]; then \
+		printf '%s\n' "$$out"; \
+		echo "lint: forbidigo rejected $$rejected of the $(PLAYER_CLIENT_FIXTURE_CALLS) clients of player-service of the fixture (exit code $$code)"; \
+		exit 1; \
+	fi; \
+	printf '%s\n' "$$out" | grep '(forbidigo)'; \
+	echo "lint: player client fixture rejected, as it must be"
 	$(TERRAFORM) fmt -check -diff -recursive infra
 	$(TERRAFORM) -chdir=$(INFRA_LAYER) init -input=false
 	$(TERRAFORM) -chdir=$(INFRA_LAYER) validate
@@ -288,6 +312,7 @@ MIGRATIONS_ROOT ?= .
 
 migrate: export WALLET_POSTGRES_MIGRATE_DSN := $(WALLET_POSTGRES_MIGRATE_DSN)
 migrate: export SETTLEMENT_POSTGRES_MIGRATE_DSN := $(SETTLEMENT_POSTGRES_MIGRATE_DSN)
+migrate: export PLAYER_POSTGRES_MIGRATE_DSN := $(PLAYER_POSTGRES_MIGRATE_DSN)
 migrate: $(GOOSE_STAMP)
 	@found=0; \
 	for dir in "$(MIGRATIONS_ROOT)"/internal/*/migrations; do \
@@ -297,6 +322,7 @@ migrate: $(GOOSE_STAMP)
 		packages=""; \
 		case "$$service" in \
 			settlement) variable=SETTLEMENT_POSTGRES_MIGRATE_DSN; packages="inbox outbox" ;; \
+			player) variable=PLAYER_POSTGRES_MIGRATE_DSN; packages="outbox" ;; \
 			wallet) variable=WALLET_POSTGRES_MIGRATE_DSN; packages="idem inbox outbox" ;; \
 			*) echo "migrate: the Makefile names no connection string for the service $$service"; exit 1 ;; \
 		esac; \
@@ -331,6 +357,12 @@ docker-ready:
 		exit 1; \
 	}
 
+# The Collector writes every span to files here for the canary of the load
+# runs (deploy/compose/otel-collector.yaml), as the user that runs make. The
+# directory is made before the stand starts, so that it belongs to that user
+# and not to the root of Docker, which would make a missing one.
+SPANS_DIR := load/reports/spans
+
 # Returns 0 only when all ten containers are ready, the topics are declared
 # and the migrations are applied. Nine containers have a healthcheck and
 # compose waits for them; the Collector is asked from the host, because its
@@ -345,6 +377,7 @@ docker-ready:
 # stand that is up has its tables. Called again on a running stand, the
 # command finds nothing to start, nothing to create and nothing to apply.
 up: docker-ready
+	@mkdir -p $(SPANS_DIR)
 	$(COMPOSE) up --detach --wait --wait-timeout $(UP_TIMEOUT)
 	@waited=0; \
 	until curl --silent --fail --max-time 2 --output /dev/null "http://127.0.0.1:$(OTELCOL_HEALTH_PORT)/"; do \
@@ -369,46 +402,54 @@ down: docker-ready
 # Both need the stand (`make up`), with its topics and its migrations.
 #
 # The harness starts the chain of a run itself: line-service, then
-# feed-simulator on a scenario of its own, then wallet-service, then BFF,
-# then settlement-service, then realtime-service. It makes the brand and the
-# players of the run in the realm of Keycloak and sends every request as a
-# client does, through BFF: the bets against the line it reads from
-# line.odds, the reads and the top-ups as REST with the tokens of its
-# players, the voids of some bets as a member of staff, and the requests of
-# k6 to the catalog. It publishes the players in place of player-service
-# (DEC-100112), reads the events the service sends after its answers, and
-# checks the bets in the database at the end. When the load has ended it
+# feed-simulator on a scenario of its own, then wallet-service, then
+# player-service, then BFF, then settlement-service, then realtime-service.
+# It makes the brand and the players of the run in the realm of Keycloak and
+# sends every request as a client does, through BFF: the registrations of
+# its players in player-service, with a marker of the run in their personal
+# data, their limits and profiles, the erasure of five of them halfway, the
+# bets against the line it reads from line.odds, the reads and the top-ups
+# as REST with the tokens of its players, the voids of some bets as a member
+# of staff, and the requests of k6 to the catalog. It reads the events the
+# services send after their answers, and checks the bets and the projection
+# of the players in the database at the end. When the load has ended it
 # stops the feed, watches the line close and empty, compares the catalog of
 # matches in Redis with the line, and checks that every bet is settled by
-# the latest version of its result, or voided, with its money. It judges the
-# run against load/healthz.budgets.json, writes the report to load/reports/
-# and stops what it started. The exit code is non-zero when a budget is
-# exceeded.
+# the latest version of its result, or voided, with its money. Last, with
+# every service stopped, its canary searches the logs of the services, the
+# spans the Collector wrote to $(SPANS_DIR), every topic of Kafka and every
+# table of every schema for the marker (MEC-PII). It judges the run against
+# load/healthz.budgets.json, writes the report to load/reports/ and stops
+# what it started. The exit code is non-zero when a budget is exceeded.
 #
 # The services and the harness all import the generated code of the
 # contracts and of the queries, so the command starts with the generation.
 #
 # The secrets of a run reach the harness through its environment, never on
-# the command line, which make prints with the recipe and ps shows: six
+# the command line, which make prints with the recipe and ps shows: eight
 # connection strings — the three of the service, which the harness hands to
 # the service it starts, to the aliases of PgBouncer of its requests, of its
-# background and of its settlements; the one of settlement-service, which
-# only it is given; the harness's own, to the alias kept for the load; and
-# the one of the console of statistics of PgBouncer, where it reads the waits
-# of the pools — two passwords of Redis: that of line-service, which only the
-# service it starts is given, and that of the user kept for the load, which
-# the harness keeps to itself — the password of Redis of BFF and the key of
-# the tickets, which only BFF is given, and the secret of the service account
-# of the realm, which the harness keeps to itself.
+# background and of its settlements; the one of settlement-service and the
+# one of player-service, which only each is given; the harness's own, to the
+# alias kept for the load; the one of the console of statistics of
+# PgBouncer, where it reads the waits of the pools; and the one of the
+# account of the stand, which only the canary uses — two passwords of Redis:
+# that of line-service, which only the service it starts is given, and that
+# of the user kept for the load, which the harness keeps to itself — the
+# password of Redis of BFF, the key of the tickets and the secret of the
+# service account of BFF in the realm, which only BFF is given; the two
+# secrets of the keys of player-service, which only it is given; and the
+# secret of the service account of the load in the realm, which the harness
+# keeps to itself.
 #
 # line-service and feed-simulator are started on every interface, as
 # wallet-service is, and so are /healthz and /metrics of BFF, of
-# realtime-service and of settlement-service: the Prometheus of the stand
-# runs in a container and
-# scrapes them on the host (deploy/compose/prometheus.yaml), where a service
-# bound to the loopback does not listen. The API of BFF and the WebSocket of
-# realtime-service stay on the loopback; realtime-service is given the key of
-# the tickets as BFF is.
+# realtime-service, of settlement-service and of player-service: the
+# Prometheus of the stand runs in a container and scrapes them on the host
+# (deploy/compose/prometheus.yaml), where a service bound to the loopback
+# does not listen. The API of BFF, the gRPC API of player-service and the
+# WebSocket of realtime-service stay on the loopback; realtime-service is
+# given the key of the tickets as BFF is.
 load: export WALLET_POSTGRES_DSN := $(WALLET_POSTGRES_DSN)
 load: export WALLET_WORKER_POSTGRES_DSN := $(WALLET_WORKER_POSTGRES_DSN)
 load: export WALLET_SETTLEMENT_POSTGRES_DSN := $(WALLET_SETTLEMENT_POSTGRES_DSN)
@@ -420,6 +461,12 @@ load: export LINE_LOAD_REDIS_PASSWORD := $(LINE_LOAD_REDIS_PASSWORD)
 load: export BFF_REDIS_PASSWORD := $(BFF_REDIS_PASSWORD)
 load: export REALTIME_TICKET_KEY := $(REALTIME_TICKET_KEY)
 load: export KEYCLOAK_LOAD_CLIENT_SECRET := $(KEYCLOAK_LOAD_CLIENT_SECRET)
+load: export KEYCLOAK_BFF_ADMIN_CLIENT_SECRET := $(KEYCLOAK_BFF_ADMIN_CLIENT_SECRET)
+load: export KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET := $(KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET)
+load: export PLAYER_POSTGRES_DSN := $(PLAYER_POSTGRES_DSN)
+load: export PLAYER_MASTER_KEY := $(PLAYER_MASTER_KEY)
+load: export PLAYER_BLIND_INDEX_KEY := $(PLAYER_BLIND_INDEX_KEY)
+load: export CANARY_POSTGRES_DSN := $(CANARY_POSTGRES_DSN)
 load: gen-ready $(K6_STAMP)
 	go build -o $(BIN)/wallet ./cmd/wallet
 	go build -o $(BIN)/line ./cmd/line
@@ -427,9 +474,11 @@ load: gen-ready $(K6_STAMP)
 	go build -o $(BIN)/bff ./cmd/bff
 	go build -o $(BIN)/realtime ./cmd/realtime
 	go build -o $(BIN)/settlement ./cmd/settlement
+	go build -o $(BIN)/player ./cmd/player
 	go build -o $(BIN)/soak ./load/soak
 	$(BIN)/soak \
 		-profile $(PROFILE) \
+		-budgets "$(BUDGETS)" \
 		-service $(BIN)/wallet \
 		-service-grpc-addr "$(WALLET_GRPC_ADDR)" \
 		-line $(BIN)/line \
@@ -445,6 +494,10 @@ load: gen-ready $(K6_STAMP)
 		-realtime-origins "$(REALTIME_ALLOWED_ORIGINS)" \
 		-settlement $(BIN)/settlement \
 		-settlement-addr "0.0.0.0:8088" \
+		-player $(BIN)/player \
+		-player-addr "0.0.0.0:8089" \
+		-player-grpc-addr "$(PLAYER_GRPC_ADDR)" \
+		-spans $(SPANS_DIR) \
 		-keycloak "http://localhost:$(KEYCLOAK_PORT)" \
 		-redis "localhost:$(REDIS_PORT)" \
 		-redis-pool $(LINE_LOAD_REDIS_POOL_SIZE) \

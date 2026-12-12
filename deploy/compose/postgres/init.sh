@@ -25,8 +25,9 @@
 # role no such right, and nothing here adds one.
 #
 # wallet-service owns two schemas: wallet, the money, and bet, the bets
-# (MEC-SERVICES). settlement-service owns one, settlement. The migrations of
-# a service name the schema of every table they create.
+# (MEC-SERVICES). settlement-service owns one, settlement, and player-service
+# one, player, the only schema with personal data. The migrations of a
+# service name the schema of every table they create.
 #
 # The role is told which schema is its own: its search path is the schema
 # named after the service and nothing else. The shared packages (pkg/outbox, pkg/inbox) name no
@@ -36,8 +37,10 @@
 # applies it to every session of the role, whoever opens it, a connection
 # pooler included.
 #
-# The account of the stand creates the roles and the schemas here and is
-# used for nothing else.
+# The account of the stand creates the roles and the schemas here. Beyond
+# that it only reads: the job stand of CI checks the stand with it, and the
+# canary of `make load` copies every table of every schema with it to search
+# them for the personal data of the run (MEC-PII).
 set -e
 
 # The passwords come from the environment of the container and reach the
@@ -46,7 +49,8 @@ psql --set ON_ERROR_STOP=1 \
 	--username "${POSTGRES_USER:?}" \
 	--dbname "${POSTGRES_DB:?}" \
 	--set wallet_password="${WALLET_POSTGRES_PASSWORD:?}" \
-	--set settlement_password="${SETTLEMENT_POSTGRES_PASSWORD:?}" <<'SQL'
+	--set settlement_password="${SETTLEMENT_POSTGRES_PASSWORD:?}" \
+	--set player_password="${PLAYER_POSTGRES_PASSWORD:?}" <<'SQL'
 CREATE ROLE wallet LOGIN PASSWORD :'wallet_password' CONNECTION LIMIT 48;
 CREATE SCHEMA wallet AUTHORIZATION wallet;
 CREATE SCHEMA bet AUTHORIZATION wallet;
@@ -54,4 +58,7 @@ ALTER ROLE wallet SET search_path = wallet;
 CREATE ROLE settlement LOGIN PASSWORD :'settlement_password' CONNECTION LIMIT 12;
 CREATE SCHEMA settlement AUTHORIZATION settlement;
 ALTER ROLE settlement SET search_path = settlement;
+CREATE ROLE player LOGIN PASSWORD :'player_password' CONNECTION LIMIT 7;
+CREATE SCHEMA player AUTHORIZATION player;
+ALTER ROLE player SET search_path = player;
 SQL
