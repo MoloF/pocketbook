@@ -10,9 +10,13 @@
 # The list is the table of topics in the spec (MEC-KAFKA): the seven topics
 # of the services, and the dead-letter topics of the consumers that run. A
 # dead-letter topic comes with the first consumer that needs it:
-# wallet-service reads player.events and line.odds, line-service reads
-# feed.odds and feed.results under the group `line`, and a message no reader
-# of them can ever process goes to <topic>.dlq. Such a topic is not compacted
+# wallet-service reads player.events and line.odds, and settlement.events
+# under the group `wallet-settlement`; line-service reads feed.odds and
+# feed.results under the group `line`; settlement-service reads feed.results
+# under the group `settlement-results` and bet.events under the group
+# `settlement-bets`. A message no reader of them can ever process goes to
+# <topic>.dlq; two groups that read one topic share its dead-letter topic,
+# and the header dlq-group says whose letter it is. Such a topic is not compacted
 # whatever its source is: every message in it is a separate alert, and a
 # later one of the same key must not take an earlier one away. A program that
 # wants a topic for a test or a load run creates it itself.
@@ -54,6 +58,8 @@ player.events.dlq:delete
 line.odds.dlq:delete
 feed.odds.dlq:delete
 feed.results.dlq:delete
+bet.events.dlq:delete
+settlement.events.dlq:delete
 "
 
 # The fields of an entry: its name, and every setting the topic is declared

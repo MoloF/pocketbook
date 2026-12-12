@@ -46,7 +46,7 @@ const (
 const postgresHost = "postgres"
 
 // statsUser is the account of the console of statistics of PgBouncer, which
-// start.sh writes into the file of passwords next to the role of the service.
+// start.sh writes into the file of passwords next to the roles of the services.
 // The console is the database consoleDatabase of PgBouncer.
 const (
 	statsUser       = "pgbouncer_stats"
@@ -57,8 +57,10 @@ const (
 // tests is called test_N and has no alias of its own on the stand, so the
 // configuration of the tests adds the fallback alias *, which leads every
 // other name to the database of that name, with these limits. A test
-// database may take every server connection and every client the user
-// wallet has (pgbouncer.ini): the tests of a package run one at a time.
+// database may take as many as the aliases wallet, wallet_load and
+// wallet_worker of the stand together (pgbouncer.ini): the tests of a
+// package run one at a time. The user of the service still caps them: the
+// user settlement lets in 10 server connections and 40 clients.
 const (
 	// TestDatabaseServerConns is the most server connections PgBouncer
 	// opens to a database of the tests.
@@ -87,13 +89,18 @@ func testConfig(repoRoot string, serverConns, clients int) (string, error) {
 // testHBA returns the pg_hba.conf of the PgBouncer of the tests: the one of
 // the stand, read from its file, and a line more that lets the role of the
 // service in to the databases of the tests, which have no alias of their own
-// for the file of the stand to name.
-func testHBA(repoRoot, service string) (string, error) {
+// for the file of the stand to name; and one more for each other service of
+// the package.
+func testHBA(repoRoot, service string, others ...string) (string, error) {
 	stand, err := os.ReadFile(filepath.Join(repoRoot, pgbouncerHBA))
 	if err != nil {
 		return "", err
 	}
-	return string(stand) + testHBALine(service), nil
+	hba := string(stand) + testHBALine(service)
+	for _, other := range others {
+		hba += testHBALine(other)
+	}
+	return hba, nil
 }
 
 func testHBALine(service string) string {
@@ -237,7 +244,9 @@ type StandPgBouncer struct {
 
 // DSN returns the connection string to an alias of the stand under the role
 // of the service, as a variable of .env.example names it: wallet for
-// WALLET_POSTGRES_DSN, wallet_worker for WALLET_WORKER_POSTGRES_DSN.
+// WALLET_POSTGRES_DSN, wallet_worker for WALLET_WORKER_POSTGRES_DSN,
+// wallet_settlement for WALLET_SETTLEMENT_POSTGRES_DSN; settlement for
+// SETTLEMENT_POSTGRES_DSN in a package of settlement-service.
 func (b StandPgBouncer) DSN(alias string) string {
 	return connString(b.address, b.service, b.servicePassword, alias)
 }

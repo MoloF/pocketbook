@@ -39,8 +39,9 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:?}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
       POSTGRES_DB: ${POSTGRES_DB:?}
-      # Not a variable of the image: postgres/init.sh reads it.
+      # Not variables of the image: postgres/init.sh reads them.
       WALLET_POSTGRES_PASSWORD: ${WALLET_POSTGRES_PASSWORD:?}
+      SETTLEMENT_POSTGRES_PASSWORD: ${SETTLEMENT_POSTGRES_PASSWORD:?}
     volumes:
       # Schemas and roles of the services. The image runs the script while
       # it creates the database, that is once per container.
@@ -72,6 +73,7 @@ services:
     stop_signal: SIGINT
     environment:
       WALLET_POSTGRES_PASSWORD: ${WALLET_POSTGRES_PASSWORD:?}
+      SETTLEMENT_POSTGRES_PASSWORD: ${SETTLEMENT_POSTGRES_PASSWORD:?}
       PGBOUNCER_STATS_PASSWORD: ${PGBOUNCER_STATS_PASSWORD:?}
     volumes:
       - ./pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro

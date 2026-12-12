@@ -3,6 +3,7 @@ package standtest
 import (
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -134,6 +135,50 @@ func TestStandThatCannotBePreparedIsAnError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), initScript) {
 		t.Errorf("the error does not name the file that is missing, %s: %v", initScript, err)
+	}
+}
+
+// The containers of the tests give init.sh the password of every role it
+// creates, as compose.yaml gives them to the PostgreSQL of the stand: a
+// role init.sh gets without a list here stops the containers of every test
+// package, and a role listed here that init.sh does not create would be a
+// service the tests connect as and the stand does not have.
+func TestRolesOfTheTestsAreTheRolesOfInitScript(t *testing.T) {
+	script := readFile(t, initScriptFile)
+	var created []string
+	for _, role := range createRole.FindAllStringSubmatch(script, -1) {
+		if regexp.MustCompile(`\bLOGIN\b`).MatchString(role[2]) {
+			created = append(created, role[1])
+		}
+	}
+	slices.Sort(created)
+	if !slices.Equal(created, standRoles) {
+		t.Errorf("%s creates the roles %v that log in, the tests give passwords to %v", initScript, created, standRoles)
+	}
+
+	ofTheTests := (&postgresStand{}).roleEnvironment()
+	for _, variable := range slices.Sorted(maps.Keys(ofTheTests)) {
+		if !strings.Contains(script, "${"+variable+":?}") {
+			t.Errorf("%s does not read %s, which the tests give it", initScript, variable)
+		}
+	}
+	ofTheStand := composeEnvironment(t, readCompose(t), "postgres")
+	for _, name := range []string{"POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB"} {
+		delete(ofTheStand, name)
+	}
+	if want, have := slices.Sorted(maps.Keys(ofTheTests)), slices.Sorted(maps.Keys(ofTheStand)); !slices.Equal(want, have) {
+		t.Errorf("the PostgreSQL of the stand gets %v for init.sh, the one of the tests %v", have, want)
+	}
+
+	// A service without a role of its own is refused before a container
+	// starts.
+	stand, err := start(Config{RepoRoot: repoRoot, Postgres: &Postgres{Service: "player"}})
+	if err == nil {
+		_ = stand.terminate()
+		t.Fatal("start returned no error for a service init.sh creates no role for")
+	}
+	if !strings.Contains(err.Error(), `creates no role "player"`) {
+		t.Errorf("start = %v, want it to name the role init.sh does not create", err)
 	}
 }
 
