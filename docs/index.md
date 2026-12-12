@@ -35,6 +35,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [docs/spec/money/idempotency.md](spec/money/idempotency.md) Идемпотентность ·  · tier 2
 - [docs/spec/money/ledger.md](spec/money/ledger.md) Ledger ·  · tier 2
 - [docs/spec/platform/README.md](spec/platform/README.md) Платформа ·  · tier 1
+- [docs/spec/platform/connection-limits.md](spec/platform/connection-limits.md) Лимиты соединений PostgreSQL ·  · tier 2
 - [docs/spec/platform/infrastructure.md](spec/platform/infrastructure.md) Стенды: docker-compose и Terraform ·  · tier 2
 - [docs/spec/platform/observability.md](spec/platform/observability.md) Observability ·  · tier 2
 - [docs/spec/platform/packages.md](spec/platform/packages.md) Общие пакеты ·  · tier 2
