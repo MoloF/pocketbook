@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -12,13 +11,14 @@ import (
 	"github.com/caarlos0/env/v11"
 
 	"github.com/MoloF/pocketbook/internal/realtime"
+	"github.com/MoloF/pocketbook/pkg/obs"
 )
 
 func main() {
 	if err := run(); err != nil {
 		// Telemetry may be what failed to start, so the last line is written
 		// by a logger of its own, in the same JSON format on stdout.
-		slog.New(slog.NewJSONHandler(os.Stdout, nil)).Error("realtime failed", "error", err.Error())
+		obs.NewLogger(os.Stdout).Error("realtime failed", "error", err.Error())
 		os.Exit(1)
 	}
 }
