@@ -91,7 +91,11 @@ linters:
           deny:
             - pkg: github.com/MoloF/pocketbook/internal/
               desc: a service must not import the internal/ of another service
+          # The service is one package, internal/settlement itself, and the
+          # code sqlc generates under it: `$` allows that path exactly, the
+          # other entry the packages under it.
           allow:
+            - github.com/MoloF/pocketbook/internal/settlement$
             - github.com/MoloF/pocketbook/internal/settlement/
         line-own-internal-only:
           list-mode: lax
@@ -205,7 +209,21 @@ linters:
             - pkg: google.golang.org/grpc
               desc: realtime-service calls no service
 
-        # 7. internal/ is imported by its own service and by nothing else
+        # 7. settlement-service reads and writes Kafka and its own schema,
+        #    and nothing else: no Redis and no gRPC, neither a server nor a
+        #    client (MEC-SETTLEMENT). It calls no service, and none calls
+        #    it; its limits are its own.
+        settlement-no-redis-grpc:
+          files:
+            - "**/cmd/settlement/**"
+            - "**/internal/settlement/**"
+          deny:
+            - pkg: github.com/redis/go-redis
+              desc: settlement-service has no Redis
+            - pkg: google.golang.org/grpc
+              desc: settlement-service calls no service and serves no gRPC
+
+        # 8. internal/ is imported by its own service and by nothing else
         #    but the tests in e2e/, which put the path of a request through
         #    two services in one process. A file there that is not a test is
         #    held to the rule like any other. pkg/ has its own rule, 1.

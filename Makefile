@@ -88,7 +88,7 @@ KIND_CLUSTER := pocketbook
 # answer in the home directory. The version is pinned here, so it does not.
 export CHECKPOINT_DISABLE := 1
 
-.PHONY: test lint proto migrate up down load infra-up infra-down docker-ready gen-ready
+.PHONY: test lint proto migrate up down load dlq infra-up infra-down docker-ready gen-ready
 
 # ---------------------------------------------------------------- checks ---
 
@@ -98,11 +98,12 @@ export CHECKPOINT_DISABLE := 1
 #   - gen/, the code of the contracts. buf.gen.yaml empties gen/ first, so
 #     the code there is always what the contracts in proto/ say now.
 #   - the code of the SQL queries: internal/wallet/ledger/ledgerdb/ and
-#     internal/wallet/betting/betdb/ of wallet-service, pkg/idem/idemdb/,
-#     pkg/inbox/inboxdb/ and pkg/outbox/outboxdb/ of the three shared
-#     packages that own tables. Each has a sqlc.yaml of its own: sqlc
-#     checks every query against the tables the migrations next to it
-#     create and writes its files over the ones that are there.
+#     internal/wallet/betting/betdb/ of wallet-service,
+#     internal/settlement/settlementdb/ of settlement-service,
+#     pkg/idem/idemdb/, pkg/inbox/inboxdb/ and pkg/outbox/outboxdb/ of the
+#     three shared packages that own tables. Each has a sqlc.yaml of its
+#     own: sqlc checks every query against the tables the migrations next
+#     to it create and writes its files over the ones that are there.
 #
 # The generation is written here and nowhere else: `make test`, `make lint`,
 # `make proto` and `make load` all start with this step, so the tests that
@@ -112,6 +113,7 @@ export CHECKPOINT_DISABLE := 1
 gen-ready: $(BUF_STAMP) $(PROTOC_GEN_GO_STAMP) $(PROTOC_GEN_GO_GRPC_STAMP) $(SQLC_STAMP)
 	$(BUF) generate
 	$(SQLC) generate --file internal/wallet/sqlc.yaml
+	$(SQLC) generate --file internal/settlement/sqlc.yaml
 	$(SQLC) generate --file pkg/idem/sqlc.yaml
 	$(SQLC) generate --file pkg/inbox/sqlc.yaml
 	$(SQLC) generate --file pkg/outbox/sqlc.yaml
@@ -142,7 +144,10 @@ test: docker-ready gen-ready $(BUF_STAMP)
 # for a file that is not a test and imports internal/ all the same.
 # realtime-service has one fixture for both of its rules: it imports a part
 # of another service, and the clients of Redis, PostgreSQL and gRPC and the
-# shared packages that keep tables, none of which it may reach. A rule that
+# shared packages that keep tables, none of which it may reach.
+# settlement-service has one fixture for its two: it imports the bets of
+# wallet-service, and the clients of Redis and gRPC, which it has no use
+# for: it reads and writes Kafka and its own schema only. A rule that
 # denies several packages has a fixture that imports each of them, and
 # the step counts the rejections, BOUNDARY_FIXTURE_IMPORTS in all: a package
 # dropped from a rule leaves one import accepted, and the rule still has its
@@ -157,8 +162,8 @@ test: docker-ready gen-ready $(BUF_STAMP)
 # The last four steps check the Terraform code: its format, the layer as a
 # whole (`validate` needs the provider, so `init` downloads it first) and the
 # tflint rules in every directory under infra/.
-BOUNDARY_FIXTURE_RULES   := pkg-no-internal ledger-no-betting line-own-internal-only feed-simulator-own-internal-only bff-no-kafka bff-no-postgres realtime-own-internal-only realtime-no-redis-postgres-grpc internal-in-services-and-e2e-tests-only
-BOUNDARY_FIXTURE_IMPORTS := 20
+BOUNDARY_FIXTURE_RULES   := pkg-no-internal ledger-no-betting line-own-internal-only feed-simulator-own-internal-only bff-no-kafka bff-no-postgres realtime-own-internal-only realtime-no-redis-postgres-grpc settlement-own-internal-only settlement-no-redis-grpc internal-in-services-and-e2e-tests-only
+BOUNDARY_FIXTURE_IMPORTS := 23
 FLOAT_FIXTURE_CALLS      := 7
 
 lint: gen-ready $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP)
@@ -282,6 +287,7 @@ proto: gen-ready $(BUF_STAMP)
 MIGRATIONS_ROOT ?= .
 
 migrate: export WALLET_POSTGRES_MIGRATE_DSN := $(WALLET_POSTGRES_MIGRATE_DSN)
+migrate: export SETTLEMENT_POSTGRES_MIGRATE_DSN := $(SETTLEMENT_POSTGRES_MIGRATE_DSN)
 migrate: $(GOOSE_STAMP)
 	@found=0; \
 	for dir in "$(MIGRATIONS_ROOT)"/internal/*/migrations; do \
@@ -290,6 +296,7 @@ migrate: $(GOOSE_STAMP)
 		service=$$(basename "$$(dirname "$$dir")"); \
 		packages=""; \
 		case "$$service" in \
+			settlement) variable=SETTLEMENT_POSTGRES_MIGRATE_DSN; packages="inbox outbox" ;; \
 			wallet) variable=WALLET_POSTGRES_MIGRATE_DSN; packages="idem inbox outbox" ;; \
 			*) echo "migrate: the Makefile names no connection string for the service $$service"; exit 1 ;; \
 		esac; \
@@ -362,43 +369,50 @@ down: docker-ready
 # Both need the stand (`make up`), with its topics and its migrations.
 #
 # The harness starts the chain of a run itself: line-service, then
-# feed-simulator on a scenario of its own, then wallet-service, then BFF.
-# It makes the brand and the players of the run in the realm of Keycloak and
-# sends every request as a client does, through BFF: the bets against the
-# line it reads from line.odds, the reads and the top-ups as REST with the
-# tokens of its players, and the requests of k6 to the catalog. It publishes
-# the players in place of player-service (DEC-100112), reads the events the
-# service sends after its answers, and checks the bets in the database at
-# the end. When the load has ended it stops the feed, watches the
-# line close and empty, and compares the catalog of matches in Redis with the
-# line. It judges the run against load/healthz.budgets.json, writes the
-# report to load/reports/ and stops what it started. The exit code is
-# non-zero when a budget is exceeded.
+# feed-simulator on a scenario of its own, then wallet-service, then BFF,
+# then settlement-service, then realtime-service. It makes the brand and the
+# players of the run in the realm of Keycloak and sends every request as a
+# client does, through BFF: the bets against the line it reads from
+# line.odds, the reads and the top-ups as REST with the tokens of its
+# players, the voids of some bets as a member of staff, and the requests of
+# k6 to the catalog. It publishes the players in place of player-service
+# (DEC-100112), reads the events the service sends after its answers, and
+# checks the bets in the database at the end. When the load has ended it
+# stops the feed, watches the line close and empty, compares the catalog of
+# matches in Redis with the line, and checks that every bet is settled by
+# the latest version of its result, or voided, with its money. It judges the
+# run against load/healthz.budgets.json, writes the report to load/reports/
+# and stops what it started. The exit code is non-zero when a budget is
+# exceeded.
 #
 # The services and the harness all import the generated code of the
 # contracts and of the queries, so the command starts with the generation.
 #
 # The secrets of a run reach the harness through its environment, never on
-# the command line, which make prints with the recipe and ps shows: four
-# connection strings — the two of the service, which the harness hands to the
-# service it starts, to the aliases of PgBouncer of its requests and of its
-# background; its own, to the alias kept for the load; and the one of the
-# console of statistics of PgBouncer, where it reads the waits of the pools —
-# two passwords of Redis: that of line-service, which only the service it
-# starts is given, and that of the user kept for the load, which the harness
-# keeps to itself — the password of Redis of BFF and the key of the tickets,
-# which only BFF is given, and the secret of the service account of the
-# realm, which the harness keeps to itself.
+# the command line, which make prints with the recipe and ps shows: six
+# connection strings — the three of the service, which the harness hands to
+# the service it starts, to the aliases of PgBouncer of its requests, of its
+# background and of its settlements; the one of settlement-service, which
+# only it is given; the harness's own, to the alias kept for the load; and
+# the one of the console of statistics of PgBouncer, where it reads the waits
+# of the pools — two passwords of Redis: that of line-service, which only the
+# service it starts is given, and that of the user kept for the load, which
+# the harness keeps to itself — the password of Redis of BFF and the key of
+# the tickets, which only BFF is given, and the secret of the service account
+# of the realm, which the harness keeps to itself.
 #
 # line-service and feed-simulator are started on every interface, as
-# wallet-service is, and so are /healthz and /metrics of BFF and of
-# realtime-service: the Prometheus of the stand runs in a container and
+# wallet-service is, and so are /healthz and /metrics of BFF, of
+# realtime-service and of settlement-service: the Prometheus of the stand
+# runs in a container and
 # scrapes them on the host (deploy/compose/prometheus.yaml), where a service
 # bound to the loopback does not listen. The API of BFF and the WebSocket of
 # realtime-service stay on the loopback; realtime-service is given the key of
 # the tickets as BFF is.
 load: export WALLET_POSTGRES_DSN := $(WALLET_POSTGRES_DSN)
 load: export WALLET_WORKER_POSTGRES_DSN := $(WALLET_WORKER_POSTGRES_DSN)
+load: export WALLET_SETTLEMENT_POSTGRES_DSN := $(WALLET_SETTLEMENT_POSTGRES_DSN)
+load: export SETTLEMENT_POSTGRES_DSN := $(SETTLEMENT_POSTGRES_DSN)
 load: export WALLET_LOAD_POSTGRES_DSN := $(WALLET_LOAD_POSTGRES_DSN)
 load: export PGBOUNCER_STATS_DSN := $(PGBOUNCER_STATS_DSN)
 load: export LINE_REDIS_PASSWORD := $(LINE_REDIS_PASSWORD)
@@ -412,6 +426,7 @@ load: gen-ready $(K6_STAMP)
 	go build -o $(BIN)/feed-simulator ./cmd/feed-simulator
 	go build -o $(BIN)/bff ./cmd/bff
 	go build -o $(BIN)/realtime ./cmd/realtime
+	go build -o $(BIN)/settlement ./cmd/settlement
 	go build -o $(BIN)/soak ./load/soak
 	$(BIN)/soak \
 		-profile $(PROFILE) \
@@ -428,6 +443,8 @@ load: gen-ready $(K6_STAMP)
 		-realtime-addr "$(REALTIME_HTTP_ADDR)" \
 		-realtime-admin-addr "0.0.0.0:8087" \
 		-realtime-origins "$(REALTIME_ALLOWED_ORIGINS)" \
+		-settlement $(BIN)/settlement \
+		-settlement-addr "0.0.0.0:8088" \
 		-keycloak "http://localhost:$(KEYCLOAK_PORT)" \
 		-redis "localhost:$(REDIS_PORT)" \
 		-redis-pool $(LINE_LOAD_REDIS_POOL_SIZE) \
@@ -435,6 +452,14 @@ load: gen-ready $(K6_STAMP)
 		-traces-endpoint "$(OTEL_EXPORTER_OTLP_TRACES_ENDPOINT)" \
 		-collector-health "http://127.0.0.1:$(OTELCOL_HEALTH_PORT)/" \
 		-kafka "localhost:$(KAFKA_PORT)"
+
+# `bin/dlq` lists the messages of a dead-letter topic without their bodies
+# and sends one of them, or all, back to the topic they came from, after the
+# cause is fixed (DEC-100135): `bin/dlq list -topic bet.events.dlq`,
+# `bin/dlq replay -topic bet.events.dlq -partition 3 -offset 17`. A group
+# that already processed the message drops the copy by its inbox.
+dlq: gen-ready
+	go build -o $(BIN)/dlq ./cmd/dlq
 
 # ----------------------------------------------------------------- infra ---
 
