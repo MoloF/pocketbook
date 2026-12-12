@@ -121,6 +121,12 @@ type config struct {
 	// service is given them.
 	ServiceDSN string
 	WorkerDSN  string
+	// WalletSettlementDSN is the third string of wallet-service, to its
+	// alias wallet_settlement: the handlers of settlement.events.
+	WalletSettlementDSN string
+	// SettlementDSN is the one of settlement-service, through PgBouncer to
+	// its alias settlement, under its own role: only it is given it.
+	SettlementDSN string
 	// LoadDSN is the one of the harness, through PgBouncer to an alias of
 	// its own: it waits by it for the players of the run to reach the
 	// service, and checks the bets of the run at its end, and cannot take
@@ -163,6 +169,11 @@ type config struct {
 	RealtimeAddr      string
 	RealtimeAdminAddr string
 	RealtimeOrigins   string
+	// SettlementPath is the binary of settlement-service, SettlementAddr the
+	// address of its /healthz and /metrics. A profile with bets starts it
+	// after wallet-service.
+	SettlementPath string
+	SettlementAddr string
 }
 
 // run does one load run: it starts the chain of the feed when the profile
@@ -190,6 +201,8 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		for _, needed := range []struct{ value, variable string }{
 			{cfg.WorkerDSN, workerDSNVariable},
 			{cfg.LoadDSN, loadDSNVariable},
+			{cfg.WalletSettlementDSN, walletSettlementDSNVariable},
+			{cfg.SettlementDSN, settlementDSNVariable},
 		} {
 			if needed.value == "" {
 				return false, fmt.Errorf("profile %s places bets and %s is not set: `make load` takes it from .env", p.Name, needed.variable)
@@ -315,6 +328,19 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		}
 		defer bets.close()
 	}
+	// settlement-service settles the bets: it runs with them, once the
+	// service that applies its settlements takes bets, and the chain samples
+	// it.
+	var settlement *child
+	settlementLog := base + "-settlement.log"
+	if bets != nil {
+		var metricsURL string
+		if settlement, metricsURL, err = startSettlement(ctx, cfg, client, settlementLog, logger); err != nil {
+			return false, err
+		}
+		defer settlement.halt()
+		chain.settlementMetricsURL = metricsURL
+	}
 	// realtime-service once BFF runs: its clients are the players of the
 	// run, with tickets of BFF.
 	var rt *realtimeRun
@@ -373,6 +399,8 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		abandoned = "BFF exited during the run: " + bets.bff.ending()
 	case rt != nil && rt.child.hasExited():
 		abandoned = "realtime-service exited during the run: " + rt.child.ending()
+	case settlement != nil && settlement.hasExited():
+		abandoned = "settlement-service exited during the run: " + settlement.ending()
 	}
 
 	k6.halt()
@@ -445,6 +473,25 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 			abandoned, loadEnded = errInterrupted.Error(), false
 		}
 	}
+	// The markets are closed now and their results out: every bet of the
+	// run is settled by the latest version of its result, or voided. The
+	// voids go through BFF, so this comes before it stops.
+	var settled *settlementMeasured
+	var settlementFailures []string
+	if bets != nil && chain != nil && loadEnded {
+		measured, err := bets.judgeSettlement(ctx, chain.watch.resultsSoFar)
+		switch {
+		case ctx.Err() != nil:
+			abandoned, loadEnded = errInterrupted.Error(), false
+		case err != nil:
+			settlementFailures = append(settlementFailures, err.Error())
+		default:
+			settled = &measured
+			settlementFailures = append(measured.failures(), bets.voids.failures()...)
+			logger.Printf("the settlement: %d bets settled, %d settled again, %d voided before and %d after their settlement; %d unsettled, %d with wrong money",
+				measured.Settled, measured.Resettled, measured.VoidedBefore, measured.VoidedAfter, measured.UnsettledEnd, measured.MoneyMismatches)
+		}
+	}
 	// The clients of realtime-service go, then twenty come back and the
 	// service is stopped under them; their tickets come from BFF.
 	if rt != nil && loadEnded {
@@ -453,9 +500,16 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 			abandoned, loadEnded = errInterrupted.Error(), false
 		}
 	}
-	// BFF stops before the service it calls.
+	// BFF stops before the service it calls; settlement-service, which
+	// calls nobody, with them.
 	if bets != nil {
 		bets.stopBFF()
+	}
+	// Nothing has asked settlement-service to stop yet: if it is gone, it
+	// crashed.
+	settlementCrashed := settlement != nil && settlement.hasExited()
+	if settlement != nil {
+		settlement.halt()
 	}
 	service.halt()
 	if chain != nil {
@@ -516,6 +570,15 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	for _, failure := range betFailures {
 		fail("%s", failure)
 	}
+	switch {
+	case settlementCrashed && !strings.HasPrefix(abandoned, "settlement-service exited"):
+		fail("settlement-service exited before the run asked it to stop: %s; its log is %s", settlement.ending(), settlementLog)
+	case settlement != nil && !settlementCrashed && settlement.exitCode() != 0:
+		fail("settlement-service did not stop cleanly within %s: %s; its log is %s", stopGrace, settlement.ending(), settlementLog)
+	}
+	for _, failure := range settlementFailures {
+		fail("%s", failure)
+	}
 	if rt != nil && loadEnded {
 		for _, failure := range rt.realtimeFailures() {
 			fail("%s", failure)
@@ -540,7 +603,11 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 				measuredChain.RestoreS[realtimeProcess] = rt.restore.Seconds()
 			}
 		}
-		measured, err := readAndMeasure(p, summaryPath, samples, betsMeasured, measuredChain, chainSamples, measuredRealtime)
+		var measuredSettlement *settlementOutcome
+		if settled != nil {
+			measuredSettlement = &settlementOutcome{settlementMeasured: *settled}
+		}
+		measured, err := readAndMeasure(p, summaryPath, samples, betsMeasured, measuredChain, chainSamples, measuredRealtime, measuredSettlement)
 		if err == nil && pools != nil {
 			measured.PgBouncer, err = measurePgBouncer(seen.pgbouncer)
 		}
@@ -594,6 +661,11 @@ type betRun struct {
 	// connection for every request that may run at once, so that the
 	// requests do not open a connection each.
 	bffClient *http.Client
+	// voids voids some bets of the run as a member of staff, from the start
+	// of the bets until the settlement is judged.
+	voids     *voids
+	stopVoids context.CancelFunc
+	voidsDone chan struct{}
 }
 
 // prepareBets waits for the service to take bets, makes the brand and the
@@ -640,6 +712,7 @@ func prepareBets(ctx context.Context, cfg config, p profile, client *http.Client
 		{count: 1, path: supportsGroup, prefix: "support"},
 		{count: catalogUserCount(p.Rate), path: playersGroup, prefix: "catalog"},
 		{count: 1, path: playersGroup, prefix: "probe"},
+		{count: 1, path: financesGroup, prefix: "finance"},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("the users of the run in Keycloak: %w", err)
@@ -697,7 +770,7 @@ func prepareBets(ctx context.Context, cfg config, p profile, client *http.Client
 	}()
 
 	b.bffClient = &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 2*betWorkers + noisyBurst}, Timeout: hangAfter}
-	api := &restWallet{url: bffURL, client: b.bffClient, realm: b.realm, support: support}
+	api := &restWallet{url: bffURL, client: b.bffClient, realm: b.realm, support: support, finance: users[6][0]}
 	access := &probes{url: bffURL, client: b.bffClient, realm: b.realm, support: support, noisy: noisy}
 	b.load = newBetLoad(api, b.publisher, brand, chain.watch, uuids(players), uuids(strangers))
 	b.load.wallet, b.load.probes = api, access
@@ -712,9 +785,26 @@ func prepareBets(ctx context.Context, cfg config, p profile, client *http.Client
 	if err := b.load.line.waitForTheLine(ctx, lineWait); err != nil {
 		return nil, err
 	}
+	b.voids = &voids{api: api, brand: brand.String(), tally: b.load.tally, events: b.events}
+	var voidsCtx context.Context
+	voidsCtx, b.stopVoids = context.WithCancel(context.Background())
+	b.voidsDone = make(chan struct{})
+	go func() {
+		defer close(b.voidsDone)
+		b.voids.run(voidsCtx)
+	}()
 	logger.Printf("the bets of the brand %s: %d selections of the line, %d players in %v",
 		brand, chain.watch.selections(), playerCount, scenarioCurrencies)
 	return b, nil
+}
+
+// stopVoiding stops the voids; it may be called more than once.
+func (b *betRun) stopVoiding() {
+	if b.stopVoids != nil {
+		b.stopVoids()
+		<-b.voidsDone
+		b.stopVoids = nil
+	}
 }
 
 // uuids reads the ids of the users of the run: Keycloak makes them UUIDs.
@@ -770,6 +860,7 @@ func (b *betRun) judge(ctx context.Context) (betsOutcome, []string) {
 // The pool of connections is not its own and stays open: the run opened it
 // and closes it. The users and the brand of the run leave the realm.
 func (b *betRun) close() {
+	b.stopVoiding()
 	if b.bffClient != nil {
 		b.bffClient.CloseIdleConnections()
 	}
@@ -985,6 +1076,7 @@ func takeSample(ctx context.Context, client *http.Client, metricsURL string, loa
 		OutboxPending:  state.OutboxPending,
 		OutboxAge:      seconds(state.OutboxAge),
 		ConsumerLag:    state.ConsumerLag,
+		SettlementLag:  state.SettlementLag,
 		ProjectionLag:  seconds(state.ProjectionLag),
 		LineSelections: state.LineSelections,
 		DeadLetters:    state.DeadLetters,
@@ -1056,7 +1148,7 @@ func waitReady(ctx context.Context, client *http.Client, started *child, name, h
 
 // readAndMeasure reads the summary k6 has written and turns it, with the
 // samples, the bets and the chain, into the outcome of the run.
-func readAndMeasure(p profile, summaryPath string, samples []sample, bets *betsOutcome, chain *chainOutcome, chainSamples []chainSample, realtime *realtimeOutcome) (outcome, error) {
+func readAndMeasure(p profile, summaryPath string, samples []sample, bets *betsOutcome, chain *chainOutcome, chainSamples []chainSample, realtime *realtimeOutcome, settlement *settlementOutcome) (outcome, error) {
 	data, err := os.ReadFile(summaryPath)
 	if err != nil {
 		return outcome{}, fmt.Errorf("read the summary of k6: %w", err)
@@ -1065,7 +1157,7 @@ func readAndMeasure(p profile, summaryPath string, samples []sample, bets *betsO
 	if err := json.Unmarshal(data, &summary); err != nil {
 		return outcome{}, fmt.Errorf("summary of k6 in %s: %w", summaryPath, err)
 	}
-	return measure(p, summary, samples, bets, chain, chainSamples, realtime)
+	return measure(p, summary, samples, bets, chain, chainSamples, realtime, settlement)
 }
 
 // localURL returns the URL at which the harness reaches a service that
@@ -1100,14 +1192,16 @@ const (
 // secretVariables are all of them: a process is given the ones it needs and
 // never another.
 var secretVariables = []string{
-	serviceDSNVariable, workerDSNVariable, loadDSNVariable, statsDSNVariable,
+	serviceDSNVariable, workerDSNVariable, walletSettlementDSNVariable, loadDSNVariable, statsDSNVariable,
+	settlementDSNVariable,
 	lineRedisPasswordVariable, redisPasswordVariable,
 	keycloakSecretVariable, bffRedisPasswordVariable, ticketKeyVariable,
 }
 
 // poolsToWatch returns the pools of PgBouncer the connection strings of the
-// run lead to: the two of the service, and the one of the harness when the
-// profile places bets. Two strings that lead to one pool watch it once.
+// run lead to: the two of the service, and, when the profile places bets,
+// the third of the service, the one of settlement-service and the one of the
+// harness. Two strings that lead to one pool watch it once.
 func poolsToWatch(cfg config, p profile) ([]poolKey, error) {
 	if cfg.StatsDSN == "" {
 		return nil, fmt.Errorf("profile %s judges the waits in PgBouncer and %s is not set: `make load` takes it from .env", p.Name, statsDSNVariable)
@@ -1118,9 +1212,12 @@ func poolsToWatch(cfg config, p profile) ([]poolKey, error) {
 	}{
 		{cfg.ServiceDSN, serviceDSNVariable},
 		{cfg.WorkerDSN, workerDSNVariable},
+		{cfg.WalletSettlementDSN, walletSettlementDSNVariable},
+		{cfg.SettlementDSN, settlementDSNVariable},
 		{cfg.LoadDSN, loadDSNVariable},
 	} {
-		if use.dsn == "" || (use.variable == loadDSNVariable && p.BetRate == 0) {
+		withBets := use.variable == loadDSNVariable || use.variable == walletSettlementDSNVariable || use.variable == settlementDSNVariable
+		if use.dsn == "" || (withBets && p.BetRate == 0) {
 			continue
 		}
 		pool, err := expectedPool(use.dsn, use.variable)
@@ -1142,7 +1239,7 @@ func poolsToWatch(cfg config, p profile) ([]poolKey, error) {
 // password of Redis, which it does not touch, and with the service's own
 // variables set. Of two values for one variable the later wins.
 func serviceEnv(cfg config) []string {
-	env := append(withoutVariables(os.Environ(), loadDSNVariable, statsDSNVariable, lineRedisPasswordVariable, redisPasswordVariable,
+	env := append(withoutVariables(os.Environ(), loadDSNVariable, statsDSNVariable, settlementDSNVariable, lineRedisPasswordVariable, redisPasswordVariable,
 		keycloakSecretVariable, bffRedisPasswordVariable, ticketKeyVariable),
 		"WALLET_HTTP_ADDR="+cfg.ServiceAddr,
 		"WALLET_GRPC_ADDR="+cfg.ServiceGRPCAddr,
@@ -1150,6 +1247,7 @@ func serviceEnv(cfg config) []string {
 		"WALLET_SHUTDOWN_TIMEOUT="+serviceShutdown.String(),
 		serviceDSNVariable+"="+cfg.ServiceDSN,
 		workerDSNVariable+"="+cfg.WorkerDSN,
+		walletSettlementDSNVariable+"="+cfg.WalletSettlementDSN,
 		"WALLET_RECONCILE_INTERVAL="+cfg.ReconcileEvery.String(),
 	)
 	if cfg.KafkaBroker != "" {

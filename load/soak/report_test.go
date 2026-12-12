@@ -18,7 +18,7 @@ func soakReport(t *testing.T) report {
 	p := soakOfFiveMinutes()
 	samples := fiveMinutesOfSamples(growing(100, 0.5), flat(60))
 	chainSamples := fiveMinutesOfChainSamples(growing(40, 0.2), flat(20))
-	measured, err := measure(p, healthySummary(), samples, healthyBets(), healthyChain(), chainSamples, healthyRealtime())
+	measured, err := measure(p, healthySummary(), samples, healthyBets(), healthyChain(), chainSamples, healthyRealtime(), healthySettlement())
 	if err != nil {
 		t.Fatalf("measure: %v", err)
 	}
@@ -185,11 +185,14 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 	t.Run("one check for each budget, for each pool where a budget holds per pool", func(t *testing.T) {
 		checks, _ := document["checks"].([]any)
 		// The budget of the pools, the two of PgBouncer, the two of the
-		// chain that hold per process and the one of the dead letters are a
-		// check each: the two pools of the service and the one of Redis of
-		// BFF, two pools, three copies of the line and three services that
-		// open, and three consumer groups.
-		if want := len(soakOfFiveMinutes().Budgets.named()) - 6 + 3 + 2*2 + 3*2 + 3; len(checks) != want {
+		// chain that hold per process, the one of the dead letters and the
+		// one of the lag of the settlement are a check each: the two pools
+		// of wallet-service judged by their share (the background is judged
+		// by its wait, a budget of its own), the one of Redis of BFF and the
+		// one of settlement-service, two pools, three copies of the line and
+		// three services that open, six consumer groups, and the three
+		// groups of the settlement.
+		if want := len(soakOfFiveMinutes().Budgets.named()) - 7 + 4 + 2*2 + 3*2 + 6 + 3; len(checks) != want {
 			t.Fatalf("the report has %d checks, want %d", len(checks), want)
 		}
 		for _, entry := range checks {
@@ -212,7 +215,7 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 			"at_seconds": 300.0, "rss_mib": 102.5, "goroutines": 60.0,
 			"ledger_invariant_violations": 0.0, "reconcile_age_seconds": 2.0, "watchdog_stalls": 0.0,
 			"outbox_pending_rows": 0.0, "outbox_oldest_age_seconds": 0.0, "consumer_lag": 0.0, "projection_lag_seconds": 0.0,
-			"line_selections": 500.0,
+			"line_selections": 500.0, "settlement_consumer_lag": 0.0,
 		}
 		if len(last) != len(want)+1 {
 			t.Errorf("last sample = %v, want exactly the fields of %v and the pools", last, want)
@@ -243,8 +246,14 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 			"realtime_rss_mib": 25.0, "realtime_goroutines": 230.0, "realtime_connections": 101.0,
 			"realtime_line_selections": 500.0, "realtime_projection_lag_seconds": 0.0,
 			"realtime_messages_skipped": 0.0, "realtime_watchdog_stalls": 0.0,
+			"settlement_rss_mib": 30.0, "settlement_goroutines": 150.0, "settlement_outbox_oldest_age_seconds": 0.2,
+			"settlement_pool_in_use": 3.0, "settlement_watchdog_stalls": 0.0,
 		}
-		if len(last) != len(want) {
+		if lags, _ := field(last, "settlement_consumer_lag.settlement-bets"); lags != 4.0 {
+			t.Errorf("last sample of the chain: the lag of settlement-bets = %v, want 4", lags)
+		}
+		// The lags of the settlement are one field, an object by group.
+		if len(last) != len(want)+1 {
 			t.Errorf("last sample of the chain = %v, want exactly the fields of %v", last, want)
 		}
 		for key, value := range want {
@@ -504,6 +513,9 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"realtime_seq_violations":     0,
 				"realtime_unexpected_closes":  0,
 				"realtime_messages_skipped":   0,
+				"settlement_unsettled_end":    0,
+				"settlement_money_mismatches": 0,
+				"settlement_stale_applied":    0,
 			},
 		},
 		{
@@ -525,6 +537,7 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"ledger_invariant_violations": 0,
 				"reconcile_age_worst_s":       15,
 				"pool_in_use_share":           0.9,
+				"worker_pool_acquire_wait_s":  1,
 				"watchdog_stalls":             0,
 				"dlq_messages":                0,
 				"outbox_age_worst_s":          1,
@@ -587,6 +600,18 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"feed_rss_peak_mib":             80,
 				"feed_goroutines_slope_per_min": 1,
 				"feed_goroutines_peak":          40,
+				// settlement-service and the settlement, RM-0009.
+				"settlement_rss_slope_mib_per_min":    1,
+				"settlement_rss_peak_mib":             100,
+				"settlement_goroutines_slope_per_min": 1,
+				"settlement_goroutines_peak":          300,
+				"settlement_latency_p50_ms":           500,
+				"settlement_latency_p99_ms":           3200,
+				"settlement_unsettled_end":            0,
+				"settlement_money_mismatches":         0,
+				"settlement_stale_applied":            0,
+				"settlement_outbox_age_worst_s":       1,
+				"settlement_consumer_lag_worst":       150,
 			},
 		},
 	}
@@ -602,6 +627,11 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 			}
 			if got := time.Duration(p.Duration); got != tt.duration {
 				t.Errorf("duration = %s, want %s", got, tt.duration)
+			}
+			// Both profiles correct a share of the results, so that a run
+			// settles bets again: the smoke at the stop of the feed.
+			if p.ResultCorrectionShare != 0.05 {
+				t.Errorf("result_correction_share = %v, want 0.05", p.ResultCorrectionShare)
 			}
 
 			set := map[string]float64{}

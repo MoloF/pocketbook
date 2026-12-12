@@ -64,6 +64,9 @@ type sample struct {
 	ConsumerLag    float64
 	ProjectionLag  time.Duration
 	LineSelections float64
+	// SettlementLag is the lag of the consumer of settlement.events, the
+	// group wallet-settlement: the settlement judges it, not ConsumerLag.
+	SettlementLag float64
 	// DeadLetters is what dlq_messages_total of the service showed, by its
 	// consumer group.
 	DeadLetters map[string]float64
@@ -89,6 +92,9 @@ type chainSample struct {
 	// Realtime is nil before realtime-service runs, and in a run without
 	// bets.
 	Realtime *realtimeScraped
+	// Settlement is nil before settlement-service runs, and in a run
+	// without bets.
+	Settlement *settlementScraped
 }
 
 // outcome is what a run measured, in the units of the budgets.
@@ -114,6 +120,12 @@ type outcome struct {
 	// PoolInUsePeakShare is, for every pool of the service, the largest
 	// share of it in use.
 	PoolInUsePeakShare map[string]float64 `json:"pool_in_use_peak_share"`
+	// PoolAcquireWaits and PoolAcquireWaitS are, for every pool of the
+	// service, the acquires that waited for a connection over the run and
+	// how long they waited in all, in seconds: the last sample less the
+	// first.
+	PoolAcquireWaits map[string]float64 `json:"pool_acquire_waits"`
+	PoolAcquireWaitS map[string]float64 `json:"pool_acquire_wait_s"`
 	// ServiceWatchdogStalls is the count the watchdog of the service has
 	// reached: the pieces of work of its loops that outlived their deadline.
 	ServiceWatchdogStalls float64 `json:"service_watchdog_stalls"`
@@ -139,6 +151,69 @@ type outcome struct {
 	// Realtime is nil when the profile places no bets, and realtime-service
 	// does not run.
 	Realtime *realtimeOutcome `json:"realtime"`
+	// Settlement is nil when the profile places no bets, and
+	// settlement-service does not run.
+	Settlement *settlementOutcome `json:"settlement"`
+}
+
+// settlementOutcome is what settlement-service and the settlement of the
+// bets came to: its process, its outbox, its pool and the lags of the three
+// groups of the settlement from the samples, the rest from the check of the
+// bets at the end of the run.
+type settlementOutcome struct {
+	settlementMeasured
+	RSSSlopeMiBPerMin     float64 `json:"rss_slope_mib_per_min"`
+	RSSPeakMiB            float64 `json:"rss_peak_mib"`
+	GoroutinesSlopePerMin float64 `json:"goroutines_slope_per_min"`
+	GoroutinesPeak        float64 `json:"goroutines_peak"`
+	WatchdogStalls        float64 `json:"watchdog_stalls"`
+	OutboxAgeWorstS       float64 `json:"outbox_age_worst_s"`
+	PoolPeakShare         float64 `json:"pool_peak_share"`
+	// ConsumerLagWorst is, for every consumer group of the settlement, the
+	// most messages it was behind in a sample, all its partitions together.
+	ConsumerLagWorst map[string]float64 `json:"consumer_lag_worst"`
+	// DeadLetters is, for the two groups of settlement-service, the messages
+	// they sent to a dead-letter topic: the last count a sample saw. The
+	// outcome judges them with the other groups.
+	DeadLetters map[string]float64 `json:"-"`
+}
+
+// fromSamples fills in what the samples of the chain say of
+// settlement-service, the ones taken while it ran, and what those of
+// wallet-service say of its consumer of settlement.events.
+func (o *settlementOutcome) fromSamples(samples []chainSample, ofService []sample, run time.Duration) error {
+	o.ConsumerLagWorst = map[string]float64{settlementResultsGroup: 0, settlementBetsGroup: 0, walletSettlementGroup: 0}
+	o.DeadLetters = map[string]float64{settlementResultsGroup: 0, settlementBetsGroup: 0}
+	var rss, goroutines []point
+	for _, s := range samples {
+		st := s.Settlement
+		if st == nil {
+			continue
+		}
+		rss = append(rss, point{at: s.At, value: st.RSSBytes / bytesInMiB})
+		goroutines = append(goroutines, point{at: s.At, value: st.Goroutines})
+		o.RSSPeakMiB = max(o.RSSPeakMiB, st.RSSBytes/bytesInMiB)
+		o.GoroutinesPeak = max(o.GoroutinesPeak, st.Goroutines)
+		o.WatchdogStalls = max(o.WatchdogStalls, st.WatchdogStalls)
+		o.OutboxAgeWorstS = max(o.OutboxAgeWorstS, st.OutboxAge)
+		if st.PoolMax > 0 {
+			o.PoolPeakShare = max(o.PoolPeakShare, st.PoolAcquired/st.PoolMax)
+		}
+		for _, group := range []string{settlementResultsGroup, settlementBetsGroup} {
+			o.ConsumerLagWorst[group] = max(o.ConsumerLagWorst[group], st.ConsumerLag[group])
+			o.DeadLetters[group] = max(o.DeadLetters[group], st.DeadLetters[group])
+		}
+	}
+	for _, s := range ofService {
+		o.ConsumerLagWorst[walletSettlementGroup] = max(o.ConsumerLagWorst[walletSettlementGroup], s.SettlementLag)
+	}
+	var ok bool
+	o.RSSSlopeMiBPerMin, ok = theilSen(lastTwoThirds(rss, run))
+	if !ok {
+		return fmt.Errorf("%d samples of settlement-service in a run of %s: too few in its last two thirds to tell a slope", len(rss), run)
+	}
+	o.GoroutinesSlopePerMin, _ = theilSen(lastTwoThirds(goroutines, run))
+	return nil
 }
 
 // realtimeOutcome is what realtime-service and its clients came to: its
@@ -397,6 +472,9 @@ func (o outcome) watchdogStalls() float64 {
 	if o.Realtime != nil {
 		stalls += o.Realtime.WatchdogStalls
 	}
+	if o.Settlement != nil {
+		stalls += o.Settlement.WatchdogStalls
+	}
 	return stalls
 }
 
@@ -405,7 +483,7 @@ func (o outcome) watchdogStalls() float64 {
 // none, chain when it has no feed. It fails when there is nothing to judge:
 // no request was sent, no bet was placed, or the samples are too few to tell
 // a slope.
-func measure(p profile, summary k6Summary, samples []sample, bets *betsOutcome, chain *chainOutcome, chainSamples []chainSample, realtime *realtimeOutcome) (outcome, error) {
+func measure(p profile, summary k6Summary, samples []sample, bets *betsOutcome, chain *chainOutcome, chainSamples []chainSample, realtime *realtimeOutcome, settlement *settlementOutcome) (outcome, error) {
 	run := time.Duration(p.Duration)
 
 	// A load that sent nothing has no errors either, and would pass.
@@ -423,9 +501,16 @@ func measure(p profile, summary k6Summary, samples []sample, bets *betsOutcome, 
 		Dropped:            summary.Dropped,
 		LatencyMs:          summary.LatencyMs,
 		PoolInUsePeakShare: map[string]float64{},
+		PoolAcquireWaits:   map[string]float64{},
+		PoolAcquireWaitS:   map[string]float64{},
 		DeadLetters:        map[string]float64{walletLineGroup: 0, walletPlayersGroup: 0},
 		Bets:               bets,
 		Chain:              chain,
+	}
+	// The consumer of settlement.events runs in wallet-service whenever
+	// settlement-service runs.
+	if settlement != nil {
+		measured.DeadLetters[walletSettlementGroup] = 0
 	}
 	rss := make([]point, 0, len(samples))
 	goroutines := make([]point, 0, len(samples))
@@ -442,13 +527,21 @@ func measure(p profile, summary k6Summary, samples []sample, bets *betsOutcome, 
 		measured.ConsumerLagWorst = max(measured.ConsumerLagWorst, s.ConsumerLag)
 		measured.ProjectionLagWorstS = max(measured.ProjectionLagWorstS, s.ProjectionLag.Seconds())
 		measured.LineSelectionsPeak = max(measured.LineSelectionsPeak, s.LineSelections)
-		for _, group := range []string{walletLineGroup, walletPlayersGroup} {
+		for _, group := range slices.Collect(maps.Keys(measured.DeadLetters)) {
 			measured.DeadLetters[group] = max(measured.DeadLetters[group], s.DeadLetters[group])
 		}
 		for name, pool := range s.Pools {
 			if pool.Max > 0 {
 				measured.PoolInUsePeakShare[name] = max(measured.PoolInUsePeakShare[name], pool.Acquired/pool.Max)
 			}
+		}
+	}
+
+	if len(samples) > 0 {
+		first, last := samples[0], samples[len(samples)-1]
+		for name, pool := range last.Pools {
+			measured.PoolAcquireWaits[name] = pool.Waits - first.Pools[name].Waits
+			measured.PoolAcquireWaitS[name] = pool.WaitSeconds - first.Pools[name].WaitSeconds
 		}
 	}
 
@@ -495,6 +588,18 @@ func measure(p profile, summary k6Summary, samples []sample, bets *betsOutcome, 
 		measured.Realtime = realtime
 		if chain != nil {
 			chain.LineSelectionsPeak[realtimeProcess] = realtime.LineSelectionsPeak
+		}
+	}
+	// settlement-service runs with the bets: its pool is judged with the
+	// other pools, its dead letters with the other groups.
+	if settlement != nil {
+		if err := settlement.fromSamples(chainSamples, samples, run); err != nil {
+			return outcome{}, err
+		}
+		measured.Settlement = settlement
+		measured.PoolInUsePeakShare[settlementPool] = settlement.PoolPeakShare
+		for group, count := range settlement.DeadLetters {
+			measured.DeadLetters[group] = count
 		}
 	}
 	return measured, nil
@@ -583,9 +688,13 @@ func judge(b budgets, o outcome) []check {
 	atMost("invariant violations", "violations", o.InvariantViolations, b.InvariantViolations)
 	atMost("reconcile age worst", "s", o.ReconcileAgeWorstS, b.ReconcileAgeWorstS)
 	// One budget, a check for every pool: a pool that is full is not
-	// averaged away by one that is empty.
+	// averaged away by one that is empty. The background is not judged by
+	// its share: it is judged by its wait, below.
 	if b.PoolInUseShare != nil {
 		for _, name := range slices.Sorted(maps.Keys(o.PoolInUsePeakShare)) {
+			if name == workerPool {
+				continue
+			}
 			share := o.PoolInUsePeakShare[name]
 			checks = append(checks, check{
 				Name: "pool in use peak " + name, Unit: "% of pool", Value: share * 100, Budget: *b.PoolInUseShare * 100,
@@ -593,6 +702,7 @@ func judge(b budgets, o outcome) []check {
 			})
 		}
 	}
+	atMost("worker pool acquire wait", "s", o.PoolAcquireWaitS[workerPool], b.WorkerPoolAcquireWaitS)
 	// The watchdogs of every process the harness started: one budget over
 	// all of them.
 	atMost("watchdog stalls", "stalls", o.watchdogStalls(), b.WatchdogStalls)
@@ -651,6 +761,25 @@ func judge(b budgets, o outcome) []check {
 		atMost("realtime messages skipped", "messages", r.MessagesSkipped, b.RealtimeMessagesSkipped)
 		atMost("realtime projection lag worst", "s", r.ProjectionLagWorstS, b.RealtimeProjectionLagWorstS)
 		atMost("realtime shutdown", "s", r.ShutdownS, b.RealtimeShutdownWorstS)
+	}
+
+	if st := o.Settlement; st != nil {
+		atMost("settlement RSS slope", "MiB/min", st.RSSSlopeMiBPerMin, b.SettlementRSSSlopeMiBPerMin)
+		atMost("settlement RSS peak", "MiB", st.RSSPeakMiB, b.SettlementRSSPeakMiB)
+		atMost("settlement goroutines slope", "per min", st.GoroutinesSlopePerMin, b.SettlementGoroutinesSlopePerMin)
+		atMost("settlement goroutines peak", "goroutines", st.GoroutinesPeak, b.SettlementGoroutinesPeak)
+		atMost("settlement p50", "ms", st.LatencyMs.P50, b.SettlementLatencyP50Ms)
+		atMost("settlement p99", "ms", st.LatencyMs.P99, b.SettlementLatencyP99Ms)
+		atMost("settlement unsettled at the end", "bets", float64(st.UnsettledEnd), b.SettlementUnsettledEnd)
+		atMost("settlement money mismatches", "bets", float64(st.MoneyMismatches), b.SettlementMoneyMismatches)
+		atMost("settlement stale applied", "events", float64(st.StaleApplied), b.SettlementStaleApplied)
+		atMost("settlement outbox age worst", "s", st.OutboxAgeWorstS, b.SettlementOutboxAgeWorstS)
+		// One budget, a check for every group of the settlement.
+		if b.SettlementConsumerLagWorst != nil {
+			for _, group := range slices.Sorted(maps.Keys(st.ConsumerLagWorst)) {
+				atMost("settlement consumer lag worst "+group, "messages", st.ConsumerLagWorst[group], b.SettlementConsumerLagWorst)
+			}
+		}
 	}
 
 	// A profile sets a budget of the chain only when it has a feed.

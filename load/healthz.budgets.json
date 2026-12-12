@@ -5,6 +5,7 @@
     "read_rate": 4,
     "feed_rate": 20,
     "player_rate": 1,
+    "result_correction_share": 0.05,
     "duration": "30s",
     "budgets": {
       "errors": 0,
@@ -26,7 +27,10 @@
       "realtime_events_missed": 0,
       "realtime_seq_violations": 0,
       "realtime_unexpected_closes": 0,
-      "realtime_messages_skipped": 0
+      "realtime_messages_skipped": 0,
+      "settlement_unsettled_end": 0,
+      "settlement_money_mismatches": 0,
+      "settlement_stale_applied": 0
     }
   },
   "soak": {
@@ -35,6 +39,7 @@
     "read_rate": 20,
     "feed_rate": 100,
     "player_rate": 1,
+    "result_correction_share": 0.05,
     "duration": "5m",
     "budgets": {
       "latency_p50_ms": 5,
@@ -51,6 +56,7 @@
       "ledger_invariant_violations": 0,
       "reconcile_age_worst_s": 15,
       "pool_in_use_share": 0.9,
+      "worker_pool_acquire_wait_s": 1,
       "watchdog_stalls": 0,
       "dlq_messages": 0,
       "outbox_age_worst_s": 1,
@@ -109,7 +115,18 @@
       "realtime_unexpected_closes": 0,
       "realtime_messages_skipped": 0,
       "realtime_projection_lag_worst_s": 5,
-      "realtime_shutdown_worst_s": 1
+      "realtime_shutdown_worst_s": 1,
+      "settlement_rss_slope_mib_per_min": 1,
+      "settlement_rss_peak_mib": 100,
+      "settlement_goroutines_slope_per_min": 1,
+      "settlement_goroutines_peak": 300,
+      "settlement_latency_p50_ms": 500,
+      "settlement_latency_p99_ms": 3200,
+      "settlement_unsettled_end": 0,
+      "settlement_money_mismatches": 0,
+      "settlement_stale_applied": 0,
+      "settlement_outbox_age_worst_s": 1,
+      "settlement_consumer_lag_worst": 150
     }
   }
 }

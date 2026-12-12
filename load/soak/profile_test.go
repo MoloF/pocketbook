@@ -11,9 +11,9 @@ import (
 
 // allBudgets is the budgets object of a profile that sets every budget.
 // Eighteen of them are about the bets, with BFF they go through, nineteen
-// about the chain of the feed and fifteen about realtime-service, so the
-// profile has to place bets and have a feed: soakRates, in the place of the
-// rate, makes it.
+// about the chain of the feed, fifteen about realtime-service and eleven
+// about the settlement, so the profile has to place bets and have a feed:
+// soakRates, in the place of the rate, makes it.
 const allBudgets = `{
 	"latency_p50_ms": 5, "latency_p95_ms": 20, "latency_p99_ms": 50, "latency_worst_ms": 1000,
 	"errors": 0, "hangs": 0,
@@ -21,7 +21,7 @@ const allBudgets = `{
 	"goroutines_slope_per_min": 1, "goroutines_peak": 400,
 	"rate_share": 0.95,
 	"ledger_invariant_violations": 0, "reconcile_age_worst_s": 15, "pool_in_use_share": 0.9,
-	"watchdog_stalls": 0, "dlq_messages": 0, "outbox_age_worst_s": 1, "consumer_lag_worst": 100, "projection_lag_worst_s": 5,
+	"worker_pool_acquire_wait_s": 1, "watchdog_stalls": 0, "dlq_messages": 0, "outbox_age_worst_s": 1, "consumer_lag_worst": 100, "projection_lag_worst_s": 5,
 	"bet_latency_p50_ms": 20, "bet_latency_p95_ms": 50, "bet_latency_p99_ms": 100, "bet_latency_worst_ms": 2000,
 	"bet_errors": 0, "bet_rate_share": 0.95, "idempotency_violations": 0,
 	"events_lost": 0, "events_duplicate_effects": 0, "event_latency_p50_ms": 150, "event_latency_p99_ms": 500,
@@ -42,7 +42,12 @@ const allBudgets = `{
 	"realtime_goroutines_end_excess": 10, "realtime_connections_end": 0,
 	"realtime_delta_latency_p50_ms": 20, "realtime_delta_latency_p99_ms": 100, "realtime_event_latency_p99_ms": 500,
 	"realtime_events_missed": 0, "realtime_seq_violations": 0, "realtime_unexpected_closes": 0,
-	"realtime_messages_skipped": 0, "realtime_projection_lag_worst_s": 5, "realtime_shutdown_worst_s": 10
+	"realtime_messages_skipped": 0, "realtime_projection_lag_worst_s": 5, "realtime_shutdown_worst_s": 10,
+	"settlement_rss_slope_mib_per_min": 1, "settlement_rss_peak_mib": 100,
+	"settlement_goroutines_slope_per_min": 1, "settlement_goroutines_peak": 300,
+	"settlement_latency_p50_ms": 500, "settlement_latency_p99_ms": 2000,
+	"settlement_unsettled_end": 0, "settlement_money_mismatches": 0, "settlement_stale_applied": 0,
+	"settlement_outbox_age_worst_s": 1, "settlement_consumer_lag_worst": 100
 }`
 
 // smokeRates is the five rates of a smoke that places bets.
@@ -382,8 +387,8 @@ func TestLoadProfile(t *testing.T) {
 }
 
 // RM-0001 AC-06, DEC-100005, DEC-100107, RM-0005, RM-0006, RM-0007,
-// RM-0008: a soak checks every one of the seventy-three budgets written down
-// for it. The names are listed
+// RM-0008, RM-0009: a soak checks every one of the eighty-five budgets
+// written down for it. The names are listed
 // here and not taken from the code, so a budget the code stopped asking for
 // is noticed.
 func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
@@ -411,7 +416,7 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 	// With nothing left out the profile is accepted: each refusal below is
 	// about the one missing budget and nothing else in the file.
 	if _, err := loadProfile(soakWithout(t, ""), "soak"); err != nil {
-		t.Fatalf("soak with all seventy-three budgets: %v", err)
+		t.Fatalf("soak with all eighty-five budgets: %v", err)
 	}
 
 	tests := []struct {
@@ -431,6 +436,7 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "ledger_invariant_violations"},
 		{missing: "reconcile_age_worst_s"},
 		{missing: "pool_in_use_share"},
+		{missing: "worker_pool_acquire_wait_s"},
 		{missing: "watchdog_stalls"},
 		{missing: "dlq_messages"},
 		{missing: "outbox_age_worst_s"},
@@ -490,8 +496,19 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "realtime_messages_skipped"},
 		{missing: "realtime_projection_lag_worst_s"},
 		{missing: "realtime_shutdown_worst_s"},
+		{missing: "settlement_rss_slope_mib_per_min"},
+		{missing: "settlement_rss_peak_mib"},
+		{missing: "settlement_goroutines_slope_per_min"},
+		{missing: "settlement_goroutines_peak"},
+		{missing: "settlement_latency_p50_ms"},
+		{missing: "settlement_latency_p99_ms"},
+		{missing: "settlement_unsettled_end"},
+		{missing: "settlement_money_mismatches"},
+		{missing: "settlement_stale_applied"},
+		{missing: "settlement_outbox_age_worst_s"},
+		{missing: "settlement_consumer_lag_worst"},
 	}
-	if len(tests) != len(limits) || len(tests) != 73 || len(tests) != len(budgets{}.named()) {
+	if len(tests) != len(limits) || len(tests) != 85 || len(tests) != len(budgets{}.named()) {
 		t.Fatalf("%d budgets are left out in turn, want each of the %d", len(tests), len(limits))
 	}
 
@@ -525,6 +542,7 @@ func TestTheBudgetsOfTheBetsAndOfTheChain(t *testing.T) {
 		{name: "the bets", of: (budgets{}).ofBets(), count: 18},
 		{name: "the chain", of: (budgets{}).ofChain(), count: 19},
 		{name: "realtime-service", of: (budgets{}).ofRealtime(), count: 15},
+		{name: "the settlement", of: (budgets{}).ofSettlement(), count: 11},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

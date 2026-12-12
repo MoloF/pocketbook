@@ -37,19 +37,21 @@ func realMain() int {
 	logger := log.New(os.Stdout, "load: ", 0)
 
 	cfg := config{
-		SampleEvery:       sampleEvery,
-		ReconcileEvery:    reconcileEvery,
-		LineRemoveAfter:   lineRemoveAfter,
-		CatalogSyncEvery:  catalogSyncEvery,
-		ServiceDSN:        os.Getenv(serviceDSNVariable),
-		WorkerDSN:         os.Getenv(workerDSNVariable),
-		LoadDSN:           os.Getenv(loadDSNVariable),
-		StatsDSN:          os.Getenv(statsDSNVariable),
-		RedisPassword:     os.Getenv(redisPasswordVariable),
-		LineRedisPassword: os.Getenv(lineRedisPasswordVariable),
-		KeycloakSecret:    os.Getenv(keycloakSecretVariable),
-		BFFRedisPassword:  os.Getenv(bffRedisPasswordVariable),
-		TicketKey:         os.Getenv(ticketKeyVariable),
+		SampleEvery:         sampleEvery,
+		ReconcileEvery:      reconcileEvery,
+		LineRemoveAfter:     lineRemoveAfter,
+		CatalogSyncEvery:    catalogSyncEvery,
+		ServiceDSN:          os.Getenv(serviceDSNVariable),
+		WorkerDSN:           os.Getenv(workerDSNVariable),
+		WalletSettlementDSN: os.Getenv(walletSettlementDSNVariable),
+		SettlementDSN:       os.Getenv(settlementDSNVariable),
+		LoadDSN:             os.Getenv(loadDSNVariable),
+		StatsDSN:            os.Getenv(statsDSNVariable),
+		RedisPassword:       os.Getenv(redisPasswordVariable),
+		LineRedisPassword:   os.Getenv(lineRedisPasswordVariable),
+		KeycloakSecret:      os.Getenv(keycloakSecretVariable),
+		BFFRedisPassword:    os.Getenv(bffRedisPasswordVariable),
+		TicketKey:           os.Getenv(ticketKeyVariable),
 	}
 	flag.StringVar(&cfg.Profile, "profile", "smoke", "profile of the budgets file to run: smoke or soak")
 	flag.StringVar(&cfg.BudgetsPath, "budgets", "load/healthz.budgets.json", "file with the profiles and their budgets")
@@ -77,6 +79,10 @@ func realMain() int {
 	// /metrics of realtime-service from a container.
 	flag.StringVar(&cfg.RealtimeAdminAddr, "realtime-admin-addr", "0.0.0.0:8087", "address /healthz and /metrics of realtime-service are started on")
 	flag.StringVar(&cfg.RealtimeOrigins, "realtime-origins", "http://localhost:5173", "origins realtime-service allows; its clients in the run send none")
+	flag.StringVar(&cfg.SettlementPath, "settlement", "bin/settlement", "settlement-service binary")
+	// Every interface, as the services: the Prometheus of the stand scrapes
+	// /metrics of settlement-service from a container.
+	flag.StringVar(&cfg.SettlementAddr, "settlement-addr", "0.0.0.0:8088", "address /healthz and /metrics of settlement-service are started on")
 	flag.StringVar(&cfg.KeycloakURL, "keycloak", "http://localhost:8080", "Keycloak of the stand, where a run makes its brand and its users")
 	flag.StringVar(&cfg.RedisAddr, "redis", "localhost:6379", "address of the shared Redis of the stand")
 	flag.StringVar(&cfg.RedisUser, "redis-user", "line_load", "ACL user of Redis the harness reads the catalog as")

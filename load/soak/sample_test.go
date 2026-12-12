@@ -32,9 +32,19 @@ process_resident_memory_bytes 2.9360128e+07
 const ledgerMetricsFormat = `# TYPE db_pool_acquired_connections gauge
 db_pool_acquired_connections{pool="requests"} 1
 db_pool_acquired_connections{pool="worker"} 2
+db_pool_acquired_connections{pool="settlement"} 3
 # TYPE db_pool_max_connections gauge
 db_pool_max_connections{pool="requests"} 10
 db_pool_max_connections{pool="worker"} 4
+db_pool_max_connections{pool="settlement"} 4
+# TYPE db_pool_acquire_waits_total counter
+db_pool_acquire_waits_total{pool="requests"} 2
+db_pool_acquire_waits_total{pool="worker"} 7
+db_pool_acquire_waits_total{pool="settlement"} 2
+# TYPE db_pool_acquire_wait_seconds_total counter
+db_pool_acquire_wait_seconds_total{pool="requests"} 0.004
+db_pool_acquire_wait_seconds_total{pool="worker"} 0.25
+db_pool_acquire_wait_seconds_total{pool="settlement"} 0.003
 # TYPE ledger_invariant_violations gauge
 ledger_invariant_violations %d
 # TYPE ledger_reconcile_last_success_timestamp_seconds gauge
@@ -53,7 +63,11 @@ line_selections %d
 var metricsText = processMetricsText + fmt.Sprintf(ledgerMetricsFormat, 0, 1.7965e+09, 480)
 
 // wellPools are the pools of metricsText.
-var wellPools = map[string]poolUse{"requests": {Acquired: 1, Max: 10}, "worker": {Acquired: 2, Max: 4}}
+var wellPools = map[string]poolUse{
+	"requests":   {Acquired: 1, Max: 10, Waits: 2, WaitSeconds: 0.004},
+	"worker":     {Acquired: 2, Max: 4, Waits: 7, WaitSeconds: 0.25},
+	"settlement": {Acquired: 3, Max: 4, Waits: 2, WaitSeconds: 0.003},
+}
 
 // well is what metricsText says, the numbers of the test changed by change.
 func well(change func(*scraped)) scraped {
@@ -122,6 +136,10 @@ func TestParseMetrics(t *testing.T) {
 		{name: "no time of the last ledger check", text: without("ledger_reconcile_last_success_timestamp_seconds"), wantErr: true},
 		{name: "no connections in use", text: without("db_pool_acquired_connections"), wantErr: true},
 		{name: "no size of the pools", text: without("db_pool_max_connections"), wantErr: true},
+		// The wait of a pool is what judges the background (C-0011): a
+		// service that stopped serving it would pass on nothing.
+		{name: "no waits of the pools", text: without("db_pool_acquire_waits_total"), wantErr: true},
+		{name: "no time the pools waited", text: without("db_pool_acquire_wait_seconds_total"), wantErr: true},
 		{name: "no pool of the background", text: without(`pool="worker"`), wantErr: true},
 		{name: "no outbox", text: without("outbox_oldest_age_seconds"), wantErr: true},
 		{name: "no lag of the line", text: without("projection_lag_seconds"), wantErr: true},

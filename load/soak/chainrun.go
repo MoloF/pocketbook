@@ -33,6 +33,9 @@ const (
 	// mismatchesShown is how many differences of the catalog the report
 	// names; the budget is their number, which the report gives in full.
 	mismatchesShown = 20
+	// resultCorrectionDelay is how long after the first version of a result
+	// feed-simulator publishes its correction, the value of .env.example.
+	resultCorrectionDelay = 10 * time.Second
 	// catalogSettleSyncs is how many syncs of the catalog a match must have
 	// stood unchanged for before it is compared: the catalog follows the
 	// line by up to one sync, so a match that has just changed is still on
@@ -52,6 +55,8 @@ type chainRun struct {
 	// too.
 	bffMetricsURL      string
 	realtimeMetricsURL string
+	// settlementMetricsURL is set once settlement-service runs.
+	settlementMetricsURL string
 	// seed is the scenario of feed-simulator.
 	seed uint64
 	// started is when line-service was started, restore how long it took to
@@ -202,11 +207,20 @@ func (c *chainRun) read(ctx context.Context, client *http.Client, at time.Durati
 		}
 		realtime = &scraped
 	}
+	var settlement *settlementScraped
+	if c.settlementMetricsURL != "" {
+		scraped, err := scrapeSettlement(ctx, client, c.settlementMetricsURL)
+		if err != nil {
+			return chainSample{}, fmt.Errorf("settlement-service: %w", err)
+		}
+		settlement = &scraped
+	}
 	return chainSample{
-		BFF:      bff,
-		Realtime: realtime,
-		At:       at,
-		Line:     line,
+		BFF:        bff,
+		Realtime:   realtime,
+		Settlement: settlement,
+		At:         at,
+		Line:       line,
 		// Before the first sync the gauge is zero, and the age is counted
 		// from the start of line-service, so that a catalog that is never
 		// synced grows as old as the run.
@@ -405,7 +419,8 @@ func lineEnv(cfg config) []string {
 
 // feedEnv is the environment of feed-simulator: that of the harness without
 // any connection string and without either password of Redis, which it has
-// no use for, and with the scenario of this run.
+// no use for, and with the scenario of this run and its share of corrected
+// results.
 func feedEnv(cfg config, p profile, seed uint64) []string {
 	return append(withoutVariables(os.Environ(), secretVariables...),
 		"FEED_HTTP_ADDR="+cfg.FeedAddr,
@@ -413,6 +428,8 @@ func feedEnv(cfg config, p profile, seed uint64) []string {
 		"FEED_SHUTDOWN_TIMEOUT="+serviceShutdown.String(),
 		"FEED_SEED="+strconv.FormatUint(seed, 10),
 		"FEED_RATE="+strconv.Itoa(p.FeedRate),
+		"FEED_RESULT_CORRECTION_SHARE="+strconv.FormatFloat(p.ResultCorrectionShare, 'f', -1, 64),
+		"FEED_RESULT_CORRECTION_DELAY="+resultCorrectionDelay.String(),
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="+cfg.TracesEndpoint,
 	)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -48,6 +49,10 @@ type eventWatch struct {
 	// BalanceChanged and its reason.
 	balances map[string]arrived
 	reasons  map[string]walletv1.BalanceChangeReason
+	// applied are the BetSettlementApplied of the bets of the run, in the
+	// order of their partitions, and settled the bets that have one.
+	applied []appliedRecord
+	settled map[string]bool
 	// undecodable counts the messages of the two topics that are no event
 	// the harness can read.
 	undecodable int
@@ -76,6 +81,7 @@ func startEventWatch(ctx context.Context, broker, brand string) (*eventWatch, er
 		betAccepted: map[string]arrived{},
 		balances:    map[string]arrived{},
 		reasons:     map[string]walletv1.BalanceChangeReason{},
+		settled:     map[string]bool{},
 	}, nil
 }
 
@@ -136,6 +142,16 @@ func (w *eventWatch) note(record *kgo.Record, at time.Time) {
 		if event.GetEnvelope().GetBrandId() == w.brand {
 			noteArrival(w.betAccepted, event.GetBetId(), event.GetEnvelope().GetEventId(), at)
 		}
+	case "pocketbook.bet.v1.BetSettlementApplied":
+		event := &betv1.BetSettlementApplied{}
+		if proto.Unmarshal(record.Value, event) != nil {
+			w.undecodable++
+			return
+		}
+		if event.GetEnvelope().GetBrandId() == w.brand {
+			w.applied = append(w.applied, appliedRecord{At: record.Timestamp, Bet: event.GetBetId(), ResultVersion: event.GetResultVersion()})
+			w.settled[event.GetBetId()] = true
+		}
 	case "pocketbook.wallet.v1.BalanceChanged":
 		event := &walletv1.BalanceChanged{}
 		if proto.Unmarshal(record.Value, event) != nil {
@@ -165,6 +181,20 @@ func headerValue(record *kgo.Record, name string) string {
 		}
 	}
 	return ""
+}
+
+// appliedSoFar returns the BetSettlementApplied the harness has read so far.
+func (w *eventWatch) appliedSoFar() []appliedRecord {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.applied)
+}
+
+// isSettled reports whether a settlement of the bet has been applied.
+func (w *eventWatch) isSettled(betID string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.settled[betID]
 }
 
 // stop ends the reading; run has returned by then.
