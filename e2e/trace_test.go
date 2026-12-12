@@ -54,15 +54,19 @@ func TestMain(m *testing.M) {
 	if os.Getenv(runSettlementEnv) != "" {
 		os.Exit(runSettlement())
 	}
+	if os.Getenv(runPlayerEnv) != "" {
+		os.Exit(runPlayer())
+	}
 	os.Exit(standtest.Run(m, standtest.Config{
 		RepoRoot: repoRoot,
 		Postgres: &standtest.Postgres{
 			Service:   "wallet",
 			Histories: standtest.ServiceHistories("wallet", "idem", "inbox", "outbox"),
-			// settlement-service has its schema in the same database, as
-			// on the stand.
+			// settlement-service and player-service have their schemas in
+			// the same database, as on the stand.
 			Others: map[string][]standtest.History{
 				"settlement": standtest.ServiceHistories("settlement", "inbox", "outbox"),
+				"player":     standtest.ServiceHistories("player", "outbox"),
 			},
 		},
 		Redis: true,
@@ -250,8 +254,9 @@ func startWallet(ctx context.Context, t *testing.T, provider trace.TracerProvide
 }
 
 // startBFF runs BFF with the telemetry of the test on free ports and
-// returns the URL of its API once it serves.
-func startBFF(ctx context.Context, t *testing.T, provider trace.TracerProvider, walletAddr, jwksURL string) string {
+// returns the URL of its API once it serves. A change of the configuration
+// points BFF at a player-service and a realm of the test.
+func startBFF(ctx context.Context, t *testing.T, provider trace.TracerProvider, walletAddr, jwksURL string, changes ...func(*bff.Config)) string {
 	t.Helper()
 	api, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -265,12 +270,20 @@ func startBFF(ctx context.Context, t *testing.T, provider trace.TracerProvider, 
 		HTTPAddr: api.Addr().String(), AdminAddr: admin.Addr().String(),
 		ShutdownTimeout: 10 * time.Second, Profile: "dev",
 		ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: time.Minute,
-		MaxHeaderBytes: 16384, MaxBodyBytes: 16384, MaxInFlight: 256,
+		MaxHeaderBytes: 16384, MaxBodyBytes: 16384, MaxInFlight: 256, OpenMaxInFlight: 32,
+		IPRateLimitPerSecond: 1000, SigninFailuresMax: 5, SigninLockout: 15 * time.Minute,
 		Issuer: issuer, Audience: audience, JWKSURL: jwksURL, JWKSRefreshInterval: 5 * time.Minute, JWKSTimeout: 5 * time.Second,
 		WalletAddr: walletAddr, WalletTimeout: 5 * time.Second,
 		RedisAddr: theStand.RedisAddr(t), RedisUser: "bff", RedisPassword: theStand.RedisPassword(t, "bff"),
 		RedisPoolSize: 8, RedisTimeout: time.Second, RateLimitPerSecond: 20,
-		TicketKey: "0123456789abcdef0123456789abcdef",
+		TicketKey:  "0123456789abcdef0123456789abcdef",
+		PlayerAddr: "127.0.0.1:1", PlayerTimeout: time.Second,
+		KeycloakAdminURL: "http://127.0.0.1:1/admin/realms/pocketbook", KeycloakTokenURL: "http://127.0.0.1:1/token",
+		KeycloakAdminClient: "pocketbook-bff-admin", KeycloakTimeout: 750 * time.Millisecond, KeycloakAdminSecret: "realm-secret",
+		KeycloakSigninClient: "pocketbook-bff-signin", KeycloakSigninSecret: "signin-secret",
+	}
+	for _, change := range changes {
+		change(&cfg)
 	}
 	runCtx, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
@@ -313,11 +326,17 @@ func realmKey(t *testing.T) *rsa.PrivateKey {
 // signToken signs a token of a player of the brand, as Keycloak writes one.
 func signToken(t *testing.T, key *rsa.PrivateKey, player, brand string) string {
 	t.Helper()
+	return signTokenAs(t, key, player, brand, "player")
+}
+
+// signTokenAs signs a token of a user of the brand with one role.
+func signTokenAs(t *testing.T, key *rsa.PrivateKey, player, brand, role string) string {
+	t.Helper()
 	now := time.Now()
 	claims, err := json.Marshal(map[string]any{
 		"iss": issuer, "aud": audience, "sub": player, "typ": "Bearer",
 		"iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(),
-		"realm_access": map[string]any{"roles": []string{"player"}},
+		"realm_access": map[string]any{"roles": []string{role}},
 		"organization": map[string]any{"brand-e2e": map[string]string{"id": brand}},
 	})
 	if err != nil {
