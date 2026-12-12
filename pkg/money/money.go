@@ -1,7 +1,8 @@
 // Package money holds Amount, the type every sum of money in the project goes
 // through. An Amount is an exact decimal number: it is never built from a
 // binary floating-point number and never turned into one, and nothing in the
-// package rounds.
+// package rounds. One function drops digits, and says so in its name:
+// MulTrunc.
 package money
 
 import (
@@ -101,6 +102,26 @@ func (a Amount) Add(b Amount) Amount {
 func (a Amount) Sub(b Amount) Amount {
 	return Amount{d: a.d.Sub(b.d)}
 }
+
+// MulTrunc returns a × b with every digit after the 18th past the point
+// dropped, toward zero: the product of two amounts of 18 fractional digits
+// has up to 36, and the columns of money hold 18. Nothing is rounded up, so
+// a payout of stake × odds never gives the player a fraction the product
+// did not reach (DEC-100136).
+//
+// A product with more than 18 digits before the point is an error: no
+// column of money could hold it.
+func (a Amount) MulTrunc(b Amount) (Amount, error) {
+	product := a.d.Mul(b.d).Truncate(maxFractionDigits)
+	if product.Abs().Cmp(integerLimit) >= 0 {
+		return Amount{}, fmt.Errorf("money: %s × %s has more than %d digits before the point", a, b, maxIntegerDigits)
+	}
+	return Amount{d: product}, nil
+}
+
+// integerLimit is the least amount with more than maxIntegerDigits digits
+// before the point: 10^18.
+var integerLimit = decimal.New(1, maxIntegerDigits)
 
 // Neg returns -a.
 func (a Amount) Neg() Amount {
