@@ -377,3 +377,175 @@ func TestScenarioRawOddsAreDecimalStrings(t *testing.T) {
 		t.Errorf("500 steps gave %d different odds, want many: the odds are drawn for every update", len(seen))
 	}
 }
+
+// resultOf names a version of the result of a market in the tests of the
+// corrections.
+type resultOf struct {
+	step     int
+	key      string
+	topic    string
+	outcomes []commonv1.Outcome
+}
+
+// versionsOfResults makes the steps of a scenario and returns the results it
+// published, by market and by version.
+func versionsOfResults(t *testing.T, s *scenario, steps int) map[string]map[int64]resultOf {
+	t.Helper()
+	versions := map[string]map[int64]resultOf{}
+	for step := 1; step <= steps; step++ {
+		for _, r := range s.nextStep() {
+			result, is := r.Event.(*feedv1.ResultReported)
+			if !is {
+				continue
+			}
+			version := result.GetEnvelope().GetEntityVersion()
+			if versions[result.GetMarketId()] == nil {
+				versions[result.GetMarketId()] = map[int64]resultOf{}
+			}
+			if _, twice := versions[result.GetMarketId()][version]; twice {
+				t.Fatalf("step %d: the market %s got version %d twice", step, result.GetMarketId(), version)
+			}
+			if r.Key != result.GetEventId() {
+				t.Fatalf("step %d: the result of %s has the key %s, want its match %s", step, result.GetMarketId(), r.Key, result.GetEventId())
+			}
+			var outcomes []commonv1.Outcome
+			for _, selection := range result.GetResults() {
+				outcomes = append(outcomes, selection.GetOutcome())
+			}
+			versions[result.GetMarketId()][version] = resultOf{step: step, key: r.Key, topic: r.Topic, outcomes: outcomes}
+		}
+	}
+	return versions
+}
+
+// RM-0009, the feed of the soak: a share of the markets gets a second
+// version of its result FEED_RESULT_CORRECTION_DELAY after the first, with
+// another outcome, under the same key and in the same topic. With no share
+// the feed corrects nothing; with all of it, every market once.
+func TestScenarioCorrectsAShareOfResults(t *testing.T) {
+	const (
+		steps = 1000
+		delay = 7
+	)
+	tests := []struct {
+		name       string
+		selections int
+		parts      int
+		// wantShare is what share of the markets has to be corrected:
+		// "none", "some" or "all".
+		wantShare string
+	}{
+		{name: "no share", selections: 3, parts: 0, wantShare: "none"},
+		{name: "half", selections: 3, parts: shareScale / 2, wantShare: "some"},
+		{name: "all", selections: 3, parts: shareScale, wantShare: "all"},
+		{name: "all, markets of one selection", selections: 1, parts: shareScale, wantShare: "all"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := params{Events: 3, Markets: 4, Selections: tt.selections, Lifetime: 30, Silence: 2, RawOddsMin: 110, RawOddsMax: 800,
+				CorrectionParts: tt.parts, CorrectionDelay: delay}
+			versions := versionsOfResults(t, newScenario(17, p, standTopics()), steps)
+
+			var settled, corrected int
+			for market, of := range versions {
+				first, hasFirst := of[1]
+				second, hasSecond := of[2]
+				if !hasFirst {
+					t.Fatalf("the market %s got version 2 without version 1", market)
+				}
+				if len(of) > 2 {
+					t.Errorf("the market %s got %d versions, want 2 at the most", market, len(of))
+				}
+				// A correction drawn near the end is still due.
+				if first.step+delay > steps {
+					continue
+				}
+				settled++
+				if !hasSecond {
+					continue
+				}
+				corrected++
+				if second.step != first.step+delay || second.key != first.key || second.topic != first.topic {
+					t.Errorf("the market %s: version 1 at step %d, version 2 at step %d under key %s in %s; want it %d steps later under %s in %s",
+						market, first.step, second.step, second.key, second.topic, delay, first.key, first.topic)
+				}
+				if slices.Equal(first.outcomes, second.outcomes) {
+					t.Errorf("the market %s: version 2 has the outcomes of version 1, %v", market, first.outcomes)
+				}
+				if !isResult(second.outcomes) {
+					t.Errorf("the market %s: version 2 is %v, want one winner or every selection void", market, second.outcomes)
+				}
+			}
+			switch {
+			case settled == 0:
+				t.Fatal("no market got its result")
+			case tt.wantShare == "none" && corrected != 0,
+				tt.wantShare == "all" && corrected != settled,
+				tt.wantShare == "some" && (corrected == 0 || corrected == settled):
+				t.Errorf("%d of %d markets were corrected, want %s", corrected, settled, tt.wantShare)
+			}
+		})
+	}
+}
+
+// isResult tells whether the outcomes of a market are a result: one winner
+// and the rest lost, or every selection void.
+func isResult(outcomes []commonv1.Outcome) bool {
+	count := map[commonv1.Outcome]int{}
+	for _, outcome := range outcomes {
+		count[outcome]++
+	}
+	return count[commonv1.Outcome_OUTCOME_VOID] == len(outcomes) ||
+		(count[commonv1.Outcome_OUTCOME_WIN] == 1 && count[commonv1.Outcome_OUTCOME_LOSE] == len(outcomes)-1)
+}
+
+// The corrections are part of the feed of a seed: two runs make the same
+// ones. A run that stops publishes the corrections still due after the
+// results of its live events, those of the live events included, and owes
+// nothing more.
+func TestScenarioCorrectionsAreReproducibleAndGoOutAtTheStop(t *testing.T) {
+	p := testParams()
+	p.Lifetime, p.CorrectionParts, p.CorrectionDelay = 100, shareScale, 500
+
+	first := stepsOf(newScenario(7, p, standTopics()), 400)
+	second := stepsOf(newScenario(7, p, standTopics()), 400)
+	if len(first) != len(second) {
+		t.Fatalf("two runs of the seed 7 made %d and %d messages", len(first), len(second))
+	}
+	for i := range first {
+		if !sameMessage(first[i], second[i]) {
+			t.Fatalf("message %d of two runs of the seed 7 differs:\n%s\n%s", i, describe(first[i]), describe(second[i]))
+		}
+	}
+
+	s := newScenario(7, p, standTopics())
+	published := map[string]map[int64]bool{}
+	note := func(records []record) {
+		for _, r := range records {
+			if result, is := r.Event.(*feedv1.ResultReported); is {
+				if published[result.GetMarketId()] == nil {
+					published[result.GetMarketId()] = map[int64]bool{}
+				}
+				published[result.GetMarketId()][result.GetEnvelope().GetEntityVersion()] = true
+			}
+		}
+	}
+	note(stepsOf(s, 400))
+	if len(published) == 0 {
+		t.Fatal("no market got its result in 400 steps")
+	}
+	for market, versions := range published {
+		if versions[2] {
+			t.Fatalf("the market %s got its correction before its delay of %d steps", market, p.CorrectionDelay)
+		}
+	}
+	note(s.endAll())
+	for market, versions := range published {
+		if !versions[1] || !versions[2] {
+			t.Errorf("after the stop the market %s has the versions %v, want 1 and 2", market, versions)
+		}
+	}
+	if len(s.corrections) != 0 {
+		t.Errorf("%d corrections are still due after the stop, want none", len(s.corrections))
+	}
+}
