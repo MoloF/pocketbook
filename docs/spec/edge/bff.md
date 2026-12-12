@@ -1,6 +1,6 @@
 ---
 id: MEC-BFF
-rev: 2
+rev: 3
 class: canon
 tier: 2
 title: "BFF и доступ"
@@ -83,9 +83,11 @@ BFF единственное место, где есть понятия «пол
 | `POST /me/profile`, `GET /me`, `DELETE /me` | player | Профиль в player-service; удаление уничтожает ключ шифрования | RM-0010 |
 | `PUT /me/limits` | player | Свои лимиты в player-service (`SetLimits`): дневной лимит ставок | RM-0010 |
 | `POST /me/kyc` | player | Заглушка KYC | RM-0010 |
-| `POST /admin/bets/{id}/void` | finance, admin | Возврат ставки | RM-0009 |
+| `POST /admin/bets/{id}/void` | finance, admin | Возврат ставки своего бренда (`VoidBet`) | RM-0009 |
 
 Маршрут появляется в BFF на своём этапе. `GET /bets` листает страницами, параметры `page_size` и `page_token`; `GET /balance` принимает `currency`, пустая — все балансы игрока. Вне dev-профиля маршрута `POST /deposits` нет; профиль по умолчанию — `prod`, и BFF, запущенный без `BFF_PROFILE`, денег не раздаёт. Методы gRPC, которые вызывает BFF, перечислены в MEC-CONTRACTS.
+
+Возврат ставки — `POST /admin/bets/{id}/void` без тела: BFF вызывает `VoidBet` с брендом сотрудника и пустым `player_id`, и кошелёк ищет ставку в этом бренде (MEC-CONTRACTS). Ответ — 200 и ставка после возврата; ставки нет или она другого бренда — 404, id не UUID — 400. Ключ `Idempotency-Key` возврату не нужен: защёлка `voided_at` ставится один раз, и повтор получает 200 со ставкой, какой её оставил первый возврат, а денег не двигает (MEC-BET-STATUS). Игроку и роли `support` маршрут отвечает 403.
 
 ### Коды ответа
 
@@ -116,7 +118,7 @@ Realm `pocketbook` лежит в репозитории, и стенд импо�
 
 - **Клиенты.** `pocketbook-bff` — аудитория токенов, которые принимает BFF; потоков входа у него нет. `pocketbook-dev` — публичный клиент стенда со входом по паролю, его токен несёт аудиторию `pocketbook-bff`. `pocketbook-load` — только служебный аккаунт программы нагрузки с правами `manage-users`, `view-users` и `manage-organizations`: им она заводит и убирает бренд и пользователей прогона (PRA-STAB-SOAK).
 - **Области клиента** realm задаёт сам: `basic` кладёт в токен `sub`, `roles` — роли realm, `organization` — организацию пользователя с её id, `kc-admin-api` — аудиторию admin API. В Keycloak 26.8 без них в токене нет ни `sub`, ни ролей, а служебный аккаунт не попадает в admin API.
-- **Роли** — четыре роли realm выше. Группы `players` и `supports` дают роли `player` и `support` пользователям прогона выдержки.
+- **Роли** — четыре роли realm выше. Группы `players`, `supports` и `finances` дают роли `player`, `support` и `finance` пользователям прогона выдержки; сотрудник `finance` возвращает ставки прогона (PRA-STAB-SOAK).
 - **Бренды** — организации `brand-a` и `brand-b` с постоянными id; в каждой по пользователю каждой роли, от `player-a` до `admin-b`. Пароль у всех один, `KEYCLOAK_TEST_USER_PASSWORD`.
 - Токен доступа живёт 300 с.
 
