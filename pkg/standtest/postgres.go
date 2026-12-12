@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -35,6 +37,21 @@ var postgresCommand = []string{"postgres", "-c", "fsync=off", "-c", "max_connect
 // initScript is the script of the stand that creates the roles and the
 // schemas of the services, from the root of the repository.
 const initScript = "deploy/compose/postgres/init.sh"
+
+// standRoles are the roles init.sh creates, one for every service that
+// keeps tables, each named after its service. The script takes the password
+// of every one of them from the variable named after it,
+// WALLET_POSTGRES_PASSWORD for wallet, and stops without it, so the
+// containers of every test package get them all, whichever service the
+// package tests. A test of this package fails when init.sh creates another
+// list.
+var standRoles = []string{"settlement", "wallet"}
+
+// rolePasswordVariable is the variable init.sh and start.sh take the password
+// of a role from.
+func rolePasswordVariable(role string) string {
+	return strings.ToUpper(role) + "_POSTGRES_PASSWORD"
+}
 
 // Names inside the container. The account of the stand and the database
 // are named as in .env.example.
@@ -70,6 +87,13 @@ type Postgres struct {
 	// Histories are the migrations `make migrate` applies for the service,
 	// in its order.
 	Histories []History
+	// Others are more services whose tables the databases of the tests
+	// get, each with the histories of `make migrate` applied under its own
+	// role, as on the stand, where every service has its schema in the one
+	// database. Only the tests in e2e/, which run two services that keep
+	// tables, need them; DSNAs connects to a database of a test as one of
+	// them.
+	Others map[string][]History
 }
 
 // History is one history of goose migrations: what `make migrate` gives
@@ -118,10 +142,14 @@ type postgresStand struct {
 	repoRoot  string
 
 	// The passwords exist for these containers only: they are made up when
-	// they start and are gone with them.
+	// they start and are gone with them. rolePasswords has one for every
+	// role of standRoles; servicePassword is the one of the service.
 	adminPassword   string
+	rolePasswords   map[string]string
 	servicePassword string
-	statsPassword   string
+	// others are the services of Postgres.Others, by name.
+	others        []string
+	statsPassword string
 
 	databases atomic.Int64 // databases handed out so far, for their names
 }
@@ -135,13 +163,22 @@ func startPostgres(repoRoot string, cfg Postgres) (s *postgresStand, err error) 
 	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
 
-	s = &postgresStand{
-		service:         cfg.Service,
-		repoRoot:        repoRoot,
-		adminPassword:   uuid.NewString(),
-		servicePassword: uuid.NewString(),
-		statsPassword:   uuid.NewString(),
+	for _, service := range append([]string{cfg.Service}, slices.Sorted(maps.Keys(cfg.Others))...) {
+		if !slices.Contains(standRoles, service) {
+			return nil, fmt.Errorf("%s creates no role %q: its roles are %v", initScript, service, standRoles)
+		}
 	}
+	s = &postgresStand{
+		service:       cfg.Service,
+		repoRoot:      repoRoot,
+		adminPassword: uuid.NewString(),
+		rolePasswords: map[string]string{},
+		statsPassword: uuid.NewString(),
+	}
+	for _, role := range standRoles {
+		s.rolePasswords[role] = uuid.NewString()
+	}
+	s.servicePassword = s.rolePasswords[cfg.Service]
 	// Whatever has started is removed when a later step fails.
 	defer func() {
 		if err != nil {
@@ -163,11 +200,7 @@ func startPostgres(repoRoot string, cfg Postgres) (s *postgresStand, err error) 
 		// The image runs the script the way it does on the stand: once,
 		// while it creates the database.
 		postgres.WithInitScripts(filepath.Join(repoRoot, initScript)),
-		// init.sh takes the password of a role from the variable named
-		// after its service, WALLET_POSTGRES_PASSWORD for wallet.
-		testcontainers.WithEnv(map[string]string{
-			strings.ToUpper(cfg.Service) + "_POSTGRES_PASSWORD": s.servicePassword,
-		}),
+		testcontainers.WithEnv(s.roleEnvironment()),
 		network.WithNetwork([]string{postgresHost}, s.network),
 		postgres.BasicWaitStrategies(),
 	)
@@ -175,15 +208,21 @@ func startPostgres(repoRoot string, cfg Postgres) (s *postgresStand, err error) 
 		return s, err
 	}
 
-	if err := s.prepareTemplate(ctx, repoRoot, cfg.Histories); err != nil {
+	if err := s.prepareTemplate(ctx, repoRoot, cfg.Service, cfg.Histories); err != nil {
 		return s, err
+	}
+	for _, other := range slices.Sorted(maps.Keys(cfg.Others)) {
+		if err := s.prepareTemplate(ctx, repoRoot, other, cfg.Others[other]); err != nil {
+			return s, err
+		}
+		s.others = append(s.others, other)
 	}
 
 	config, err := testConfig(repoRoot, TestDatabaseServerConns, testDatabaseClients)
 	if err != nil {
 		return s, err
 	}
-	hba, err := testHBA(repoRoot, s.service)
+	hba, err := testHBA(repoRoot, s.service, s.others...)
 	if err != nil {
 		return s, err
 	}
@@ -191,13 +230,22 @@ func startPostgres(repoRoot string, cfg Postgres) (s *postgresStand, err error) 
 	return s, err
 }
 
+// roleEnvironment is the password of every role, under the variable
+// init.sh and start.sh read it from.
+func (s *postgresStand) roleEnvironment() map[string]string {
+	environment := make(map[string]string, len(standRoles))
+	for _, role := range standRoles {
+		environment[rolePasswordVariable(role)] = s.rolePasswords[role]
+	}
+	return environment
+}
+
 // pgbouncerPasswords is the environment start.sh takes the passwords from:
 // the variables compose.yaml gives the PgBouncer of the stand.
 func (s *postgresStand) pgbouncerPasswords() map[string]string {
-	return map[string]string{
-		strings.ToUpper(s.service) + "_POSTGRES_PASSWORD": s.servicePassword,
-		"PGBOUNCER_STATS_PASSWORD":                        s.statsPassword,
-	}
+	environment := s.roleEnvironment()
+	environment["PGBOUNCER_STATS_PASSWORD"] = s.statsPassword
+	return environment
 }
 
 // terminate removes what was started, the latest first. A container that
@@ -222,10 +270,10 @@ func (s *postgresStand) terminate() error {
 }
 
 // prepareTemplate finds the address of the server and applies the
-// histories with the goose library, as `make migrate` does with the goose
-// binary of the same version: under the role of the service, each history
-// in its own table, missing versions allowed.
-func (s *postgresStand) prepareTemplate(ctx context.Context, repoRoot string, histories []History) error {
+// histories of a service with the goose library, as `make migrate` does
+// with the goose binary of the same version: under the role of the service,
+// each history in its own table, missing versions allowed.
+func (s *postgresStand) prepareTemplate(ctx context.Context, repoRoot, service string, histories []History) error {
 	host, err := s.container.Host(ctx)
 	if err != nil {
 		return fmt.Errorf("host of the container: %w", err)
@@ -236,7 +284,7 @@ func (s *postgresStand) prepareTemplate(ctx context.Context, repoRoot string, hi
 	}
 	s.address = net.JoinHostPort(host, port.Port())
 
-	db, err := sql.Open("pgx", s.dsn(s.service, s.servicePassword, templateDatabase))
+	db, err := sql.Open("pgx", s.dsn(service, s.rolePasswords[service], templateDatabase))
 	if err != nil {
 		return fmt.Errorf("open the template database: %w", err)
 	}
@@ -327,4 +375,20 @@ func (s *Stand) NewDatabase(ctx context.Context, t testing.TB) string {
 		}
 	})
 	return connString(s.postgres.pgbouncer.address, s.postgres.service, s.postgres.servicePassword, name)
+}
+
+// DSNAs returns the connection string to the database of a test that dsn,
+// an answer of NewDatabase, names, under the role of another service of
+// Postgres.Others: through the same PgBouncer, which lets that role in to the
+// databases of the tests too.
+func (s *Stand) DSNAs(t testing.TB, dsn, service string) string {
+	t.Helper()
+	if s.postgres == nil || !slices.Contains(s.postgres.others, service) {
+		t.Fatalf("standtest: %s is no other service of the package", service)
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("standtest: %v", err)
+	}
+	return connString(u.Host, service, s.postgres.rolePasswords[service], strings.TrimPrefix(u.Path, "/"))
 }

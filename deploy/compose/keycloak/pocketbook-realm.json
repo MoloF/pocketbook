@@ -131,6 +131,13 @@
       "realmRoles": [
         "support"
       ]
+    },
+    {
+      "name": "finances",
+      "path": "/finances",
+      "realmRoles": [
+        "finance"
+      ]
     }
   ],
   "clients": [

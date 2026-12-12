@@ -25,8 +25,8 @@
 # role no such right, and nothing here adds one.
 #
 # wallet-service owns two schemas: wallet, the money, and bet, the bets
-# (MEC-SERVICES). The migrations of the service name the schema of every
-# table they create.
+# (MEC-SERVICES). settlement-service owns one, settlement. The migrations of
+# a service name the schema of every table they create.
 #
 # The role is told which schema is its own: its search path is the schema
 # named after the service and nothing else. The shared packages (pkg/outbox, pkg/inbox) name no
@@ -40,14 +40,18 @@
 # used for nothing else.
 set -e
 
-# The password comes from the environment of the container and reaches the
-# statement as a psql variable, quoted by psql.
+# The passwords come from the environment of the container and reach the
+# statements as psql variables, quoted by psql.
 psql --set ON_ERROR_STOP=1 \
 	--username "${POSTGRES_USER:?}" \
 	--dbname "${POSTGRES_DB:?}" \
-	--set wallet_password="${WALLET_POSTGRES_PASSWORD:?}" <<'SQL'
-CREATE ROLE wallet LOGIN PASSWORD :'wallet_password' CONNECTION LIMIT 44;
+	--set wallet_password="${WALLET_POSTGRES_PASSWORD:?}" \
+	--set settlement_password="${SETTLEMENT_POSTGRES_PASSWORD:?}" <<'SQL'
+CREATE ROLE wallet LOGIN PASSWORD :'wallet_password' CONNECTION LIMIT 48;
 CREATE SCHEMA wallet AUTHORIZATION wallet;
 CREATE SCHEMA bet AUTHORIZATION wallet;
 ALTER ROLE wallet SET search_path = wallet;
+CREATE ROLE settlement LOGIN PASSWORD :'settlement_password' CONNECTION LIMIT 12;
+CREATE SCHEMA settlement AUTHORIZATION settlement;
+ALTER ROLE settlement SET search_path = settlement;
 SQL

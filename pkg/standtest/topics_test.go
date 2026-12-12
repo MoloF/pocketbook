@@ -114,13 +114,18 @@ func TestTopicsOfTheStandAreDeclared(t *testing.T) {
 		{topic: "wallet.events", settings: map[string]string{"cleanup.policy": "delete"}},
 		{topic: "settlement.events", settings: map[string]string{"cleanup.policy": "delete"}},
 		// The dead-letter topic of every consumer that runs: those of
-		// wallet-service, and those of line-service, which reads feed.odds
-		// and feed.results. None of them is compacted, whatever its source
-		// is: every message in it is an alert of its own.
+		// wallet-service, which reads settlement.events too; those of
+		// line-service, which reads feed.odds and feed.results; and those
+		// of settlement-service, which reads feed.results, sharing its
+		// dead-letter topic with line-service, and bet.events. None of them
+		// is compacted, whatever its source is: every message in it is an
+		// alert of its own.
 		{topic: "player.events.dlq", settings: map[string]string{"cleanup.policy": "delete"}},
 		{topic: "line.odds.dlq", settings: map[string]string{"cleanup.policy": "delete"}},
+		{topic: "settlement.events.dlq", settings: map[string]string{"cleanup.policy": "delete"}},
 		{topic: "feed.odds.dlq", settings: map[string]string{"cleanup.policy": "delete"}},
 		{topic: "feed.results.dlq", settings: map[string]string{"cleanup.policy": "delete"}},
+		{topic: "bet.events.dlq", settings: map[string]string{"cleanup.policy": "delete"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.topic, func(t *testing.T) {
