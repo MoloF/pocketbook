@@ -41,20 +41,29 @@ import (
 
 const repoRoot = ".."
 
-// theStand is PostgreSQL with the tables of wallet-service, behind
-// PgBouncer in transaction mode (DEC-100107), the Redis of the stand and a
-// Kafka, which realtime-service reads.
+// theStand is PostgreSQL with the tables of wallet-service and of
+// settlement-service, behind PgBouncer in transaction mode (DEC-100107), the
+// Redis of the stand and a Kafka, which realtime-service and
+// settlement-service read.
 var theStand *standtest.Stand
 
 func TestMain(m *testing.M) {
 	if os.Getenv(runRealtimeEnv) != "" {
 		os.Exit(runRealtime())
 	}
+	if os.Getenv(runSettlementEnv) != "" {
+		os.Exit(runSettlement())
+	}
 	os.Exit(standtest.Run(m, standtest.Config{
 		RepoRoot: repoRoot,
 		Postgres: &standtest.Postgres{
 			Service:   "wallet",
 			Histories: standtest.ServiceHistories("wallet", "idem", "inbox", "outbox"),
+			// settlement-service has its schema in the same database, as
+			// on the stand.
+			Others: map[string][]standtest.History{
+				"settlement": standtest.ServiceHistories("settlement", "inbox", "outbox"),
+			},
 		},
 		Redis: true,
 		Kafka: true,
