@@ -20,9 +20,10 @@ const (
 // values of .env.example, but for BFF_PROFILE: a BFF started without it
 // gives no free money.
 //
-// Two values have no default: the password of Redis and the key of the
-// tickets are secrets, and a secret is not written in the code, not even the
-// one of the local stand. Without either the service does not start.
+// Four values have no default: the password of Redis, the key of the
+// tickets and the secrets of the two clients of the realm are secrets,
+// and a secret is not written in the code, not even the one of the local
+// stand. Without any of them the service does not start.
 type Config struct {
 	// HTTPAddr is the address the REST API is served on.
 	HTTPAddr string `env:"BFF_HTTP_ADDR" envDefault:"127.0.0.1:8084"`
@@ -49,6 +50,20 @@ type Config struct {
 	// MaxInFlight is the most requests the API serves at once; one above it
 	// is answered 503 at once.
 	MaxInFlight int `env:"BFF_MAX_IN_FLIGHT" envDefault:"256"`
+	// OpenMaxInFlight is the most requests of the routes without a token,
+	// POST /signup, /signin and /token/refresh, served at once, apart from
+	// MaxInFlight: a flood of them is answered 503 at once and never takes
+	// the place of a bet (PR-100308).
+	OpenMaxInFlight int `env:"BFF_OPEN_MAX_IN_FLIGHT" envDefault:"32"`
+	// IPRateLimitPerSecond is how many requests of the routes without a
+	// token one address makes in one second; the next ones of that second
+	// are answered 429. The address is the one the connection comes from.
+	IPRateLimitPerSecond int64 `env:"BFF_IP_RATE_LIMIT_PER_SECOND" envDefault:"10"`
+	// SigninFailuresMax wrong passwords of one player within SigninLockout
+	// lock its sign-in until SigninLockout has passed since the first of
+	// them: a locked sign-in gets the 401 of a wrong password.
+	SigninFailuresMax int64         `env:"BFF_SIGNIN_FAILURES_MAX" envDefault:"5"`
+	SigninLockout     time.Duration `env:"BFF_SIGNIN_LOCKOUT" envDefault:"15m"`
 
 	// Issuer is the iss of the tokens BFF takes: the realm of Keycloak.
 	Issuer string `env:"BFF_OIDC_ISSUER" envDefault:"http://localhost:8080/realms/pocketbook"`
@@ -66,6 +81,31 @@ type Config struct {
 	// WalletTimeout the deadline of every call of it.
 	WalletAddr    string        `env:"BFF_WALLET_GRPC_ADDR" envDefault:"127.0.0.1:9081"`
 	WalletTimeout time.Duration `env:"BFF_WALLET_TIMEOUT" envDefault:"5s"`
+	// PlayerAddr is the address of the gRPC API of player-service, and
+	// PlayerTimeout the deadline of every call of it.
+	PlayerAddr    string        `env:"BFF_PLAYER_GRPC_ADDR" envDefault:"127.0.0.1:9089"`
+	PlayerTimeout time.Duration `env:"BFF_PLAYER_TIMEOUT" envDefault:"1s"`
+
+	// The admin API of the realm, where POST /signup makes the user of a new
+	// player and DELETE /me removes it after player-service has erased the
+	// player (MEC-PII, PR-100303), by the service account
+	// KeycloakAdminClient: its token comes from KeycloakTokenURL by the
+	// client credentials. POST /signin signs a player in by its player_id
+	// at the same endpoint through the confidential client
+	// KeycloakSigninClient. KeycloakTimeout is the deadline of each call;
+	// BFF opens two connections to Keycloak at the most.
+	KeycloakAdminURL     string        `env:"BFF_KEYCLOAK_ADMIN_URL" envDefault:"http://localhost:8080/admin/realms/pocketbook"`
+	KeycloakTokenURL     string        `env:"BFF_KEYCLOAK_TOKEN_URL" envDefault:"http://localhost:8080/realms/pocketbook/protocol/openid-connect/token"`
+	KeycloakAdminClient  string        `env:"BFF_KEYCLOAK_ADMIN_CLIENT_ID" envDefault:"pocketbook-bff-admin"`
+	KeycloakSigninClient string        `env:"BFF_KEYCLOAK_SIGNIN_CLIENT_ID" envDefault:"pocketbook-bff-signin"`
+	KeycloakTimeout      time.Duration `env:"BFF_KEYCLOAK_TIMEOUT" envDefault:"750ms"`
+	// KeycloakAdminSecret is the secret of KeycloakAdminClient, shared with
+	// the realm of the stand. The value never reaches a log line, a span or
+	// an error.
+	KeycloakAdminSecret string `env:"KEYCLOAK_BFF_ADMIN_CLIENT_SECRET,notEmpty"`
+	// KeycloakSigninSecret is the secret of KeycloakSigninClient, kept like
+	// KeycloakAdminSecret.
+	KeycloakSigninSecret string `env:"KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET,notEmpty"`
 
 	// RedisAddr is the address of the shared Redis of the stand.
 	RedisAddr string `env:"BFF_REDIS_ADDR" envDefault:"localhost:6379"`
@@ -91,6 +131,26 @@ type Config struct {
 	TicketKey string `env:"REALTIME_TICKET_KEY,notEmpty"`
 }
 
+// The most calls of the longest request, POST /signup, one after another:
+// the limit of its address in Redis; the token and the organization of the
+// brand in Keycloak; Register and FinishRegistration in player-service; and
+// in Keycloak between them the token, the user, and for a user made before
+// its search and its password, and the membership of the brand.
+const (
+	signUpRedisCalls    = 1
+	signUpPlayerCalls   = 2
+	signUpKeycloakCalls = 7
+)
+
+// The most calls of POST /signin: the limit of its address, the lock of the
+// player and its count of failures in Redis, FindPlayer and one sign-in in
+// Keycloak.
+const (
+	signInRedisCalls    = 3
+	signInPlayerCalls   = 1
+	signInKeycloakCalls = 1
+)
+
 // Validate checks the rules a value has to hold beyond having the type of its
 // field. A broken rule is reported under the name of the environment variable.
 func (c Config) Validate() error {
@@ -108,9 +168,15 @@ func (c Config) Validate() error {
 		{"BFF_MAX_HEADER_BYTES", int64(c.MaxHeaderBytes)},
 		{"BFF_MAX_BODY_BYTES", c.MaxBodyBytes},
 		{"BFF_MAX_IN_FLIGHT", int64(c.MaxInFlight)},
+		{"BFF_OPEN_MAX_IN_FLIGHT", int64(c.OpenMaxInFlight)},
+		{"BFF_IP_RATE_LIMIT_PER_SECOND", c.IPRateLimitPerSecond},
+		{"BFF_SIGNIN_FAILURES_MAX", c.SigninFailuresMax},
+		{"BFF_SIGNIN_LOCKOUT", int64(c.SigninLockout)},
 		{"BFF_JWKS_REFRESH_INTERVAL", int64(c.JWKSRefreshInterval)},
 		{"BFF_JWKS_TIMEOUT", int64(c.JWKSTimeout)},
 		{"BFF_WALLET_TIMEOUT", int64(c.WalletTimeout)},
+		{"BFF_PLAYER_TIMEOUT", int64(c.PlayerTimeout)},
+		{"BFF_KEYCLOAK_TIMEOUT", int64(c.KeycloakTimeout)},
 		{"BFF_REDIS_POOL_SIZE", int64(c.RedisPoolSize)},
 		{"BFF_REDIS_TIMEOUT", int64(c.RedisTimeout)},
 		{"BFF_RATE_LIMIT_PER_SECOND", c.RateLimitPerSecond},
@@ -127,6 +193,13 @@ func (c Config) Validate() error {
 		{"BFF_OIDC_AUDIENCE", c.Audience},
 		{"BFF_JWKS_URL", c.JWKSURL},
 		{"BFF_WALLET_GRPC_ADDR", c.WalletAddr},
+		{"BFF_PLAYER_GRPC_ADDR", c.PlayerAddr},
+		{"BFF_KEYCLOAK_ADMIN_URL", c.KeycloakAdminURL},
+		{"BFF_KEYCLOAK_TOKEN_URL", c.KeycloakTokenURL},
+		{"BFF_KEYCLOAK_ADMIN_CLIENT_ID", c.KeycloakAdminClient},
+		{"BFF_KEYCLOAK_SIGNIN_CLIENT_ID", c.KeycloakSigninClient},
+		{"KEYCLOAK_BFF_ADMIN_CLIENT_SECRET", c.KeycloakAdminSecret},
+		{"KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET", c.KeycloakSigninSecret},
 		{"BFF_REDIS_ADDR", c.RedisAddr},
 		{"BFF_REDIS_USER", c.RedisUser},
 	}
@@ -155,6 +228,25 @@ func (c Config) Validate() error {
 	}
 	if c.WalletTimeout >= c.WriteTimeout-answerMargin {
 		return fmt.Errorf("BFF_WALLET_TIMEOUT: must be shorter than BFF_WRITE_TIMEOUT less %s", answerMargin)
+	}
+	if c.PlayerTimeout >= c.WriteTimeout-answerMargin {
+		return fmt.Errorf("BFF_PLAYER_TIMEOUT: must be shorter than BFF_WRITE_TIMEOUT less %s", answerMargin)
+	}
+	// The calls of POST /signup and of POST /signin, one after another, each
+	// to its own deadline, end before the deadline of the request; DELETE /me
+	// makes fewer than the sign-up.
+	for _, route := range []struct {
+		name                    string
+		redis, player, keycloak int
+	}{
+		{"POST /signup", signUpRedisCalls, signUpPlayerCalls, signUpKeycloakCalls},
+		{"POST /signin", signInRedisCalls, signInPlayerCalls, signInKeycloakCalls},
+	} {
+		longest := time.Duration(route.redis)*c.RedisTimeout + time.Duration(route.player)*c.PlayerTimeout + time.Duration(route.keycloak)*c.KeycloakTimeout
+		if longest >= c.WriteTimeout-answerMargin {
+			return fmt.Errorf("BFF_REDIS_TIMEOUT, BFF_PLAYER_TIMEOUT, BFF_KEYCLOAK_TIMEOUT: %s makes %d calls of Redis, %d of player-service and %d of Keycloak, %s in all, which must end before BFF_WRITE_TIMEOUT less %s",
+				route.name, route.redis, route.player, route.keycloak, longest, answerMargin)
+		}
 	}
 	return nil
 }
