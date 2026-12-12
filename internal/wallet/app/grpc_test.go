@@ -168,12 +168,13 @@ func TestACallWaitingForAConnectionEndsByTheDefaultDeadline(t *testing.T) {
 	newMarket().open(t, topics)
 	const defaultTimeout = 300 * time.Millisecond
 	service := startService(t, Config{
-		TracesEndpoint:     "http://" + closedAddr(t) + "/v1/traces",
-		ShutdownTimeout:    10 * time.Second,
-		PostgresDSN:        bouncer.DSN("wallet"),
-		WorkerPostgresDSN:  bouncer.DSN("wallet_worker"),
-		GRPCDefaultTimeout: defaultTimeout,
-		topics:             topics,
+		TracesEndpoint:        "http://" + closedAddr(t) + "/v1/traces",
+		ShutdownTimeout:       10 * time.Second,
+		PostgresDSN:           bouncer.DSN("wallet"),
+		WorkerPostgresDSN:     bouncer.DSN("wallet_worker"),
+		SettlementPostgresDSN: bouncer.DSN("wallet_settlement"),
+		GRPCDefaultTimeout:    defaultTimeout,
+		topics:                topics,
 	})
 	wallet, health := clients(t, service)
 	waitFor(t, "the service serving", func() bool { return servingStatus(t, health) == healthpb.HealthCheckResponse_SERVING })

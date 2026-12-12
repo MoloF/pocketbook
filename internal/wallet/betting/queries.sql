@@ -71,6 +71,8 @@ VALUES (sqlc.arg(bet_id), sqlc.arg(selection_id), sqlc.arg(odds), sqlc.arg(odds_
 -- A bet of the brand, of the player when one is named.
 -- name: GetBet :one
 SELECT b.id, b.player_id, b.currency, b.stake, b.accepted_at, b.settled_at, b.voided_at,
+       coalesce(b.outcome, '')::text AS outcome, coalesce(b.result_version, 0)::bigint AS result_version,
+       coalesce(b.payout, 0)::numeric AS payout,
        s.selection_id, s.odds, s.odds_version
 FROM bet.bets AS b
 JOIN bet.bet_selections AS s ON s.bet_id = b.id
@@ -82,6 +84,8 @@ WHERE b.id = sqlc.arg(id)
 -- the page before: by the index bets_player_newest_idx.
 -- name: ListPlayerBets :many
 SELECT b.id, b.player_id, b.currency, b.stake, b.accepted_at, b.settled_at, b.voided_at,
+       coalesce(b.outcome, '')::text AS outcome, coalesce(b.result_version, 0)::bigint AS result_version,
+       coalesce(b.payout, 0)::numeric AS payout,
        s.selection_id, s.odds, s.odds_version
 FROM bet.bets AS b
 JOIN bet.bet_selections AS s ON s.bet_id = b.id
@@ -94,6 +98,8 @@ LIMIT sqlc.arg(page_size);
 -- The same for every player of a brand: by the index bets_brand_newest_idx.
 -- name: ListBrandBets :many
 SELECT b.id, b.player_id, b.currency, b.stake, b.accepted_at, b.settled_at, b.voided_at,
+       coalesce(b.outcome, '')::text AS outcome, coalesce(b.result_version, 0)::bigint AS result_version,
+       coalesce(b.payout, 0)::numeric AS payout,
        s.selection_id, s.odds, s.odds_version
 FROM bet.bets AS b
 JOIN bet.bet_selections AS s ON s.bet_id = b.id
@@ -125,3 +131,61 @@ SET brand_id    = EXCLUDED.brand_id,
     deleted_at  = EXCLUDED.deleted_at,
     applied_at  = now()
 WHERE bet.player_projection.version < EXCLUDED.version;
+
+-- The bet a settlement or a void is applied to, locked for the rest of the
+-- transaction: the settlements and the void of one bet go one after the
+-- other, and each reads what the one before it left (DEC-100089). The lock
+-- lets the foreign key of a selection through, as an update of the bet
+-- would. A bet of no result yet has the empty outcome, version 0 and payout 0.
+-- name: LockBet :one
+SELECT b.id, b.brand_id, b.player_id, b.currency, b.stake, b.accepted_at, b.settled_at, b.voided_at,
+       coalesce(b.outcome, '')::text AS outcome, coalesce(b.result_version, 0)::bigint AS result_version,
+       coalesce(b.payout, 0)::numeric AS payout, b.version,
+       (b.manual_settlement_at IS NOT NULL)::bool AS settled_by_hand,
+       s.selection_id, s.odds, s.odds_version
+FROM bet.bets AS b
+JOIN bet.bet_selections AS s ON s.bet_id = b.id
+WHERE b.id = sqlc.arg(id)
+FOR NO KEY UPDATE OF b;
+
+-- The first settlement of a bet: the latch settled_at with the result it is
+-- settled by, and the next version of the bet. No row comes back when the
+-- bet is settled or voided already.
+-- name: SettleBet :one
+UPDATE bet.bets
+SET settled_at     = now(),
+    status         = sqlc.arg(status),
+    outcome        = sqlc.arg(outcome)::text,
+    result_version = sqlc.arg(result_version)::bigint,
+    payout         = sqlc.arg(payout)::numeric,
+    version        = version + 1
+WHERE id = sqlc.arg(id)
+  AND settled_at IS NULL
+  AND voided_at IS NULL
+RETURNING version, settled_at;
+
+-- A later version of the result of a settled bet: the latch stays, the
+-- result changes. No row comes back for a version that is not newer than
+-- the one applied, or for a voided bet.
+-- name: ResettleBet :one
+UPDATE bet.bets
+SET outcome        = sqlc.arg(outcome)::text,
+    result_version = sqlc.arg(result_version)::bigint,
+    payout         = sqlc.arg(payout)::numeric,
+    version        = version + 1
+WHERE id = sqlc.arg(id)
+  AND settled_at IS NOT NULL
+  AND voided_at IS NULL
+  AND result_version < sqlc.arg(result_version)::bigint
+RETURNING version;
+
+-- The latch voided_at and the next version of the bet. No row comes back
+-- when the bet is voided already.
+-- name: VoidBet :one
+UPDATE bet.bets
+SET voided_at = now(),
+    status    = sqlc.arg(status),
+    version   = version + 1
+WHERE id = sqlc.arg(id)
+  AND voided_at IS NULL
+RETURNING version, voided_at;

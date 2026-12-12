@@ -12,12 +12,17 @@ import (
 // dsnOfTheTest and workerDSNOfTheTest are connection strings for the tests
 // that only read the configuration: nothing connects by them.
 const (
-	dsnOfTheTest       = "postgres://wallet:secret@db.example:5432/pocketbook"
-	workerDSNOfTheTest = "postgres://wallet:secret@db.example:6432/wallet_worker"
+	dsnOfTheTest           = "postgres://wallet:secret@db.example:5432/pocketbook"
+	workerDSNOfTheTest     = "postgres://wallet:secret@db.example:6432/wallet_worker"
+	settlementDSNOfTheTest = "postgres://wallet:secret@db.example:6432/wallet_settlement"
 )
 
-// theDSNs set the two connection strings and nothing else.
-var theDSNs = []string{"WALLET_POSTGRES_DSN=" + dsnOfTheTest, "WALLET_WORKER_POSTGRES_DSN=" + workerDSNOfTheTest}
+// theDSNs set the three connection strings and nothing else.
+var theDSNs = []string{
+	"WALLET_POSTGRES_DSN=" + dsnOfTheTest,
+	"WALLET_WORKER_POSTGRES_DSN=" + workerDSNOfTheTest,
+	"WALLET_SETTLEMENT_POSTGRES_DSN=" + settlementDSNOfTheTest,
+}
 
 // withDSNs is theDSNs and more variables.
 func withDSNs(variables ...string) []string {
@@ -28,25 +33,27 @@ func withDSNs(variables ...string) []string {
 // are the only variables set: the values of .env.example. The connection
 // strings have no default.
 var defaultConfig = app.Config{
-	HTTPAddr:                   "127.0.0.1:8081",
-	GRPCAddr:                   "127.0.0.1:9081",
-	TracesEndpoint:             "http://localhost:4318/v1/traces",
-	ShutdownTimeout:            10 * time.Second,
-	PostgresDSN:                dsnOfTheTest,
-	PostgresPoolMaxConns:       10,
-	WorkerPostgresDSN:          workerDSNOfTheTest,
-	WorkerPostgresPoolMaxConns: 4,
-	ReconcileInterval:          time.Minute,
-	ReconcileTimeout:           30 * time.Second,
-	KafkaBrokers:               []string{"localhost:9092"},
-	Currencies:                 []string{"USD", "EUR", "USDT"},
-	StakeMin:                   "1",
-	StakeMax:                   "1000",
-	LineStaleAfter:             5 * time.Second,
-	IdempotencyWait:            100 * time.Millisecond,
-	IdempotencyTTL:             24 * time.Hour,
-	GRPCDefaultTimeout:         5 * time.Second,
-	GRPCMaxConcurrentStreams:   64,
+	HTTPAddr:                       "127.0.0.1:8081",
+	GRPCAddr:                       "127.0.0.1:9081",
+	TracesEndpoint:                 "http://localhost:4318/v1/traces",
+	ShutdownTimeout:                10 * time.Second,
+	PostgresDSN:                    dsnOfTheTest,
+	PostgresPoolMaxConns:           10,
+	WorkerPostgresDSN:              workerDSNOfTheTest,
+	WorkerPostgresPoolMaxConns:     4,
+	SettlementPostgresDSN:          settlementDSNOfTheTest,
+	SettlementPostgresPoolMaxConns: 4,
+	ReconcileInterval:              time.Minute,
+	ReconcileTimeout:               30 * time.Second,
+	KafkaBrokers:                   []string{"localhost:9092"},
+	Currencies:                     []string{"USD", "EUR", "USDT"},
+	StakeMin:                       "1",
+	StakeMax:                       "1000",
+	LineStaleAfter:                 5 * time.Second,
+	IdempotencyWait:                100 * time.Millisecond,
+	IdempotencyTTL:                 24 * time.Hour,
+	GRPCDefaultTimeout:             5 * time.Second,
+	GRPCMaxConcurrentStreams:       64,
 }
 
 func TestConfigFromEnv(t *testing.T) {
@@ -98,6 +105,8 @@ func TestConfigFromEnv(t *testing.T) {
 				"WALLET_POSTGRES_POOL_MAX_CONNS=3",
 				"WALLET_WORKER_POSTGRES_DSN=host=db user=wallet password=secret dbname=wallet_worker",
 				"WALLET_WORKER_POSTGRES_POOL_MAX_CONNS=2",
+				"WALLET_SETTLEMENT_POSTGRES_DSN=host=db user=wallet password=secret dbname=wallet_settlement",
+				"WALLET_SETTLEMENT_POSTGRES_POOL_MAX_CONNS=3",
 				"WALLET_RECONCILE_INTERVAL=5s",
 				"WALLET_RECONCILE_TIMEOUT=2s",
 				"WALLET_KAFKA_BROKERS=kafka-1:9092,kafka-2:9092",
@@ -111,25 +120,27 @@ func TestConfigFromEnv(t *testing.T) {
 				"WALLET_GRPC_MAX_CONCURRENT_STREAMS=8",
 			},
 			want: app.Config{
-				HTTPAddr:                   ":9000",
-				GRPCAddr:                   ":9001",
-				TracesEndpoint:             "http://collector:4318/v1/traces",
-				ShutdownTimeout:            2500 * time.Millisecond,
-				PostgresDSN:                "host=db user=wallet password=secret dbname=pocketbook",
-				PostgresPoolMaxConns:       3,
-				WorkerPostgresDSN:          "host=db user=wallet password=secret dbname=wallet_worker",
-				WorkerPostgresPoolMaxConns: 2,
-				ReconcileInterval:          5 * time.Second,
-				ReconcileTimeout:           2 * time.Second,
-				KafkaBrokers:               []string{"kafka-1:9092", "kafka-2:9092"},
-				Currencies:                 []string{"EUR"},
-				StakeMin:                   "0.5",
-				StakeMax:                   "500",
-				LineStaleAfter:             3 * time.Second,
-				IdempotencyWait:            250 * time.Millisecond,
-				IdempotencyTTL:             time.Hour,
-				GRPCDefaultTimeout:         2 * time.Second,
-				GRPCMaxConcurrentStreams:   8,
+				HTTPAddr:                       ":9000",
+				GRPCAddr:                       ":9001",
+				TracesEndpoint:                 "http://collector:4318/v1/traces",
+				ShutdownTimeout:                2500 * time.Millisecond,
+				PostgresDSN:                    "host=db user=wallet password=secret dbname=pocketbook",
+				PostgresPoolMaxConns:           3,
+				WorkerPostgresDSN:              "host=db user=wallet password=secret dbname=wallet_worker",
+				WorkerPostgresPoolMaxConns:     2,
+				SettlementPostgresDSN:          "host=db user=wallet password=secret dbname=wallet_settlement",
+				SettlementPostgresPoolMaxConns: 3,
+				ReconcileInterval:              5 * time.Second,
+				ReconcileTimeout:               2 * time.Second,
+				KafkaBrokers:                   []string{"kafka-1:9092", "kafka-2:9092"},
+				Currencies:                     []string{"EUR"},
+				StakeMin:                       "0.5",
+				StakeMax:                       "500",
+				LineStaleAfter:                 3 * time.Second,
+				IdempotencyWait:                250 * time.Millisecond,
+				IdempotencyTTL:                 time.Hour,
+				GRPCDefaultTimeout:             2 * time.Second,
+				GRPCMaxConcurrentStreams:       8,
 			},
 		},
 		{
@@ -142,6 +153,7 @@ func TestConfigFromEnv(t *testing.T) {
 				"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://${HOST}:4318/v1/traces?tenant=a=b",
 				"WALLET_POSTGRES_DSN=postgres://wallet:pa$$=word@$HOST/pocketbook?sslmode=disable",
 				"WALLET_WORKER_POSTGRES_DSN=postgres://wallet:pa$$=word@$HOST/wallet_worker?sslmode=disable",
+				"WALLET_SETTLEMENT_POSTGRES_DSN=" + settlementDSNOfTheTest,
 			},
 			want: func() app.Config {
 				cfg := defaultConfig
@@ -153,23 +165,35 @@ func TestConfigFromEnv(t *testing.T) {
 			}(),
 		},
 		{
-			// The two variables without a default: the error names them.
+			// The three variables without a default: the error names them.
 			name:      "no connection string",
 			environ:   []string{},
 			wantErr:   true,
-			wantInErr: []string{`"WALLET_POSTGRES_DSN"`, `"WALLET_WORKER_POSTGRES_DSN"`, "should not be empty"},
+			wantInErr: []string{`"WALLET_POSTGRES_DSN"`, `"WALLET_WORKER_POSTGRES_DSN"`, `"WALLET_SETTLEMENT_POSTGRES_DSN"`, "should not be empty"},
 		},
 		{
 			name:      "empty connection string",
-			environ:   []string{"WALLET_POSTGRES_DSN=", "WALLET_WORKER_POSTGRES_DSN=" + workerDSNOfTheTest},
+			environ:   []string{"WALLET_POSTGRES_DSN=", "WALLET_WORKER_POSTGRES_DSN=" + workerDSNOfTheTest, "WALLET_SETTLEMENT_POSTGRES_DSN=" + settlementDSNOfTheTest},
 			wantErr:   true,
 			wantInErr: []string{`"WALLET_POSTGRES_DSN"`, "should not be empty"},
 		},
 		{
 			name:      "no connection string of the background",
-			environ:   []string{"WALLET_POSTGRES_DSN=" + dsnOfTheTest},
+			environ:   []string{"WALLET_POSTGRES_DSN=" + dsnOfTheTest, "WALLET_SETTLEMENT_POSTGRES_DSN=" + settlementDSNOfTheTest},
 			wantErr:   true,
 			wantInErr: []string{`"WALLET_WORKER_POSTGRES_DSN"`, "should not be empty"},
+		},
+		{
+			name:      "no connection string of the settlements",
+			environ:   []string{"WALLET_POSTGRES_DSN=" + dsnOfTheTest, "WALLET_WORKER_POSTGRES_DSN=" + workerDSNOfTheTest},
+			wantErr:   true,
+			wantInErr: []string{`"WALLET_SETTLEMENT_POSTGRES_DSN"`, "should not be empty"},
+		},
+		{
+			name:      "zero pool size of the settlements",
+			environ:   withDSNs("WALLET_SETTLEMENT_POSTGRES_POOL_MAX_CONNS=0"),
+			wantErr:   true,
+			wantInErr: []string{"WALLET_SETTLEMENT_POSTGRES_POOL_MAX_CONNS: must be at least 2"},
 		},
 		{
 			name:      "zero pool size of the background",
@@ -319,6 +343,8 @@ func TestConfigFromEnvReadsOnlyItsArgument(t *testing.T) {
 	t.Setenv("WALLET_POSTGRES_POOL_MAX_CONNS", "42")
 	t.Setenv("WALLET_WORKER_POSTGRES_DSN", "postgres://process-environment/wallet_worker")
 	t.Setenv("WALLET_WORKER_POSTGRES_POOL_MAX_CONNS", "42")
+	t.Setenv("WALLET_SETTLEMENT_POSTGRES_DSN", "postgres://process-environment/wallet_settlement")
+	t.Setenv("WALLET_SETTLEMENT_POSTGRES_POOL_MAX_CONNS", "42")
 	t.Setenv("WALLET_RECONCILE_INTERVAL", "42m")
 	t.Setenv("WALLET_RECONCILE_TIMEOUT", "42s")
 	t.Setenv("WALLET_KAFKA_BROKERS", "process-environment:9092")

@@ -68,6 +68,18 @@ type Config struct {
 	// WorkerPostgresPoolMaxConns is the most connections the pool of the
 	// background opens.
 	WorkerPostgresPoolMaxConns int32 `env:"WALLET_WORKER_POSTGRES_POOL_MAX_CONNS" envDefault:"4"`
+	// SettlementPostgresDSN is the connection string of the handlers of
+	// settlement.events, which apply the settlements of settlement-service.
+	// It leads to an alias of PgBouncer of its own, so a burst of
+	// settlements after a large match takes neither the connections of the
+	// requests nor those of the relay and the checks (DEC-100137). Kept like
+	// PostgresDSN.
+	SettlementPostgresDSN string `env:"WALLET_SETTLEMENT_POSTGRES_DSN,notEmpty"`
+	// SettlementPostgresPoolMaxConns is the most connections the pool of the
+	// settlements opens. One connection fewer is the most handlers of
+	// settlement.events that work on the database at once
+	// (settlementHandlers).
+	SettlementPostgresPoolMaxConns int32 `env:"WALLET_SETTLEMENT_POSTGRES_POOL_MAX_CONNS" envDefault:"4"`
 	// ReconcileInterval is how often the invariants of the ledger are
 	// checked.
 	ReconcileInterval time.Duration `env:"WALLET_RECONCILE_INTERVAL" envDefault:"1m"`
@@ -118,20 +130,22 @@ func (c Config) keyCleanupEvery() time.Duration {
 }
 
 // topics are the Kafka topics the service reads and writes, and the
-// consumer group of player.events.
+// consumer groups of player.events and settlement.events.
 type topics struct {
-	bets, wallet, line, players, playersGroup string
+	bets, wallet, line, players, playersGroup, settlements, settlementsGroup string
 }
 
 // standTopics are the topics of MEC-KAFKA.
 func standTopics() topics {
 	defaults := betting.DefaultTopics()
 	return topics{
-		bets:         defaults.Bets,
-		wallet:       defaults.Wallet,
-		line:         "line.odds",
-		players:      "player.events",
-		playersGroup: "wallet-player",
+		bets:             defaults.Bets,
+		wallet:           defaults.Wallet,
+		line:             "line.odds",
+		players:          "player.events",
+		playersGroup:     "wallet-player",
+		settlements:      "settlement.events",
+		settlementsGroup: betting.InboxSettlements,
 	}
 }
 
@@ -158,6 +172,10 @@ func (c Config) Validate() error {
 	}
 	if c.WorkerPostgresPoolMaxConns <= 0 {
 		return errors.New("WALLET_WORKER_POSTGRES_POOL_MAX_CONNS: must be positive")
+	}
+	// One connection for a handler and one kept free (settlementHandlers).
+	if c.SettlementPostgresPoolMaxConns < 2 {
+		return errors.New("WALLET_SETTLEMENT_POSTGRES_POOL_MAX_CONNS: must be at least 2")
 	}
 	if len(c.KafkaBrokers) == 0 {
 		return errors.New("WALLET_KAFKA_BROKERS: at least one address is needed")

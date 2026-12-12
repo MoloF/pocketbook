@@ -14,8 +14,10 @@ import (
 	"google.golang.org/grpc/health"
 
 	playerv1 "github.com/MoloF/pocketbook/gen/pocketbook/player/v1"
+	settlementv1 "github.com/MoloF/pocketbook/gen/pocketbook/settlement/v1"
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
 	"github.com/MoloF/pocketbook/pkg/idem"
+	"github.com/MoloF/pocketbook/pkg/inbox"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/obs"
 	"github.com/MoloF/pocketbook/pkg/outbox"
@@ -31,9 +33,12 @@ const playerHandlers = 2
 // stop.
 type parts struct {
 	// requests is the pool of the gRPC API; worker the pool of everything
-	// in the background. Each leads to an alias of PgBouncer of its own.
-	requests *pgxpool.Pool
-	worker   *pgxpool.Pool
+	// in the background but the settlements; settlement the pool of the
+	// handlers of settlement.events. Each leads to an alias of PgBouncer of
+	// its own.
+	requests   *pgxpool.Pool
+	worker     *pgxpool.Pool
+	settlement *pgxpool.Pool
 
 	grpc   *grpc.Server
 	health *health.Server
@@ -43,6 +48,8 @@ type parts struct {
 	producer   *kafkax.Producer
 	relay      *outbox.Relay
 	players    *kafkax.Consumer
+	settler    *betting.Settler
+	settled    *kafkax.Consumer
 	checks     *reconciler
 	keys       *keyCleanup
 	logger     *slog.Logger
@@ -68,9 +75,12 @@ func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry) (p *parts, 
 	if p.worker, err = openPool(ctx, cfg.WorkerPostgresDSN, cfg.WorkerPostgresPoolMaxConns, "WALLET_WORKER_POSTGRES_DSN"); err != nil {
 		return p, err
 	}
+	if p.settlement, err = openPool(ctx, cfg.SettlementPostgresDSN, cfg.SettlementPostgresPoolMaxConns, "WALLET_SETTLEMENT_POSTGRES_DSN"); err != nil {
+		return p, err
+	}
 	checkCtx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
-	if err := errors.Join(idem.Check(checkCtx, p.requests), outbox.Check(checkCtx, p.requests)); err != nil {
+	if err := errors.Join(idem.Check(checkCtx, p.requests), inbox.Check(checkCtx, p.requests), outbox.Check(checkCtx, p.requests)); err != nil {
 		return p, err
 	}
 
@@ -103,6 +113,13 @@ func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry) (p *parts, 
 	if p.players, err = newPlayerConsumer(cfg.KafkaBrokers, topics, p.worker, logger, watchdog); err != nil {
 		return p, err
 	}
+	betTopics := betting.Topics{Bets: topics.bets, Wallet: topics.wallet}
+	if p.settler, err = betting.NewSettler(betTopics, p.settlement, logger); err != nil {
+		return p, err
+	}
+	if p.settled, err = newSettlementConsumer(cfg.KafkaBrokers, topics, p.settler, settlementHandlers(cfg.SettlementPostgresPoolMaxConns), logger, watchdog); err != nil {
+		return p, err
+	}
 	p.checks = newReconciler(p.worker, cfg.ReconcileInterval, cfg.ReconcileTimeout, logger, watchdog)
 	p.keys = newKeyCleanup(p.worker, cfg.keyCleanupEvery(), logger, watchdog)
 
@@ -110,9 +127,12 @@ func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry) (p *parts, 
 		p.checks.metrics(),
 		poolMetrics(p.requests, requestsPool),
 		poolMetrics(p.worker, workerPool),
+		poolMetrics(p.settlement, settlementPool),
 		api.Collectors(),
 		p.relay.Collectors(),
 		p.players.Collectors(),
+		p.settler.Collectors(),
+		p.settled.Collectors(),
 		p.lineReader.collectors(),
 		[]prometheus.Collector{lineLag(p.line), lineSelections(p.line)},
 		watchdog.Collectors(),
@@ -143,6 +163,49 @@ func newPlayerConsumer(brokers []string, topics topics, pool *pgxpool.Pool, logg
 
 		_, err := betting.ApplyPlayer(ctx, pool, event)
 		if errors.Is(err, betting.ErrInvalidPlayer) {
+			return kafkax.Permanent(err)
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return consumer, nil
+}
+
+// settlementHandlers is how many handlers of settlement.events work on the
+// database at once: one fewer than the connections of the pool of the
+// settlements. Only the handlers take its connections, so the pool is never
+// full while each holds one; it fills only when a connection is held past
+// its handler, the leak a stalled transaction would be, and the share of the
+// pool in use the soak judges shows that. DEC-100137 caps the handlers at 4,
+// the size of the pool.
+func settlementHandlers(poolSize int32) int {
+	return int(poolSize) - 1
+}
+
+// newSettlementConsumer returns the consumer of settlement.events: the group
+// of the service, which applies the settlements to the bets. No more than
+// handlers of them work at once, one connection of the pool of the
+// settlements each; the others wait here, not in the pool.
+func newSettlementConsumer(brokers []string, topics topics, settler *betting.Settler, handlers int, logger *slog.Logger, watchdog *obs.Watchdog) (*kafkax.Consumer, error) {
+	cfg := kafkax.DefaultConsumerConfig()
+	cfg.Brokers, cfg.Group, cfg.Topics = brokers, topics.settlementsGroup, []string{topics.settlements}
+	consumer, err := kafkax.NewConsumer(cfg, logger, watchdog)
+	if err != nil {
+		return nil, err
+	}
+	turns := make(chan struct{}, handlers)
+	err = kafkax.Handle(consumer, func(ctx context.Context, event *settlementv1.BetSettled) error {
+		select {
+		case turns <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		defer func() { <-turns }()
+
+		err := settler.Apply(ctx, event)
+		if errors.Is(err, betting.ErrInvalidSettlement) {
 			return kafkax.Permanent(err)
 		}
 		return err
@@ -185,6 +248,11 @@ func (p *parts) startBackground(ctx context.Context) <-chan struct{} {
 			p.logger.Error("the consumer of player.events did not start", "error", err.Error())
 		}
 	})
+	group.Go(func() {
+		if err := p.settled.Run(ctx); err != nil {
+			p.logger.Error("the consumer of settlement.events did not start", "error", err.Error())
+		}
+	})
 	group.Go(func() { p.checks.run(ctx) })
 	group.Go(func() { p.keys.run(ctx) })
 
@@ -217,7 +285,7 @@ func (p *parts) close(logger *slog.Logger) {
 	for _, pool := range []struct {
 		pool *pgxpool.Pool
 		name string
-	}{{p.requests, requestsPool}, {p.worker, workerPool}} {
+	}{{p.requests, requestsPool}, {p.worker, workerPool}, {p.settlement, settlementPool}} {
 		if pool.pool != nil && !closePool(pool.pool) {
 			logger.Warn("PostgreSQL connections not closed before shutdown", "pool", pool.name, "waited", poolCloseTimeout.String())
 		}

@@ -86,16 +86,19 @@ func closePool(pool *pgxpool.Pool) bool {
 	}
 }
 
-// The names of the two pools of the service in the label pool of their
+// The names of the three pools of the service in the label pool of their
 // metrics.
 const (
-	requestsPool = "requests"
-	workerPool   = "worker"
+	requestsPool   = "requests"
+	workerPool     = "worker"
+	settlementPool = "settlement"
 )
 
-// poolMetrics are the gauges of a pool, read from it at every scrape, with
-// the name of the pool as a label: the requests and the background each
-// have one. The share of a pool in use is the first divided by the second.
+// poolMetrics are the metrics of a pool, read from it at every scrape, with
+// the name of the pool as a label: the requests, the background and the
+// settlements each have one. The share of a pool in use is the first gauge
+// divided by the second; the two counters are the acquires that waited for a
+// connection and how long they waited.
 func poolMetrics(pool *pgxpool.Pool, name string) []prometheus.Collector {
 	labels := prometheus.Labels{"pool": name}
 	return []prometheus.Collector{
@@ -109,5 +112,18 @@ func poolMetrics(pool *pgxpool.Pool, name string) []prometheus.Collector {
 			Help:        "Size of the PostgreSQL pool: the most connections it opens.",
 			ConstLabels: labels,
 		}, func() float64 { return float64(pool.Stat().MaxConns()) }),
+		// The wait is what starves a pool, not its share in use: a pool
+		// whose loops each hold a connection may be full at an instant
+		// and keep none of them waiting (C-0011).
+		prometheus.NewCounterFunc(prometheus.CounterOpts{
+			Name:        "db_pool_acquire_waits_total",
+			Help:        "Acquires of a connection of the PostgreSQL pool that found no idle one and waited for one to be released or opened.",
+			ConstLabels: labels,
+		}, func() float64 { return float64(pool.Stat().EmptyAcquireCount()) }),
+		prometheus.NewCounterFunc(prometheus.CounterOpts{
+			Name:        "db_pool_acquire_wait_seconds_total",
+			Help:        "Time the acquires of db_pool_acquire_waits_total waited, in all.",
+			ConstLabels: labels,
+		}, func() float64 { return pool.Stat().EmptyAcquireWaitTime().Seconds() }),
 	}
 }

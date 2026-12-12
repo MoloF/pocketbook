@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	betv1 "github.com/MoloF/pocketbook/gen/pocketbook/bet/v1"
+	commonv1 "github.com/MoloF/pocketbook/gen/pocketbook/common/v1"
 	"github.com/MoloF/pocketbook/pkg/latch"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
@@ -42,6 +43,52 @@ type Bet struct {
 	AcceptedAt time.Time
 	SettledAt  *time.Time
 	VoidedAt   *time.Time
+	// The latest version of the result applied to the bet: its outcome, what
+	// it pays in all and the version. Set with settled_at, and only read
+	// when it is set.
+	Outcome       Outcome
+	Payout        money.Amount
+	ResultVersion int64
+}
+
+// Outcome is the result of a bet as bet.bets.outcome keeps it: text, with the
+// list of values here.
+type Outcome string
+
+const (
+	OutcomeWin  Outcome = "win"
+	OutcomeLose Outcome = "lose"
+	OutcomeVoid Outcome = "void"
+)
+
+// outcomeOf reads the outcome of an event; ok is false for one that is not
+// set or not known.
+func outcomeOf(o commonv1.Outcome) (outcome Outcome, ok bool) {
+	switch o {
+	case commonv1.Outcome_OUTCOME_WIN:
+		return OutcomeWin, true
+	case commonv1.Outcome_OUTCOME_LOSE:
+		return OutcomeLose, true
+	case commonv1.Outcome_OUTCOME_VOID:
+		return OutcomeVoid, true
+	default:
+		return "", false
+	}
+}
+
+// proto returns the outcome as the contracts carry it: unspecified for a bet
+// that has none.
+func (o Outcome) proto() commonv1.Outcome {
+	switch o {
+	case OutcomeWin:
+		return commonv1.Outcome_OUTCOME_WIN
+	case OutcomeLose:
+		return commonv1.Outcome_OUTCOME_LOSE
+	case OutcomeVoid:
+		return commonv1.Outcome_OUTCOME_VOID
+	default:
+		return commonv1.Outcome_OUTCOME_UNSPECIFIED
+	}
 }
 
 // Selection is a selection of a bet with the odds it was accepted at and
@@ -76,6 +123,9 @@ func (b Bet) proto() *betv1.Bet {
 	}
 	if b.SettledAt != nil {
 		bet.SettledAt = timestamppb.New(*b.SettledAt)
+		bet.Outcome = b.Outcome.proto()
+		bet.Payout = b.Payout.String()
+		bet.ResultVersion = b.ResultVersion
 	}
 	if b.VoidedAt != nil {
 		bet.VoidedAt = timestamppb.New(*b.VoidedAt)
