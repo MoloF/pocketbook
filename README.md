@@ -3,7 +3,13 @@
 A bet acceptance and settlement core in Go. The project rests on one rule: money and
 events are neither lost nor duplicated, whatever fails.
 
-**Status: stage 9 of 11, settlement.** A bet ends in its payout: `settlement-service`
+**Status: stage 10 of 11, the player and its personal data.** `player-service` is the
+one place of the personal data of the players, and keeps it only encrypted: every field
+is sealed with a data key of its player, an email is found by a blind index without a
+decryption, every read is written to a journal, and an erasure destroys the key while the
+bets and the ledger keep the player by its id; a canary searches every log, span, topic
+and table of a load run for the marked data of its players (see
+[Player and PII](#player-and-pii)). A bet ends in its payout: `settlement-service`
 settles the accepted bets of a market by every version of its result, and
 `wallet-service` moves only the difference to what a bet has paid, so a corrected result
 and a late event change neither the status nor the money (see [Settlement](#settlement)).
@@ -19,10 +25,18 @@ events `BetAccepted` and `BalanceChanged` in one transaction; Kafka starts after
 answer. What works:
 
 - a local stand in one command: PostgreSQL with the schemas, the roles and the tables of
-  `wallet-service` and `settlement-service`, PgBouncer in transaction mode, Kafka with
+  `wallet-service`, `settlement-service` and `player-service`, PgBouncer in transaction
+  mode, Kafka with
   the seven topics of the services and the dead-letter topics of their consumers, Redis
   with a user and a pool of its own for every program, Keycloak with the realm
   `pocketbook` and the observability stack;
+- player-service, `internal/player`: registration, the profile, the daily limit, the stub
+  of KYC and the erasure over gRPC from BFF, the fields sealed by `pkg/pii` with AES-256-GCM
+  and a data key per player, the blind index of the email, the journal of every read,
+  and `PlayerUpdated` without personal data through its outbox to `player.events`; BFF
+  serves it as `/me`, signs a player up and in by its email, and keeps in Keycloak only an
+  opaque login of its `player_id`, which it removes with the player (see
+  [Player and PII](#player-and-pii));
 - settlement-service, `internal/settlement`: the results of the feed with their versions,
   the projection of the accepted bets from `bet.events`, a job per version that settles
   the bets of a market a page at a time, `BetSettled` through the outbox, a late bet
@@ -67,10 +81,12 @@ answer. What works:
 - a smoke and a soak load profile that run the chain feed-simulator, line-service,
   wallet-service, BFF and realtime-service and place bets through BFF with the tokens of
   players it makes in Keycloak, while k6 reads the catalog through BFF and every player
-  keeps a WebSocket to realtime-service: the harness publishes the players in place of
-  their owner, reads the line, the feed and the events the services send, checks every
+  keeps a WebSocket to realtime-service: the players register through BFF with marked
+  personal data and five of them erase themselves halfway, the harness reads the line,
+  the feed and the events the services send, checks every
   bet in the database and the catalog in Redis at the end, waits until the line is empty
-  and stops realtime-service under connected clients; the soak run writes a report and
+  and stops realtime-service under connected clients; the canary then searches every log,
+  span, topic and table of the run for the markers; the soak run writes a report and
   fails when a recorded budget is exceeded, a key gets two answers, an event or an update
   of the feed is lost, BFF never answers 401, 403 or 429 where it must, or a probe of
   realtime-service never gets its 1013 or its 1008;
@@ -132,8 +148,8 @@ something already answers there, so a service started by hand has to be stopped 
 | `make lint` | Generates the same code; then golangci-lint with the import boundaries, a proof that every fixture breaking a boundary is rejected, and a proof that every call that builds money from a float or turns it into one is rejected; then `terraform fmt -check`, `terraform validate` and tflint for `infra/`. |
 | `make proto` | Generates the same code, then `buf lint` and `buf breaking` against the local branch `main`. See [Contracts](#contracts). |
 | `make migrate` | For every `internal/<service>/migrations/`: applies with goose the migrations of the shared packages the service uses, then those of the service, each as a history of its own in the schema of the service, by the connection string of the migrations, to PostgreSQL directly. With nothing new to apply it says so, once a history, and returns 0. Needs `make up`, which also calls it. See [Migrations](#migrations). |
-| `make load` | Smoke profile: starts line-service, feed-simulator at 20 updates/s with 5 % of its results corrected by a second version, wallet-service, settlement-service and BFF, and makes the brand and the players of the run in Keycloak; 30 s of `GET /catalog/events` through BFF at 20 requests/s and 10 bets a second as `POST /bets` through BFF against the line the harness reads from `line.odds`, with the players it publishes; then 6 s until the last sample, the end of the feed, the comparison of the catalog and the wait for an empty line, about two minutes in all. Twenty-three budgets: zero errors of the requests and of the calls of the API, no key with two answers, no event lost or with a second effect, zero violations of the ledger invariants, a last successful check of them no older than 15 s, no stall of a watchdog, no message sent to a dead-letter topic by any consumer group, no client waiting over 100 ms for a server connection in any pool of PgBouncer, no update of the feed lost, no version of the line that goes back, no difference between the catalog and the line, no 429 to a player of the scenario, no request the limit of BFF let through uncounted because Redis did not answer or no connection of its pool was free in time, no bet of a closed market left without its latest result or a void, no bet whose money differs from its target, no settlement applied over a newer one; and every rule of `PlaceBet` but `LINE_STALE` has to answer once, a bet has to be settled again by a correction and voided before and after its settlement, and BFF has to answer 401, 403 and 429 where the scenario asks for them. Generates the code first. Needs `make up`. |
-| `make load PROFILE=soak` | Soak run: the same chain, 5 minutes of 100 requests/s, 50 bets and 100 updates of the feed a second; a report in `load/reports/`, a non-zero exit code when one of the eighty-five budgets is exceeded. Needs `make up`. See [Soak numbers](#soak-numbers). |
+| `make load` | Smoke profile: starts line-service, feed-simulator at 20 updates/s with 5 % of its results corrected by a second version, wallet-service, player-service, settlement-service and BFF, and makes the brand and the users of the run in Keycloak, whose players register through BFF; 30 s of `GET /catalog/events` through BFF at 20 requests/s and 10 bets a second as `POST /bets` through BFF against the line the harness reads from `line.odds`, five players erasing themselves halfway; then 6 s until the last sample, the end of the feed, the comparison of the catalog, the wait for an empty line and the canary of the personal data, about two minutes in all. Twenty-six budgets: no version of a player lost in `player.events`, no player the projection holds otherwise, no hit of the canary, zero errors of the requests and of the calls of the API, no key with two answers, no event lost or with a second effect, zero violations of the ledger invariants, a last successful check of them no older than 15 s, no stall of a watchdog, no message sent to a dead-letter topic by any consumer group, no client waiting over 100 ms for a server connection in any pool of PgBouncer, no update of the feed lost, no version of the line that goes back, no difference between the catalog and the line, no 429 to a player of the scenario, no request the limit of BFF let through uncounted because Redis did not answer or no connection of its pool was free in time, no bet of a closed market left without its latest result or a void, no bet whose money differs from its target, no settlement applied over a newer one; and every rule of `PlaceBet` but `LINE_STALE` has to answer once, a bet has to be settled again by a correction and voided before and after its settlement, and BFF has to answer 401, 403 and 429 where the scenario asks for them. Generates the code first. Needs `make up`. |
+| `make load PROFILE=soak` | Soak run: the same chain, 5 minutes of 100 requests/s, 50 bets and 100 updates of the feed a second; a report in `load/reports/`, a non-zero exit code when one of the ninety-five budgets is exceeded. Needs `make up`. See [Soak numbers](#soak-numbers). |
 | `make dlq` | Builds `bin/dlq`, which lists a dead-letter topic and sends its messages back to their topic (see [Settlement](#settlement)). |
 | `make infra-up` | Creates the kind cluster `pocketbook` through Terraform and returns 0 only when its node is Ready. |
 | `make infra-down` | Removes the cluster. |
@@ -215,9 +231,15 @@ For the role `settlement`:
 | Alias `settlement` in PgBouncer | `deploy/compose/pgbouncer/pgbouncer.ini` | 40 clients (4 replicas of 10), 10 server connections |
 | User `settlement` in PgBouncer | same | 40 clients, 10 server connections |
 | Role `settlement` in PostgreSQL | `deploy/compose/postgres/init.sh` | `CONNECTION LIMIT 12`: the 10 of PgBouncer and 2 for the migrations |
+| Pool of player-service | `PLAYER_POSTGRES_POOL_MAX_CONNS` | 5 connections a replica, `MinConns` 0: 2 calls at once (`PLAYER_MAX_IN_FLIGHT`, a turn each, the calls above wait for a turn within their deadline and not in the pool), the relay and the cleanup of the outbox, and 1 for a scrape of `/metrics`. The service refuses to start when the calls and the 3 do not fit |
+| Alias `player` in PgBouncer | `deploy/compose/pgbouncer/pgbouncer.ini` | 20 clients (4 replicas of 5), 5 server connections |
+| User `player` in PgBouncer | same | 20 clients, 5 server connections |
+| Role `player` in PostgreSQL | `deploy/compose/postgres/init.sh` | `CONNECTION LIMIT 7`: the 5 of PgBouncer and 2 for the migrations |
 
-`max_client_conn` is 186: the clients of the users, 120 + 40, 20 kept for player-service
-and 5 for the console.
+`max_client_conn` is 186: the clients of the users, 120 + 40 + 20, 5 for the console and
+one to spare. The roles hold 48 + 12 + 7 = 67 of the 97 connections PostgreSQL leaves
+them. The canary of `make load` reads every schema at the end of a run as the account of
+the stand, directly, with one connection of the 3 kept for it.
 
 PostgreSQL has `max_connections` 100, 3 of them kept for the account of the stand; the
 limits of all the roles leave at least 10 of the rest free. A client that waits 5 s for a
@@ -469,11 +491,12 @@ service has taken its port, and the database after the endpoint: the service wai
 | 3200 | Tempo | `TEMPO_PORT` |
 
 When another program already holds a port of the stand, change it in `.env`. The port of
-PostgreSQL is written there three times: in `POSTGRES_PORT`, which the stand publishes,
-and inside the two migration strings, by which goose connects. The port of PgBouncer is
-in `PGBOUNCER_PORT` and inside the six connection strings that go through it. Change them
+PostgreSQL is written there five times: in `POSTGRES_PORT`, which the stand publishes,
+inside the three migration strings, by which goose connects, and in
+`CANARY_POSTGRES_DSN`, by which the canary of `make load` reads the stand. The port of PgBouncer is
+in `PGBOUNCER_PORT` and inside the seven connection strings that go through it. Change them
 together, or they connect to the old port. The same holds for `POSTGRES_DB`, for the
-passwords of the roles, `WALLET_POSTGRES_PASSWORD` and `SETTLEMENT_POSTGRES_PASSWORD`,
+passwords of the roles, `WALLET_POSTGRES_PASSWORD`, `SETTLEMENT_POSTGRES_PASSWORD` and `PLAYER_POSTGRES_PASSWORD`,
 and for that of the console, `PGBOUNCER_STATS_PASSWORD`. The accounts of the stand
 (`POSTGRES_USER`, `KEYCLOAK_ADMIN_USER`, `GRAFANA_ADMIN_USER` and their passwords) are in
 `.env.example` as well.
@@ -545,6 +568,50 @@ The same way again: `Config` in `internal/settlement/config.go`, the defaults of
 
 Its topics and groups are those of the stand: `feed.results` in the group
 `settlement-results`, `bet.events` in the group `settlement-bets`, `settlement.events` out.
+
+### player-service
+
+`Config` in `internal/player/config.go`, the defaults of `.env.example`, a `Validate()`
+that names the variable of a broken rule.
+
+```bash
+(set -a; . ./.env; go run ./cmd/player)   # needs PLAYER_POSTGRES_DSN and the two keys
+```
+
+| Variable | Value in `.env.example` | Meaning |
+| --- | --- | --- |
+| `PLAYER_ADMIN_ADDR` | `127.0.0.1:8089` | `/healthz`, 200 while the service runs, and `/metrics`. |
+| `PLAYER_GRPC_ADDR` | `127.0.0.1:9089` | `PlayerService` and the gRPC health service, `SERVING` from the start. Only BFF calls it. |
+| `PLAYER_GRPC_DEFAULT_TIMEOUT` | `5s` | The deadline of a call whose caller set none. |
+| `PLAYER_GRPC_MAX_CONCURRENT_STREAMS` | `64` | Calls a connection runs at once. |
+| `PLAYER_GRPC_MAX_MESSAGE_BYTES` | `16384` | The largest request the server reads; a larger one is `RESOURCE_EXHAUSTED`. |
+| `PLAYER_SHUTDOWN_TIMEOUT` | `10s` | Time the service has to finish its calls and export its spans. |
+| `PLAYER_POSTGRES_DSN` | `postgres://player:player@127.0.0.1:6432/player?sslmode=disable` | **Required, no default in the code.** The role `player` through PgBouncer, to its alias. |
+| `PLAYER_POSTGRES_POOL_MAX_CONNS`, `PLAYER_MAX_IN_FLIGHT` | `5`, `2` | The pool, and the calls that work on the database at once; with the 3 connections of the outbox and of a scrape they must fit, or the service does not start. |
+| `PLAYER_KAFKA_BROKERS` | `localhost:9092` | The brokers the relay sends `player.events` to. |
+| `PLAYER_CURRENCIES` | `USD,EUR,USDT` | The currencies a player registers in: those of wallet-service. |
+| `PLAYER_SIGNUP_TTL` | `24h` | How long an unfinished registration, whose login BFF has not made, holds its email; the next sign-up with that email after it erases the registration and takes the email. |
+| `PLAYER_MASTER_KEY`, `PLAYER_BLIND_INDEX_KEY` | placeholders of the stand | **Required, no default in the code.** The two secrets the keys are derived from, 32 bytes each at least and different. The values of `.env.example` protect nothing. |
+| `PLAYER_POSTGRES_MIGRATE_DSN` | `postgres://player:player@127.0.0.1:5432/pocketbook?sslmode=disable` | The migrations of the service and of its outbox, to PostgreSQL directly. |
+| `PLAYER_POSTGRES_PASSWORD` | `player` | The password of the role; the stand gives it to PostgreSQL and PgBouncer. |
+
+BFF reaches it at `BFF_PLAYER_GRPC_ADDR` (`127.0.0.1:9089`) with a deadline of
+`BFF_PLAYER_TIMEOUT` (1 s). It makes and removes the logins of the players through
+`BFF_KEYCLOAK_ADMIN_URL` with a token from `BFF_KEYCLOAK_TOKEN_URL` for the client
+`BFF_KEYCLOAK_ADMIN_CLIENT_ID` (`pocketbook-bff-admin`) and its secret
+`KEYCLOAK_BFF_ADMIN_CLIENT_SECRET`, and signs a player in and renews its tokens at the same
+endpoint through `BFF_KEYCLOAK_SIGNIN_CLIENT_ID` (`pocketbook-bff-signin`) and
+`KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET`; each call within `BFF_KEYCLOAK_TIMEOUT` (750 ms), two
+connections at the most. BFF refuses to start when the calls of its longest request do
+not fit, one after another, each to its own deadline, into the deadline of a request.
+`POST /signup` makes one call of Redis, the limit of its address (`BFF_REDIS_TIMEOUT`,
+1 s); two of player-service, `Register` and `FinishRegistration`; and seven of Keycloak:
+a token and the organization of the brand, then a token, the user, its search and its
+password when a repeat finds it made, and the membership of the brand: 1 + 2 × 1 +
+7 × 0.75 = 8.25 of 9.5 s. `POST /signin` makes three of
+Redis, one of player-service and one of Keycloak. The 2 s of `BFF_PLAYER_TIMEOUT` and
+`BFF_KEYCLOAK_TIMEOUT` before round 3 of the stage no longer fit: a `.env` made before
+it takes the values of `.env.example`.
 
 ## Pinned versions
 
@@ -909,8 +976,8 @@ service says `NOT_SERVING` and `PlaceBet` answers `UNAVAILABLE`. The players are
 `bet.player_projection`, which the consumer group `wallet-player` of `player.events`
 writes with an `UPDATE` only over an older version; a deleted player stays as a
 tombstone. A state either copy cannot keep goes to `line.odds.dlq` or
-`player.events.dlq`. Until player-service (stage 10) exists, the tests and the load
-harness publish its events.
+`player.events.dlq`. player-service writes them (see [Player and PII](#player-and-pii));
+the tests of the module publish their own.
 
 | Metric | What it says |
 | --- | --- |
@@ -1036,8 +1103,88 @@ holds the last two (`bff-no-kafka`, `bff-no-postgres` in `.golangci.yml`).
 | `POST /deposits` | player, `BFF_PROFILE=dev` only | `Deposit`, the test top-up of the stand |
 | `POST /realtime/ticket` | player | A ticket of realtime-service for 30 s |
 
-The rest of the table of MEC-BFF comes with its stages: `/me` with player-service, the void
-of a bet with settlement.
+| `POST /signup` | anybody, no token, `Idempotency-Key` | `{"brand_id", "full_name", "email", "currency", "password"}`: the brand in the realm, a new `player_id`, a UUID v7, `Register` in player-service, the login in Keycloak, `FinishRegistration`; 201 with the profile |
+| `POST /signin` | anybody, no token | `{"brand_id", "email", "password"}`: `FindPlayer` by the blind index, then the realm signs the `player_id` in; 200 with `access_token` and `refresh_token` |
+| `POST /token/refresh` | anybody, no token | `{"refresh_token"}`: the realm renews both tokens; 200 as `POST /signin` |
+| `GET /me` | player | `GetProfile`, written to the journal of player-service |
+| `PUT /me/limits` | player | `SetLimits`: `{"daily_stake": "150"}`, an empty string for no limit |
+| `POST /me/kyc` | player | `SubmitKyc`, the stub: `{"document_number"}` |
+| `DELETE /me` | player | `Erase`, then the user is removed from Keycloak; 204 |
+
+The void of a bet came with settlement, `/me`, `/signup`, `/signin` and
+`/token/refresh` with player-service. **Keycloak keeps no personal data of a player**
+(PR-100303): its login is the `player_id` as the user name, with the password, the role
+and the brand, and no email, no name and no attribute; the email lives in player-service,
+encrypted.
+
+**The sign-up writes the database first** (PR-100308). `POST /signup` takes an
+`Idempotency-Key` header of 1 to 128 bytes and a password of 8 characters at least. It
+checks that the realm has the organization of the brand, 400 before anything is written
+otherwise; registers the player in player-service, its registration unfinished; makes its
+login as the service account `pocketbook-bff-admin`; and finishes the registration. A
+login that cannot be made, or a registration that is not finished, loses nothing and
+blocks nobody: the answer is 503 `SIGNUP_NOT_FINISHED`, the player stays registered and
+cannot sign in, and a repeat with the same `Idempotency-Key` and email gets the player of
+the registration it started, makes its login — a login made before takes the password of
+the repeat — and finishes it. player-service keeps only the SHA-256 of the key, so that
+nobody without it finishes another's sign-up: another key gets 409 `EMAIL_TAKEN`. An
+unfinished registration older than `PLAYER_SIGNUP_TTL` (24 h) gives its email up to the
+next sign-up, which erases it as `DELETE /me` erases a player. A login that cannot be made
+a member of its brand stays, and the sign-up answers 503: it cannot sign in, because
+player-service finds a player by its email only once its registration is finished, and
+the repeat makes it a member and finishes it. BFF never removes a login it made: two
+repeats of one sign-up may run at once, and a removal by one of them would take the login
+the other has just finished the registration with.
+
+**The sign-in gives a token pair.** `POST /signin` asks player-service for the player of
+the email in the brand, among the finished registrations, and signs that `player_id` in
+through the confidential client `pocketbook-bff-signin`: a short `access_token`
+(`expires_in`, 300 s) and a long `refresh_token` (`refresh_expires_in`, 7 days from the
+last renewal, 30 days at the most), which `POST /token/refresh` renews through the same
+client. A refresh token the realm does not take is 401, and the player signs in again.
+The realm does not rotate the refresh tokens (`revokeRefreshToken` is off): k6 signs its
+users in once in `setup` and every virtual user renews its own copy of the same token,
+which rotation refuses after the first. The
+lifetimes are `KEYCLOAK_PLAYER_ACCESS_TOKEN_LIFESPAN`, `KEYCLOAK_PLAYER_REFRESH_IDLE` and
+`KEYCLOAK_PLAYER_REFRESH_MAX` of `.env`, which the realm takes at its import. A reset of
+the password by email is not in this stage.
+
+**Every protection of these routes is BFF's** (PR-100308): Keycloak is internal and gets
+none.
+- The three routes without a token have `BFF_OPEN_MAX_IN_FLIGHT` (32) places of their own
+  apart from `BFF_MAX_IN_FLIGHT`: a flood of them is answered 503 at once and never takes
+  the place of a bet.
+- One address makes `BFF_IP_RATE_LIMIT_PER_SECOND` (10) of them a second, counted in the
+  shared Redis under `ratelimit:ip:<address>:<second>`; the next ones get 429. The address
+  is the one the connection comes from: BFF trusts no header for it, and a proxy in front
+  of it would need a rule of its own.
+- `BFF_SIGNIN_FAILURES_MAX` (5) wrong passwords of a player lock its sign-in for
+  `BFF_SIGNIN_LOCKOUT` (15 min) from the first of them, counted under
+  `ratelimit:signin:<player_id>` once the email has resolved to a player. Redis holds no
+  email and no hash of one, which is personal data too (MEC-PII). A sign-in that takes
+  clears the count. Anybody who knows an email can lock its player out for 15 minutes;
+  the lock only slows a guess down.
+- Every refusal of the sign-in is the same 401 `UNAUTHENTICATED`, byte for byte, and takes
+  the same steps: an email of nobody and a locked player read the lock of a login that
+  never exists and send that login, with the password given, to the realm, whose answer
+  is not read.
+- A realm that refuses the client of BFF, `invalid_client` or `unauthorized_client` — a
+  wrong secret — is 503 and an error in the log, never a wrong password.
+- Redis that does not answer lets the requests through and locks nobody, as the limit of
+  the players does.
+
+A refusal of player-service keeps its reason as the code: 409 `EMAIL_TAKEN`, 404
+`NOT_FOUND` for a player with no profile. `POST /signup` tells whether an email has a
+player in the brand by its 409, as any sign-up without a confirmation of the email does.
+`DELETE /me` erases the player first and removes its login after, found by its user
+name: a failure leaves a login that can still sign in and repeat the request, never an
+account that cannot. A realm that fails answers 503 `ACCOUNT_NOT_REMOVED`, the repeat
+erases again without an event and takes a user that is not there for success, while a
+realm that is not there, a wrong `BFF_KEYCLOAK_ADMIN_URL`, is a failure. The answers of
+`/me`, `/signup`, `/signin` and `/token/refresh`, the refusals of the guard and of the
+limits among them, carry `Cache-Control: no-store`. The bodies are held as `pii.String` from the moment they are read, the password
+too, and no log line or span of BFF carries them. The routes without a token have no limit
+of a player, who has no token yet: their limits are the ones above.
 
 **Access.** BFF reads the keys of the realm (`BFF_JWKS_URL`) when it starts and again every
 `BFF_JWKS_REFRESH_INTERVAL`, under the watchdog (`jwks-refresh`); a realm it cannot read
@@ -1086,27 +1233,55 @@ in the ledger (`ledger.hold` and the others), so `POST /bets` is one trace
 
 **The realm of the stand** is `deploy/compose/keycloak/pocketbook-realm.json`, which
 Keycloak imports when it starts: the client `pocketbook-bff` (the audience, nobody signs in
-with it), `pocketbook-dev` (a public client of the stand, sign-in by password), and
-`pocketbook-load`, the service account of the load harness. The organizations `brand-a`
+with it), `pocketbook-dev` (a public client of the stand, the sign-in of the staff by
+password), and `pocketbook-load`, the service account of the load harness, and the two
+clients of BFF, `pocketbook-bff-admin` and `pocketbook-bff-signin`. A player signs in
+through BFF alone (PR-100308): the direct grant of `pocketbook-dev` runs the flow `direct
+grant of the staff`, whose condition on the role `player` denies a player with 401 (an
+HTML page of Keycloak, no token) right after its user name and before its password is
+checked, so that the client confirms no password of a player (the CI step of the realm
+holds that the right and a wrong password get the same status and Content-Type). It still
+tells the login of a player, 401 HTML, from a login it does not know, 400 JSON: it reveals
+that a `player_id` exists, which is not personal data. `pocketbook-bff-signin`, a
+confidential client whose secret only BFF holds, is the one client that gives a player a
+token by its password. The tokens of a player live `KEYCLOAK_PLAYER_ACCESS_TOKEN_LIFESPAN` (300 s), and
+its refresh token `KEYCLOAK_PLAYER_REFRESH_IDLE` (7 days) from its last use and
+`KEYCLOAK_PLAYER_REFRESH_MAX` (30 days) at the most: the realm sessions and the client
+`pocketbook-bff-signin` take those three at the import. The staff of `pocketbook-dev`
+keep the defaults of Keycloak, a refresh token of 30 minutes and a session of 10 hours. The organizations `brand-a`
 (`aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`) and `brand-b` (`bbbbbbbb-…`) have a user of every
-role each: `player-a`, `support-a`, `finance-a`, `admin-a` and the same of `b`. The file
-holds no password and no secret, only `${KEYCLOAK_TEST_USER_PASSWORD}` and
-`${KEYCLOAK_LOAD_CLIENT_SECRET}`, whose values are in `.env`; a test of `pkg/standtest`
-holds that. A token carries the roles, `sub`, the audience and the organization with its
-id, and no name or email.
+role each: the player, whose login is a UUID v7 with no email —
+`019b2400-0000-7000-8000-00000000000a` in `brand-a`, `…-00000000000b` in `brand-b` — and
+`support-a`, `finance-a`, `admin-a` and the same of `b`, staff whose logins are names of
+a role and hold no email either; nobody signs in by an email (`loginWithEmailAllowed` is
+off). The file
+holds no password and no secret, only `${KEYCLOAK_TEST_USER_PASSWORD}`,
+`${KEYCLOAK_LOAD_CLIENT_SECRET}`, `${KEYCLOAK_BFF_ADMIN_CLIENT_SECRET}` and
+`${KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET}` and the three lifetimes, whose values are in `.env`;
+a test of `pkg/standtest` holds that. The user profile of the realm has the login and an
+optional email, which no user of the file has. The `sub` of a token is the user name, not the internal id of
+Keycloak, which BFF cannot choose: for a player that is its `player_id`. A token carries
+`sub`, the roles, the audience and the organization with its id, and no name or email.
 
 Started by hand, with the stand up and wallet-service running:
 
 ```bash
 (set -a; . ./.env; go run ./cmd/bff)    # the API on 127.0.0.1:8084, /healthz on 127.0.0.1:8085
-token=$(curl -s -d grant_type=password -d client_id=pocketbook-dev -d username=player-a \
-  -d password=pocketbook http://localhost:8080/realms/pocketbook/protocol/openid-connect/token | jq -r .access_token)
+curl -s -H "Idempotency-Key: $(uuidgen)" -d '{"brand_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "full_name":"Ann Example","email":"ann@example.test","currency":"USD","password":"a password"}' \
+  http://127.0.0.1:8084/signup
+tokens=$(curl -s -d '{"brand_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","email":"ann@example.test",
+  "password":"a password"}' http://127.0.0.1:8084/signin)
+token=$(printf '%s' "$tokens" | jq -r .access_token)
+curl -s -d "{\"refresh_token\":\"$(printf '%s' "$tokens" | jq -r .refresh_token)\"}" \
+  http://127.0.0.1:8084/token/refresh    # a new pair, before the access token expires
 curl -s -H "Authorization: Bearer $token" -H 'Idempotency-Key: 1f2e…' \
   -d '{"amount":"300","currency":"USD"}' http://127.0.0.1:8084/deposits
 ```
 
-wallet-service knows a player only from `player.events`, which player-service will
-publish; until then a bet of `player-a` is refused with `PLAYER_BLOCKED`.
+wallet-service knows a player only from `player.events`, which player-service writes once
+the player signs up: the player of the realm file never did, and its bets are refused with
+`PLAYER_BLOCKED`.
 
 ### Keycloak, verified for this stage
 
@@ -1121,6 +1296,26 @@ publish; until then a bet of `player-a` is refused with `PLAYER_BLOCKED`.
   has `manage-users`, `view-users` and `manage-organizations` of `realm-management`, and
   no more: it gives a role by the groups `players` and `supports`, because naming a role
   takes `view-realm`.
+- **The service account of BFF is narrowed by the fine-grained admin permissions of
+  26.8** (v2, `adminPermissionsEnabled`; PR-100308). It has no `manage-users`: one
+  permission of the client `admin-permissions` lets it `view`, `view-members`,
+  `manage-members` and `manage-membership` of the group `/players`, whose id the realm
+  file fixes, and the role `query-users` lets it search — the search finds only what it
+  may view. It makes a user only straight into `/players`, finds, gives a password to and
+  removes only members of `/players`, and cannot map a role, impersonate, move a user to
+  another group or touch the staff: a probe of the stand answered 403 to each of those
+  and 2xx to the calls of BFF. `GET` of the realm itself answers its name and three
+  flags, as to any admin of the realm. **What stays broad** is `manage-organizations`: the
+  permissions of an organization in 26.8 are `view` and `manage` only, and `manage` also
+  renames and deletes it, while the brands of a run are made at run time and have no id
+  the realm file could name. The account may so create, change and delete any
+  organization of the realm and its memberships — of the members of `/players`, since a
+  membership also needs `manage` of the user. A leaked secret of the account lets one
+  delete or rename brands and add or remove players from them, not touch the staff or
+  give a role. Its secret lives in `.env` and BFF alone.
+- The direct grant of `pocketbook-dev` denies a player with the Keycloak authenticator
+  `deny-access-authenticator` behind a condition on the role `player`: the answer is 401
+  with an HTML page, not the JSON of a grant, and no token.
 - On this laptop Keycloak answers `/health/ready` about 11 s after its start and holds
   about 790 MiB idle; 100 users with their membership take about 4 s to make, and 100
   sign-ins about 3 s.
@@ -1362,6 +1557,101 @@ through BFF and `BetSettlementApplied` in `bet.events`. A killed process holds i
 partitions until the broker lets its member go, 45 s by default: the restart settles
 after that.
 
+## Player and PII
+
+`internal/player` is player-service (MEC-PII): the only place of the personal data of the
+players, and only encrypted. Other services, the events, the logs and the traces know a
+player by its random `player_id`. It serves `PlayerService` to BFF and writes
+`PlayerUpdated`, without personal data, through its outbox to `player.events`, where
+wallet-service keeps its projection. It reads no topic and calls nobody; no Redis and no
+part of another service (`player-own-internal-only` and `player-no-redis` in
+`.golangci.yml`, with a fixture in `testdata/boundaries`).
+
+| Table | What it keeps |
+| --- | --- |
+| `player.players` | A player: status, KYC status, currency, daily limit, version, and its name, email and document as ciphertexts; an erased player keeps its row as a tombstone without a ciphertext |
+| `player.player_keys` | The data key of a live player, wrapped by the master key: 61 bytes |
+| `player.player_index` | The blind index of the email, `UNIQUE (brand_id, email_hmac)`: one address a brand |
+| `player.access_audit` | Every read of personal data: whose, who, the role, the purpose, the trace and when |
+
+**The keys** (`pkg/pii`, DEC-100141). Two secrets of the environment, `PLAYER_MASTER_KEY`
+and `PLAYER_BLIND_INDEX_KEY`, each give a key of 32 bytes by HKDF-SHA256 under a label of
+its own. Every player has a data key of 32 random bytes, wrapped by the master key with
+AES-256-GCM and the player as its additional data, and never cached. A field is a byte of
+version 1, a nonce of 12 bytes and the AES-256-GCM ciphertext with its tag, sealed with
+the data key and the player and the name of the field as its additional data: moved into
+the row of another player or into another column, it does not open. The fields are sealed
+before a connection is taken and opened after it is back.
+
+**The methods.** Each is one transaction, with its event in the outbox when it changes what
+other services know.
+
+- `Register` (`POST /signup`, with the `player_id` BFF gives and the `Idempotency-Key` of
+  the sign-up, 1 to 128 bytes): the player active at version 1, its name and email sealed
+  by a new data key, the blind index — HMAC-SHA256 of the brand and the email trimmed and
+  in lower case — and `PlayerUpdated`, its registration unfinished: `login_made_at` is
+  empty and `signup_key_hash` holds the SHA-256 of the key, never the key. The email of
+  the brand decides the rest (PR-100308): held by an unfinished registration of the same
+  key, the call is a repeat and answers the profile of that registration, read with its
+  row in the journal; held by an unfinished one of another key older than
+  `PLAYER_SIGNUP_TTL`, that one is erased as `Erase` does and the email registered anew;
+  held otherwise, `ALREADY_EXISTS` `EMAIL_TAKEN`. A `player_id` that is registered gets
+  `ALREADY_EXISTS` `PLAYER_EXISTS`, an erased one `FAILED_PRECONDITION` `PLAYER_ERASED`.
+- `FinishRegistration` (`POST /signup`, once BFF has made the login): `login_made_at` set
+  and the hash of the key cleared; from then on the player is found by its email. A
+  finished registration gets the same empty answer; an erased player, or one that is not
+  there, `NOT_FOUND`.
+- `FindPlayer` (`POST /signin`): the player of an email in a brand whose registration is
+  finished, by the blind index alone: nothing is decrypted, and the email does not leave
+  the service. An email of nobody, of an unfinished registration, of an erased player, or
+  a brand or an email that cannot be one get the same `NOT_FOUND`.
+- `GetProfile` (`GET /me`): the row of the player and its row of the journal in one
+  transaction; a read whose row is not written gets no answer.
+- `SetLimits` (`PUT /me/limits`): the limit in force again changes nothing, no version and
+  no event, 150 and 150.00 alike; another one is the next version and its event.
+- `SubmitKyc` (`POST /me/kyc`): the stub, the document sealed and the status `SUBMITTED`,
+  no event: other services do not know the status.
+- `Erase` (`DELETE /me`): the key and the index deleted, the ciphertexts cleared, the row
+  kept as a tombstone, the next version and `PlayerUpdated` with `deleted`
+  (DEC-100142). Again: the same empty answer, no event. A player that never registered
+  gets a tombstone of version 1 and its event, so that a later `Register` is refused.
+  `BLOCKED` is never set: no method of the contract sets it.
+
+`FindPlayer` is `FindByEmail` of the module on a turn: nothing is decrypted, and an erased
+player is not found.
+
+**Erasure, and the limit of it.** After `Erase` the personal data cannot be read in the
+database: its key is gone, and so is its index. A backup taken before still holds the
+wrapped key, and with the master key it opens: the promise holds for backups only once the
+data keys live outside the backups of the database, in a key store, which is not in this
+stage (DEC-100141). The stand has no backups. Bets and the ledger keep the player by its
+id, and nothing of them changes (T-0015 AC-07).
+
+**Logs and traces.** A personal value is a `pii.String` from the moment it is read: slog,
+fmt with any verb and JSON print `***`. The logger of every service masks an attribute
+whose name ends, after its last dot and in any case, with one of `pii.SensitiveKeys`
+(`email`, `full_name`, `document_number` and the like), in a group too. The Collector
+deletes the attributes of those names from every span with the processor `attributes/pii`
+before anything else sees it; a test holds its list equal to `SensitiveKeys`. A status of
+player-service never quotes what the request carried.
+
+| Metric | What it says |
+| --- | --- |
+| `db_pool_acquired_connections{pool="player"}`, `db_pool_max_connections{pool="player"}`, `db_pool_acquire_waits_total{pool="player"}`, `db_pool_acquire_wait_seconds_total{pool="player"}` | Its pool and the acquires that waited. |
+| `outbox_pending_rows`, `outbox_oldest_age_seconds` | Its outbox. |
+| `watchdog_stalls_total{loop}` | `outbox-relay` and `outbox-cleanup`. |
+
+### When player-service is down
+
+Bets are taken as before: wallet-service checks a bet against its projection, not against
+player-service. `/me` answers 503 and `DELETE /me` removes nobody from the realm, since the
+erasure comes first. Once it is back, the events in its outbox go out.
+`e2e/player_test.go` kills it with SIGKILL, takes a bet with a 201, gets 503 from `GET /me`
+and `DELETE /me`, starts it again and sees the player registered just before the kill
+reach the projection; its other test registers a player through BFF, settles its bet,
+erases it with a realm that fails first, and finds the bet, its operations of the ledger
+and the tombstone whole and a new bet refused `PLAYER_BLOCKED`.
+
 ## Shared packages
 
 Three packages carry an event from the service that writes it to the service that
@@ -1380,7 +1670,8 @@ left unfinished.
 | `pkg/inbox` | `Record` is the first statement of a handler: the `event_id` goes into the table `inbox`, and the primary key of the table lets it in once. |
 | `pkg/idem` | The idempotency keys of an API, in the table `idempotency_keys`: the key with the hash of its request and, once it is answered, the answer, written in the transaction of the request. A key taken by another request waits for it at most `Wait`, then `ErrBusy`; the same key with another request is `ErrKeyReused`. `Cleanup` deletes the keys past their time in batches. |
 | `pkg/latch` | A status as a projection of latches: `Status` takes the first latch that is set by priority, `Transition` sets a latch with a conditional `UPDATE` that changes no row when the latch or one that forbids it is set. |
-| `pkg/obs` | The watchdog, next to the logs, metrics and traces of stage 1. |
+| `pkg/obs` | The watchdog, next to the logs, metrics and traces of stage 1; the logger masks personal data by `pii.ReplaceAttr`. |
+| `pkg/pii` | The keys of player-service from its two secrets, data keys wrapped by the master key, fields sealed with AES-256-GCM, the blind index of an email, `String`, which prints `***`, and `ReplaceAttr` with the names of personal attributes. |
 
 What they guarantee, and how:
 
@@ -1507,7 +1798,7 @@ commit moves. `kafka_consumer_lag` of the partition shows it.
 
 ## Tests
 
-`make test` needs Docker and says so before it runs anything. Eleven packages test against
+`make test` needs Docker and says so before it runs anything. Eighteen packages test against
 the real thing, in containers they start through `pkg/standtest` and remove when their
 tests end:
 
@@ -1516,7 +1807,16 @@ tests end:
 | `internal/wallet/ledger`, `internal/wallet/betting` | yes | |
 | `pkg/idem`, `pkg/inbox`, `pkg/latch` | yes | |
 | `internal/wallet/app`, `cmd/wallet`, `pkg/outbox`, `load/soak` | yes | yes |
+| `internal/player` | yes | yes |
 | `pkg/kafkax` | | yes |
+
+The criteria of stage 10 (T-0015) are tests: AC-01 `TestPersonalFieldsAreEncryptedInTheDatabase`
+(and `TestSealedFieldOpensOnlyInItsPlace` in `pkg/pii`), AC-02
+`TestEmailIsFoundByTheBlindIndex`, AC-03 `TestAfterEraseTheDataCannotBeRead`, AC-05
+`TestLoggerMasksPersonalData`, `TestStringPrintsTheMask` and
+`TestCollectorDeletesTheSensitiveKeys`, AC-06 `TestEveryReadIsJournaled`, AC-07
+`TestErasureLeavesTheMoneyWhole` and `TestDeleteMeErasesThenRemovesTheUser`; AC-04 is the
+canary of every load run, whose scanner has tests of its own in `load/soak`.
 
 - the images are those of the stand, and PostgreSQL is started with the command of the
   stand, with `fsync=off` and the limits of the connections; a test fails when
@@ -1669,31 +1969,61 @@ in your terminal.
 ## Soak numbers
 
 `make load PROFILE=soak` runs the chain feed-simulator, line-service, wallet-service,
-BFF and realtime-service for 5 minutes and samples the five of them, the Redis of the
-stand and the pools of PgBouncer every 5 seconds. Every request goes through BFF as a client sends it (RM-0007);
-player-service does not exist yet, so the harness stands in for it (DEC-100112):
+player-service, BFF, settlement-service and realtime-service for 5 minutes and samples
+them, the Redis of the stand and the pools of PgBouncer every 5 seconds. Every request
+goes through BFF as a client sends it (RM-0007); since stage 10 the players register in
+player-service, and the harness writes nothing to `player.events` (DEC-100143):
 
 - the harness starts line-service and waits for its `/healthz`, notes where `feed.odds`
   and `line.odds` end and reads both from there, starts feed-simulator at 100 updates a
   second with a new seed, which the report names, then wallet-service, and BFF once
-  wallet-service takes bets; it makes an organization of the run in Keycloak with 100
-  players, two players the service is never told of, a noisy player, a support user and
-  the users of k6, signs them in through `pocketbook-dev` and renews their tokens before
-  they expire, and removes them all at the end;
+  wallet-service takes bets, player-service after it and BFF once both run; it makes an
+  organization of the run in Keycloak with two players who never register, a support user
+  and a member of finance, each an opaque login of a UUID v7 and nothing personal, and
+  removes them all at the end. A player signs in through BFF alone (PR-100308): the staff
+  sign in and renew their tokens through `pocketbook-dev`, which denies a player, and the
+  two players who never register through `pocketbook-bff-signin` with its secret, the one
+  client that grants a player by password; their refresh tokens, as every player's, are
+  renewed through `POST /token/refresh` of BFF before the access token expires;
+- 100 players, five more who erase themselves, the noisy player, the probe of
+  realtime-service and the users of k6 sign up through BFF, `POST /signup` with an
+  `Idempotency-Key`, with a name, an email and a document that hold the marker of the run,
+  a random token the harness never prints, and a password of 32 characters, and sign in
+  by their emails through `POST /signin`. Each must then have in the realm a login of
+  its `player_id` with no email, no name and no attribute (the admin API), sign in by its
+  email through `POST /signin` to a token of its `player_id`, and submit its document
+  (`POST /me/kyc`). A wrong password and an email of nobody must get the same refusal.
+  The harness waits for wallet-service to know all of them from `player.events`;
 - k6 reads the catalog through BFF at 100 requests/s, half of them the list and half one
-  event of it, as ten users in turn, so that none of them comes near its limit;
+  event of it, as ten users in turn, so that none of them comes near its limit; it signs
+  them in through `POST /signin` (`CATALOG_BRAND`, and `CATALOG_USERS` of `email:password`)
+  and renews their tokens through `POST /token/refresh`. BFF of a run takes 1000 requests
+  of an address a second (`BFF_IP_RATE_LIMIT_PER_SECOND`): the harness, its players and
+  k6 all come from 127.0.0.1;
 - the harness places 50 bets a second as `POST /bets` through BFF, with the token of the
   player, for the brand of the run: 100 players in USD, EUR and USDT, 300 each to start with and 5 for one player
   in ten, a top-up of 300 whenever a bet is refused for its money. A bet takes a
   selection of the line as the harness reads it from `line.odds`, with its odds and
   version, whatever its status: suspended, closed and forgotten selections answer
-  `MARKET_SUSPENDED`. The harness publishes one state of a player a second to
-  `player.events`, as player-service will: a fifth of the players blocked, three in ten
-  with a daily limit of 150; one state in twenty sent again and one in twenty older than
-  the one before it. It reads 20 balances and bets a second beside the bets, a bet as the
-  support user of the brand;
+  `MARKET_SUSPENDED`. Once a second a player sets its daily limit through
+  `PUT /me/limits`: three in ten to 150, one in twenty to the limit in force, which
+  writes no version, the rest to none; a player reads its profile through `GET /me`,
+  which must be the one it registered; and a player signs in again by its email through
+  `POST /signin`, whose latency the report gives apart from that of `/me` and judges at
+  its 99th percentile, and whose failures, and those of a renewal, are errors of the
+  run. An eraser places a bet, erases itself with
+  `DELETE /me` (204), is gone from the realm (the admin API finds no user by its
+  login), waits for the tombstone in the projection of wallet-service, and then gets
+  `PLAYER_BLOCKED` for a bet, 404 for `GET /me` and 401 for a sign-in by its email.
+  Five erasers do so halfway through the load; `PLAYER_BLOCKED` comes from them and from
+  the two players who never registered, and no player is blocked otherwise. The harness
+  reads `player.events` from its ends: every version a registration, a change of a limit
+  or an erasure caused must come (`player_events_lost`), and at the end the projection of
+  wallet-service must hold every player at its version, limit and tombstone
+  (`player_projection_mismatches`). It reads 20 balances and bets a second beside the
+  bets, a bet as the support user of the brand;
 - once a second a request without a token must get 401 and one of the support user to a
-  route of players 403, and every 5 s the noisy player sends 30 requests, four at a time, of
+  route of players 403, `GET /balance` and `GET /me`, and every 5 s the noisy player sends 30 requests, four at a time, of
   which the ones over 20 in that second must get 429. A run in which one of the three
   never came fails; a 429 to anyone else counts against `rate_limited_unexpected`;
 - the scenario makes every rule answer: a bet in twenty asks for odds 0.05 above the
@@ -1832,7 +2162,8 @@ a stall. The SSD of the laptop took 1.1 GB and 0.8 GB during the two runs.
   over a run of four minutes, and the scenario keeps a fixed number of matches.
 
 The budgets are in `load/healthz.budgets.json`; a soak profile without any one of the
-eighty-five is refused before it starts. RM-0007 added seven: the slope and the peak of
+ninety-five is refused before it starts; RM-0010 added the last ten, those of
+player-service and the canary (see below). RM-0007 added seven: the slope and the peak of
 the memory and of the goroutines of BFF, 1 MiB/min, 150 MiB, 1 a minute and 300
 goroutines, `rate_limited_unexpected` 0, and two counters of BFF at zero,
 `bff_rate_limit_failures` and `bff_redis_pool_timeouts`: a request its limit let through
@@ -1990,6 +2321,80 @@ few milliseconds. The acceptance soaks of the stage measured 0 waits and 0 s, an
 their smoke, so the budget stays a floor; the run of CI will add its number. The other
 pools keep their share budget (PR-100280).
 
+### player-service and the canary in the soak
+
+Since stage 10 the soak judges player-service like the other services, and ends with the
+canary (T-0015, DEC-100143). Two runs back to back on the laptop, on the code of the pull
+request after `make down && make up`, `load/reports/soak-20261212T084724Z` and
+`soak-20261212T085318Z`, both PASS on all 127 checks of the 103 budgets:
+
+| What | Run 1 | Run 2 | Budget |
+| --- | --- | --- | --- |
+| Players registered / erased | 117 / 5 | 117 / 5 | — |
+| Limits set, of them changed; profiles read | 300, 101; 300 | 299, 100; 299 | — |
+| Versions of the players caused / lost in `player.events` | 223 / 0 | 222 / 0 | lost 0 |
+| Players the projection of wallet-service holds otherwise | 0 | 0 | 0 |
+| `/me` p50 / p95 / p99 / worst, ms | 1.7 / 3.1 / 5.3 / 116.4 | 1.7 / 2.7 / 4.7 / 85.2 | p99 200 |
+| Sign-ins by email through BFF; p50 / p95 / p99 / worst, ms | 424; 24.4 / 34.9 / 40.1 / 45.0 | 423; 23.5 / 34.5 / 37.5 / 46.5 | p99 1000 |
+| Footprint of player-service: peak, MiB; slope, MiB/min | 23.9; -0.03 | 24.2; 0.66 | 100; 1 |
+| RSS of player-service: peak, MiB; slope, MiB/min | 43.2; 0.19 | 43.9; 1.18 | no budget on macOS |
+| Heap in use of player-service: peak, MiB; slope, MiB/min | 16.8; -0.67 | 15.3; 0.37 | —; 1 |
+| Goroutines of player-service: peak; slope | 22; 0 | 23; 0 | 300; 1 |
+| Outbox of player-service, oldest, s | 0.006 | 0 | 1 |
+| Pool `player`: peak share; acquires waited, s | 40%; 0 | 40%; 0 | wait 1 |
+| PgBouncer `player/player`, worst wait, ms | 0 | 0 | 100 |
+| Canary: hits of the marker in 6 forms, in 44 sources | 0 | 0 | 0 |
+
+**Memory is the footprint on macOS and the RSS on Linux** (PR-100308). Every process the
+soak judges — wallet-service, line-service, feed-simulator, BFF, realtime-service,
+settlement-service and player-service — is judged on the peak and the slope of its
+memory, `*memory_peak_mib` and `*memory_slope_mib_per_min` in the budgets. On macOS the
+harness reads the physical footprint of each, `footprint -f bytes --noCategories -p PID`,
+every 5 s in a goroutine of its own outside the samples, which take the latest value; on
+Linux, and so in CI, the memory is the RSS of `/metrics`, as before. On macOS the report
+shows the RSS too, without a budget. Every process has a budget on the slope of its Go
+heap in use as well, `go_memstats_heap_inuse_bytes`, 1 MiB/min on both systems
+(`*heap_slope_mib_per_min`, in the soak: ADR-001 judges memory on runs of five minutes
+or more, and the smoke has no memory budget). The reason is the investigation of stage 10:
+the RSS of player-service climbed on the laptop at 0.29 to 2.06 MiB/min over the last two
+thirds of a soak, above the budget of 1 in nine of seventeen runs, without a leak — its
+live heap in heap profiles stood at 5.9 to 8.6 MiB, `TestTheServiceKeepsNoMemoryPerCall`
+holds it at 2.4 to 2.7 MiB after 6200 calls, and its footprint stood after the first two
+minutes of the load while its RSS rose. The Go runtime returns pages with
+`madvise(MADV_FREE_REUSABLE)`, which macOS takes out of the footprint at once and keeps in
+`resident_size`, the RSS of client_golang, until it needs the memory. The second run above
+shows it again: an RSS slope of 1.18 against a footprint slope of 0.66 and a heap slope
+of 0.37. A warm-up of player-service before the load was tried in nine runs and did not
+help, and is not in the harness. In the two runs the footprints peaked at 17.0 to
+25.3 MiB and sloped at -0.03 to 0.66 MiB/min, the heaps peaked at 5.6 to 16.8 MiB and
+sloped at -0.67 to 0.37 MiB/min. In each run one sample of realtime-service and one of
+settlement-service had no footprint yet when it was taken, which the report counts.
+
+**The sign-in is measured under the load.** Every player-type user of a run signs up and
+in through BFF, as above, and at the rate of the players one signs in again by its email;
+its latency is judged at its 99th percentile, 1000 ms at the most until runs of CI set
+it, and a failure of a sign-in or of a renewal is an error of the run.
+
+**An email of nobody takes as long as a wrong password.** On the stand, one BFF and one
+player-service against the Keycloak of the stand, 50 sign-ins with an email of nobody and
+50 with a wrong password of 50 players, one after the other in turn, four a second: the
+medians are 52.8 and 54.3 ms, the 90th percentiles 56.2 and 56.7 ms and the means 50.3
+and 49.3 ms, and all 100 answers have one body. Both paths read the lock in Redis and ask
+the realm once with the password given; only a wrong password counts towards its lock, one
+more write to Redis.
+
+The canary searched, in each run, the 7 logs of the services; every span the Collector
+wrote during the run; every topic of Kafka from its start; every table of every schema;
+the database of Keycloak, the files of its H2 in its container, read through `docker
+compose exec` (PR-100303), 11.0 to 11.5 MB a run, which must hold at least one login of
+the run, a `player_id` the run made, or the canary fails; and the log of the Keycloak
+container, `docker compose logs keycloak`, 0.6 to 1.0 MB. Put an email with the marker
+into the login of each player, and a smoke run finds it 1809 times in Keycloak and fails.
+The marker is the run token as it is, in lower-case hex and in the stable core of base64,
+standard and URL, at each of its three places in a group of three bytes. The Collector
+wrote 4.8 MiB of compressed spans a run to `load/reports/spans/spans.json`; it renames a
+file of 100 MB and keeps ten such, and the harness deletes those at the start of a run.
+
 ### The laptop under the pipeline
 
 Until this stage the PostgreSQL of the stand flushed its WAL to the disk at every commit.
@@ -2115,6 +2520,8 @@ judges such a file by its modification time and a checkout makes it new.
 | `cmd/wallet/`, `internal/wallet/app/` | The `wallet` service: the gRPC API with the health service, an HTTP server with `/healthz` and `/metrics`, the three pools of PostgreSQL connections, the reader of `line.odds`, the relay, the consumers of `player.events` and `settlement.events`, the checks of the ledger and the cleanup of the keys. |
 | `internal/wallet/betting/` | The bets: `PlaceBet`, `VoidBet` and the other calls of `WalletService`, the copy of the line, the projection of the players, the settlements, their SQL in `queries.sql`. |
 | `internal/wallet/ledger/` | The ledger: the seven operations, the balances, their SQL in `queries.sql`, the reconciliation. |
+| `cmd/player/`, `internal/player/` | player-service: `PlayerService`, the sealed fields, the index and the journal, the relay of `player.events`, `/healthz` and `/metrics`; its migrations and how sqlc turns its queries into Go code. |
+| `pkg/pii/` | The encryption, the blind index and the masks of personal data. |
 | `cmd/settlement/`, `internal/settlement/` | settlement-service: the results and their jobs, the projection of the accepted bets, the payout, the relay, `/healthz` and `/metrics`; its migrations and how sqlc turns its queries into Go code. |
 | `cmd/dlq/` | `bin/dlq`: the list of a dead-letter topic and the replay of its messages. |
 | `internal/wallet/migrations/`, `internal/wallet/sqlc.yaml` | The migrations of the service, and how sqlc turns its queries into Go code. |
@@ -2122,7 +2529,7 @@ judges such a file by its modification time and a checkout makes it new.
 | `cmd/feed-simulator/`, `internal/feedsim/` | The feed simulator: the scenario of a seed and the publisher at its rate. |
 | `cmd/bff/`, `internal/bff/` | BFF: the REST API, the tokens and the rights of the roles, the limit of requests, the catalog, the calls of the wallet and the tickets. |
 | `cmd/realtime/`, `internal/realtime/` | realtime-service: the handshake by ticket, the two goroutines of a connection, the hub with its topics, the copy of the line and the readers of `line.odds` and of the personal events. |
-| `e2e/` | The tests that put a request through more than one service: a bet as one trace from REST to the ledger, a bet taken while realtime-service is down, and bets settled across a killed settlement-service. |
+| `e2e/` | The tests that put a request through more than one service: a bet as one trace from REST to the ledger, a bet taken while realtime-service is down, bets settled across a killed settlement-service, an erasure that leaves the money whole and bets taken while player-service is down. |
 | `pkg/outbox/` | The outbox: `Add`, the relay, the migrations of its tables, and its contract as tests in `outboxtest/`. |
 | `pkg/inbox/` | The inbox: `Record`, the migration of its table, and its contract as tests in `inboxtest/`. |
 | `pkg/idem/` | The idempotency keys of an API, the migration of their table, and its contract as tests in `idemtest/`. |
