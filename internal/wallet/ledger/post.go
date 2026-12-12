@@ -82,8 +82,9 @@ type operation struct {
 
 // post makes the operation out of the transfers in the transaction of the
 // caller, or returns the operation an earlier call with the same key made,
-// or refuses. Five of the six operations go through it; Resettle works out
-// its transfers only after its key is in, and follows the same steps itself.
+// or refuses. Five of the seven operations go through it; Resettle and Void
+// work out their transfers only after their key is in, and follow the same
+// steps themselves (correct).
 //
 // balances holds the balances of the accounts the caller has locked. Every
 // account that can refuse a debit must be among them.
@@ -146,7 +147,21 @@ func post(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, op operatio
 			return Operation{}, err
 		}
 	}
+	result.BalanceMoved = movesBalance(transfers)
 	return result, nil
+}
+
+// movesBalance reports whether the transfers move money on the cash or the
+// hold account of the player: the two accounts of its balance.
+func movesBalance(transfers []transfer) bool {
+	for _, t := range transfers {
+		for _, a := range []accountRow{t.debit, t.credit} {
+			if !a.isHouse() && (a.kind == accountCash || a.kind == accountHold) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // covered reports whether the accounts hold enough for every debit of the

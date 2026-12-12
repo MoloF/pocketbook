@@ -331,7 +331,7 @@ func TestHouseEntriesMayExceedTheColumn(t *testing.T) {
 }
 
 // The first deposits of players nobody has seen, all at once: neither the
-// cash account of a player nor the house account of the brand exists yet,
+// accounts of a player nor the house account of the brand exist yet,
 // and every call sets out to create them. Each account is created once,
 // every deposit is made, and no call fails over an account another call was
 // still creating.
@@ -390,9 +390,10 @@ func TestFirstDepositsAtOnceOpenTheAccountsOnce(t *testing.T) {
 			for _, wallet := range wallets {
 				wallet.wantBalances(fmt.Sprint(wantCash), "0", "0")
 			}
-			// One cash account for a wallet, one house account of deposits
-			// for a currency of the brand, and nothing else.
-			if got, want := accountsIn(t, first), len(wallets)+len(tt.currencies); got != want {
+			// A cash and a hold account for a wallet, one house account of
+			// deposits for a currency of the brand, and nothing else: a
+			// deposit locks the hold with the cash, and opens it empty.
+			if got, want := accountsIn(t, first), 2*len(wallets)+len(tt.currencies); got != want {
 				t.Errorf("the ledger has %d accounts, want %d: an account was created twice, or one is missing", got, want)
 			}
 			for _, currency := range tt.currencies {

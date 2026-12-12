@@ -125,6 +125,12 @@ func (p *player) resettle(betID uuid.UUID, version int64, payout string) call {
 	}
 }
 
+func (p *player) void(betID uuid.UUID) call {
+	return func(tx pgx.Tx) (Operation, error) {
+		return Void(p.ctx, tx, VoidParams{BrandID: p.brandID, PlayerID: p.playerID, Currency: p.currency, BetID: betID})
+	}
+}
+
 // do makes a call the ledger must accept as a new operation.
 func (p *player) do(c call) Operation {
 	p.t.Helper()
@@ -826,8 +832,10 @@ func TestBalanceInANewCurrencyAppearsWithMoney(t *testing.T) {
 	usdt.wantBalances("0", "0", "0")
 
 	usdt.do(usdt.deposit("7", "first money in USDT"))
-	if kinds := accountsIn("USDT"); len(kinds) != 2 || kinds[0] != "cash" || kinds[1] != "house_deposits" {
-		t.Errorf("after the first deposit the accounts in USDT are %q, want cash and house_deposits", kinds)
+	// The deposit locks the hold with the cash, the two accounts of the
+	// balance, and so opens it empty.
+	if kinds := accountsIn("USDT"); len(kinds) != 3 || kinds[0] != "cash" || kinds[1] != "hold" || kinds[2] != "house_deposits" {
+		t.Errorf("after the first deposit the accounts in USDT are %q, want cash, hold and house_deposits", kinds)
 	}
 	usdt.wantBalances("7", "0", "0")
 	eur.wantBalances("90", "10", "0")

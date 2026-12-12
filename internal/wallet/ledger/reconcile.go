@@ -14,7 +14,8 @@ type Violations struct {
 	// Operations counts the operations whose entries do not sum to zero,
 	// lie on accounts of more than one currency or of more than one brand,
 	// or are a single entry; and the operations without entries, unless
-	// the operation is a resettlement: one that changed nothing has none.
+	// the operation is a resettlement or a void: one that changed nothing
+	// has none.
 	Operations int64
 	// Balances counts the accounts of players whose balance is not the sum
 	// of their entries, and the house accounts whose balance is not zero: a
@@ -43,7 +44,7 @@ func (v Violations) Total() int64 {
 func Reconcile(ctx context.Context, db ledgerdb.DBTX) (Violations, error) {
 	queries := ledgerdb.New()
 
-	operations, err := queries.CountBrokenOperations(ctx, db, string(kindResettlement))
+	operations, err := queries.CountBrokenOperations(ctx, db, []string{string(kindResettlement), string(kindVoid)})
 	if err != nil {
 		return Violations{}, fmt.Errorf("ledger: reconcile: check the entries of the operations: %w", err)
 	}

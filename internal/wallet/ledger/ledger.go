@@ -3,7 +3,7 @@
 // a transfer is two entries with the same amount and opposite signs. Money
 // is never created or lost, it passes from one account to another.
 //
-// The six operations are the rows of the table in MEC-LEDGER:
+// The seven operations are the rows of the table in MEC-LEDGER:
 //
 //	Deposit   house:deposits -> player:cash
 //	Reserve   player:cash    -> player:hold
@@ -11,6 +11,7 @@
 //	Lose      player:hold    -> house:bets
 //	Win       player:hold    -> house:bets (the stake), house:bets -> player:cash (the payout)
 //	Resettle  house:bets     -> player:cash or back: the difference to what was paid
+//	Void      house:bets     -> player:cash or back: the difference to the stake
 //
 // # The contract with the caller
 //
@@ -74,10 +75,11 @@
 // be inserted by anybody.
 //
 //   - The idempotency key is unique. It is stored with a prefix: "deposit:",
-//     "hold:" and "release:" for the first three operations, and "settle:"
-//     with the bet and the version of the result for Lose, Win and Resettle
-//     alike. So a bet is held once and released once, and it is settled
-//     once by one version of the result, whatever the outcome.
+//     "hold:", "release:" and "void:" for four of the operations, and
+//     "settle:" with the bet and the version of the result for Lose, Win
+//     and Resettle alike. So a bet is held once, released once and voided
+//     once, and it is settled once by one version of the result, whatever
+//     the outcome.
 //   - A bet has at most one operation among release, loss and win: the
 //     money held for it leaves the hold once.
 //
@@ -111,13 +113,17 @@
 // # Locks
 //
 // Only rows of wallet.accounts are locked, and only those of the player the
-// operation is about. An operation that changes two of them, or that may
-// have to refuse a debit, locks them first, the smaller id first, whichever
-// is debited. Two operations on the same accounts therefore queue up one
-// behind the other and never wait for each other in a circle. The order
-// holds inside one operation only: a transaction that runs several
-// operations takes the locks of each in turn, and the order of those
-// operations is the caller's to keep.
+// operation is about. Every operation locks both accounts of the balance of
+// the player in its currency, the cash and the hold, before it moves
+// anything, the smaller id first, whichever is debited: the balance is the
+// two of them, and its version is the sum of their versions (MEC-LEDGER,
+// «Версия баланса»). Two operations of one player in one currency
+// therefore queue up one behind the other, never read the same version of
+// the balance and never wait for each other in a circle. The debt account
+// is locked by the debit that changes it, after the two. The order holds
+// inside one operation only: a transaction that runs several operations
+// takes the locks of each in turn, and the order of those operations is the
+// caller's to keep.
 package ledger
 
 import (
@@ -149,6 +155,7 @@ const (
 	kindLoss         operationKind = "loss"
 	kindWin          operationKind = "win"
 	kindResettlement operationKind = "resettlement"
+	kindVoid         operationKind = "void"
 )
 
 // closesHold reports whether an operation of this kind takes the money of a
@@ -199,6 +206,12 @@ type Operation struct {
 	// Repeated is true when an earlier call with the same key made the
 	// operation and this call wrote nothing.
 	Repeated bool
+	// BalanceMoved is true when this call moved money on the cash or the
+	// hold account of the player: the balance has a new state and a greater
+	// version. False for a repeat, and for an operation whose transfers
+	// touch neither, such as a resettlement that took everything back from
+	// the debt.
+	BalanceMoved bool
 }
 
 // DepositParams are the arguments of Deposit.
@@ -247,9 +260,17 @@ func Deposit(ctx context.Context, tx pgx.Tx, p DepositParams) (Operation, error)
 		return Operation{}, err
 	}
 
-	// No account is locked beforehand: a deposit cannot be refused, and the
-	// one balance it changes is locked by the update that credits it.
-	return post(ctx, tx, queries, op, []transfer{{debit: house, credit: cash, amount: p.Amount}}, nil)
+	// A deposit cannot be refused, and still locks the hold too: the two
+	// accounts are the balance its BalanceChanged reports.
+	hold, err := openAccount(ctx, tx, queries, op.kind, who.account(accountHold))
+	if err != nil {
+		return Operation{}, err
+	}
+	balances, err := lockAccounts(ctx, tx, queries, op.kind, cash, hold)
+	if err != nil {
+		return Operation{}, err
+	}
+	return post(ctx, tx, queries, op, []transfer{{debit: house, credit: cash, amount: p.Amount}}, balances)
 }
 
 // ReserveParams are the arguments of Reserve.

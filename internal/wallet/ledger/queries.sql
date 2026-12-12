@@ -103,8 +103,9 @@ VALUES
 --
 -- Operations whose entries break a rule: they do not sum to zero, there is a
 -- single one, they lie on accounts of more than one currency or of more than
--- one brand, or there are none at all. Only an operation of the kind named
--- in the argument may have no entries: a resettlement that changed nothing.
+-- one brand, or there are none at all. Only an operation of a kind named in
+-- the argument may have no entries: a resettlement or a void that changed
+-- nothing.
 -- The currency and the brand of an entry are those of its account; the house
 -- accounts belong to a brand too, so a sound operation has one of each.
 -- name: CountBrokenOperations :one
@@ -117,7 +118,7 @@ FROM (
   GROUP BY t.id
   HAVING coalesce(sum(e.amount), 0) <> 0
       OR count(e.id) = 1
-      OR (count(e.id) = 0 AND t.kind <> sqlc.arg(kind_without_entries)::text)
+      OR (count(e.id) = 0 AND NOT t.kind = ANY(sqlc.arg(kinds_without_entries)::text[]))
       OR count(DISTINCT a.currency) > 1
       OR count(DISTINCT a.brand_id) > 1
 ) AS broken;

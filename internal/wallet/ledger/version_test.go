@@ -10,12 +10,13 @@ import (
 type accountState struct {
 	version int64
 	house   bool
+	kind    accountKind
 }
 
 // accounts reads every account of the brand of the player.
 func (p *player) accounts() map[int64]accountState {
 	p.t.Helper()
-	rows, err := p.pool.Query(p.ctx, `SELECT id, version, owner_id = $2 FROM wallet.accounts WHERE brand_id = $1`, p.brandID, houseOwnerID)
+	rows, err := p.pool.Query(p.ctx, `SELECT id, version, owner_id = $2, kind FROM wallet.accounts WHERE brand_id = $1`, p.brandID, houseOwnerID)
 	if err != nil {
 		p.t.Fatal(err)
 	}
@@ -24,7 +25,7 @@ func (p *player) accounts() map[int64]accountState {
 	for rows.Next() {
 		var id int64
 		var state accountState
-		if err := rows.Scan(&id, &state.version, &state.house); err != nil {
+		if err := rows.Scan(&id, &state.version, &state.house, &state.kind); err != nil {
 			p.t.Fatal(err)
 		}
 		found[id] = state
@@ -62,12 +63,14 @@ func (p *player) entriesOn(op Operation) map[int64]int64 {
 // version by exactly one, and a house account, which keeps no balance,
 // keeps version 0: the version of a balance that BalanceChanged carries
 // grows with every change of the cash or the hold and never goes back. The
-// six operations run in turn, a resettlement that runs the cash dry and puts
-// the rest on the debt among them; after each, the version of every account
-// has grown by the number of its entries in the operation.
+// seven operations run in turn, a resettlement that runs the cash dry and
+// puts the rest on the debt and one that moves only the debt among them;
+// after each, the version of every account has grown by the number of its
+// entries in the operation, and the operation says it moved the balance
+// exactly when it has an entry on the cash or the hold.
 func TestEveryChangeOfABalanceRaisesItsVersionByOne(t *testing.T) {
 	p := newPlayer(t, 4)
-	released, lost, won, held := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	released, lost, won, held, spent := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	steps := []struct {
 		name string
 		call call
@@ -81,13 +84,22 @@ func TestEveryChangeOfABalanceRaisesItsVersionByOne(t *testing.T) {
 		{"win", p.win(won, 1, "20", "50")},
 		{"hold that leaves the cash nearly empty", p.hold(held, "85")},
 		{"resettlement that takes back more than the cash holds", p.resettle(won, 2, "0")},
+		{"resettlement that pays out again", p.resettle(won, 3, "50")},
+		{"hold of all the cash", p.hold(spent, "50")},
+		{"resettlement that takes back from the debt only", p.resettle(won, 4, "0")},
+		{"void of the bet that won", p.void(won)},
+		{"void of the bet that lost", p.void(lost)},
 	}
 	before := p.accounts()
 	for _, step := range steps {
 		op := p.do(step.call)
 		after := p.accounts()
 		entries := p.entriesOn(op)
+		moved := false
 		for id, state := range after {
+			if !state.house && (state.kind == accountCash || state.kind == accountHold) && entries[id] > 0 {
+				moved = true
+			}
 			want := before[id].version + entries[id]
 			if state.house {
 				want = 0
@@ -96,6 +108,9 @@ func TestEveryChangeOfABalanceRaisesItsVersionByOne(t *testing.T) {
 				t.Errorf("%s: account %d (house: %v) has version %d, want %d: %d before and %d entries of the operation",
 					step.name, id, state.house, state.version, want, before[id].version, entries[id])
 			}
+		}
+		if op.BalanceMoved != moved {
+			t.Errorf("%s: BalanceMoved = %v, want %v: the entries of the operation by account are %v", step.name, op.BalanceMoved, moved, entries)
 		}
 		before = after
 	}
