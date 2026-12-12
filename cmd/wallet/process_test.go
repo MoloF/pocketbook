@@ -432,9 +432,10 @@ func startProcess(t *testing.T, env map[string]string) *serviceProcess {
 	createTopics(t)
 	env = maps.Clone(env)
 	for key, value := range map[string]string{
-		"WALLET_GRPC_ADDR":           "127.0.0.1:0",
-		"WALLET_KAFKA_BROKERS":       strings.Join(theStand.KafkaBrokers(t), ","),
-		"WALLET_WORKER_POSTGRES_DSN": env["WALLET_POSTGRES_DSN"],
+		"WALLET_GRPC_ADDR":               "127.0.0.1:0",
+		"WALLET_KAFKA_BROKERS":           strings.Join(theStand.KafkaBrokers(t), ","),
+		"WALLET_WORKER_POSTGRES_DSN":     env["WALLET_POSTGRES_DSN"],
+		"WALLET_SETTLEMENT_POSTGRES_DSN": env["WALLET_POSTGRES_DSN"],
 	} {
 		if _, set := env[key]; !set {
 			env[key] = value
@@ -654,6 +655,7 @@ func TestDefaultsMatchEnvExample(t *testing.T) {
 	defaults, err := configFromEnv([]string{
 		"WALLET_POSTGRES_DSN=" + example["WALLET_POSTGRES_DSN"],
 		"WALLET_WORKER_POSTGRES_DSN=" + example["WALLET_WORKER_POSTGRES_DSN"],
+		"WALLET_SETTLEMENT_POSTGRES_DSN=" + example["WALLET_SETTLEMENT_POSTGRES_DSN"],
 	})
 	if err != nil {
 		t.Fatalf("configFromEnv with the connection strings of .env.example alone: %v", err)
@@ -674,6 +676,8 @@ func TestDefaultsMatchEnvExample(t *testing.T) {
 		{variable: "WALLET_POSTGRES_POOL_MAX_CONNS"},
 		{variable: "WALLET_WORKER_POSTGRES_DSN"},
 		{variable: "WALLET_WORKER_POSTGRES_POOL_MAX_CONNS"},
+		{variable: "WALLET_SETTLEMENT_POSTGRES_DSN"},
+		{variable: "WALLET_SETTLEMENT_POSTGRES_POOL_MAX_CONNS"},
 		{variable: "WALLET_RECONCILE_INTERVAL"},
 		{variable: "WALLET_RECONCILE_TIMEOUT"},
 		{variable: "WALLET_KAFKA_BROKERS"},

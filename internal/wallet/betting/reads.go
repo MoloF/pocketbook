@@ -57,6 +57,7 @@ func (s *Server) GetBet(ctx context.Context, req *walletv1.GetBetRequest) (*wall
 	}
 	bet := betOf(row.ID, row.PlayerID, row.Currency, row.Stake, row.AcceptedAt, row.SettledAt, row.VoidedAt,
 		Selection{ID: row.SelectionID, Odds: row.Odds, OddsVersion: row.OddsVersion})
+	bet.Outcome, bet.Payout, bet.ResultVersion = Outcome(row.Outcome), row.Payout, row.ResultVersion
 	return &walletv1.GetBetResponse{Bet: bet.proto()}, nil
 }
 
@@ -96,8 +97,10 @@ func (s *Server) ListBets(ctx context.Context, req *walletv1.ListBetsRequest) (*
 			return nil, s.internal(ctx, "ListBets", err)
 		}
 		for _, row := range rows {
-			bets = append(bets, betOf(row.ID, row.PlayerID, row.Currency, row.Stake, row.AcceptedAt, row.SettledAt, row.VoidedAt,
-				Selection{ID: row.SelectionID, Odds: row.Odds, OddsVersion: row.OddsVersion}))
+			bet := betOf(row.ID, row.PlayerID, row.Currency, row.Stake, row.AcceptedAt, row.SettledAt, row.VoidedAt,
+				Selection{ID: row.SelectionID, Odds: row.Odds, OddsVersion: row.OddsVersion})
+			bet.Outcome, bet.Payout, bet.ResultVersion = Outcome(row.Outcome), row.Payout, row.ResultVersion
+			bets = append(bets, bet)
 		}
 	} else {
 		rows, err := queries.ListBrandBets(ctx, s.pool, betdb.ListBrandBetsParams{
@@ -107,8 +110,10 @@ func (s *Server) ListBets(ctx context.Context, req *walletv1.ListBetsRequest) (*
 			return nil, s.internal(ctx, "ListBets", err)
 		}
 		for _, row := range rows {
-			bets = append(bets, betOf(row.ID, row.PlayerID, row.Currency, row.Stake, row.AcceptedAt, row.SettledAt, row.VoidedAt,
-				Selection{ID: row.SelectionID, Odds: row.Odds, OddsVersion: row.OddsVersion}))
+			bet := betOf(row.ID, row.PlayerID, row.Currency, row.Stake, row.AcceptedAt, row.SettledAt, row.VoidedAt,
+				Selection{ID: row.SelectionID, Odds: row.Odds, OddsVersion: row.OddsVersion})
+			bet.Outcome, bet.Payout, bet.ResultVersion = Outcome(row.Outcome), row.Payout, row.ResultVersion
+			bets = append(bets, bet)
 		}
 	}
 

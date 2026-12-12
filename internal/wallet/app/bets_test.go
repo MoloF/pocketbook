@@ -290,13 +290,14 @@ func TestBackgroundCannotTakeTheConnectionsOfBets(t *testing.T) {
 	// The check of the ledger and the cleanup of the keys every 100 ms: a
 	// pass that waits shows within the hold.
 	service := startService(t, Config{
-		TracesEndpoint:    "http://" + closedAddr(t) + "/v1/traces",
-		ShutdownTimeout:   10 * time.Second,
-		PostgresDSN:       bouncer.DSN("wallet"),
-		WorkerPostgresDSN: bouncer.DSN("wallet_worker"),
-		ReconcileInterval: 100 * time.Millisecond,
-		topics:            topics,
-		keyCleanup:        100 * time.Millisecond,
+		TracesEndpoint:        "http://" + closedAddr(t) + "/v1/traces",
+		ShutdownTimeout:       10 * time.Second,
+		PostgresDSN:           bouncer.DSN("wallet"),
+		WorkerPostgresDSN:     bouncer.DSN("wallet_worker"),
+		SettlementPostgresDSN: bouncer.DSN("wallet_settlement"),
+		ReconcileInterval:     100 * time.Millisecond,
+		topics:                topics,
+		keyCleanup:            100 * time.Millisecond,
 	})
 	wallet, health := clients(t, service)
 	waitFor(t, "the service serving", func() bool { return servingStatus(t, health) == healthpb.HealthCheckResponse_SERVING })

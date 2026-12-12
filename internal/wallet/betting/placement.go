@@ -304,12 +304,16 @@ func (s *Server) betAccepted(brandID uuid.UUID, bet Bet) (outbox.Event, error) {
 // balanceChanged is the event of a balance an operation of the ledger left,
 // with the version of the balance, keyed by the player.
 func (s *Server) balanceChanged(brandID, playerID uuid.UUID, balance ledger.Balance, op ledger.Operation, reason walletv1.BalanceChangeReason) (outbox.Event, error) {
+	return balanceChangedEvent(s.cfg.Topics.Wallet, brandID, playerID, balance, op, reason)
+}
+
+func balanceChangedEvent(topic string, brandID, playerID uuid.UUID, balance ledger.Balance, op ledger.Operation, reason walletv1.BalanceChangeReason) (outbox.Event, error) {
 	eventID, err := uuid.NewV7()
 	if err != nil {
 		return outbox.Event{}, fmt.Errorf("make the id of the event: %w", err)
 	}
 	return outbox.Event{
-		Topic: s.cfg.Topics.Wallet,
+		Topic: topic,
 		Key:   playerID.String(),
 		Message: &walletv1.BalanceChanged{
 			Envelope:   envelope(eventID, balance.Version, brandID, op.CreatedAt),

@@ -440,6 +440,9 @@ func TestConfigValidate(t *testing.T) {
 		{name: "negative pool size", change: func(cfg *Config) { cfg.PostgresPoolMaxConns = -1 }, wantErr: "WALLET_POSTGRES_POOL_MAX_CONNS: must be positive"},
 		{name: "pool of one connection", change: func(cfg *Config) { cfg.PostgresPoolMaxConns = 1 }},
 		{name: "zero pool size of the background", change: func(cfg *Config) { cfg.WorkerPostgresPoolMaxConns = 0 }, wantErr: "WALLET_WORKER_POSTGRES_POOL_MAX_CONNS: must be positive"},
+		{name: "zero pool size of the settlements", change: func(cfg *Config) { cfg.SettlementPostgresPoolMaxConns = 0 }, wantErr: "WALLET_SETTLEMENT_POSTGRES_POOL_MAX_CONNS: must be at least 2"},
+		{name: "a pool of the settlements with no connection to keep free", change: func(cfg *Config) { cfg.SettlementPostgresPoolMaxConns = 1 }, wantErr: "WALLET_SETTLEMENT_POSTGRES_POOL_MAX_CONNS: must be at least 2"},
+		{name: "a pool of the settlements of two", change: func(cfg *Config) { cfg.SettlementPostgresPoolMaxConns = 2 }},
 		{name: "no Kafka", change: func(cfg *Config) { cfg.KafkaBrokers = nil }, wantErr: "WALLET_KAFKA_BROKERS: at least one address is needed"},
 		{name: "zero line staleness", change: func(cfg *Config) { cfg.LineStaleAfter = 0 }, wantErr: "WALLET_LINE_STALE_AFTER: must be positive"},
 		{name: "no currency", change: func(cfg *Config) { cfg.Currencies = nil }, wantErr: "WALLET_CURRENCIES, WALLET_STAKE_MIN, WALLET_STAKE_MAX, WALLET_IDEMPOTENCY_TTL or WALLET_IDEMPOTENCY_WAIT: currencies: at least one is needed"},
@@ -492,6 +495,9 @@ func withDatabase(t *testing.T, cfg Config) Config {
 	if cfg.WorkerPostgresDSN == "" {
 		cfg.WorkerPostgresDSN = cfg.PostgresDSN
 	}
+	if cfg.SettlementPostgresDSN == "" {
+		cfg.SettlementPostgresDSN = cfg.PostgresDSN
+	}
 	if cfg.KafkaBrokers == nil {
 		cfg.KafkaBrokers = theStand.KafkaBrokers(t)
 	}
@@ -512,6 +518,9 @@ func withDefaults(cfg Config) Config {
 	}
 	if cfg.WorkerPostgresPoolMaxConns == 0 {
 		cfg.WorkerPostgresPoolMaxConns = 4
+	}
+	if cfg.SettlementPostgresPoolMaxConns == 0 {
+		cfg.SettlementPostgresPoolMaxConns = 4
 	}
 	if cfg.ReconcileInterval == 0 {
 		cfg.ReconcileInterval = time.Minute
@@ -572,14 +581,17 @@ func newTopics(t *testing.T) topics {
 	defer cancel()
 	const partitions = 3
 	made := topics{
-		bets:    theStand.NewTopic(ctx, t, partitions),
-		wallet:  theStand.NewTopic(ctx, t, partitions),
-		line:    theStand.NewTopic(ctx, t, partitions),
-		players: theStand.NewTopic(ctx, t, partitions),
+		bets:        theStand.NewTopic(ctx, t, partitions),
+		wallet:      theStand.NewTopic(ctx, t, partitions),
+		line:        theStand.NewTopic(ctx, t, partitions),
+		players:     theStand.NewTopic(ctx, t, partitions),
+		settlements: theStand.NewTopic(ctx, t, partitions),
 	}
 	made.playersGroup = "wallet-player-" + made.players
+	made.settlementsGroup = "wallet-settlement-" + made.settlements
 	theStand.CreateTopic(ctx, t, made.line+kafkax.DLQSuffix, partitions)
 	theStand.CreateTopic(ctx, t, made.players+kafkax.DLQSuffix, partitions)
+	theStand.CreateTopic(ctx, t, made.settlements+kafkax.DLQSuffix, partitions)
 	return made
 }
 
