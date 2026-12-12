@@ -3,9 +3,12 @@
 A bet acceptance and settlement core in Go. The project rests on one rule: money and
 events are neither lost nor duplicated, whatever fails.
 
-**Status: stage 8 of 11, realtime.** A client sees the line and its own events over
-WebSocket from `realtime`, which the core neither calls nor waits for. A bet goes from a
-REST request to a posting in the ledger:
+**Status: stage 9 of 11, settlement.** A bet ends in its payout: `settlement-service`
+settles the accepted bets of a market by every version of its result, and
+`wallet-service` moves only the difference to what a bet has paid, so a corrected result
+and a late event change neither the status nor the money (see [Settlement](#settlement)).
+A client sees the line and its own events over WebSocket from `realtime`, which the core
+neither calls nor waits for. A bet goes from a REST request to a posting in the ledger:
 `bff` takes the request with a token of Keycloak, checks the role and the limit of the
 player and calls `wallet-service` over gRPC in one trace. `feed-simulator` publishes a
 reproducible feed of odds and results, `line-service` turns it into the line in memory,
@@ -15,11 +18,16 @@ and of the player, and writes the idempotency key, the bet, the hold of its stak
 events `BetAccepted` and `BalanceChanged` in one transaction; Kafka starts after the
 answer. What works:
 
-- a local stand in one command: PostgreSQL with the schemas, the role and the tables of
-  `wallet-service`, PgBouncer in transaction mode, Kafka with the seven topics of the
-  services and the dead-letter topics of their consumers, Redis with a user and a pool
-  of its own for every program, Keycloak with the realm `pocketbook` and the
-  observability stack;
+- a local stand in one command: PostgreSQL with the schemas, the roles and the tables of
+  `wallet-service` and `settlement-service`, PgBouncer in transaction mode, Kafka with
+  the seven topics of the services and the dead-letter topics of their consumers, Redis
+  with a user and a pool of its own for every program, Keycloak with the realm
+  `pocketbook` and the observability stack;
+- settlement-service, `internal/settlement`: the results of the feed with their versions,
+  the projection of the accepted bets from `bet.events`, a job per version that settles
+  the bets of a market a page at a time, `BetSettled` through the outbox, a late bet
+  settled on arrival; `bin/dlq` lists a dead-letter topic and sends its messages back
+  (see [Settlement](#settlement));
 - BFF, `internal/bff`: the REST API of the stage, tokens of Keycloak checked by keys
   held in memory, the table of the rights of the four roles, a limit of requests per
   player in Redis, the catalog from Redis, the calls of `wallet-service` and the tickets
@@ -30,19 +38,21 @@ answer. What works:
   closed with 1013, the personal events of `bet.events` and `wallet.events` for their
   player and brand only, and a stop that closes every client with 1001; no database, no
   Redis, no gRPC (see [Realtime](#realtime));
-- the ledger, `internal/wallet/ledger`: double-entry accounts in `numeric(36,18)`, six
+- the ledger, `internal/wallet/ledger`: double-entry accounts in `numeric(36,18)`, seven
   operations, each idempotent by its key, a balance per player and currency, and the
   money type `pkg/money` that has no float in it;
 - the bets, `internal/wallet/betting`: the gRPC API `PlaceBet`, `GetBet`, `ListBets`,
-  `GetBalance` and `Deposit`, the rules of a bet with their six refusals, the copy of the
-  line in memory read from `line.odds` and the projection of the players in
-  `bet.player_projection` read from `player.events` (see [Bets](#bets));
+  `VoidBet`, `GetBalance` and `Deposit`, the rules of a bet with their six refusals, the
+  copy of the line in memory read from `line.odds`, the projection of the players in
+  `bet.player_projection` read from `player.events`, and the settlements of
+  `settlement.events` applied under the lock of the row of a bet (see [Bets](#bets));
 - the shared packages: `pkg/outbox` writes an event in the transaction of the change it
   tells of and a relay carries it to Kafka, `pkg/kafkax` is the producer and a consumer
   that keeps the order of a key over several workers, `pkg/inbox` keeps a consumer from
   processing an event twice, `pkg/idem` keeps the idempotency keys of an API, `pkg/latch`
   keeps a status as a projection of its latches. `wallet-service` runs the relay and the
-  consumer of `player.events` itself, on a pool of connections of its own;
+  consumer of `player.events` itself, on a pool of connections of its own, and the
+  consumer of `settlement.events` on another;
 - the service checks the invariants of the ledger in the background and publishes what
   it finds as metrics, next to `/healthz`, `/metrics`, a trace for every HTTP request and
   JSON logs that carry the trace identifiers; a watchdog reports a loop that hangs;
@@ -116,14 +126,15 @@ something already answers there, so a service started by hand has to be stopped 
 
 | Command | What it does |
 | --- | --- |
-| `make up` | Starts the local stand, declares its Kafka topics, then applies the migrations with `make migrate`. Returns 0 only when all ten containers are ready, the nine topics are as declared and the migrations are applied. See [Topics](#topics) and [PgBouncer](#pgbouncer-and-the-limits-of-the-connections). |
+| `make up` | Starts the local stand, declares its Kafka topics, then applies the migrations with `make migrate`. Returns 0 only when all ten containers are ready, the thirteen topics are as declared and the migrations of both services are applied. See [Topics](#topics) and [PgBouncer](#pgbouncer-and-the-limits-of-the-connections). |
 | `make down` | Removes the containers of the stand, their data and its network. |
 | `make test` | Generates the Go code of the contracts into `gen/` and the code of the SQL queries, then `go test -race ./...`. Needs Docker. See [Tests](#tests). |
 | `make lint` | Generates the same code; then golangci-lint with the import boundaries, a proof that every fixture breaking a boundary is rejected, and a proof that every call that builds money from a float or turns it into one is rejected; then `terraform fmt -check`, `terraform validate` and tflint for `infra/`. |
 | `make proto` | Generates the same code, then `buf lint` and `buf breaking` against the local branch `main`. See [Contracts](#contracts). |
 | `make migrate` | For every `internal/<service>/migrations/`: applies with goose the migrations of the shared packages the service uses, then those of the service, each as a history of its own in the schema of the service, by the connection string of the migrations, to PostgreSQL directly. With nothing new to apply it says so, once a history, and returns 0. Needs `make up`, which also calls it. See [Migrations](#migrations). |
-| `make load` | Smoke profile: starts line-service, feed-simulator at 20 updates/s, wallet-service and BFF, and makes the brand and the players of the run in Keycloak; 30 s of `GET /catalog/events` through BFF at 20 requests/s and 10 bets a second as `POST /bets` through BFF against the line the harness reads from `line.odds`, with the players it publishes; then 6 s until the last sample, the end of the feed, the comparison of the catalog and the wait for an empty line, about two minutes in all. Sixteen budgets: zero errors of the requests and of the calls of the API, no key with two answers, no event lost or with a second effect, zero violations of the ledger invariants, a last successful check of them no older than 15 s, no stall of a watchdog, no message sent to a dead-letter topic by any consumer group, no client waiting over 100 ms for a server connection in any pool of PgBouncer, no update of the feed lost, no version of the line that goes back, no difference between the catalog and the line, no 429 to a player of the scenario, no request the limit of BFF let through uncounted because Redis did not answer or no connection of its pool was free in time; and every rule of `PlaceBet` but `LINE_STALE` has to answer once, and BFF has to answer 401, 403 and 429 where the scenario asks for them. Generates the code first. Needs `make up`. |
-| `make load PROFILE=soak` | Soak run: the same chain, 5 minutes of 100 requests/s, 50 bets and 100 updates of the feed a second; a report in `load/reports/`, a non-zero exit code when one of the fifty-eight budgets is exceeded. Needs `make up`. See [Soak numbers](#soak-numbers). |
+| `make load` | Smoke profile: starts line-service, feed-simulator at 20 updates/s with 5 % of its results corrected by a second version, wallet-service, settlement-service and BFF, and makes the brand and the players of the run in Keycloak; 30 s of `GET /catalog/events` through BFF at 20 requests/s and 10 bets a second as `POST /bets` through BFF against the line the harness reads from `line.odds`, with the players it publishes; then 6 s until the last sample, the end of the feed, the comparison of the catalog and the wait for an empty line, about two minutes in all. Twenty-three budgets: zero errors of the requests and of the calls of the API, no key with two answers, no event lost or with a second effect, zero violations of the ledger invariants, a last successful check of them no older than 15 s, no stall of a watchdog, no message sent to a dead-letter topic by any consumer group, no client waiting over 100 ms for a server connection in any pool of PgBouncer, no update of the feed lost, no version of the line that goes back, no difference between the catalog and the line, no 429 to a player of the scenario, no request the limit of BFF let through uncounted because Redis did not answer or no connection of its pool was free in time, no bet of a closed market left without its latest result or a void, no bet whose money differs from its target, no settlement applied over a newer one; and every rule of `PlaceBet` but `LINE_STALE` has to answer once, a bet has to be settled again by a correction and voided before and after its settlement, and BFF has to answer 401, 403 and 429 where the scenario asks for them. Generates the code first. Needs `make up`. |
+| `make load PROFILE=soak` | Soak run: the same chain, 5 minutes of 100 requests/s, 50 bets and 100 updates of the feed a second; a report in `load/reports/`, a non-zero exit code when one of the eighty-five budgets is exceeded. Needs `make up`. See [Soak numbers](#soak-numbers). |
+| `make dlq` | Builds `bin/dlq`, which lists a dead-letter topic and sends its messages back to their topic (see [Settlement](#settlement)). |
 | `make infra-up` | Creates the kind cluster `pocketbook` through Terraform and returns 0 only when its node is Ready. |
 | `make infra-down` | Removes the cluster. |
 
@@ -161,33 +172,52 @@ A service reaches PostgreSQL only through PgBouncer, in transaction mode: a serv
 connection is lent to a client for one transaction and taken back at its end, so a
 service keeps nothing in a session; `SET LOCAL` inside a transaction is the one setting
 it makes. The migrations do not go through it: `make migrate` connects to PostgreSQL
-directly. The role is one and so is its password; the connection strings are four.
-`wallet-service` has two: `WALLET_POSTGRES_DSN` for its requests, to the alias `wallet`,
-and `WALLET_WORKER_POSTGRES_DSN` for its background work, to the alias `wallet_worker`:
-the relay of the outbox, the check of the ledger, the handlers of `player.events` and the
-cleanup of the idempotency keys cannot take the connections bets are placed with
-(DEC-100110). `WALLET_POSTGRES_MIGRATE_DSN` goes to PostgreSQL directly. The load harness
-has `WALLET_LOAD_POSTGRES_DSN`, to an alias of its own, `wallet_load`: it runs under the
-role of the service, and must not take the connections of the service either.
+directly. A service has one role and one password; the connection strings of the role
+`wallet` are five. `wallet-service` has three: `WALLET_POSTGRES_DSN` for its requests, to
+the alias `wallet`, `WALLET_WORKER_POSTGRES_DSN` for its background work, to the alias
+`wallet_worker`, and `WALLET_SETTLEMENT_POSTGRES_DSN` for the handlers of
+`settlement.events`, to the alias `wallet_settlement`: the relay of the outbox, the check
+of the ledger, the handlers of `player.events` and the cleanup of the idempotency keys
+cannot take the connections bets are placed with (DEC-100110), and a burst of
+settlements after a large match takes neither (DEC-100137). `WALLET_POSTGRES_MIGRATE_DSN`
+goes to PostgreSQL directly. The load harness has `WALLET_LOAD_POSTGRES_DSN`, to an alias
+of its own, `wallet_load`: it runs under the role of the service, and must not take the
+connections of the service either. The role `settlement` has two:
+`SETTLEMENT_POSTGRES_DSN`, to its alias `settlement`, and
+`SETTLEMENT_POSTGRES_MIGRATE_DSN`, to PostgreSQL directly.
 
 Every role has limits of its own on every layer, written out and not left to a default,
 so that no service can take the connections of another, and every client of a role has
 its own within those of the role. There is no reserve pool: a limit is the most a client
 gets. Every alias belongs to one user: `deploy/compose/pgbouncer/pg_hba.conf` lets the
-user `wallet` in to its three aliases and the account of the console in to the console,
-and refuses anyone else, so the limits of an alias are those of one user. The aliases of
-a user fit into the limits of the user, and the users into `max_client_conn` of
-PgBouncer. For the role `wallet`:
+user `wallet` in to its four aliases, the user `settlement` in to its one and the account
+of the console in to the console, and refuses anyone else, so the limits of an alias are
+those of one user. The aliases of a user fit into the limits of the user, and the users
+into `max_client_conn` of PgBouncer. For the role `wallet`:
 
 | Layer | Where | Limit |
 | --- | --- | --- |
 | Pool of the requests of wallet-service | `WALLET_POSTGRES_POOL_MAX_CONNS` | 10 connections a replica |
-| Pool of the background of wallet-service | `WALLET_WORKER_POSTGRES_POOL_MAX_CONNS` | 4 connections a replica: the relay, the check of the ledger, two handlers of `player.events` |
+| Pool of the background of wallet-service | `WALLET_WORKER_POSTGRES_POOL_MAX_CONNS` | 4 connections a replica: the relay, the check of the ledger, two handlers of `player.events`, the cleanup of the keys and a scrape of `/metrics`, whose metrics of the outbox query its table |
+| Pool of the settlements of wallet-service | `WALLET_SETTLEMENT_POSTGRES_POOL_MAX_CONNS` | 4 connections a replica: 3 handlers of `settlement.events` at once, one connection kept free, so that a connection held past its handler shows in the share of the pool in use |
 | Alias `wallet` in PgBouncer | `deploy/compose/pgbouncer/pgbouncer.ini` | 40 clients (4 replicas of 10), 10 server connections |
 | Alias `wallet_worker` in PgBouncer | same | 16 clients (4 replicas of 4), 4 server connections |
+| Alias `wallet_settlement` in PgBouncer | same | 16 clients (4 replicas of 4), 4 server connections |
 | Alias `wallet_load` in PgBouncer | same | 48 clients, 28 server connections |
-| User `wallet` in PgBouncer | same | 104 clients, 42 server connections: its three aliases together |
-| Role `wallet` in PostgreSQL | `deploy/compose/postgres/init.sh` | `CONNECTION LIMIT 44`: the 42 of PgBouncer and 2 for the migrations |
+| User `wallet` in PgBouncer | same | 120 clients, 46 server connections: its four aliases together |
+| Role `wallet` in PostgreSQL | `deploy/compose/postgres/init.sh` | `CONNECTION LIMIT 48`: the 46 of PgBouncer and 2 for the migrations |
+
+For the role `settlement`:
+
+| Layer | Where | Limit |
+| --- | --- | --- |
+| Pool of settlement-service | `SETTLEMENT_POSTGRES_POOL_MAX_CONNS` | 10 connections a replica: 2 handlers of `feed.results`, 4 of `bet.events`, the relay and the cleanup of the outbox, 8 in all; a scrape of `/metrics` takes one more for the query behind `outbox_pending_rows` and `outbox_oldest_age_seconds`. The service refuses to start with handlers that do not fit |
+| Alias `settlement` in PgBouncer | `deploy/compose/pgbouncer/pgbouncer.ini` | 40 clients (4 replicas of 10), 10 server connections |
+| User `settlement` in PgBouncer | same | 40 clients, 10 server connections |
+| Role `settlement` in PostgreSQL | `deploy/compose/postgres/init.sh` | `CONNECTION LIMIT 12`: the 10 of PgBouncer and 2 for the migrations |
+
+`max_client_conn` is 186: the clients of the users, 120 + 40, 20 kept for player-service
+and 5 for the console.
 
 PostgreSQL has `max_connections` 100, 3 of them kept for the account of the stand; the
 limits of all the roles leave at least 10 of the rest free. A client that waits 5 s for a
@@ -232,9 +262,10 @@ One Redis serves every program of the stand that needs it (DEC-100116); `line-se
 is its first writer, with the catalog of the line under the keys `catalog:*`. Its limits
 are written out in `deploy/compose/redis/redis.conf`: `maxclients` 32, `maxmemory` 64mb
 with `noeviction`, an output buffer of a client cut at 16 MB at once or 8 MB for 30 s, no
-snapshot and no append-only file. What one server does not give is isolation: until
-stage 7 a program can take the memory or the connections of another, and that risk is
-accepted.
+snapshot and no append-only file. What one server does not give is isolation: a program
+can take the memory or the connections of another, and that risk is accepted until one
+of them becomes the bottleneck (DEC-100116). settlement-service has no user and no pool
+of Redis.
 
 A program logs in as an ACL user of its own, `deploy/compose/redis/users.acl`, with the
 keys it may touch and the commands it may run; `start.sh` writes the file with the
@@ -245,11 +276,12 @@ passwords of `.env` when the container starts. Pub/sub is open to nobody.
 | `default` | none | `PING`: the healthcheck, without a password | — |
 | `line` | `catalog:*` | `PING`, `GET`, `SET`, `DEL`, `MULTI`, `EXEC`, `DISCARD` | `LINE_REDIS_POOL_SIZE` 4 |
 | `line_load` | `catalog:*` | `PING`, `GET`, `MGET`, `INFO`: the load harness reads the catalog and the memory of the server | `LINE_LOAD_REDIS_POOL_SIZE` 2 |
+| `bff` | `catalog:*` to read, `ratelimit:*` | `PING`, `GET`, `MGET`, `INCR`, `PEXPIRE`, `MULTI`, `EXEC`, `DISCARD`: BFF reads the catalog and keeps the counters of its limit of requests | `BFF_REDIS_POOL_SIZE` 8 |
 | `admin` | all | all: the job `stand` of CI and the tests | `ADMIN_REDIS_POOL_SIZE` 1 |
 
 Redis limits the clients of the whole server and not those of a user, so the pools are
-counted out: 4 + 2 + 1 = 7 of the 28 that `maxclients` leaves once 4 are kept for the
-healthcheck and a `redis-cli`. `TestRedisLimitsOfTheStand` in `pkg/standtest` reads
+counted out: 4 + 2 + 8 + 1 = 15 of the 28 that `maxclients` leaves once 4 are kept for
+the healthcheck and a `redis-cli`. `TestRedisLimitsOfTheStand` in `pkg/standtest` reads
 `compose.yaml`, `redis.conf`, `users.acl` and `.env.example` and fails when a limit is
 missing, the server keeps data, `default` may do more than `PING`, a user other than
 `admin` has every key or every command, a user has no pool or no password variable, or
@@ -261,8 +293,9 @@ asks the running server once more.
 
 `make up` declares the seven topics of the services (the table in
 [Contracts](#contracts)) and the dead-letter topics of the consumers that run:
-`player.events.dlq` and `line.odds.dlq` of `wallet-service`, `feed.odds.dlq` and
-`feed.results.dlq` of `line-service`. Once the broker is ready, it runs
+`player.events.dlq`, `line.odds.dlq` and `settlement.events.dlq` of `wallet-service`,
+`feed.odds.dlq` and `feed.results.dlq` of `line-service`, `feed.results.dlq` and
+`bet.events.dlq` of `settlement-service`: thirteen in all. Once the broker is ready, it runs
 `deploy/compose/kafka/topics.sh` inside the Kafka container.
 
 - Every topic has 12 partitions and one replica. `line.odds` and `player.events` are
@@ -283,8 +316,10 @@ asks the running server once more.
 - The broker creates no topic by itself (`KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"` in
   `compose.yaml`). A mistyped name in a client is an error, not a new topic with the
   defaults of the broker.
-- A dead-letter topic comes with the first consumer that needs it, and a retry topic
-  is not declared yet.
+- A dead-letter topic comes with the first consumer that needs it. There is no retry
+  topic: a temporary failure is tried again in place, and the later messages of its key
+  wait, so the order of a key holds (DEC-100135). `bin/dlq` lists a dead-letter topic and
+  sends its messages back to their topic (see [Settlement](#settlement)).
 
 ### kind through Terraform: the full stand
 
@@ -342,6 +377,8 @@ environment only.
 | `WALLET_POSTGRES_POOL_MAX_CONNS` | `10` | Most connections the pool of the requests opens; above zero. PgBouncer lets in 40 clients of the alias `wallet`, room for 4 replicas. |
 | `WALLET_WORKER_POSTGRES_DSN` | `postgres://wallet:wallet@127.0.0.1:6432/wallet_worker?sslmode=disable` | **Required, no default in the code.** Connection string of the background work of the service, to the alias `wallet_worker`. `make load` gives it to the service it starts. |
 | `WALLET_WORKER_POSTGRES_POOL_MAX_CONNS` | `4` | Most connections the pool of the background opens; above zero. PgBouncer lets in 16 clients of the alias, room for 4 replicas. |
+| `WALLET_SETTLEMENT_POSTGRES_DSN` | `postgres://wallet:wallet@127.0.0.1:6432/wallet_settlement?sslmode=disable` | **Required, no default in the code.** Connection string of the handlers of `settlement.events`, to the alias `wallet_settlement`. `make load` gives it to the service it starts. |
+| `WALLET_SETTLEMENT_POSTGRES_POOL_MAX_CONNS` | `4` | Most connections the pool of the settlements opens; one fewer handlers of `settlement.events` work at once; at least 2. PgBouncer lets in 16 clients of the alias, room for 4 replicas. |
 | `WALLET_KAFKA_BROKERS` | `localhost:9092` | The brokers of Kafka, separated by commas. |
 | `WALLET_CURRENCIES` | `USD,EUR,USDT` | The currencies the service takes; a request in another one is refused with `INVALID_ARGUMENT`. |
 | `WALLET_STAKE_MIN`, `WALLET_STAKE_MAX` | `1`, `1000` | The bounds of a stake, the same numbers in every currency; a stake outside them is refused with `LIMIT_EXCEEDED`. |
@@ -418,8 +455,9 @@ service has taken its port, and the database after the endpoint: the service wai
 | 8085 | `bff`, `/healthz` and `/metrics`, on the host | `BFF_ADMIN_ADDR`; `0.0.0.0:8085` under `make load`, for Prometheus |
 | 8086 | `realtime`, the WebSocket `GET /ws`, on the host | `REALTIME_HTTP_ADDR` |
 | 8087 | `realtime`, `/healthz` and `/metrics`, on the host | `REALTIME_ADMIN_ADDR`; `0.0.0.0:8087` under `make load`, for Prometheus |
-| 5432 | PostgreSQL | `POSTGRES_PORT`, and the port inside `WALLET_POSTGRES_MIGRATE_DSN` |
-| 6432 | PgBouncer | `PGBOUNCER_PORT`, and the port inside `WALLET_POSTGRES_DSN`, `WALLET_WORKER_POSTGRES_DSN`, `WALLET_LOAD_POSTGRES_DSN` and `PGBOUNCER_STATS_DSN` |
+| 8088 | `settlement`, `/healthz` and `/metrics`, on the host | `SETTLEMENT_ADMIN_ADDR`; `0.0.0.0:8088` under `make load`, for Prometheus |
+| 5432 | PostgreSQL | `POSTGRES_PORT`, and the port inside `WALLET_POSTGRES_MIGRATE_DSN` and `SETTLEMENT_POSTGRES_MIGRATE_DSN` |
+| 6432 | PgBouncer | `PGBOUNCER_PORT`, and the port inside `WALLET_POSTGRES_DSN`, `WALLET_WORKER_POSTGRES_DSN`, `WALLET_SETTLEMENT_POSTGRES_DSN`, `WALLET_LOAD_POSTGRES_DSN`, `SETTLEMENT_POSTGRES_DSN` and `PGBOUNCER_STATS_DSN` |
 | 9092 | Kafka | `KAFKA_PORT`; `make load` tells the harness to reach Kafka at `localhost:<KAFKA_PORT>` |
 | 6379 | Redis | `REDIS_PORT` |
 | 8080 | Keycloak | `KEYCLOAK_PORT` |
@@ -431,12 +469,12 @@ service has taken its port, and the database after the endpoint: the service wai
 | 3200 | Tempo | `TEMPO_PORT` |
 
 When another program already holds a port of the stand, change it in `.env`. The port of
-PostgreSQL is written there twice: in `POSTGRES_PORT`, which the stand publishes, and
-inside `WALLET_POSTGRES_MIGRATE_DSN`, by which goose connects. The port of PgBouncer is in
-`PGBOUNCER_PORT` and inside the four connection strings that go through it. Change them
+PostgreSQL is written there three times: in `POSTGRES_PORT`, which the stand publishes,
+and inside the two migration strings, by which goose connects. The port of PgBouncer is
+in `PGBOUNCER_PORT` and inside the six connection strings that go through it. Change them
 together, or they connect to the old port. The same holds for `POSTGRES_DB`, for the
-password of the role, `WALLET_POSTGRES_PASSWORD`, and for that of the console,
-`PGBOUNCER_STATS_PASSWORD`. The accounts of the stand
+passwords of the roles, `WALLET_POSTGRES_PASSWORD` and `SETTLEMENT_POSTGRES_PASSWORD`,
+and for that of the console, `PGBOUNCER_STATS_PASSWORD`. The accounts of the stand
 (`POSTGRES_USER`, `KEYCLOAK_ADMIN_USER`, `GRAFANA_ADMIN_USER` and their passwords) are in
 `.env.example` as well.
 
@@ -478,10 +516,35 @@ broken rule. Neither reads `.env` itself:
 | `FEED_SILENT_SHARE`, `FEED_SILENCE` | `0.10`, `20s` | The share of matches the feed falls silent about once, and for how long. |
 | `FEED_REPEAT_SHARE`, `FEED_STALE_SHARE` | `0.05`, `0.05` | Updates sent again as they were, and with the version before. |
 | `FEED_RAW_ODDS_MIN`, `FEED_RAW_ODDS_MAX` | `1.10`, `8.00` | The bounds of the raw odds. |
+| `FEED_RESULT_CORRECTION_SHARE`, `FEED_RESULT_CORRECTION_DELAY` | `0`, `10s` | The share of markets whose result comes again as version 2 with another winner, and how long after version 1; at least one step of `FEED_RATE`. A void market gets the winner it would have had, a market of one selection becomes void. At the stop the corrections still due go out after the last results. |
 | `FEED_KAFKA_BROKERS`, `FEED_HTTP_ADDR`, `FEED_SHUTDOWN_TIMEOUT` | `localhost:9092`, `127.0.0.1:8083`, `10s` | The brokers, `/healthz` and `/metrics`, the time to stop and publish the last results. |
 
 The topics of both are those of the stand: no variable changes them. `make load` starts
 both with values of its own (see [Soak numbers](#soak-numbers)).
+
+### settlement-service
+
+The same way again: `Config` in `internal/settlement/config.go`, the defaults of
+`.env.example`, a `Validate()` that names the variable of a broken rule.
+
+```bash
+(set -a; . ./.env; go run ./cmd/settlement)   # needs SETTLEMENT_POSTGRES_DSN
+```
+
+| Variable | Value in `.env.example` | Meaning |
+| --- | --- | --- |
+| `SETTLEMENT_ADMIN_ADDR` | `127.0.0.1:8088` | `/healthz`, 200 while the service runs, and `/metrics`. The service has no API. |
+| `SETTLEMENT_SHUTDOWN_TIMEOUT` | `10s` | Time the service has to let its work end, commit its offsets and export its spans. |
+| `SETTLEMENT_POSTGRES_DSN` | `postgres://settlement:settlement@127.0.0.1:6432/settlement?sslmode=disable` | **Required, no default in the code.** The role `settlement` through PgBouncer, to its alias. |
+| `SETTLEMENT_POSTGRES_POOL_MAX_CONNS` | `10` | Most connections the pool opens. |
+| `SETTLEMENT_RESULT_HANDLERS`, `SETTLEMENT_BET_HANDLERS` | `2`, `4` | How many handlers of `feed.results` and of `bet.events` work on the database at once; with the 3 connections of the outbox and of a scrape they must fit into the pool, or the service does not start. |
+| `SETTLEMENT_BATCH_SIZE` | `200` | Bets one page of a job settles, in one transaction. |
+| `SETTLEMENT_KAFKA_BROKERS` | `localhost:9092` | The brokers of Kafka. |
+| `SETTLEMENT_POSTGRES_MIGRATE_DSN` | `postgres://settlement:settlement@127.0.0.1:5432/pocketbook?sslmode=disable` | The migrations of the service and of its two shared packages, to PostgreSQL directly; `make migrate` gives it to goose. |
+| `SETTLEMENT_POSTGRES_PASSWORD` | `settlement` | The password of the role; the stand gives it to PostgreSQL and PgBouncer. |
+
+Its topics and groups are those of the stand: `feed.results` in the group
+`settlement-results`, `bet.events` in the group `settlement-bets`, `settlement.events` out.
 
 ## Pinned versions
 
@@ -569,8 +632,7 @@ Its Go package is `github.com/MoloF/pocketbook/gen/pocketbook/<domain>/v1`.
 | `wallet.events` | `BalanceChanged` | `player_id` |
 | `settlement.events` | `BetSettled` | `player_id` |
 
-The stand declares these seven topics: see [Topics](#topics). Nothing publishes to them
-yet.
+The stand declares these seven topics: see [Topics](#topics).
 
 What every contract follows:
 
@@ -710,10 +772,12 @@ on.
 | Loss | `Lose` | `player:hold` → `house:bets` |
 | Win | `Win` | `player:hold` → `house:bets` for the stake, then `house:bets` → `player:cash` for the payout |
 | Resettlement | `Resettle` | the difference to what the bet has paid: `house:bets` → `player:cash`, or back |
+| Void after settlement | `Void` | the difference between the stake and what the bet has paid, the same way (DEC-100136) |
 
 - A function works in the transaction of its caller and neither commits nor rolls back.
   `PlaceBet` holds the stake with `Reserve` and `Deposit` tops up the cash, each in the
-  transaction of its request; the settlement of stage 9 will call the other four.
+  transaction of its request; the settlements call `Lose`, `Win` and `Resettle`, and
+  `VoidBet` calls `Release` for a bet that is not settled and `Void` for one that is.
 - Money is `money.Amount` from `pkg/money`: a decimal with at most 18 places before and 18
   after the point, as `numeric(36,18)` holds it. The type has no way to take or give a
   float, and the linter forbids the float functions of the decimal library everywhere
@@ -723,12 +787,14 @@ on.
   currency its caller names. A bet is released and settled in the currency, for the
   amount and by the player it was held with.
 - Every operation is idempotent by its key: the same call again returns the first
-  operation and writes nothing. A bet is held once and released once, and settled once by
-  one version of its result, whatever the outcome. The unique indexes of `wallet.ledger_tx`
+  operation and writes nothing. A bet is held once, released once and voided once
+  (`void:<bet_id>`), and settled once by one version of its result, whatever the
+  outcome. The ledger does not know which version is the latest: the bets do. The unique indexes of `wallet.ledger_tx`
   keep these rules, not a lookup in the code.
 - The cash and the hold of a player never go below zero: the debit and its check are one
-  `UPDATE`, and the table has a `CHECK` behind it. What a resettlement has to take back
-  and the cash no longer holds goes to the debt account of the player.
+  `UPDATE`, and the table has a `CHECK` behind it. What a resettlement or a void has to
+  take back and the cash no longer holds goes to the debt account of the player
+  (DEC-100066); nothing pays a debt off by itself.
 - The five refusals, `ErrInsufficientFunds`, `ErrKeyReused`, `ErrNotHeld`, `ErrHoldClosed`
   and `ErrNotSettled`, are answers: nothing was written, and the transaction of the caller
   stays usable. Any other error is a failed SQL command and leaves a transaction that can
@@ -738,7 +804,10 @@ on.
 - Every debit and credit of an account adds one to its `version`. The balance of a player
   in a currency is its cash and its hold, and its version, which `BalanceChanged`
   carries, is the sum of the versions of the two: it grows with every operation that
-  changes either and never goes back.
+  changes either and never goes back. Every operation locks both accounts, the smaller id
+  first, so two operations of one player never read one version; an operation tells in
+  `BalanceMoved` whether it changed either, and only then is a `BalanceChanged` written:
+  a resettlement that went to the debt whole writes none.
 
 ### Reconciliation
 
@@ -748,7 +817,8 @@ and counts:
 
 - the operations whose entries do not sum to zero, lie on accounts of more than one
   currency or of more than one brand, or are a single entry, and the operations without
-  entries (a resettlement that changed nothing is the one kind that may have none);
+  entries (a resettlement or a void that changed nothing are the kinds that may have
+  none);
 - the accounts of players whose balance is not the sum of their entries, and the house
   accounts whose balance is not zero;
 - the currencies whose entries do not sum to zero.
@@ -757,7 +827,8 @@ and counts:
 | --- | --- |
 | `ledger_invariant_violations` | The sum of the three counts of the last check that ran to its end. Anything above zero means money is wrong. |
 | `ledger_reconcile_last_success_timestamp_seconds` | Unix time of the last check that ran to its end; zero until the first one. |
-| `db_pool_acquired_connections{pool}`, `db_pool_max_connections{pool}` | Connections of a pool in use at the moment of the scrape, and the size of the pool: `requests` and `worker`. |
+| `db_pool_acquired_connections{pool}`, `db_pool_max_connections{pool}` | Connections of a pool in use at the moment of the scrape, and the size of the pool: `requests`, `worker` and `settlement`. |
+| `db_pool_acquire_waits_total{pool}`, `db_pool_acquire_wait_seconds_total{pool}` | Acquires of a connection that found no idle one and waited for one to be released or opened, and how long they waited in all: the wait is what starves a pool. settlement-service serves both for its pool too. |
 
 A check that fails, because the database is down or because it ran out of
 `WALLET_RECONCILE_TIMEOUT`, does not stop the service and is not taken for "no
@@ -774,7 +845,7 @@ service: see [Shared packages](#shared-packages).
 
 `internal/wallet/betting` takes a bet in `wallet-service` (MEC-BET-PLACEMENT): the BFF calls
 the gRPC API, `WalletService` in `proto/pocketbook/wallet/v1/wallet_service.proto`, on
-`WALLET_GRPC_ADDR`. Until the BFF exists (stage 7) the tests and the load harness call it.
+`WALLET_GRPC_ADDR`.
 
 | Call | What it does |
 | --- | --- |
@@ -782,7 +853,7 @@ the gRPC API, `WalletService` in `proto/pocketbook/wallet/v1/wallet_service.prot
 | `GetBet`, `ListBets` | A bet of the player, or of the brand for a member of staff when `player_id` is empty; the bets newest first, 20 a page by default and 100 at the most, with a token for the next page. |
 | `GetBalance` | The balance in the currency of the request, zero when the player never had money in it; without a currency, every balance of the player. |
 | `Deposit` | A test top-up: the key of the request, the deposit of the ledger, its `BalanceChanged` and the answer in one transaction. A repeat with the key gets the answer of the first request, moves no money and writes no event; the key errors are those of `PlaceBet` below. The keys of deposits are apart from those of bets. |
-| `VoidBet` | `UNIMPLEMENTED` until stage 9. |
+| `VoidBet` | Returns a bet, for a member of staff of its brand (BFF `POST /admin/bets/{id}/void`, roles `finance` and `admin`): the latch `voided_at`, the money and the events `BetVoided` and `BalanceChanged` in one transaction. A bet that is not settled has its hold released; a settled one gets `Void`, which brings what it has paid to its stake. A repeat answers the voided bet and moves nothing; a bet of another brand or player is `NOT_FOUND`. |
 
 The transaction of `PlaceBet`, at READ COMMITTED:
 
@@ -846,6 +917,24 @@ harness publish its events.
 | `bets_total{result}` | Bets placed, by `accepted` or the code of the refusal; a repeat of a key is not counted again. |
 | `projection_lag_seconds{projection="line"}` | How far the copy of the line is behind `line.odds`, the partition furthest behind. |
 | `line_selections` | Selections the copy of the line holds: bounded by the tombstones line-service writes. |
+| `settlement_skipped_total{reason}` | Settlements that moved nothing: `voided`, the bet was voided; `stale`, the bet has this version of its result or a newer one; `manual`, the bet was settled by hand, which also writes a `WARN` line and is for an alert. |
+
+**The settlements.** The consumer group `wallet-settlement` of `settlement.events`
+applies a `BetSettled` on a pool of its own, three at once on its four connections, in one
+transaction:
+the row of the inbox, the row of the bet locked `FOR NO KEY UPDATE`, the money, the
+result on the bet and its events. A bet that is voided, settled by hand or has this
+version of its result or a newer one moves nothing (DEC-100089: the order of the
+versions is kept here, under the lock, not in the ledger). The first settlement sets the
+latch `settled_at` with `Lose` (payout 0) or `Win`; a later version is `Resettle` to its
+target payout. The bet keeps the outcome, the version of the result and the payout of
+the latest version applied, and its own `version`, the version of its events in
+`bet.events`: 1 at `BetAccepted`, one more for every state applied after it. Then
+`BetSettlementApplied` (`payout`: what the bet pays in all by that version) and, when the
+cash or the hold moved, `BalanceChanged` with reason `BET_SETTLED`. A settlement of a bet
+the service does not have, of another brand or player, or one the ledger refuses goes to
+`settlement.events.dlq`. The database refuses a settled bet without its outcome, version
+and payout, and those without the latch.
 
 Every gRPC call is a server span named by its method, a child of the trace of the
 caller when its metadata carries `traceparent`; the log lines of the call and the events
@@ -1188,12 +1277,101 @@ the service under a connected client, takes a bet through BFF with a 201, reads 
 `BetAccepted` from `bet.events`, where the relay of the outbox of wallet-service carries
 it, starts the service again and gets a snapshot (RM-0008 AC-04).
 
+## Settlement
+
+`internal/settlement` is settlement-service (MEC-SETTLEMENT). It calls nobody and serves
+no API: it reads `feed.results` and `bet.events`, keeps what it needs in its schema
+`settlement`, and writes `BetSettled` to `settlement.events` through its outbox, where
+wallet-service moves the money (see [Bets](#bets)). No Redis, no gRPC, no part of another
+service: the linter holds it (`settlement-own-internal-only` and
+`settlement-no-redis-grpc` in `.golangci.yml`, with a fixture in `testdata/boundaries`).
+
+| Table | What it keeps |
+| --- | --- |
+| `settlement.results` | A version of the result of a market, one row a version, and the job of settling the bets of the market by it: the last bet it settled and `done_at` |
+| `settlement.selections` | A selection and the latest version of the result that names it, with its outcome: where a bet meets its result |
+| `settlement.bets` | The accepted bets from `BetAccepted`, and `voided_at` from `BetVoided` |
+| `settlement.settlements` | A bet settled by a version, with its outcome and payout: the primary key `(bet_id, result_version)` lets a bet be settled once by a version |
+
+**A result.** The group `settlement-results` reads `feed.results`. A version of a market
+older than the one kept changes nothing. A new one is kept, in one transaction with its
+inbox row, on its row of `results` and on the rows of its selections, and its job runs: a
+page of 200 bets of the selections that carry this version, in the order of
+`(selection_id, bet_id)`, a transaction a page, with the settlements, their `BetSettled`
+and the place the job has reached. A job cut off goes on from the last page that
+committed when the result comes again: the offset is committed only once the job has
+ended. The same version again carries on with its job; with other outcomes it goes to
+`feed.results.dlq`, which line-service writes to as well.
+
+**A bet.** The group `settlement-bets` reads `bet.events`. `BetAccepted` keeps the bet,
+makes the row of its selection when it is missing and reads it `FOR SHARE`: a result
+that writes the row at that moment waits for the bet, and its job then finds it; a bet
+whose result is there already, because its event came late, is settled at once, by the
+latest version (DEC-100136). `BetVoided` marks the bet: no later version settles it.
+`BetSettlementApplied` is not read.
+
+**The payout** is the stake times the odds for a win, with the digits after the 18th
+dropped in favour of the house (`money.MulTrunc`), nothing for a loss, the stake for a
+void. `BetSettled` carries the target payout, what the bet pays in all by that version,
+and the version of the result, which is also its `entity_version`. A new version gives a
+new `BetSettled`: there is no command that cancels a settlement, and wallet-service
+moves the signed difference.
+
+| Metric | What it says |
+| --- | --- |
+| `settlement_bets_settled_total` | `BetSettled` written, by the jobs and for the late bets. |
+| `settlement_bets_left_out_total{reason="overflow"}` | Bets a version of their result left unsettled because their payout has more than 18 digits before the point, each with a `WARN` line that names the bet and the version and no amount; the other bets of the market are settled. Left out by its first version, a bet keeps its hold, which `VoidBet` returns. Left out by a later version, it stays settled by the version before: when that one was a loss and the correction a win that overflows, the bet has no hold, and `VoidBet` returns its stake, not the win. None can come today: `WALLET_STAKE_MAX` × `FEED_RAW_ODDS_MAX` is 8000. The series is there from the start, at zero. |
+| `kafka_consumer_lag{group}`, `dlq_messages_total{group}` | Of `settlement-results` and `settlement-bets`. |
+| `outbox_pending_rows`, `outbox_oldest_age_seconds` | The outbox of the service. |
+| `db_pool_acquired_connections{pool="settlement"}`, `db_pool_max_connections{pool="settlement"}` | Its pool. |
+| `inbox_duplicates_total{consumer}` | Events delivered again and dropped by the inbox of a group. |
+| `watchdog_stalls_total{loop}` | `kafka-consumer`, `outbox-relay`, `outbox-cleanup` and `settlement-batch`, a page of a job that outlives its 10 s. |
+
+### Dead letters and `bin/dlq`
+
+A temporary failure is tried again in place, with no limit, and the later messages of
+its key wait: there is no retry topic, because one would break the order of a key
+(DEC-100135). A message that can never be processed goes to `<topic>.dlq` with
+`dlq-reason`, `dlq-group`, `dlq-partition` and `dlq-offset` and the headers it came with.
+`make dlq` builds `bin/dlq`, which reads a dead-letter topic from its start to the end
+it has when it is called, without a group:
+
+```bash
+make dlq
+bin/dlq list -topic settlement.events.dlq            # partition, offset, key, event-type, group, reason; no body
+bin/dlq replay -topic settlement.events.dlq -partition 3 -offset 17
+bin/dlq replay -topic feed.results.dlq -all
+```
+
+`replay` sends a message back to its topic with its key, its body and its headers, the
+`dlq-*` ones taken out and `dlq-replayed-from` added. Every group of the topic reads the
+copy: the one whose handler failed has no inbox row for it and processes it, the others
+drop it by their inbox or by a version. A compacted topic is refused, `line.odds` and
+`player.events`: an old state would become the latest of its key.
+
+### When settlement-service is down
+
+Bets are taken as before, and the results wait in `feed.results`: nothing is settled
+and no money moves until it is back. Then it goes on from its committed offsets: a job
+cut off goes on from its last page, a result that came meanwhile settles every bet it
+finds, and a bet whose `BetAccepted` it reads after its result is settled on arrival.
+`e2e/settlement_test.go` settles a bet through BFF and a result of the feed, kills the
+service with SIGKILL, takes a second bet with a 201 and sends a correction of the result,
+starts the service again and sees both bets settled by the correction, the balance
+through BFF and `BetSettlementApplied` in `bet.events`. A killed process holds its
+partitions until the broker lets its member go, 45 s by default: the restart settles
+after that.
+
 ## Shared packages
 
 Three packages carry an event from the service that writes it to the service that
 processes it, and two more keep the answers of an API and the status of an entity.
-`wallet-service` runs a relay and the consumer of `player.events`; `pkg/inbox` waits for
-the first consumer whose handler has effects of its own (stage 9).
+`wallet-service` runs a relay and the consumers of `player.events` and
+`settlement.events`, settlement-service a relay and the consumers of `feed.results`
+and `bet.events`. The inbox drops the repeats of `settlement.events` and `bet.events` in
+the transaction of their handlers. A result is recorded in the inbox too, but a repeat of
+it is not dropped: it carries on the job of its version, which the first delivery may have
+left unfinished.
 
 | Package | What it does |
 | --- | --- |
@@ -1305,18 +1483,19 @@ variables, `WALLET_IDEMPOTENCY_WAIT` and `WALLET_IDEMPOTENCY_TTL`.
 | `outbox.DefaultRelayConfig()` | A batch of 100 events. A pause of 100 ms on an empty queue, and between two looks of a relay that waits for the lease. 10 s for an iteration. A lease of 15 s, extended when less than 12 s of it are left. After a failure a pause from 200 ms, doubling to 10 s, ±20 %, with no limit on the attempts. A sent event is kept 24 h; the cleanup runs once a minute and deletes 1000 rows a statement. |
 | Constants of `pkg/outbox` | 2 s for the mark of the confirmed events, on top of the iteration; the lease has to be longer than both together. 1 s to give up the lease at a stop. |
 | Constants of `pkg/kafkax` | The last tenth of a send, 1 s at the most, for the client to let go of the records that were not confirmed, before they are taken from it by force. 10 s for a write to a dead-letter topic. |
-| `kafkax.DefaultConsumerConfig()` | 4 workers a partition, 64 messages in the queue of a worker. 10 s for an attempt of a handler. A retry in place from 100 ms, doubling to 10 s, ±20 %, with no limit. Offsets are committed every second, at a stop and when a partition is taken away; a commit has 5 s. A fetch with nothing to return is held 500 ms. |
+| `kafkax.DefaultConsumerConfig()` | 4 workers a partition, 64 messages in the queue of a worker. 10 s for an attempt of a handler. A retry in place from 100 ms, doubling to 10 s, ±20 %, with no limit. Offsets are committed every second, at a stop and when a partition is taken away; a commit has 5 s. A fetch with nothing to return is held 500 ms. A fetch takes 256 KiB at the most, and as much of one partition (DEC-100137). |
 | `kafkax.MaxMessageBytes` | 512 KiB. |
 | `idem.DefaultConfig()` | A key lives 24 h; a request waits 100 ms for another one with the same key. |
 | `obs.DefaultWatchdogConfig()` | A grace of 5 s past the deadline of the work. A constant next to it: one goroutine dump a minute at the most. |
-| `deploy/compose/kafka/topics.sh` | 12 partitions for each of the seven topics and the four dead-letter topics; `line.odds` and `player.events` compacted, `line.odds` with its own settings of compaction. |
+| `deploy/compose/kafka/topics.sh` | 12 partitions for each of the seven topics and the six dead-letter topics; `line.odds` and `player.events` compacted, `line.odds` with its own settings of compaction. |
 | `load/healthz.budgets.json`, `load/soak/bets.go` | The bets of the load: 50 a second in the soak and 10 in the smoke, on 500 selections, by 100 players in USD, EUR and USDT. |
 | `deploy/compose/compose.yaml`, `pkg/standtest` | PostgreSQL with `fsync=off`, on the stand and in the tests. |
 
 ### Not in this stage
 
-- The retry topic with a delayed second attempt, and the command that sends messages back
-  from a dead-letter topic. They come with the first consumer that needs them.
+- A retry topic with a delayed second attempt: not built at all, it would break the
+  order of a key (DEC-100135). The command that sends messages back from a dead-letter
+  topic is `bin/dlq` (see [Settlement](#settlement)).
 - Shards of the relay: one relay sends for the whole table.
 - The cleanup of the inbox: nothing deletes its rows yet.
 - Kafka in the kind cluster: stage 11.
@@ -1653,7 +1832,7 @@ a stall. The SSD of the laptop took 1.1 GB and 0.8 GB during the two runs.
   over a run of four minutes, and the scenario keeps a fixed number of matches.
 
 The budgets are in `load/healthz.budgets.json`; a soak profile without any one of the
-seventy-three is refused before it starts. RM-0007 added seven: the slope and the peak of
+eighty-five is refused before it starts. RM-0007 added seven: the slope and the peak of
 the memory and of the goroutines of BFF, 1 MiB/min, 150 MiB, 1 a minute and 300
 goroutines, `rate_limited_unexpected` 0, and two counters of BFF at zero,
 `bff_rate_limit_failures` and `bff_redis_pool_timeouts`: a request its limit let through
@@ -1735,6 +1914,72 @@ at 5 ms, 2.8 times the worst of those runs, 1.78 ms.
   it; below it the budget would judge the scheduler.
 - The projection lag stays at the budget of the line of wallet-service, 5 s: no sample
   of either has shown a lag.
+
+### Settlement in the soak
+
+Since stage 9 the chain has settlement-service, started after wallet-service, and the
+feed corrects 5 % of its results with a second version 10 s after the first. One bet in a
+hundred is voided by a member of staff with the role `finance` of the brand of the run,
+through `POST /admin/bets/{id}/void`, before it is settled, and one more in a hundred
+after its settlement is applied. The harness reads `feed.results` itself. When the feed
+has stopped and the markets have closed, it gives the chain 30 s and then reads every bet
+of the run through `wallet_load`: a bet of a closed market has to carry the latest
+version of the result of its market or be voided, and what the operations of the bet but
+its hold have moved on the cash and the debt of the player has to be its target, the
+payout of that version or, for a voided bet, its stake. A settlement applied over a newer
+one is counted from the `BetSettlementApplied` of `bet.events`. A run without a bet
+settled again, or without a void before or after a settlement, fails.
+
+The acceptance runs of the stage, two soaks back to back on one build and a smoke after
+them, all three PASS (85 of 85 budgets in the soaks, 23 of 23 in the smoke):
+`soak-20261212T005724Z`, `soak-20261212T010320Z` and `smoke-20261212T010913Z`.
+
+| Measure | Soak 1 | Soak 2 | Budget |
+| --- | --- | --- | --- |
+| Versions of results read; corrections | 933; 38 | 936; 41 | |
+| Bets settled by the latest version; settled again by a correction | 6879; 352 | 7448; 306 | |
+| Bets voided before and after their settlement | 70, 70 | 76, 75 | |
+| Bets left unsettled at the end; money mismatches; settlements over a newer one | 0; 0; 0 | 0; 0; 0 | 0; 0; 0 |
+| Result to `BetSettlementApplied` p50 / p99 / worst, ms | 174 / 1522 / 1627 | 178 / 1465 / 1976 | p50 500, p99 3200 |
+| settlement-service: RSS peak MiB, slope MiB/min; goroutines peak | 41.3, 0.64; 134 | 40.1, 0.17; 134 | 100, 1; 300 |
+| Oldest event in the outbox of settlement-service, s | 0.097 | 0.067 | 1 |
+| Lag, messages: `settlement-results`, `settlement-bets`, `wallet-settlement` | 0, 3, 25 | 0, 4, 51 | 150 each (100 for these runs) |
+| Pools in use, peak: settlement-service / the settlements of wallet-service | 40 % / 75 % | 30 % / 75 % | 90 % |
+| Pool of the background of wallet-service: acquires that waited, time waited | 0, 0 s | 0, 0 s | 1 s (0, 0 s in the smoke) |
+| PgBouncer, longest wait on `settlement` and `wallet_settlement`, ms | 0, 0 | 0, 0 | 100 |
+| Dead letters of the three new groups; watchdog stalls | 0; 0 | 0; 0 | 0; 0 |
+
+- The budgets of the settlement were set before the acceptance runs, from the worst of
+  two soaks and one calibration run on the laptop, times two to three (DEC-100104): RSS
+  41.5 MiB → 100, goroutines 134 → 300, p50 185 ms → 500, p99 1588 ms → 3200, the lag of
+  `wallet-settlement` 37 → 100. The plan had the p99 at 2000 ms, below twice the worst.
+  The acceptance runs stayed within them, but the lag of `wallet-settlement` reached 51,
+  and a budget of 100 is less than twice that: after them the budget of the lag of the
+  three groups became 150, three times 51, the top of the range, because the runner of CI ran worse
+  than the laptop in stage 8. The run of the runner of CI is still to be added.
+- The settlements of wallet-service run three handlers on a pool of four. With four,
+  the calibration run filled the pool in a burst, 100 % against the 90 % of the budget;
+  the fourth connection is kept free so that a connection held past its handler shows.
+- settlement-service runs about 130 goroutines whatever the load: four workers for each
+  of the 24 partitions of `feed.results` and `bet.events`.
+
+**The pool of the background is judged by its wait (C-0011).** Its relay, its check of
+the ledger, its two handlers of `player.events`, its cleanup of the keys and a scrape of
+`/metrics`, whose metrics of the outbox query its table, each take a connection of the
+four, and a sample can find all four in use with none of them waiting: a soak of this
+stage failed once on that, 4 of 4 against the 90 % of `pool_in_use_share`, with no wait
+in PgBouncer, an outbox 0.103 s old and a lag of 1. The share of the pool stays in the
+report and has no budget; `worker_pool_acquire_wait_s` judges what starves a pool, the
+time its acquires waited for a connection over the run, from
+`db_pool_acquire_wait_seconds_total`, the last sample less the first. The metric counts
+only the acquires that got a connection: one given up at its deadline is not in it, and
+the soak sees that case through `outbox_age_worst_s` and `watchdog_stalls`. Its budget
+is 1 s: no run had measured it before the budget was set, and the smoke that first did
+saw 0 s; a starved pool waits on most acquires of its relay, about ten a second, and so
+seconds to tens of seconds over five minutes, while the opening of a connection waits a
+few milliseconds. The acceptance soaks of the stage measured 0 waits and 0 s, and so did
+their smoke, so the budget stays a floor; the run of CI will add its number. The other
+pools keep their share budget (PR-100280).
 
 ### The laptop under the pipeline
 
@@ -1858,27 +2103,29 @@ judges such a file by its modification time and a checkout makes it new.
 
 | Path | What |
 | --- | --- |
-| `cmd/wallet/`, `internal/wallet/app/` | The `wallet` service: the gRPC API with the health service, an HTTP server with `/healthz` and `/metrics`, the two pools of PostgreSQL connections, the reader of `line.odds`, the relay, the consumer of `player.events`, the checks of the ledger and the cleanup of the keys. |
-| `internal/wallet/betting/` | The bets: `PlaceBet` and the other calls of `WalletService`, the copy of the line, the projection of the players, their SQL in `queries.sql`. |
-| `internal/wallet/ledger/` | The ledger: the six operations, the balances, their SQL in `queries.sql`, the reconciliation. |
+| `cmd/wallet/`, `internal/wallet/app/` | The `wallet` service: the gRPC API with the health service, an HTTP server with `/healthz` and `/metrics`, the three pools of PostgreSQL connections, the reader of `line.odds`, the relay, the consumers of `player.events` and `settlement.events`, the checks of the ledger and the cleanup of the keys. |
+| `internal/wallet/betting/` | The bets: `PlaceBet`, `VoidBet` and the other calls of `WalletService`, the copy of the line, the projection of the players, the settlements, their SQL in `queries.sql`. |
+| `internal/wallet/ledger/` | The ledger: the seven operations, the balances, their SQL in `queries.sql`, the reconciliation. |
+| `cmd/settlement/`, `internal/settlement/` | settlement-service: the results and their jobs, the projection of the accepted bets, the payout, the relay, `/healthz` and `/metrics`; its migrations and how sqlc turns its queries into Go code. |
+| `cmd/dlq/` | `bin/dlq`: the list of a dead-letter topic and the replay of its messages. |
 | `internal/wallet/migrations/`, `internal/wallet/sqlc.yaml` | The migrations of the service, and how sqlc turns its queries into Go code. |
 | `cmd/line/`, `internal/line/` | The `line` service: the line in memory and its rules, the reading back of `line.odds`, the consumer of the feed, the pass that suspends and forgets, the catalog in Redis. |
 | `cmd/feed-simulator/`, `internal/feedsim/` | The feed simulator: the scenario of a seed and the publisher at its rate. |
 | `cmd/bff/`, `internal/bff/` | BFF: the REST API, the tokens and the rights of the roles, the limit of requests, the catalog, the calls of the wallet and the tickets. |
 | `cmd/realtime/`, `internal/realtime/` | realtime-service: the handshake by ticket, the two goroutines of a connection, the hub with its topics, the copy of the line and the readers of `line.odds` and of the personal events. |
-| `e2e/` | The tests that put a request through more than one service: a bet as one trace from REST to the ledger, and a bet taken while realtime-service is down. |
+| `e2e/` | The tests that put a request through more than one service: a bet as one trace from REST to the ledger, a bet taken while realtime-service is down, and bets settled across a killed settlement-service. |
 | `pkg/outbox/` | The outbox: `Add`, the relay, the migrations of its tables, and its contract as tests in `outboxtest/`. |
 | `pkg/inbox/` | The inbox: `Record`, the migration of its table, and its contract as tests in `inboxtest/`. |
 | `pkg/idem/` | The idempotency keys of an API, the migration of their table, and its contract as tests in `idemtest/`. |
 | `pkg/latch/` | A status as a projection of latches, and the conditional transition that sets one. |
-| `pkg/kafkax/` | The Kafka producer and the consumer with workers by key. |
+| `pkg/kafkax/` | The Kafka producer, the consumer with workers by key, and the reading and replay of a dead-letter topic. |
 | `pkg/standtest/` | PostgreSQL, Kafka and Redis in containers for the tests, and the static checks of the limits of the stand. |
 | `pkg/money/` | The money type. |
 | `pkg/obs/` | Logs, metrics and traces shared by all services, and the watchdog. |
 | `proto/` | The contracts, gRPC services and Kafka events, and the tests of the contracts. |
-| `gen/`, `internal/wallet/ledger/ledgerdb/`, `internal/wallet/betting/betdb/`, `pkg/idem/idemdb/`, `pkg/outbox/outboxdb/`, `pkg/inbox/inboxdb/` | The Go code generated from the contracts and from the SQL queries. Not in the repository: `make proto`, `make test`, `make lint` and `make load` write it. |
+| `gen/`, `internal/wallet/ledger/ledgerdb/`, `internal/wallet/betting/betdb/`, `internal/settlement/settlementdb/`, `pkg/idem/idemdb/`, `pkg/outbox/outboxdb/`, `pkg/inbox/inboxdb/` | The Go code generated from the contracts and from the SQL queries. Not in the repository: `make proto`, `make test`, `make lint` and `make load` write it. |
 | `buf.yaml`, `buf.gen.yaml` | The lint and breaking rules buf applies to the contracts, and how the Go code is generated. |
-| `deploy/compose/` | The local stand and the configuration of its containers; `postgres/init.sh` creates the role and the schemas of a service, `pgbouncer/` holds the aliases and their limits, `kafka/topics.sh` declares the topics, `redis/` holds the limits and the users of Redis. |
+| `deploy/compose/` | The local stand and the configuration of its containers; `postgres/init.sh` creates the roles and the schemas of the services, `pgbouncer/` holds the aliases and their limits, `kafka/topics.sh` declares the topics, `redis/` holds the limits and the users of Redis. |
 | `infra/` | Terraform: the full stand in kind. |
 | `load/` | The k6 scenario, the budgets and the harness that starts the chain, places the bets, publishes the players, reads the feed, the line and the events, and judges a run. |
 | `.github/workflows/ci.yml` | CI. |
