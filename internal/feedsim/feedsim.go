@@ -82,6 +82,13 @@ type Config struct {
 	// before the current one. Written like SilentShare.
 	RepeatShare string `env:"FEED_REPEAT_SHARE" envDefault:"0.05"`
 	StaleShare  string `env:"FEED_STALE_SHARE" envDefault:"0.05"`
+	// ResultCorrectionShare is the share of markets whose result the feed
+	// corrects once: ResultCorrectionDelay after the first version of the
+	// result it publishes a second one with another outcome, which
+	// settlement-service settles again. Written like SilentShare; with 0
+	// the feed corrects nothing.
+	ResultCorrectionShare string        `env:"FEED_RESULT_CORRECTION_SHARE" envDefault:"0"`
+	ResultCorrectionDelay time.Duration `env:"FEED_RESULT_CORRECTION_DELAY" envDefault:"10s"`
 	// RawOddsMin and RawOddsMax bound the raw odds of an update, both
 	// included: decimal numbers with at most two decimals, as the contract
 	// carries them.
@@ -161,6 +168,8 @@ func (c Config) params() (params, error) {
 		return params{}, errors.New("FEED_EVENT_LIFETIME: must be positive")
 	case c.Silence <= 0:
 		return params{}, errors.New("FEED_SILENCE: must be positive")
+	case c.ResultCorrectionDelay <= 0:
+		return params{}, errors.New("FEED_RESULT_CORRECTION_DELAY: must be positive")
 	}
 
 	p := params{
@@ -170,10 +179,16 @@ func (c Config) params() (params, error) {
 		Lifetime:   steps(c.EventLifetime, c.Rate),
 		// A silence shorter than one step of the rate is no silence: the
 		// window is then empty and the feed stays silent about nobody.
-		Silence: steps(c.Silence, c.Rate),
+		Silence:         steps(c.Silence, c.Rate),
+		CorrectionDelay: steps(c.ResultCorrectionDelay, c.Rate),
 	}
 	if p.Lifetime < 1 {
 		return params{}, errors.New("FEED_EVENT_LIFETIME: must be at least one step of FEED_RATE")
+	}
+	// A correction comes at a step after the first version of its result,
+	// never with it.
+	if p.CorrectionDelay < 1 {
+		return params{}, errors.New("FEED_RESULT_CORRECTION_DELAY: must be at least one step of FEED_RATE")
 	}
 
 	var err error
@@ -184,6 +199,9 @@ func (c Config) params() (params, error) {
 		return params{}, err
 	}
 	if p.StaleParts, err = parseShare("FEED_STALE_SHARE", c.StaleShare); err != nil {
+		return params{}, err
+	}
+	if p.CorrectionParts, err = parseShare("FEED_RESULT_CORRECTION_SHARE", c.ResultCorrectionShare); err != nil {
 		return params{}, err
 	}
 	if p.RawOddsMin, err = parseOdds("FEED_RAW_ODDS_MIN", c.RawOddsMin); err != nil {

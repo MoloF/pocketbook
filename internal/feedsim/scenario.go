@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
@@ -52,6 +53,10 @@ type params struct {
 	// RawOddsMin and RawOddsMax bound the raw odds, in hundredths, both
 	// included.
 	RawOddsMin, RawOddsMax int
+	// CorrectionParts is the share of markets whose result gets a second
+	// version, in parts per shareScale, and CorrectionDelay how many steps
+	// after the first one it comes, 1 or more.
+	CorrectionParts, CorrectionDelay int
 }
 
 // record is one message of the feed as the generator makes it: where it
@@ -97,6 +102,16 @@ type scenario struct {
 	live []*liveEvent
 	// cursor is the slot the round-robin looks at first.
 	cursor int
+	// corrections are the second versions of results still to publish, in
+	// the order they are due: they all wait the same delay.
+	corrections []correction
+}
+
+// correction is the second version of the result of a market and the step
+// it is published at.
+type correction struct {
+	due    int
+	result record
 }
 
 // liveEvent is one match while the feed carries it.
@@ -157,12 +172,18 @@ func newScenario(seed uint64, p params, t topics) *scenario {
 	return s
 }
 
-// nextStep makes the messages of the next step: one OddsReceived, and then
-// the results of every event whose end step this is, each replaced at once
-// by a new event in its slot.
+// nextStep makes the messages of the next step: one OddsReceived, the
+// corrections due at this step, and then the results of every event whose
+// end step this is, each replaced at once by a new event in its slot.
 func (s *scenario) nextStep() []record {
 	s.stepNo++
 	records := []record{s.odds(s.pick())}
+	due := 0
+	for due < len(s.corrections) && s.corrections[due].due <= s.stepNo {
+		records = append(records, s.corrections[due].result)
+		due++
+	}
+	s.corrections = slices.Delete(s.corrections, 0, due)
 	for slot, event := range s.live {
 		if event.endStep != s.stepNo {
 			continue
@@ -182,6 +203,10 @@ func (s *scenario) nextStep() []record {
 // market only when its result comes (DEC-100114), so every run would leave
 // matches behind and the line would grow without a bound (ADR-001).
 //
+// The corrections still due go out after those results, their own events'
+// included, without waiting for their step: a correction the feed has drawn
+// is part of its run, and a run that stops owes it as it owes the results.
+//
 // It is the last call of a scenario: it draws from the stream like a step
 // does, so the steps after it would not be the ones of a run that was not
 // stopped.
@@ -195,6 +220,10 @@ func (s *scenario) endAll() []record {
 	for _, event := range s.live {
 		records = append(records, s.results(event)...)
 	}
+	for _, c := range s.corrections {
+		records = append(records, c.result)
+	}
+	s.corrections = nil
 	return records
 }
 
@@ -254,7 +283,8 @@ func (s *scenario) odds(event *liveEvent) record {
 }
 
 // results is the result of every market of an event that ends: one
-// ResultReported each, the first and only version of that result.
+// ResultReported each, version 1 of that result. A share of the markets
+// also gets version 2, queued for CorrectionDelay steps later.
 func (s *scenario) results(event *liveEvent) []record {
 	records := make([]record, 0, len(event.markets))
 	for _, market := range event.markets {
@@ -262,31 +292,54 @@ func (s *scenario) results(event *liveEvent) []record {
 		// Drawn whether the market is void or not, so that the stream of
 		// the generator does not depend on the roll above.
 		winner := s.rng.IntN(len(market.selections))
+		records = append(records, s.result(event, market, 1, winner, void))
 
-		results := make([]*feedv1.ResultReported_SelectionResult, len(market.selections))
-		for i, selection := range market.selections {
-			outcome := commonv1.Outcome_OUTCOME_LOSE
-			switch {
-			case void:
-				outcome = commonv1.Outcome_OUTCOME_VOID
-			case i == winner:
-				outcome = commonv1.Outcome_OUTCOME_WIN
-			}
-			results[i] = &feedv1.ResultReported_SelectionResult{SelectionId: selection.id, Outcome: outcome}
+		// Drawn only when the feed corrects results at all: with no share
+		// the stream is the one of the feed before corrections existed,
+		// and a seed keeps its feed.
+		if s.params.CorrectionParts == 0 || !s.roll(s.params.CorrectionParts) {
+			continue
 		}
-		records = append(records, record{
-			Topic:     s.topics.results,
-			Key:       event.id,
-			EventType: resultEventType,
-			Event: &feedv1.ResultReported{
-				Envelope: &commonv1.Envelope{EntityVersion: 1},
-				EventId:  event.id,
-				MarketId: market.id,
-				Results:  results,
-			},
+		// Another outcome: a void market gets the winner it would have
+		// had, and a market with a winner another one, the next selection;
+		// a market of one selection has no other winner and is void.
+		correctedWinner, correctedVoid := winner, false
+		if !void {
+			correctedWinner, correctedVoid = (winner+1)%len(market.selections), len(market.selections) == 1
+		}
+		s.corrections = append(s.corrections, correction{
+			due:    s.stepNo + s.params.CorrectionDelay,
+			result: s.result(event, market, 2, correctedWinner, correctedVoid),
 		})
 	}
 	return records
+}
+
+// result is a version of the result of a market: the winner wins and the
+// other selections lose, or every selection is void.
+func (s *scenario) result(event *liveEvent, market *liveMarket, version int64, winner int, void bool) record {
+	results := make([]*feedv1.ResultReported_SelectionResult, len(market.selections))
+	for i, selection := range market.selections {
+		outcome := commonv1.Outcome_OUTCOME_LOSE
+		switch {
+		case void:
+			outcome = commonv1.Outcome_OUTCOME_VOID
+		case i == winner:
+			outcome = commonv1.Outcome_OUTCOME_WIN
+		}
+		results[i] = &feedv1.ResultReported_SelectionResult{SelectionId: selection.id, Outcome: outcome}
+	}
+	return record{
+		Topic:     s.topics.results,
+		Key:       event.id,
+		EventType: resultEventType,
+		Event: &feedv1.ResultReported{
+			Envelope: &commonv1.Envelope{EntityVersion: version},
+			EventId:  event.id,
+			MarketId: market.id,
+			Results:  results,
+		},
+	}
 }
 
 // newEvent makes a fresh event: new ids, selections with no message yet,
