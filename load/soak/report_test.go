@@ -26,6 +26,7 @@ func soakReport(t *testing.T) report {
 	if measured.PgBouncer, err = measurePgBouncer(pgbouncerSamples); err != nil {
 		t.Fatalf("measurePgBouncer: %v", err)
 	}
+	measured.Player, measured.Canary = healthyPlayer(), healthyCanary()
 	checks := judge(p.Budgets, measured)
 	return report{
 		Profile:          p.Name,
@@ -99,7 +100,7 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 		{path: "outcome.latency_ms.worst", want: 20.0},
 		{path: "outcome.errors", want: 0.0},
 		{path: "outcome.hangs", want: 0.0},
-		{path: "outcome.rss_peak_mib", want: 102.5},
+		{path: "outcome.memory_peak_mib", want: 102.5},
 		{path: "outcome.goroutines_peak", want: 60.0},
 		{path: "outcome.ledger_invariant_violations", want: 0.0},
 		{path: "outcome.reconcile_age_worst_s", want: 2.0},
@@ -142,9 +143,9 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 		{path: "outcome.chain.line_consumer_lag_worst", want: 2.0},
 		{path: "outcome.chain.catalog_age_worst_s", want: 1.0},
 		{path: "outcome.chain.redis_used_memory_peak_mib", want: 4.0},
-		{path: "outcome.chain.line_rss_peak_mib", want: 41.0},
+		{path: "outcome.chain.line_memory.memory_peak_mib", want: 41.0},
 		{path: "outcome.chain.line_goroutines_peak", want: 40.0},
-		{path: "outcome.chain.feed_rss_peak_mib", want: 20.0},
+		{path: "outcome.chain.feed_memory.memory_peak_mib", want: 20.0},
 		{path: "outcome.chain.feed_goroutines_peak", want: 20.0},
 		{path: "outcome.chain.line_watchdog_stalls", want: 0.0},
 		{path: "outcome.chain.feed_watchdog_stalls", want: 0.0},
@@ -154,7 +155,7 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 		{path: "outcome.bets.forbidden", want: 300.0},
 		{path: "outcome.bets.rate_limited", want: 600.0},
 		{path: "outcome.bets.rate_limited_unexpected", want: 0.0},
-		{path: "outcome.bff.rss_peak_mib", want: 30.0},
+		{path: "outcome.bff.memory_peak_mib", want: 30.0},
 		{path: "outcome.bff.goroutines_peak", want: 25.0},
 		{path: "outcome.bff.watchdog_stalls", want: 0.0},
 		{path: "outcome.bff.redis_pool_peak_share", want: 0.25},
@@ -175,10 +176,10 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 	}
 
 	t.Run("memory slope over the last two thirds", func(t *testing.T) {
-		got, _ := field(document, "outcome.rss_slope_mib_per_min")
+		got, _ := field(document, "outcome.memory_slope_mib_per_min")
 		slope, isNumber := got.(float64)
 		if !isNumber || !near(slope, 0.5) {
-			t.Errorf("outcome.rss_slope_mib_per_min = %v, want 0.5", got)
+			t.Errorf("outcome.memory_slope_mib_per_min = %v, want 0.5", got)
 		}
 	})
 
@@ -212,7 +213,7 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 		}
 		last, _ := samples[len(samples)-1].(map[string]any)
 		want := map[string]any{
-			"at_seconds": 300.0, "rss_mib": 102.5, "goroutines": 60.0,
+			"at_seconds": 300.0, "rss_mib": 102.5, "heap_inuse_mib": 0.0, "goroutines": 60.0,
 			"ledger_invariant_violations": 0.0, "reconcile_age_seconds": 2.0, "watchdog_stalls": 0.0,
 			"outbox_pending_rows": 0.0, "outbox_oldest_age_seconds": 0.0, "consumer_lag": 0.0, "projection_lag_seconds": 0.0,
 			"line_selections": 500.0, "settlement_consumer_lag": 0.0,
@@ -237,16 +238,16 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 		}
 		last, _ := samples[len(samples)-1].(map[string]any)
 		want := map[string]any{
-			"at_seconds": 300.0, "line_rss_mib": 41.0, "line_goroutines": 40.0, "line_selections": 500.0,
+			"at_seconds": 300.0, "line_rss_mib": 41.0, "line_heap_inuse_mib": 0.0, "line_goroutines": 40.0, "line_selections": 500.0,
 			"line_watchdog_stalls": 0.0, "line_consumer_lag": 2.0, "catalog_age_seconds": 1.0,
-			"feed_rss_mib": 20.0, "feed_goroutines": 20.0, "feed_watchdog_stalls": 0.0,
+			"feed_rss_mib": 20.0, "feed_heap_inuse_mib": 0.0, "feed_goroutines": 20.0, "feed_watchdog_stalls": 0.0,
 			"redis_used_memory_mib": 4.0,
-			"bff_rss_mib":           30.0, "bff_goroutines": 25.0, "bff_watchdog_stalls": 0.0, "bff_redis_in_use": 2.0,
+			"bff_rss_mib":           30.0, "bff_heap_inuse_mib": 0.0, "bff_goroutines": 25.0, "bff_watchdog_stalls": 0.0, "bff_redis_in_use": 2.0,
 			"bff_rate_limit_failures": 0.0, "bff_redis_pool_timeouts": 0.0,
-			"realtime_rss_mib": 25.0, "realtime_goroutines": 230.0, "realtime_connections": 101.0,
+			"realtime_rss_mib": 25.0, "realtime_heap_inuse_mib": 0.0, "realtime_goroutines": 230.0, "realtime_connections": 101.0,
 			"realtime_line_selections": 500.0, "realtime_projection_lag_seconds": 0.0,
 			"realtime_messages_skipped": 0.0, "realtime_watchdog_stalls": 0.0,
-			"settlement_rss_mib": 30.0, "settlement_goroutines": 150.0, "settlement_outbox_oldest_age_seconds": 0.2,
+			"settlement_rss_mib": 30.0, "settlement_heap_inuse_mib": 0.0, "settlement_goroutines": 150.0, "settlement_outbox_oldest_age_seconds": 0.2,
 			"settlement_pool_in_use": 3.0, "settlement_watchdog_stalls": 0.0,
 		}
 		if lags, _ := field(last, "settlement_consumer_lag.settlement-bets"); lags != 4.0 {
@@ -348,7 +349,7 @@ func TestMarkdownReport(t *testing.T) {
 			want: []string{
 				"# Load report: soak, PASS",
 				"- Load: GET /catalog/events of BFF at 100 requests/s for 5m0s",
-				"- Bets: 50 POST /bets/s through BFF against the line of line-service, 100 players of Keycloak in USD, EUR, USDT; the harness publishes the players",
+				"- Bets: 50 POST /bets/s through BFF against the line of line-service, 100 players of Keycloak in USD, EUR, USDT, registered in player-service through BFF",
 				"- Chain: feed-simulator at 100 updates of odds/s with the seed 4242, line-service, wallet-service",
 				"| Requests | 30000, 100 per second, 100% of the target rate |",
 				"| Pool requests of wallet-service in use, highest in a sample | 10% |",
@@ -516,6 +517,11 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"settlement_unsettled_end":    0,
 				"settlement_money_mismatches": 0,
 				"settlement_stale_applied":    0,
+				// player-service, its players and the canary, RM-0010.
+				"player_events_lost":           0,
+				"player_projection_mismatches": 0,
+				"signin_latency_p99_ms":        1000,
+				"pii_canary_hits":              0,
 			},
 		},
 		{
@@ -529,8 +535,9 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"latency_worst_ms":            1000,
 				"errors":                      0,
 				"hangs":                       0,
-				"rss_slope_mib_per_min":       1,
-				"rss_peak_mib":                200,
+				"memory_slope_mib_per_min":    1,
+				"heap_slope_mib_per_min":      1,
+				"memory_peak_mib":             200,
 				"goroutines_slope_per_min":    1,
 				"goroutines_peak":             400,
 				"rate_share":                  0.95,
@@ -556,8 +563,9 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"event_latency_p99_ms":        500,
 				// BFF, RM-0007.
 				"rate_limited_unexpected":      0,
-				"bff_rss_slope_mib_per_min":    1,
-				"bff_rss_peak_mib":             150,
+				"bff_memory_slope_mib_per_min": 1,
+				"bff_heap_slope_mib_per_min":   1,
+				"bff_memory_peak_mib":          150,
 				"bff_goroutines_slope_per_min": 1,
 				"bff_goroutines_peak":          300,
 				"bff_rate_limit_failures":      0,
@@ -565,8 +573,9 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"pgbouncer_wait_worst_ms":      100,
 				"pgbouncer_wait_per_xact_ms":   5,
 				// realtime-service, RM-0008.
-				"realtime_rss_slope_mib_per_min":    1,
-				"realtime_rss_peak_mib":             100,
+				"realtime_memory_slope_mib_per_min": 1,
+				"realtime_heap_slope_mib_per_min":   1,
+				"realtime_memory_peak_mib":          100,
 				"realtime_goroutines_slope_per_min": 1,
 				"realtime_goroutines_peak":          600,
 				"realtime_goroutines_end_excess":    2,
@@ -592,17 +601,20 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"catalog_age_worst_s":           3,
 				"catalog_mismatches":            0,
 				"redis_used_memory_peak_mib":    5,
-				"line_rss_slope_mib_per_min":    1,
-				"line_rss_peak_mib":             100,
+				"line_memory_slope_mib_per_min": 1,
+				"line_heap_slope_mib_per_min":   1,
+				"line_memory_peak_mib":          100,
 				"line_goroutines_slope_per_min": 1,
 				"line_goroutines_peak":          300,
-				"feed_rss_slope_mib_per_min":    1,
-				"feed_rss_peak_mib":             80,
+				"feed_memory_slope_mib_per_min": 1,
+				"feed_heap_slope_mib_per_min":   1,
+				"feed_memory_peak_mib":          80,
 				"feed_goroutines_slope_per_min": 1,
 				"feed_goroutines_peak":          40,
 				// settlement-service and the settlement, RM-0009.
-				"settlement_rss_slope_mib_per_min":    1,
-				"settlement_rss_peak_mib":             100,
+				"settlement_memory_slope_mib_per_min": 1,
+				"settlement_heap_slope_mib_per_min":   1,
+				"settlement_memory_peak_mib":          100,
 				"settlement_goroutines_slope_per_min": 1,
 				"settlement_goroutines_peak":          300,
 				"settlement_latency_p50_ms":           750,
@@ -612,6 +624,19 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"settlement_stale_applied":            0,
 				"settlement_outbox_age_worst_s":       1,
 				"settlement_consumer_lag_worst":       150,
+				// player-service, its players and the canary, RM-0010.
+				"player_memory_slope_mib_per_min": 1,
+				"player_heap_slope_mib_per_min":   1,
+				"player_memory_peak_mib":          100,
+				"player_goroutines_slope_per_min": 1,
+				"player_goroutines_peak":          300,
+				"player_latency_p99_ms":           200,
+				"signin_latency_p99_ms":           1000,
+				"player_outbox_age_worst_s":       1,
+				"player_pool_acquire_wait_s":      1,
+				"player_events_lost":              0,
+				"player_projection_mismatches":    0,
+				"pii_canary_hits":                 0,
 			},
 		},
 	}

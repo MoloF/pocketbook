@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -51,11 +52,12 @@ const (
 	ticketKeyVariable         = "REALTIME_TICKET_KEY"
 	keycloakSecretVariable    = "KEYCLOAK_LOAD_CLIENT_SECRET"
 	catalogUsersVariable      = "CATALOG_USERS"
+	catalogBrandVariable      = "CATALOG_BRAND"
 	catalogRequestsPerUserSec = 10
 )
 
 // bffEnv is the environment of BFF: that of the harness without any secret
-// but its own two, and with its own variables set.
+// but its own three, and with its own variables set.
 func bffEnv(cfg config) []string {
 	return append(withoutVariables(os.Environ(), secretVariables...),
 		"BFF_HTTP_ADDR="+cfg.BFFAddr,
@@ -63,14 +65,28 @@ func bffEnv(cfg config) []string {
 		"BFF_PROFILE=dev",
 		"BFF_SHUTDOWN_TIMEOUT="+serviceShutdown.String(),
 		"BFF_WALLET_GRPC_ADDR="+cfg.ServiceGRPCAddr,
+		"BFF_PLAYER_GRPC_ADDR="+cfg.PlayerGRPCAddr,
+		"BFF_KEYCLOAK_ADMIN_URL="+cfg.KeycloakURL+"/admin/realms/"+realmName,
+		"BFF_KEYCLOAK_TOKEN_URL="+cfg.KeycloakURL+"/realms/"+realmName+"/protocol/openid-connect/token",
 		"BFF_REDIS_ADDR="+cfg.RedisAddr,
 		"BFF_OIDC_ISSUER="+cfg.KeycloakURL+"/realms/"+realmName,
 		"BFF_JWKS_URL="+cfg.KeycloakURL+"/realms/"+realmName+"/protocol/openid-connect/certs",
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="+cfg.TracesEndpoint,
 		bffRedisPasswordVariable+"="+cfg.BFFRedisPassword,
 		ticketKeyVariable+"="+cfg.TicketKey,
+		realmAdminSecretVariable+"="+cfg.RealmAdminSecret,
+		realmSigninSecretVariable+"="+cfg.RealmSigninSecret,
+		// The harness, its players and k6 all sign in from 127.0.0.1: the
+		// limit of an address, ten a second on the stand, would refuse the
+		// sign-ups and the sign-ins of a run, which are not what a run
+		// measures. The limit itself is tested in internal/bff.
+		"BFF_IP_RATE_LIMIT_PER_SECOND="+strconv.Itoa(harnessAddressLimit),
 	)
 }
+
+// harnessAddressLimit is the limit of an address of BFF in a run: far above
+// the sign-ins of the harness and of k6 in a second.
+const harnessAddressLimit = 1000
 
 // restWallet is the API of wallet-service as the bets of the harness call
 // it, through BFF: each call is the REST request a player of the run sends,
@@ -282,12 +298,14 @@ type probes struct {
 	lastBurst                        time.Time
 }
 
-// tick sends one request without a token and one of the support user to a
-// route of players, and a burst of the noisy player every noisyEvery,
-// noisyAtOnce requests at a time.
+// tick sends one request without a token and two of the support user to
+// routes of players — the balance and the profile, which staff may not read
+// (RM-0010) — and a burst of the noisy player every noisyEvery, noisyAtOnce
+// requests at a time.
 func (p *probes) tick(ctx context.Context) {
-	p.expect(ctx, "", http.StatusUnauthorized, &p.unauthorized)
-	p.expect(ctx, p.support, http.StatusForbidden, &p.forbidden)
+	p.expect(ctx, "/balance", "", http.StatusUnauthorized, &p.unauthorized)
+	p.expect(ctx, "/balance", p.support, http.StatusForbidden, &p.forbidden)
+	p.expect(ctx, "/me", p.support, http.StatusForbidden, &p.forbidden)
 	p.mu.Lock()
 	burst := time.Since(p.lastBurst) >= noisyEvery
 	if burst {
@@ -318,14 +336,14 @@ func (p *probes) tick(ctx context.Context) {
 	group.Wait()
 }
 
-func (p *probes) expect(ctx context.Context, user string, want int, counter *int) {
-	status, err := p.get(ctx, "/balance", user)
+func (p *probes) expect(ctx context.Context, path, user string, want int, counter *int) {
+	status, err := p.get(ctx, path, user)
 	switch {
 	case ctx.Err() != nil:
 	case err != nil:
 		p.fail(err)
 	case status != want:
-		p.fail(fmt.Errorf("GET /balance as %q: status %d, want %d", user, status, want))
+		p.fail(fmt.Errorf("GET %s as %q: status %d, want %d", path, user, status, want))
 	default:
 		p.count(counter)
 	}
@@ -388,7 +406,13 @@ func catalogUserCount(rate int) int {
 // the requests the limit let through uncounted: Redis did not answer, or no
 // connection of the pool was free in time.
 type bffScraped struct {
-	RSSBytes          float64
+	RSSBytes float64
+	// FootprintBytes is the physical footprint of the process on macOS, read
+	// apart from /metrics (footprint.go); zero elsewhere.
+	FootprintBytes float64
+	// HeapInuseBytes is go_memstats_heap_inuse_bytes: the spans of the heap
+	// of the Go runtime in use.
+	HeapInuseBytes    float64
 	Goroutines        float64
 	WatchdogStalls    float64
 	RedisInUse        float64
@@ -421,6 +445,7 @@ func parseBFFMetrics(body io.Reader) (bffScraped, error) {
 		into *float64
 	}{
 		{"process_resident_memory_bytes", &state.RSSBytes},
+		{"go_memstats_heap_inuse_bytes", &state.HeapInuseBytes},
 		{"go_goroutines", &state.Goroutines},
 		{"bff_redis_pool_in_use_connections", &state.RedisInUse},
 		{"bff_redis_pool_max_connections", &state.RedisMax},

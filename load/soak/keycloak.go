@@ -12,19 +12,27 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // The realm of the stand and its clients (deploy/compose/keycloak): the
-// harness makes the brand and the users of a run with the service account
-// pocketbook-load, and they sign in through pocketbook-dev, as a player of
-// the stand does.
+// harness makes the brand and some users of a run with the service account
+// pocketbook-load. The staff sign in through pocketbook-dev, which denies a
+// player (PR-100308); the players sign in through POST /signin of BFF and
+// renew their tokens through POST /token/refresh, but for the strangers, who
+// never register and so cannot sign in by an email: the harness signs them
+// in through pocketbook-bff-signin, the client of BFF, the one client that
+// still grants a player a token by its password.
 const (
 	realmName      = "pocketbook"
 	loadClient     = "pocketbook-load"
-	signInClient   = "pocketbook-dev"
+	staffClient    = "pocketbook-dev"
+	bffClient      = "pocketbook-bff-signin"
 	playersGroup   = "/players"
 	supportsGroup  = "/supports"
 	financesGroup  = "/finances"
@@ -39,35 +47,52 @@ const (
 // the run, its users, signs them in, keeps their tokens fresh and removes
 // the users and the organization afterwards. Every call has hangAfter.
 type realm struct {
-	baseURL string // http://localhost:8080
-	secret  string // of pocketbook-load
-	client  *http.Client
+	baseURL      string // http://localhost:8080
+	secret       string // of pocketbook-load
+	signinSecret string // of pocketbook-bff-signin
+	client       *http.Client
+	// bffURL is the API of BFF, through which the tokens of the players are
+	// renewed, once BFF runs; tally counts the renewals that fail as errors
+	// of the run, once the bets have one.
+	bffURL string
+	tally  *betTally
 
 	// brand is the id of the organization of the run.
 	brand string
-	// users are the ids of the users the run made, to be removed.
+	mu    sync.Mutex
+	// users are the ids of the users of the run in the realm, to be
+	// removed; ids are the same by user name.
 	users []string
-
-	mu     sync.Mutex
-	tokens map[string]*session // by the id of the user
+	ids   map[string]string
+	// tokens are by the user name: the sub of the token, the player_id of
+	// a player, which the harness knows a user by.
+	tokens map[string]*session
 }
 
-// session is the token of a user and what renews it.
+// session is the token of a user and what renews it. A player is known to
+// BFF by its email, which signs it in, and renews through BFF; the staff and
+// the strangers by their user name.
 type session struct {
-	username, password string
-	access, refresh    string
-	expires            time.Time
+	username, email, password string
+	access, refresh           string
+	expires                   time.Time
+	throughBFF                bool
 }
 
-func newRealm(baseURL, secret string, client *http.Client) *realm {
-	return &realm{baseURL: strings.TrimSuffix(baseURL, "/"), secret: secret, client: client, tokens: map[string]*session{}}
+func newRealm(baseURL, secret, signinSecret string, client *http.Client) *realm {
+	return &realm{
+		baseURL: strings.TrimSuffix(baseURL, "/"), secret: secret, signinSecret: signinSecret, client: client,
+		tokens: map[string]*session{}, ids: map[string]string{},
+	}
 }
 
-// tokenAnswer is the answer of the token endpoint.
+// tokenAnswer is the answer of the token endpoint, and of POST /signin and
+// POST /token/refresh of BFF.
 type tokenAnswer struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	ExpiresIn    int    `json:"expires_in"`
+	AccessToken      string `json:"access_token"`
+	RefreshToken     string `json:"refresh_token"`
+	ExpiresIn        int    `json:"expires_in"`
+	RefreshExpiresIn int    `json:"refresh_expires_in"`
 }
 
 // token asks the token endpoint of the realm with the form.
@@ -153,10 +178,10 @@ func (r *realm) create(ctx context.Context, bearer, resource string, body any) (
 	return path.Base(location), nil
 }
 
-// open makes the organization of the run and its users: players in the
-// group of players and supports in the group of support, every one a member
-// of the organization, and signs each of them in. It returns their ids, in
-// the order of the groups given.
+// open makes the organization of the run and the users the harness makes
+// itself: strangers in the group of players and the staff in the groups of
+// support and of finance, every one a member of the organization, and signs
+// each of them in. It returns their ids, in the order of the groups given.
 func (r *realm) open(ctx context.Context, name string, groups []userGroup) ([][]string, error) {
 	bearer, err := r.admin(ctx)
 	if err != nil {
@@ -171,24 +196,24 @@ func (r *realm) open(ctx context.Context, name string, groups []userGroup) ([][]
 	}
 	ids := make([][]string, len(groups))
 	for g, group := range groups {
-		for i := range group.count {
-			username := fmt.Sprintf("%s-%s-%d", name, group.prefix, i)
+		for range group.count {
+			// The realm keeps an opaque login and nothing personal
+			// (PR-100303): the user name is a UUID v7, which the token
+			// carries as its sub and BFF takes as the player.
+			username := uuid.Must(uuid.NewV7()).String()
 			password, err := newPassword()
 			if err != nil {
 				return nil, err
 			}
 			id, err := r.create(ctx, bearer, "users", map[string]any{
-				"username": username, "enabled": true, "emailVerified": true,
-				// The user profile of the realm wants a name and an email;
-				// they are made up, and no token carries them.
-				"email": username + "@" + name + ".test", "firstName": "Load", "lastName": username,
+				"username": username, "enabled": true,
 				"groups":      []string{group.path},
 				"credentials": []map[string]any{{"type": "password", "value": password, "temporary": false}},
 			})
 			if err != nil {
 				return nil, fmt.Errorf("a user of the run: %w", err)
 			}
-			r.users = append(r.users, id)
+			r.keep(username, id)
 			member, err := json.Marshal(id)
 			if err != nil {
 				return nil, err
@@ -198,21 +223,70 @@ func (r *realm) open(ctx context.Context, name string, groups []userGroup) ([][]
 			if err != nil {
 				return nil, fmt.Errorf("a member of the organization of the run: %w", err)
 			}
-			if err := r.signIn(ctx, id, username, password); err != nil {
+			if err := r.signIn(ctx, username, password, group.path == playersGroup); err != nil {
 				return nil, err
 			}
-			ids[g] = append(ids[g], id)
+			ids[g] = append(ids[g], username)
 		}
 	}
 	return ids, nil
 }
 
-// userGroup is a kind of user a run makes: how many, the group of the realm
-// that gives them their role, and what their names say.
+// keep notes the id of the user with the user name, so that the run can
+// remove it at its end.
+func (r *realm) keep(username, id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.users = append(r.users, id)
+	r.ids[username] = id
+}
+
+// addPlayer takes into the run a player that signed up through BFF: its
+// user, made by BFF, has its player_id as its user name and must hold
+// nothing personal — no email, no name, no attribute (PR-100303). The
+// player signs in through BFF (keepPlayer), and the harness removes the
+// user at the end.
+func (r *realm) addPlayer(ctx context.Context, playerID string) error {
+	bearer, err := r.admin(ctx)
+	if err != nil {
+		return err
+	}
+	var users []map[string]any
+	query := url.Values{"username": {playerID}, "exact": {"true"}, "briefRepresentation": {"false"}}
+	if err := r.call(ctx, http.MethodGet, r.baseURL+"/admin/realms/"+realmName+"/users?"+query.Encode(), bearer, "", nil, http.StatusOK, &users); err != nil {
+		return fmt.Errorf("the user of the player %s: %w", playerID, err)
+	}
+	if len(users) != 1 {
+		return fmt.Errorf("the realm has %d users named by the player %s, want one", len(users), playerID)
+	}
+	for _, personal := range []string{"email", "firstName", "lastName", "attributes"} {
+		if value, found := users[0][personal]; found && value != "" && value != nil {
+			return fmt.Errorf("the user of the player %s holds %s: the realm keeps a login and nothing personal", playerID, personal)
+		}
+	}
+	id, _ := users[0]["id"].(string)
+	r.keep(playerID, id)
+	return nil
+}
+
+// keepPlayer keeps the tokens POST /signin of BFF gave a player, with its
+// email and password, which sign it in again, and renews them through BFF.
+func (r *realm) keepPlayer(playerID, email, password string, answer tokenAnswer) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.tokens[playerID] = &session{
+		username: playerID, email: email, password: password,
+		access: answer.AccessToken, refresh: answer.RefreshToken,
+		expires:    time.Now().Add(time.Duration(answer.ExpiresIn) * time.Second),
+		throughBFF: true,
+	}
+}
+
+// userGroup is a kind of user a run makes: how many, and the group of the
+// realm that gives them their role.
 type userGroup struct {
-	count  int
-	path   string
-	prefix string
+	count int
+	path  string
 }
 
 // newPassword is a password of a user of the run: random, and nowhere but
@@ -225,24 +299,32 @@ func newPassword() (string, error) {
 	return hex.EncodeToString(random), nil
 }
 
-// signIn signs the user in with its password through the client of the
-// stand and keeps its token.
-func (r *realm) signIn(ctx context.Context, id, username, password string) error {
-	answer, err := r.token(ctx, url.Values{"grant_type": {"password"}, "client_id": {signInClient}, "username": {username}, "password": {password}})
+// signIn signs a user the harness made in with its password and keeps its
+// token: a member of the staff through pocketbook-dev, a stranger, a
+// player, through the client of BFF, after which BFF renews its token.
+func (r *realm) signIn(ctx context.Context, username, password string, player bool) error {
+	form := url.Values{"grant_type": {"password"}, "client_id": {staffClient}, "username": {username}, "password": {password}}
+	if player {
+		form.Set("client_id", bffClient)
+		form.Set("client_secret", r.signinSecret)
+	}
+	answer, err := r.token(ctx, form)
 	if err != nil {
 		return fmt.Errorf("sign a user of the run in: %w", err)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.tokens[id] = &session{
+	r.tokens[username] = &session{
 		username: username, password: password,
 		access: answer.AccessToken, refresh: answer.RefreshToken,
-		expires: time.Now().Add(time.Duration(answer.ExpiresIn) * time.Second),
+		expires:    time.Now().Add(time.Duration(answer.ExpiresIn) * time.Second),
+		throughBFF: player,
 	}
 	return nil
 }
 
-// credentials returns the user name and the password of a user of the run.
+// credentials returns the email and the password of a player of the run,
+// which sign it in through BFF.
 func (r *realm) credentials(id string) (string, string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -250,7 +332,7 @@ func (r *realm) credentials(id string) (string, string) {
 	if s == nil {
 		return "", ""
 	}
-	return s.username, s.password
+	return s.email, s.password
 }
 
 // accessToken returns the token of a user of the run, "" for a user the
@@ -265,8 +347,11 @@ func (r *realm) accessToken(id string) string {
 }
 
 // renew renews every token that expires within renewBefore, by its refresh
-// token, until ctx is done. A token that cannot be renewed is kept: its
-// requests get 401, which the run counts as errors.
+// token, until ctx is done: a player's through POST /token/refresh of BFF,
+// once BFF runs, a member of the staff's through pocketbook-dev. A token
+// that cannot be renewed is kept: its requests get 401, which the run counts
+// as errors. A renewal through BFF that fails is an error of the run of its
+// own, POST /token/refresh; one of the staff fails the run through failed.
 func (r *realm) renew(ctx context.Context, failed func(error)) {
 	ticker := time.NewTicker(renewEvery)
 	defer ticker.Stop()
@@ -276,29 +361,116 @@ func (r *realm) renew(ctx context.Context, failed func(error)) {
 		case <-ctx.Done():
 			return
 		}
-		r.mu.Lock()
-		due := map[string]string{}
-		for id, s := range r.tokens {
-			if time.Until(s.expires) < renewBefore {
-				due[id] = s.refresh
-			}
-		}
-		r.mu.Unlock()
-		for id, refresh := range due {
-			answer, err := r.token(ctx, url.Values{"grant_type": {"refresh_token"}, "client_id": {signInClient}, "refresh_token": {refresh}})
-			if err != nil {
-				if ctx.Err() == nil {
-					failed(fmt.Errorf("renew a token of the run: %w", err))
-				}
-				continue
-			}
-			r.mu.Lock()
-			s := r.tokens[id]
-			s.access, s.refresh = answer.AccessToken, answer.RefreshToken
-			s.expires = time.Now().Add(time.Duration(answer.ExpiresIn) * time.Second)
-			r.mu.Unlock()
+		r.renewDue(ctx, failed)
+	}
+}
+
+// renewDue renews the tokens that expire within renewBefore, once.
+func (r *realm) renewDue(ctx context.Context, failed func(error)) {
+	r.mu.Lock()
+	bffURL := r.bffURL
+	due := map[string]session{}
+	for id, s := range r.tokens {
+		if time.Until(s.expires) < renewBefore && (!s.throughBFF || bffURL != "") {
+			due[id] = *s
 		}
 	}
+	r.mu.Unlock()
+	for id, s := range due {
+		var answer tokenAnswer
+		var err error
+		if s.throughBFF {
+			answer, err = r.refreshThroughBFF(ctx, bffURL, s.refresh)
+		} else {
+			answer, err = r.token(ctx, url.Values{"grant_type": {"refresh_token"}, "client_id": {staffClient}, "refresh_token": {s.refresh}})
+		}
+		switch {
+		case err != nil && ctx.Err() != nil:
+			continue
+		case err != nil && s.throughBFF:
+			r.failRefresh(err)
+			continue
+		case err != nil:
+			failed(fmt.Errorf("renew a token of the staff of the run: %w", err))
+			continue
+		}
+		r.mu.Lock()
+		if kept := r.tokens[id]; kept != nil {
+			kept.access, kept.refresh = answer.AccessToken, answer.RefreshToken
+			kept.expires = time.Now().Add(time.Duration(answer.ExpiresIn) * time.Second)
+		}
+		r.mu.Unlock()
+	}
+}
+
+// refreshRoute is the route of BFF that renews the tokens of a player.
+const refreshRoute = "/token/refresh"
+
+// refreshThroughBFF renews the tokens of a player through POST
+// /token/refresh of BFF: a new access token and a new refresh token.
+func (r *realm) refreshThroughBFF(ctx context.Context, bffURL, refresh string) (tokenAnswer, error) {
+	body, err := json.Marshal(map[string]string{"refresh_token": refresh})
+	if err != nil {
+		return tokenAnswer{}, err
+	}
+	var answer tokenAnswer
+	if err := r.call(ctx, http.MethodPost, bffURL+refreshRoute, "", "application/json", bytes.NewReader(body), http.StatusOK, &answer); err != nil {
+		return tokenAnswer{}, err
+	}
+	if answer.AccessToken == "" || answer.RefreshToken == "" {
+		return tokenAnswer{}, errors.New("the answer holds no access token and refresh token")
+	}
+	return answer, nil
+}
+
+// failRefresh counts a renewal through BFF that failed as an error of the
+// run, once the bets have a tally.
+func (r *realm) failRefresh(err error) {
+	r.mu.Lock()
+	tally := r.tally
+	r.mu.Unlock()
+	if tally != nil {
+		tally.fail("POST "+refreshRoute, err)
+	}
+}
+
+// renewThrough makes the renewals of the players go through BFF at url and
+// count their failures in tally, once BFF runs and the bets have a tally.
+func (r *realm) renewThrough(url string, tally *betTally) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.bffURL, r.tally = url, tally
+}
+
+// userGone checks through the admin API that the user is no longer in the
+// realm: 404 with the error of a missing user. DELETE /me answers 204 only
+// once BFF has removed it, and this is where the run sees that it did.
+func (r *realm) userGone(ctx context.Context, id string) error {
+	bearer, err := r.admin(ctx)
+	if err != nil {
+		return err
+	}
+	var users []map[string]any
+	query := url.Values{"username": {id}, "exact": {"true"}}
+	if err := r.call(ctx, http.MethodGet, r.baseURL+"/admin/realms/"+realmName+"/users?"+query.Encode(), bearer, "", nil, http.StatusOK, &users); err != nil {
+		return fmt.Errorf("the realm did not say whether the user is gone: %w", err)
+	}
+	if len(users) != 0 {
+		return errors.New("the user is still in the realm")
+	}
+	return nil
+}
+
+// forget drops a user Keycloak has removed already, as DELETE /me does for
+// an erased player: its token is no longer renewed, and close does not
+// remove it a second time.
+func (r *realm) forget(username string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.tokens, username)
+	id := r.ids[username]
+	delete(r.ids, username)
+	r.users = slices.DeleteFunc(r.users, func(user string) bool { return user == id })
 }
 
 // close removes the users and the organization of the run, so that the

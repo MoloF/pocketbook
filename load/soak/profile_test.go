@@ -10,14 +10,15 @@ import (
 )
 
 // allBudgets is the budgets object of a profile that sets every budget.
-// Eighteen of them are about the bets, with BFF they go through, nineteen
-// about the chain of the feed, fifteen about realtime-service and eleven
-// about the settlement, so the profile has to place bets and have a feed:
+// Nineteen of them are about the bets, with BFF they go through, twenty-one
+// about the chain of the feed, sixteen about realtime-service, twelve about
+// the settlement and twelve about player-service and the canary, so the
+// profile has to place bets and have a feed:
 // soakRates, in the place of the rate, makes it.
 const allBudgets = `{
 	"latency_p50_ms": 5, "latency_p95_ms": 20, "latency_p99_ms": 50, "latency_worst_ms": 1000,
 	"errors": 0, "hangs": 0,
-	"rss_slope_mib_per_min": 1, "rss_peak_mib": 200,
+	"memory_slope_mib_per_min": 1, "heap_slope_mib_per_min": 1, "memory_peak_mib": 200,
 	"goroutines_slope_per_min": 1, "goroutines_peak": 400,
 	"rate_share": 0.95,
 	"ledger_invariant_violations": 0, "reconcile_age_worst_s": 15, "pool_in_use_share": 0.9,
@@ -25,7 +26,7 @@ const allBudgets = `{
 	"bet_latency_p50_ms": 20, "bet_latency_p95_ms": 50, "bet_latency_p99_ms": 100, "bet_latency_worst_ms": 2000,
 	"bet_errors": 0, "bet_rate_share": 0.95, "idempotency_violations": 0,
 	"events_lost": 0, "events_duplicate_effects": 0, "event_latency_p50_ms": 150, "event_latency_p99_ms": 500,
-	"rate_limited_unexpected": 0, "bff_rss_slope_mib_per_min": 1, "bff_rss_peak_mib": 150,
+	"rate_limited_unexpected": 0, "bff_memory_slope_mib_per_min": 1, "bff_heap_slope_mib_per_min": 1, "bff_memory_peak_mib": 150,
 	"bff_goroutines_slope_per_min": 1, "bff_goroutines_peak": 300,
 	"bff_rate_limit_failures": 0, "bff_redis_pool_timeouts": 0,
 	"pgbouncer_wait_worst_ms": 100, "pgbouncer_wait_per_xact_ms": 5,
@@ -33,21 +34,25 @@ const allBudgets = `{
 	"line_updates_lost": 0, "line_version_regressions": 0, "line_consumer_lag_worst": 10,
 	"line_selections_peak": 1500, "line_restore_worst_s": 1,
 	"catalog_age_worst_s": 3, "catalog_mismatches": 0, "redis_used_memory_peak_mib": 5,
-	"line_rss_slope_mib_per_min": 1, "line_rss_peak_mib": 100,
+	"line_memory_slope_mib_per_min": 1, "line_heap_slope_mib_per_min": 1, "line_memory_peak_mib": 100,
 	"line_goroutines_slope_per_min": 1, "line_goroutines_peak": 300,
-	"feed_rss_slope_mib_per_min": 1, "feed_rss_peak_mib": 80,
+	"feed_memory_slope_mib_per_min": 1, "feed_heap_slope_mib_per_min": 1, "feed_memory_peak_mib": 80,
 	"feed_goroutines_slope_per_min": 1, "feed_goroutines_peak": 40,
-	"realtime_rss_slope_mib_per_min": 1, "realtime_rss_peak_mib": 100,
+	"realtime_memory_slope_mib_per_min": 1, "realtime_heap_slope_mib_per_min": 1, "realtime_memory_peak_mib": 100,
 	"realtime_goroutines_slope_per_min": 1, "realtime_goroutines_peak": 400,
 	"realtime_goroutines_end_excess": 10, "realtime_connections_end": 0,
 	"realtime_delta_latency_p50_ms": 20, "realtime_delta_latency_p99_ms": 100, "realtime_event_latency_p99_ms": 500,
 	"realtime_events_missed": 0, "realtime_seq_violations": 0, "realtime_unexpected_closes": 0,
 	"realtime_messages_skipped": 0, "realtime_projection_lag_worst_s": 5, "realtime_shutdown_worst_s": 10,
-	"settlement_rss_slope_mib_per_min": 1, "settlement_rss_peak_mib": 100,
+	"settlement_memory_slope_mib_per_min": 1, "settlement_heap_slope_mib_per_min": 1, "settlement_memory_peak_mib": 100,
 	"settlement_goroutines_slope_per_min": 1, "settlement_goroutines_peak": 300,
 	"settlement_latency_p50_ms": 500, "settlement_latency_p99_ms": 2000,
 	"settlement_unsettled_end": 0, "settlement_money_mismatches": 0, "settlement_stale_applied": 0,
-	"settlement_outbox_age_worst_s": 1, "settlement_consumer_lag_worst": 100
+	"settlement_outbox_age_worst_s": 1, "settlement_consumer_lag_worst": 100,
+	"player_memory_slope_mib_per_min": 1, "player_heap_slope_mib_per_min": 1, "player_memory_peak_mib": 100,
+	"player_goroutines_slope_per_min": 1, "player_goroutines_peak": 300,
+	"player_latency_p99_ms": 200, "signin_latency_p99_ms": 1000, "player_outbox_age_worst_s": 1, "player_pool_acquire_wait_s": 1,
+	"player_events_lost": 0, "player_projection_mismatches": 0, "pii_canary_hits": 0
 }`
 
 // smokeRates is the five rates of a smoke that places bets.
@@ -107,31 +112,31 @@ func TestLoadProfile(t *testing.T) {
 			name:    "soak a second short of five minutes is refused",
 			file:    `{"soak": {` + soakRates + `, "duration": "4m59s", "budgets": ` + allBudgets + `}}`,
 			profile: "soak",
-			wantErr: "a run of 4m59s with the budget rss_slope_mib_per_min is refused",
+			wantErr: "a run of 4m59s with the budget memory_slope_mib_per_min is refused",
 		},
 		{
 			name:    "soak of one minute is refused",
 			file:    `{"soak": {` + soakRates + `, "duration": "1m", "budgets": ` + allBudgets + `}}`,
 			profile: "soak",
-			wantErr: "a run of 1m0s with the budget rss_slope_mib_per_min is refused",
+			wantErr: "a run of 1m0s with the budget memory_slope_mib_per_min is refused",
 		},
 		{
 			// The refusal follows the RSS slope budget, whatever the profile
 			// is called.
 			name:    "another profile with the RSS slope budget a second short of five minutes is refused",
-			file:    `{"stress": {"rate": 100, "duration": "4m59s", "budgets": {"errors": 0, "rss_peak_mib": 200, "rss_slope_mib_per_min": 1}}}`,
+			file:    `{"stress": {"rate": 100, "duration": "4m59s", "budgets": {"errors": 0, "memory_peak_mib": 200, "memory_slope_mib_per_min": 1}}}`,
 			profile: "stress",
-			wantErr: "a run of 4m59s with the budget rss_slope_mib_per_min is refused",
+			wantErr: "a run of 4m59s with the budget memory_slope_mib_per_min is refused",
 		},
 		{
 			name:         "the same profile without the RSS slope budget is accepted",
-			file:         `{"stress": {"rate": 100, "duration": "4m59s", "budgets": {"errors": 0, "rss_peak_mib": 200}}}`,
+			file:         `{"stress": {"rate": 100, "duration": "4m59s", "budgets": {"errors": 0, "memory_peak_mib": 200}}}`,
 			profile:      "stress",
 			wantDuration: 4*time.Minute + 59*time.Second,
 		},
 		{
 			name:         "another profile with the RSS slope budget of exactly five minutes is accepted",
-			file:         `{"stress": {"rate": 100, "duration": "5m", "budgets": {"errors": 0, "rss_peak_mib": 200, "rss_slope_mib_per_min": 1}}}`,
+			file:         `{"stress": {"rate": 100, "duration": "5m", "budgets": {"errors": 0, "memory_peak_mib": 200, "memory_slope_mib_per_min": 1}}}`,
 			profile:      "stress",
 			wantDuration: 5 * time.Minute,
 		},
@@ -139,9 +144,9 @@ func TestLoadProfile(t *testing.T) {
 			// The profile `make load` runs by default: the budget alone turns
 			// its half a minute into a refusal that names the shortest run.
 			name:    "smoke with the RSS slope budget is refused",
-			file:    `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"errors": 0, "rss_slope_mib_per_min": 1}}}`,
+			file:    `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"errors": 0, "memory_slope_mib_per_min": 1}}}`,
 			profile: "smoke",
-			wantErr: "a run of 30s with the budget rss_slope_mib_per_min is refused: memory growth is not judged on a run shorter than 5m0s",
+			wantErr: "a run of 30s with the budget memory_slope_mib_per_min is refused: memory growth is not judged on a run shorter than 5m0s",
 		},
 		{
 			name:    "soak with a budget left out",
@@ -155,11 +160,11 @@ func TestLoadProfile(t *testing.T) {
 			name: "a short soak without the RSS slope budget is refused all the same",
 			file: `{"soak": {"rate": 100, "duration": "1m", "budgets": {
 				"latency_p50_ms": 5, "latency_p95_ms": 20, "latency_p99_ms": 50, "latency_worst_ms": 1000,
-				"errors": 0, "hangs": 0, "rss_peak_mib": 200,
+				"errors": 0, "hangs": 0, "memory_peak_mib": 200,
 				"goroutines_slope_per_min": 1, "goroutines_peak": 300, "rate_share": 0.95
 			}}}`,
 			profile: "soak",
-			wantErr: "budget rss_slope_mib_per_min is not set: a soak checks every budget",
+			wantErr: "budget memory_slope_mib_per_min is not set: a soak checks every budget",
 		},
 		{
 			name:         "smoke may be short and check errors only",
@@ -253,9 +258,9 @@ func TestLoadProfile(t *testing.T) {
 		},
 		{
 			name:    "a budget of the memory of line-service in a profile without a feed",
-			file:    `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"errors": 0, "line_rss_peak_mib": 100}}}`,
+			file:    `{"smoke": {"rate": 20, "duration": "30s", "budgets": {"errors": 0, "line_memory_peak_mib": 100}}}`,
 			profile: "smoke",
-			wantErr: "budget line_rss_peak_mib is set and feed_rate is not",
+			wantErr: "budget line_memory_peak_mib is set and feed_rate is not",
 		},
 		{
 			name:    "a budget of the catalog in a profile without a feed",
@@ -387,7 +392,7 @@ func TestLoadProfile(t *testing.T) {
 }
 
 // RM-0001 AC-06, DEC-100005, DEC-100107, RM-0005, RM-0006, RM-0007,
-// RM-0008, RM-0009: a soak checks every one of the eighty-five budgets
+// RM-0008, RM-0009, RM-0010: a soak checks every one of the one hundred and three budgets
 // written down for it. The names are listed
 // here and not taken from the code, so a budget the code stopped asking for
 // is noticed.
@@ -416,7 +421,7 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 	// With nothing left out the profile is accepted: each refusal below is
 	// about the one missing budget and nothing else in the file.
 	if _, err := loadProfile(soakWithout(t, ""), "soak"); err != nil {
-		t.Fatalf("soak with all eighty-five budgets: %v", err)
+		t.Fatalf("soak with all one hundred and three budgets: %v", err)
 	}
 
 	tests := []struct {
@@ -428,8 +433,9 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "latency_worst_ms"},
 		{missing: "errors"},
 		{missing: "hangs"},
-		{missing: "rss_slope_mib_per_min"},
-		{missing: "rss_peak_mib"},
+		{missing: "memory_slope_mib_per_min"},
+		{missing: "heap_slope_mib_per_min"},
+		{missing: "memory_peak_mib"},
 		{missing: "goroutines_slope_per_min"},
 		{missing: "goroutines_peak"},
 		{missing: "rate_share"},
@@ -454,8 +460,9 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "event_latency_p50_ms"},
 		{missing: "event_latency_p99_ms"},
 		{missing: "rate_limited_unexpected"},
-		{missing: "bff_rss_slope_mib_per_min"},
-		{missing: "bff_rss_peak_mib"},
+		{missing: "bff_memory_slope_mib_per_min"},
+		{missing: "bff_heap_slope_mib_per_min"},
+		{missing: "bff_memory_peak_mib"},
 		{missing: "bff_goroutines_slope_per_min"},
 		{missing: "bff_goroutines_peak"},
 		{missing: "bff_rate_limit_failures"},
@@ -473,16 +480,19 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "catalog_age_worst_s"},
 		{missing: "catalog_mismatches"},
 		{missing: "redis_used_memory_peak_mib"},
-		{missing: "line_rss_slope_mib_per_min"},
-		{missing: "line_rss_peak_mib"},
+		{missing: "line_memory_slope_mib_per_min"},
+		{missing: "line_heap_slope_mib_per_min"},
+		{missing: "line_memory_peak_mib"},
 		{missing: "line_goroutines_slope_per_min"},
 		{missing: "line_goroutines_peak"},
-		{missing: "feed_rss_slope_mib_per_min"},
-		{missing: "feed_rss_peak_mib"},
+		{missing: "feed_memory_slope_mib_per_min"},
+		{missing: "feed_heap_slope_mib_per_min"},
+		{missing: "feed_memory_peak_mib"},
 		{missing: "feed_goroutines_slope_per_min"},
 		{missing: "feed_goroutines_peak"},
-		{missing: "realtime_rss_slope_mib_per_min"},
-		{missing: "realtime_rss_peak_mib"},
+		{missing: "realtime_memory_slope_mib_per_min"},
+		{missing: "realtime_heap_slope_mib_per_min"},
+		{missing: "realtime_memory_peak_mib"},
 		{missing: "realtime_goroutines_slope_per_min"},
 		{missing: "realtime_goroutines_peak"},
 		{missing: "realtime_goroutines_end_excess"},
@@ -496,8 +506,9 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "realtime_messages_skipped"},
 		{missing: "realtime_projection_lag_worst_s"},
 		{missing: "realtime_shutdown_worst_s"},
-		{missing: "settlement_rss_slope_mib_per_min"},
-		{missing: "settlement_rss_peak_mib"},
+		{missing: "settlement_memory_slope_mib_per_min"},
+		{missing: "settlement_heap_slope_mib_per_min"},
+		{missing: "settlement_memory_peak_mib"},
 		{missing: "settlement_goroutines_slope_per_min"},
 		{missing: "settlement_goroutines_peak"},
 		{missing: "settlement_latency_p50_ms"},
@@ -507,8 +518,20 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "settlement_stale_applied"},
 		{missing: "settlement_outbox_age_worst_s"},
 		{missing: "settlement_consumer_lag_worst"},
+		{missing: "player_memory_slope_mib_per_min"},
+		{missing: "player_heap_slope_mib_per_min"},
+		{missing: "player_memory_peak_mib"},
+		{missing: "player_goroutines_slope_per_min"},
+		{missing: "player_goroutines_peak"},
+		{missing: "player_latency_p99_ms"},
+		{missing: "signin_latency_p99_ms"},
+		{missing: "player_outbox_age_worst_s"},
+		{missing: "player_pool_acquire_wait_s"},
+		{missing: "player_events_lost"},
+		{missing: "player_projection_mismatches"},
+		{missing: "pii_canary_hits"},
 	}
-	if len(tests) != len(limits) || len(tests) != 85 || len(tests) != len(budgets{}.named()) {
+	if len(tests) != len(limits) || len(tests) != 103 || len(tests) != len(budgets{}.named()) {
 		t.Fatalf("%d budgets are left out in turn, want each of the %d", len(tests), len(limits))
 	}
 
@@ -539,10 +562,11 @@ func TestTheBudgetsOfTheBetsAndOfTheChain(t *testing.T) {
 		of    []namedBudget
 		count int
 	}{
-		{name: "the bets", of: (budgets{}).ofBets(), count: 18},
-		{name: "the chain", of: (budgets{}).ofChain(), count: 19},
-		{name: "realtime-service", of: (budgets{}).ofRealtime(), count: 15},
-		{name: "the settlement", of: (budgets{}).ofSettlement(), count: 11},
+		{name: "the bets", of: (budgets{}).ofBets(), count: 19},
+		{name: "the chain", of: (budgets{}).ofChain(), count: 21},
+		{name: "realtime-service", of: (budgets{}).ofRealtime(), count: 16},
+		{name: "the settlement", of: (budgets{}).ofSettlement(), count: 12},
+		{name: "player-service and the canary", of: (budgets{}).ofPlayer(), count: 12},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -10,26 +10,22 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	betv1 "github.com/MoloF/pocketbook/gen/pocketbook/bet/v1"
-	commonv1 "github.com/MoloF/pocketbook/gen/pocketbook/common/v1"
-	playerv1 "github.com/MoloF/pocketbook/gen/pocketbook/player/v1"
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
-	"github.com/MoloF/pocketbook/pkg/kafkax"
 )
 
 // The bets of a run. The line comes from the chain: feed-simulator
 // publishes the odds, line-service makes the line of them, and the harness
 // places its bets against the line it has read from line.odds itself. The
 // bets, the reads and the top-ups go through BFF as REST, with the tokens
-// of the players of the run (RM-0007). Player-service does not exist yet,
-// so the harness stands in for it (DEC-100112): it publishes the states of
-// the players to player.events, with the ids Keycloak gave them. It places
+// of the players of the run (RM-0007). The players register in
+// player-service through BFF, which publishes them to player.events
+// (RM-0010, player.go): the harness writes no event of its own. It places
 // bets at the rate of the profile and reads balances and bets beside them;
 // a run is a brand of its own, an organization of the realm, with its
 // players.
@@ -45,15 +41,14 @@ const (
 	// finds them all busy places no bet, and is counted as dropped.
 	betWorkers = 32
 	// topUp is what a player gets at the start and whenever a bet is
-	// refused for its money; dailyLimit the limit of a day some states of
-	// a player set.
-	topUp      = "300"
-	dailyLimit = "150"
+	// refused for its money.
+	topUp = "300"
 	// poorTopUp is what one player in poorPlayers gets at the start.
 	poorTopUp   = "5"
 	poorPlayers = 10
-	// strangerCount is the number of players of the run the service is
-	// never told of: a bet of one is refused with PLAYER_BLOCKED.
+	// strangerCount is the number of players of the run that never
+	// register: a bet of one is refused with PLAYER_BLOCKED, as one of an
+	// erased player is.
 	strangerCount = 2
 )
 
@@ -71,21 +66,10 @@ const (
 	oddsAbovePercent   = 5
 	outOfBoundsPercent = 2
 	unknownPercent     = 1
-	// Of the states of the players: a blocked player, a daily limit.
-	blockedPercent = 20
-	limitPercent   = 30
-	// Of the states of either: sent again as they were, or an older state
-	// sent after a newer one.
-	repeatedStatePercent = 5
-	staleStatePercent    = 5
 )
 
 // scenarioCurrencies are the currencies of the players, one each.
 var scenarioCurrencies = []string{"USD", "EUR", "USDT"}
-
-// playersTopic is the topic of the stand the harness publishes the states of
-// the players to (MEC-KAFKA).
-const playersTopic = "player.events"
 
 // oddsStep is what a bet that asks for odds above the line adds to them.
 var oddsStep = decimal.New(5, -2)
@@ -94,21 +78,17 @@ var oddsStep = decimal.New(5, -2)
 // not know: it is refused for the market, whatever they are.
 const oddsOfTheUnknown = "1.85"
 
-// playerState is the last state of a player the harness published.
+// playerState is a player of the bets: its id and its one currency.
 type playerState struct {
 	id       uuid.UUID
 	currency string
-	version  int64
-	blocked  bool
-	limit    string
 }
 
 // betLoad is the bets of one run.
 type betLoad struct {
-	api       walletv1.WalletServiceClient
-	publisher *kafkax.Producer
-	brand     uuid.UUID
-	tally     *betTally
+	api   walletv1.WalletServiceClient
+	brand uuid.UUID
+	tally *betTally
 	// line is the harness's view of line.odds: the line a bet is placed
 	// against, with its odds, its version and its status.
 	line *lineWatch
@@ -120,32 +100,38 @@ type betLoad struct {
 	// probes ask for the other answers of access.
 	wallet *restWallet
 	probes *probes
+	// me registers the players in player-service, sets their limits, reads
+	// their profiles and erases the erasers; nil without BFF. pool is the
+	// harness's own pool, where the erasures are waited for.
+	me   *meRun
+	pool *pgxpool.Pool
 
-	// mu guards the players. They change by the states the harness
-	// publishes, and are read by every bet.
-	mu        sync.Mutex
-	players   []playerState
-	published struct{ players int }
+	// mu guards the players, which every bet reads.
+	mu      sync.Mutex
+	players []playerState
 }
 
 // newBetLoad returns the bets of a run of the players with the given ids.
-func newBetLoad(api walletv1.WalletServiceClient, publisher *kafkax.Producer, brand uuid.UUID, line *lineWatch, players, strangers []uuid.UUID) *betLoad {
-	l := &betLoad{api: api, publisher: publisher, brand: brand, tally: newBetTally(), line: line, strangers: strangers}
+func newBetLoad(api walletv1.WalletServiceClient, brand uuid.UUID, line *lineWatch, players, strangers []uuid.UUID) *betLoad {
+	l := &betLoad{api: api, brand: brand, tally: newBetTally(), line: line, strangers: strangers}
 	l.players = make([]playerState, len(players))
 	for i, id := range players {
-		l.players[i] = playerState{id: id, currency: scenarioCurrencies[i%len(scenarioCurrencies)], version: 1}
+		l.players[i] = playerState{id: id, currency: scenarioCurrencies[i%len(scenarioCurrencies)]}
 	}
 	return l
 }
 
-// seed publishes the players in their first states, active, and gives every
-// player its money. The line is not seeded: it is the one line-service
+// seed gives every player and eraser, signed up by then, its money. The line is not seeded: it is the one line-service
 // writes.
 func (l *betLoad) seed(ctx context.Context) error {
-	for i := range l.players {
-		if err := l.publishPlayer(ctx, l.players[i]); err != nil {
-			return err
+	if l.me != nil {
+		for _, eraser := range l.me.erasers {
+			if err := l.deposit(ctx, playerState{id: eraser.id, currency: eraser.currency}, topUp); err != nil {
+				return err
+			}
 		}
+	}
+	for i := range l.players {
 		// One player in poorPlayers starts with less than a stake may be,
 		// so that a bet is refused for its money from the first minute on;
 		// the refusal tops it up.
@@ -160,9 +146,10 @@ func (l *betLoad) seed(ctx context.Context) error {
 	return nil
 }
 
-// run places bets, reads and publishes states at the rates of the profile
-// for length, or until ctx is cancelled, and returns once every call it
-// started has ended.
+// run places bets, reads balances and bets, and sets the limits of the
+// players and reads their profiles at the rates of the profile for length,
+// or until ctx is cancelled; halfway through, the erasers erase themselves.
+// It returns once every call it started has ended.
 //
 // The length ends the ticks, not the calls: a call started in the last
 // moment runs under ctx and its own hangAfter, and is answered or fails on
@@ -175,7 +162,10 @@ func (l *betLoad) run(ctx context.Context, p profile, length time.Duration) {
 	var group sync.WaitGroup
 	group.Go(func() { l.placeBets(ctx, ticking, p.BetRate) })
 	group.Go(func() { every(ticking, p.ReadRate, func() { l.read(ctx) }) })
-	group.Go(func() { every(ticking, p.PlayerRate, func() { l.changePlayer(ctx) }) })
+	if l.me != nil {
+		group.Go(func() { every(ticking, p.PlayerRate, func() { l.me.tick(ctx) }) })
+		group.Go(func() { l.me.eraseHalfway(ctx, ticking, length/2, l, l.pool) })
+	}
 	if l.probes != nil {
 		group.Go(func() { every(ticking, 1, func() { l.probes.tick(ctx) }) })
 	}
@@ -399,66 +389,6 @@ func (l *betLoad) deposit(ctx context.Context, player playerState, amount string
 	}
 	l.tally.deposited()
 	return nil
-}
-
-// changePlayer publishes a new state of a player, or, now and then, its
-// state again or an older one.
-func (l *betLoad) changePlayer(ctx context.Context) {
-	l.mu.Lock()
-	i := rand.IntN(len(l.players))
-	state := l.players[i]
-	switch roll := rand.IntN(100); {
-	case roll < repeatedStatePercent:
-	case roll < repeatedStatePercent+staleStatePercent && state.version > 1:
-		state.version--
-		state.blocked = !state.blocked
-	default:
-		state.version++
-		state.blocked = rand.IntN(100) < blockedPercent
-		state.limit = ""
-		if rand.IntN(100) < limitPercent {
-			state.limit = dailyLimit
-		}
-		l.players[i] = state
-	}
-	l.published.players++
-	l.mu.Unlock()
-	if err := l.publishPlayer(ctx, state); err != nil && ctx.Err() == nil {
-		l.tally.fail("publish PlayerUpdated", err)
-	}
-}
-
-func (l *betLoad) publishPlayer(ctx context.Context, state playerState) error {
-	status := playerv1.PlayerStatus_PLAYER_STATUS_ACTIVE
-	if state.blocked {
-		status = playerv1.PlayerStatus_PLAYER_STATUS_BLOCKED
-	}
-	return l.publish(ctx, playersTopic, state.id.String(), &playerv1.PlayerUpdated{
-		Envelope: l.envelope(state.version, l.brand.String()),
-		PlayerId: state.id.String(),
-		Status:   status,
-		Currency: state.currency,
-		Limits:   &playerv1.Limits{DailyStake: state.limit},
-	})
-}
-
-// envelope is the envelope of a state the harness publishes.
-func (l *betLoad) envelope(version int64, brand string) *commonv1.Envelope {
-	return &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: version, BrandId: brand, OccurredAt: timestamppb.Now()}
-}
-
-// publish writes one event to Kafka within hangAfter.
-func (l *betLoad) publish(ctx context.Context, topic, key string, event proto.Message) error {
-	payload, err := proto.Marshal(event)
-	if err != nil {
-		return err
-	}
-	sendCtx, cancel := context.WithTimeout(ctx, hangAfter)
-	defer cancel()
-	_, err = l.publisher.Send(sendCtx, []kafkax.Message{{
-		Topic: topic, Key: key, EventType: string(event.ProtoReflect().Descriptor().FullName()), Payload: payload,
-	}})
-	return err
 }
 
 // betTally is what the bets of a run came to.
@@ -702,9 +632,10 @@ type betsOutcome struct {
 	Repeats int            `json:"repeats"`
 	// Aborted counts the calls answered ABORTED while another call of
 	// their key ran.
-	Aborted      int `json:"aborted"`
-	Reads        int `json:"reads"`
-	Deposits     int `json:"deposits"`
+	Aborted  int `json:"aborted"`
+	Reads    int `json:"reads"`
+	Deposits int `json:"deposits"`
+	// PlayerStates counts the limits the players set through BFF.
 	PlayerStates int `json:"player_states"`
 	// Errors counts the calls of the API that failed, and the publishes.
 	Errors                int     `json:"errors"`
@@ -743,7 +674,7 @@ func (l *betLoad) outcome(events eventsVerdict) betsOutcome {
 		Aborted:                t.aborted,
 		Reads:                  t.reads,
 		Deposits:               t.deposits,
-		PlayerStates:           l.published.players,
+		PlayerStates:           l.me.limitsSetSoFar(),
 		Errors:                 t.errors,
 		FirstError:             t.firstError,
 		IdempotencyViolations:  t.violated,

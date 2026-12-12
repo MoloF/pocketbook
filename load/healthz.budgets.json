@@ -30,7 +30,11 @@
       "realtime_messages_skipped": 0,
       "settlement_unsettled_end": 0,
       "settlement_money_mismatches": 0,
-      "settlement_stale_applied": 0
+      "settlement_stale_applied": 0,
+      "player_events_lost": 0,
+      "player_projection_mismatches": 0,
+      "signin_latency_p99_ms": 1000,
+      "pii_canary_hits": 0
     }
   },
   "soak": {
@@ -48,8 +52,10 @@
       "latency_worst_ms": 1000,
       "errors": 0,
       "hangs": 0,
-      "rss_slope_mib_per_min": 1,
-      "rss_peak_mib": 200,
+      "memory_slope_mib_per_min": 1,
+
+      "heap_slope_mib_per_min": 1,
+      "memory_peak_mib": 200,
       "goroutines_slope_per_min": 1,
       "goroutines_peak": 400,
       "rate_share": 0.95,
@@ -74,8 +80,10 @@
       "event_latency_p50_ms": 150,
       "event_latency_p99_ms": 500,
       "rate_limited_unexpected": 0,
-      "bff_rss_slope_mib_per_min": 1,
-      "bff_rss_peak_mib": 150,
+      "bff_memory_slope_mib_per_min": 1,
+
+      "bff_heap_slope_mib_per_min": 1,
+      "bff_memory_peak_mib": 150,
       "bff_goroutines_slope_per_min": 1,
       "bff_goroutines_peak": 300,
       "bff_rate_limit_failures": 0,
@@ -93,16 +101,22 @@
       "catalog_age_worst_s": 3,
       "catalog_mismatches": 0,
       "redis_used_memory_peak_mib": 5,
-      "line_rss_slope_mib_per_min": 1,
-      "line_rss_peak_mib": 100,
+      "line_memory_slope_mib_per_min": 1,
+
+      "line_heap_slope_mib_per_min": 1,
+      "line_memory_peak_mib": 100,
       "line_goroutines_slope_per_min": 1,
       "line_goroutines_peak": 300,
-      "feed_rss_slope_mib_per_min": 1,
-      "feed_rss_peak_mib": 80,
+      "feed_memory_slope_mib_per_min": 1,
+
+      "feed_heap_slope_mib_per_min": 1,
+      "feed_memory_peak_mib": 80,
       "feed_goroutines_slope_per_min": 1,
       "feed_goroutines_peak": 40,
-      "realtime_rss_slope_mib_per_min": 1,
-      "realtime_rss_peak_mib": 100,
+      "realtime_memory_slope_mib_per_min": 1,
+
+      "realtime_heap_slope_mib_per_min": 1,
+      "realtime_memory_peak_mib": 100,
       "realtime_goroutines_slope_per_min": 1,
       "realtime_goroutines_peak": 600,
       "realtime_goroutines_end_excess": 2,
@@ -116,8 +130,10 @@
       "realtime_messages_skipped": 0,
       "realtime_projection_lag_worst_s": 5,
       "realtime_shutdown_worst_s": 1,
-      "settlement_rss_slope_mib_per_min": 1,
-      "settlement_rss_peak_mib": 100,
+      "settlement_memory_slope_mib_per_min": 1,
+
+      "settlement_heap_slope_mib_per_min": 1,
+      "settlement_memory_peak_mib": 100,
       "settlement_goroutines_slope_per_min": 1,
       "settlement_goroutines_peak": 300,
       "settlement_latency_p50_ms": 750,
@@ -126,7 +142,20 @@
       "settlement_money_mismatches": 0,
       "settlement_stale_applied": 0,
       "settlement_outbox_age_worst_s": 1,
-      "settlement_consumer_lag_worst": 150
+      "settlement_consumer_lag_worst": 150,
+      "player_memory_slope_mib_per_min": 1,
+
+      "player_heap_slope_mib_per_min": 1,
+      "player_memory_peak_mib": 100,
+      "player_goroutines_slope_per_min": 1,
+      "player_goroutines_peak": 300,
+      "player_latency_p99_ms": 200,
+      "signin_latency_p99_ms": 1000,
+      "player_outbox_age_worst_s": 1,
+      "player_pool_acquire_wait_s": 1,
+      "player_events_lost": 0,
+      "player_projection_mismatches": 0,
+      "pii_canary_hits": 0
     }
   }
 }

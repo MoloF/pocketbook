@@ -41,6 +41,8 @@ func TestAnErrorLosesItsAddress(t *testing.T) {
 func TestParseRealtimeMetrics(t *testing.T) {
 	body := `# TYPE process_resident_memory_bytes gauge
 process_resident_memory_bytes 2.62144e+07
+# TYPE go_memstats_heap_inuse_bytes gauge
+go_memstats_heap_inuse_bytes 8.388608e+06
 # TYPE go_goroutines gauge
 go_goroutines 230
 # TYPE realtime_connections gauge
@@ -59,7 +61,7 @@ watchdog_stalls_total{loop="realtime-hub"} 1
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := realtimeScraped{RSSBytes: 25 * bytesInMiB, Goroutines: 230, Connections: 101, LineSelections: 512, ProjectionLag: 0.25, Skipped: 3, WatchdogStalls: 1}
+	want := realtimeScraped{RSSBytes: 25 * bytesInMiB, HeapInuseBytes: 8 * bytesInMiB, Goroutines: 230, Connections: 101, LineSelections: 512, ProjectionLag: 0.25, Skipped: 3, WatchdogStalls: 1}
 	if got != want {
 		t.Errorf("parseRealtimeMetrics = %+v, want %+v", got, want)
 	}

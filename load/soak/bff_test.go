@@ -34,7 +34,7 @@ func TestTheBetsGoThroughBFF(t *testing.T) {
 		_, _ = io.WriteString(w, a[1])
 	}))
 	defer bff.Close()
-	r := newRealm("http://keycloak.invalid", "", bff.Client())
+	r := newRealm("http://keycloak.invalid", "", "", bff.Client())
 	r.tokens["player-1"] = &session{access: "token-of-player-1", expires: time.Now().Add(time.Hour)}
 	r.tokens["support-1"] = &session{access: "token-of-support", expires: time.Now().Add(time.Hour)}
 	api := &restWallet{url: bff.URL, client: bff.Client(), realm: r, support: "support-1"}
@@ -103,12 +103,16 @@ func TestTheBetsGoThroughBFF(t *testing.T) {
 // The probes count the answers of access the scenario wants, and any other
 // answer is an error.
 func TestTheProbesOfAccess(t *testing.T) {
-	var requests atomic.Int64
+	var requests, profilesOfSupport atomic.Int64
 	bff := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Header.Get("Authorization") {
 		case "":
 			w.WriteHeader(http.StatusUnauthorized)
 		case "Bearer support":
+			// T-0015: staff reads no profile of a player.
+			if r.URL.Path == "/me" {
+				profilesOfSupport.Add(1)
+			}
 			w.WriteHeader(http.StatusForbidden)
 		case "Bearer noisy":
 			// The first 20 of a burst pass, the rest are over the limit.
@@ -118,15 +122,18 @@ func TestTheProbesOfAccess(t *testing.T) {
 		}
 	}))
 	defer bff.Close()
-	r := newRealm("http://keycloak.invalid", "", bff.Client())
+	r := newRealm("http://keycloak.invalid", "", "", bff.Client())
 	r.tokens["support"] = &session{access: "support", expires: time.Now().Add(time.Hour)}
 	r.tokens["noisy"] = &session{access: "noisy", expires: time.Now().Add(time.Hour)}
 	p := &probes{url: bff.URL, client: bff.Client(), realm: r, support: "support", noisy: "noisy"}
 	p.tick(context.Background())
 	p.tick(context.Background()) // no burst: it came less than noisyEvery ago
-	if p.unauthorized != 2 || p.forbidden != 2 || p.limited != noisyBurst-20 || p.errors != 0 {
-		t.Errorf("probes counted 401 %d, 403 %d, 429 %d, errors %d (%s); want 2, 2, %d, 0",
+	if p.unauthorized != 2 || p.forbidden != 4 || p.limited != noisyBurst-20 || p.errors != 0 {
+		t.Errorf("probes counted 401 %d, 403 %d, 429 %d, errors %d (%s); want 2, 4, %d, 0",
 			p.unauthorized, p.forbidden, p.limited, p.errors, p.firstError, noisyBurst-20)
+	}
+	if profilesOfSupport.Load() != 2 {
+		t.Errorf("the support user asked for GET /me %d times, want once a tick", profilesOfSupport.Load())
 	}
 
 	// A BFF that lets a request without a token through is an error.
@@ -134,8 +141,8 @@ func TestTheProbesOfAccess(t *testing.T) {
 	defer open.Close()
 	p = &probes{url: open.URL, client: open.Client(), realm: r, support: "support", noisy: "noisy", lastBurst: time.Now()}
 	p.tick(context.Background())
-	if p.errors != 2 || !strings.Contains(p.firstError, "want 401") {
-		t.Errorf("a BFF that lets everything through: errors %d, first %q; want 2, the first about 401", p.errors, p.firstError)
+	if p.errors != 3 || !strings.Contains(p.firstError, "want 401") {
+		t.Errorf("a BFF that lets everything through: errors %d, first %q; want 3, the first about 401", p.errors, p.firstError)
 	}
 }
 
@@ -170,6 +177,8 @@ func TestEveryAnswerOfAccessHasToCome(t *testing.T) {
 func TestParseBFFMetrics(t *testing.T) {
 	const text = `# TYPE process_resident_memory_bytes gauge
 process_resident_memory_bytes 3.145728e+07
+# TYPE go_memstats_heap_inuse_bytes gauge
+go_memstats_heap_inuse_bytes 8.388608e+06
 # TYPE go_goroutines gauge
 go_goroutines 25
 # TYPE bff_redis_pool_in_use_connections gauge
@@ -188,7 +197,7 @@ bff_redis_pool_timeouts_total 2
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := bffScraped{RSSBytes: 31457280, Goroutines: 25, WatchdogStalls: 1, RedisInUse: 2, RedisMax: 8, RateLimitFailures: 3, PoolTimeouts: 2}
+	want := bffScraped{RSSBytes: 31457280, HeapInuseBytes: 8 * bytesInMiB, Goroutines: 25, WatchdogStalls: 1, RedisInUse: 2, RedisMax: 8, RateLimitFailures: 3, PoolTimeouts: 2}
 	if got != want {
 		t.Errorf("parseBFFMetrics = %+v, want %+v", got, want)
 	}

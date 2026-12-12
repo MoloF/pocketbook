@@ -23,6 +23,8 @@ http_requests_total{route="GET /healthz",status="200"} 30001
 # HELP process_resident_memory_bytes Resident memory size in bytes.
 # TYPE process_resident_memory_bytes gauge
 process_resident_memory_bytes 2.9360128e+07
+# TYPE go_memstats_heap_inuse_bytes gauge
+go_memstats_heap_inuse_bytes 8.388608e+06
 `
 
 // ledgerMetricsFormat is what the service says of its ledger, its pools,
@@ -72,7 +74,7 @@ var wellPools = map[string]poolUse{
 // well is what metricsText says, the numbers of the test changed by change.
 func well(change func(*scraped)) scraped {
 	state := scraped{
-		RSSBytes: 28 * bytesInMiB, Goroutines: 61,
+		RSSBytes: 28 * bytesInMiB, HeapInuseBytes: 8 * bytesInMiB, Goroutines: 61,
 		Violations: 0, LastReconcile: 1.7965e+09,
 		Pools:         wellPools,
 		OutboxPending: 3, OutboxAge: 0.25, ProjectionLag: 0.5,
@@ -182,6 +184,8 @@ const lineMetricsFormat = `# TYPE go_goroutines gauge
 go_goroutines 44
 # TYPE process_resident_memory_bytes gauge
 process_resident_memory_bytes 4.194304e+07
+# TYPE go_memstats_heap_inuse_bytes gauge
+go_memstats_heap_inuse_bytes 8.388608e+06
 # TYPE line_selections gauge
 line_selections %d
 # TYPE line_stale_updates_total counter
@@ -206,6 +210,8 @@ const feedMetricsText = `# TYPE go_goroutines gauge
 go_goroutines 21
 # TYPE process_resident_memory_bytes gauge
 process_resident_memory_bytes 2.097152e+07
+# TYPE go_memstats_heap_inuse_bytes gauge
+go_memstats_heap_inuse_bytes 8.388608e+06
 # TYPE feed_published_total counter
 feed_published_total{topic="feed.odds"} 30000
 feed_published_total{topic="feed.results"} 120
@@ -237,7 +243,7 @@ func TestParseLineMetrics(t *testing.T) {
 			name: "every gauge",
 			text: lineMetricsText,
 			want: lineScraped{
-				RSSBytes: 40 * bytesInMiB, Goroutines: 44, Selections: 500,
+				RSSBytes: 40 * bytesInMiB, HeapInuseBytes: 8 * bytesInMiB, Goroutines: 44, Selections: 500,
 				WatchdogStalls: 3, ConsumerLag: 7, CatalogSynced: 1.7965e+09,
 			},
 		},
@@ -248,7 +254,7 @@ func TestParseLineMetrics(t *testing.T) {
 			text: strings.Replace(
 				withoutIn(withoutIn(lineMetricsText, "kafka_consumer_lag"), "watchdog_stalls_total"),
 				"catalog_synced_timestamp_seconds 1.7965e+09", "catalog_synced_timestamp_seconds 0", 1),
-			want: lineScraped{RSSBytes: 40 * bytesInMiB, Goroutines: 44, Selections: 500},
+			want: lineScraped{RSSBytes: 40 * bytesInMiB, HeapInuseBytes: 8 * bytesInMiB, Goroutines: 44, Selections: 500},
 		},
 		{
 			// The consumer of the feed counts what it sent to the dead-letter
@@ -258,7 +264,7 @@ func TestParseLineMetrics(t *testing.T) {
 				"dlq_messages_total{group=\"line\",topic=\"feed.odds\"} 2\n" +
 				"dlq_messages_total{group=\"line\",topic=\"feed.results\"} 1\n",
 			want: lineScraped{
-				RSSBytes: 40 * bytesInMiB, Goroutines: 44, Selections: 500,
+				RSSBytes: 40 * bytesInMiB, HeapInuseBytes: 8 * bytesInMiB, Goroutines: 44, Selections: 500,
 				WatchdogStalls: 3, ConsumerLag: 7, CatalogSynced: 1.7965e+09, DeadLetters: 3,
 			},
 		},
@@ -293,13 +299,13 @@ func TestParseFeedMetrics(t *testing.T) {
 		{
 			name: "every gauge, and no stall",
 			text: feedMetricsText,
-			want: feedScraped{RSSBytes: 20 * bytesInMiB, Goroutines: 21},
+			want: feedScraped{RSSBytes: 20 * bytesInMiB, HeapInuseBytes: 8 * bytesInMiB, Goroutines: 21},
 		},
 		{
 			name: "a stall of its publisher",
 			text: feedMetricsText + "# TYPE watchdog_stalls_total counter\n" +
 				"watchdog_stalls_total{loop=\"feed-publisher\"} 2\n",
-			want: feedScraped{RSSBytes: 20 * bytesInMiB, Goroutines: 21, WatchdogStalls: 2},
+			want: feedScraped{RSSBytes: 20 * bytesInMiB, HeapInuseBytes: 8 * bytesInMiB, Goroutines: 21, WatchdogStalls: 2},
 		},
 		{name: "no resident memory", text: withoutIn(feedMetricsText, "process_resident_memory_bytes"), wantErr: true},
 		{name: "no goroutines", text: withoutIn(feedMetricsText, "go_goroutines"), wantErr: true},
@@ -387,7 +393,7 @@ func TestDeadLettersReachTheSamples(t *testing.T) {
 	defer client.CloseIdleConnections()
 
 	now := time.Now()
-	taken, err := takeSample(context.Background(), client, server.URL+"/wallet", now, now)
+	taken, err := takeSample(context.Background(), client, server.URL+"/wallet", "wallet", now, now)
 	if err != nil {
 		t.Fatal(err)
 	}

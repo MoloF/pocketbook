@@ -140,12 +140,12 @@ func TestExitCode(t *testing.T) {
 	// The harness samples the service every 5 s here, as under `make load`,
 	// so the load lasts long enough for two samples in its last two thirds.
 	const (
-		withinBudgets = `{"smoke": {"rate": 10, "duration": "12s", "budgets": {"errors": 0, "rss_peak_mib": 200}}}`
+		withinBudgets = `{"smoke": {"rate": 10, "duration": "12s", "budgets": {"errors": 0, "memory_peak_mib": 200}}}`
 		// The stand-in service reports 28 MiB.
-		memoryOverBudget = `{"smoke": {"rate": 10, "duration": "12s", "budgets": {"errors": 0, "rss_peak_mib": 20}}}`
+		memoryOverBudget = `{"smoke": {"rate": 10, "duration": "12s", "budgets": {"errors": 0, "memory_peak_mib": 20}}}`
 		shortSoak        = `{"soak": {` + soakRates + `, "duration": "4m59s", "budgets": ` + allBudgets + `}}`
 		// withinBudgets with the RSS slope budget added to it.
-		shortWithRSSSlope = `{"smoke": {"rate": 10, "duration": "12s", "budgets": {"errors": 0, "rss_peak_mib": 200, "rss_slope_mib_per_min": 1}}}`
+		shortWithRSSSlope = `{"smoke": {"rate": 10, "duration": "12s", "budgets": {"errors": 0, "memory_peak_mib": 200, "memory_slope_mib_per_min": 1}}}`
 	)
 
 	tests := []struct {
@@ -179,7 +179,7 @@ func TestExitCode(t *testing.T) {
 			name:       "a soak shorter than five minutes",
 			profile:    "soak",
 			profiles:   shortSoak,
-			wantOutput: []string{"a run of 4m59s with the budget rss_slope_mib_per_min is refused"},
+			wantOutput: []string{"a run of 4m59s with the budget memory_slope_mib_per_min is refused"},
 		},
 		{
 			// The run within its budgets above, refused once it has the RSS
@@ -187,7 +187,7 @@ func TestExitCode(t *testing.T) {
 			name:       "a profile that is not a soak, with the RSS slope budget and shorter than five minutes",
 			profile:    "smoke",
 			profiles:   shortWithRSSSlope,
-			wantOutput: []string{"a run of 12s with the budget rss_slope_mib_per_min is refused"},
+			wantOutput: []string{"a run of 12s with the budget memory_slope_mib_per_min is refused"},
 		},
 		{
 			name:       "a profile the budgets file does not have",

@@ -7,17 +7,18 @@
 // here, so each of them is written down once:
 //
 //   BASE_URL      BFF, or the service, for example http://127.0.0.1:8084
-//   TOKEN_URL     the token endpoint of the realm of the stand
-//   CLIENT_ID     the client the users sign in through
 //   RATE          requests per second
 //   DURATION      length of the run, for example 300s
 //   HANG_TIMEOUT  a request with no reply within this time is a hang
 //   SUMMARY       file the result is written to
 //
 // The users of the catalog come in the environment of k6, never on its
-// command line: CATALOG_USERS, user:password pairs separated by commas. Each
-// request goes as the next user in turn, so that none of them reaches the
-// limit of requests of BFF.
+// command line: CATALOG_USERS, email:password pairs separated by commas, of
+// players of the brand CATALOG_BRAND. They sign in through POST /signin of
+// BFF by their email and renew their tokens through POST /token/refresh
+// (PR-100308): the realm gives a player no token of its own. Each request
+// goes as the next user in turn, so that none of them reaches the limit of
+// requests of BFF.
 
 import http from 'k6/http';
 import exec from 'k6/execution';
@@ -44,7 +45,7 @@ const users = (__ENV.CATALOG_USERS || '')
   .filter((pair) => pair !== '')
   .map((pair) => {
     const at = pair.indexOf(':');
-    return { username: pair.slice(0, at), password: pair.slice(at + 1) };
+    return { email: pair.slice(0, at), password: pair.slice(at + 1) };
   });
 const throughBFF = users.length > 0;
 
@@ -70,14 +71,16 @@ export const options = {
   summaryTrendStats: ['med', 'p(95)', 'p(99)', 'max'],
 };
 
-// signIn returns the token of a user: by its password, or by the refresh
-// token of the one before. A sign-in that fails is an error of the run and
-// returns null; the request it was for is not sent.
-function signIn(form) {
-  const response = http.post(__ENV.TOKEN_URL, form, {
+// signIn returns the tokens of a user from a route of BFF: POST /signin by
+// its email and password, or POST /token/refresh by the refresh token of
+// the ones before. A sign-in that fails is an error of the run and returns
+// null; the request it was for is not sent.
+function signIn(route, body) {
+  const response = http.post(`${__ENV.BASE_URL}${route}`, JSON.stringify(body), {
     responseType: 'text',
     timeout: __ENV.HANG_TIMEOUT,
-    tags: { name: 'sign-in' },
+    headers: { 'Content-Type': 'application/json' },
+    tags: { name: route },
   });
   if (response.status !== 200) {
     errors.add(1);
@@ -92,7 +95,7 @@ function signIn(form) {
 }
 
 function byPassword(user) {
-  return signIn({ grant_type: 'password', client_id: __ENV.CLIENT_ID, username: user.username, password: user.password });
+  return signIn('/signin', { brand_id: __ENV.CATALOG_BRAND, email: user.email, password: user.password });
 }
 
 // setup signs every user in once; each virtual user renews its own copies
@@ -122,7 +125,7 @@ export default function (data) {
   if (tokens[which] === null) {
     tokens[which] = byPassword(users[which]);
   } else if (Date.now() > tokens[which].expiresAt - RENEW_BEFORE_MS) {
-    tokens[which] = signIn({ grant_type: 'refresh_token', client_id: __ENV.CLIENT_ID, refresh_token: tokens[which].refresh });
+    tokens[which] = signIn('/token/refresh', { refresh_token: tokens[which].refresh });
   }
   if (tokens[which] === null) {
     return;
