@@ -1,6 +1,6 @@
 ---
 id: MEC-OBSERVABILITY
-rev: 8
+rev: 9
 class: canon
 tier: 2
 title: "Observability"
@@ -51,19 +51,21 @@ realtime-service в трейс ставки не входит: Kafka он чит
 | Приём ставок | `bets_total{result}`, `bet_rejections_total{reason}`, `bet_placement_duration_seconds`, `idempotency_replays_total` |
 | Деньги | `ledger_tx_total{kind}`, `wallet_hold_duration_seconds`, `insufficient_funds_total`, `ledger_invariant_violations`, `ledger_reconcile_last_success_timestamp_seconds` |
 | Outbox и Kafka | `outbox_pending_rows`, `outbox_oldest_age_seconds`, lag по consumer group, `inbox_duplicates_total`, `dlq_messages_total{group,topic}`, `projection_lag_seconds{projection}` |
-| Расчёт | `settlement_duration_seconds` от результата до последней проводки, `settlement_batch_size`, `resettlements_total` |
+| Расчёт | `settlement_bets_settled_total`, `settlement_bets_left_out_total{reason}` у settlement-service; `settlement_skipped_total{reason}` у wallet-service |
 | Фид и линия в памяти | `feed_published_total{topic}`, `line_selections`, `line_stale_updates_total`, `line_late_updates_total`, `catalog_synced_timestamp_seconds` |
 | BFF | `bff_rate_limited_total`, `bff_rate_limit_failures_total`, `bff_requests_overloaded_total`, `bff_redis_pool_in_use_connections`, `bff_redis_pool_max_connections`, `bff_redis_pool_timeouts_total`, `bff_jwks_loaded_timestamp_seconds`, `bff_jwks_refresh_failures_total` |
 | realtime-service | `realtime_connections`, `realtime_closes_total{code}`, `realtime_handshakes_refused_total{status}`, `realtime_messages_skipped_total{topic,reason}`; копия линии — `line_selections`, `projection_lag_seconds{projection="line"}` |
-| Рантайм и база | Горутины, паузы GC, heap; пул pgx: `db_pool_acquired_connections{pool}`, `db_pool_max_connections{pool}`; длительность запросов |
+| Рантайм и база | Горутины, паузы GC, heap; пул pgx: `db_pool_acquired_connections{pool}`, `db_pool_max_connections{pool}`, `db_pool_acquire_waits_total{pool}`, `db_pool_acquire_wait_seconds_total{pool}`; длительность запросов |
 
 В метках метрик нет `player_id` и `bet_id`: высокая кардинальность положит Prometheus. Идентификаторы живут в трейсах и логах.
 
 `bets_total{result}`: `result` — `accepted` или код отказа, как его называет контракт (`PLACE_BET_REJECTION_CODE_…`); повтор запроса по ключу второй раз не считается. Из метрик приёма RM-0005 построил только её, и отказы считает она же, меткой. `bet_rejections_total{reason}`, `bet_placement_duration_seconds` и `idempotency_replays_total` пока не построены.
 
-`ledger_invariant_violations` — сумма трёх счётчиков сверки ledger, без меток: значение последнего прохода, дошедшего до конца. Одна эта метрика не отличает «нарушений нет» от «сверка не идёт», поэтому рядом стоит `ledger_reconcile_last_success_timestamp_seconds`: проход, который упал или не уложился в срок, не меняет ни одной из двух, и время перестаёт расти (MEC-LEDGER, DEC-100062). Занятость пула — отношение `db_pool_acquired_connections` к `db_pool_max_connections` (DEC-100081), для каждого пула отдельно: метка `pool` у wallet-service — `requests` для запросов и `worker` для фона.
+`ledger_invariant_violations` — сумма трёх счётчиков сверки ledger, без меток: значение последнего прохода, дошедшего до конца. Одна эта метрика не отличает «нарушений нет» от «сверка не идёт», поэтому рядом стоит `ledger_reconcile_last_success_timestamp_seconds`: проход, который упал или не уложился в срок, не меняет ни одной из двух, и время перестаёт расти (MEC-LEDGER, DEC-100062). Занятость пула — отношение `db_pool_acquired_connections` к `db_pool_max_connections` (DEC-100081), для каждого пула отдельно: метка `pool` у wallet-service — `requests` для запросов, `worker` для фона и `settlement` для расчётов (DEC-100137), у settlement-service — `settlement`.
 
-`dlq_messages_total{group,topic}`: `group` — потребитель, `topic` — топик, откуда пришло сообщение. Метрика одна, с одним именем и одной подсказкой у всех читателей, поэтому алерт «Сообщения в DLQ» покрывает каждого. Метки `group` сейчас три: `line` у line-service, `wallet-line` и `wallet-player` у читателей wallet-service. Выдержка судит каждую группу отдельно, бюджетом 0, и в отчёте называет группу, которая отправила сообщение (PRA-STAB-SOAK).
+Голодание пула — ожидание соединения, а не доля занятых: пул, каждый цикл которого держит своё соединение, бывает полон в момент замера и никого не держит в ожидании (DEC-100139). `db_pool_acquire_waits_total{pool}` — захваты соединения, которые не нашли свободного и ждали, `db_pool_acquire_wait_seconds_total{pool}` — сколько они ждали всего; оба читаются из статистики pgxpool при каждом опросе (`EmptyAcquireCount`, `EmptyAcquireWaitTime`), у wallet-service и settlement-service. В DEC-100139 они названы без приставки `db_`, как их зовёт отчёт выдержки.
+
+`dlq_messages_total{group,topic}`: `group` — потребитель, `topic` — топик, откуда пришло сообщение. Метрика одна, с одним именем и одной подсказкой у всех читателей, поэтому алерт «Сообщения в DLQ» покрывает каждого. Метки `group` сейчас шесть: `line` у line-service; `wallet-line`, `wallet-player` и `wallet-settlement` у читателей wallet-service; `settlement-results` и `settlement-bets` у settlement-service. `feed.results.dlq` пишут две группы, и метка `group` их различает. Выдержка судит каждую группу отдельно, бюджетом 0, и в отчёте называет группу, которая отправила сообщение (PRA-STAB-SOAK).
 
 Метрики фида и линии в памяти (RM-0006, MEC-LINE):
 
@@ -89,6 +91,15 @@ realtime-service в трейс ставки не входит: Kafka он чит
 - `realtime_messages_skipped_total{topic,reason}` — сообщения Kafka, пропущенные как негодные, с причиной `no_event_type`, `undecodable` или `invalid`. DLQ у realtime-service нет (MEC-KAFKA), и этот счётчик стоит у него вместо `dlq_messages_total`; выдержка судит его бюджетом 0.
 - `line_selections` и `projection_lag_seconds{projection="line"}` — размер и отставание его копии линии, как у wallet-service; `watchdog_stalls_total{loop}` — его циклы `realtime-restore`, `realtime-hub` и `realtime-events` (PRA-STAB-WATCHDOG).
 
+Метрики расчёта (RM-0009, MEC-SETTLEMENT):
+
+- `settlement_bets_settled_total` у settlement-service — записанные `BetSettled`: заданиями результатов и обработчиком поздней ставки.
+- `settlement_bets_left_out_total{reason}` у settlement-service — ставки, которые версия результата оставила без расчёта; причина одна, `overflow`: выплата больше 18 знаков до запятой (DEC-100138). Серия есть с нуля, иначе `increase()` не увидел бы первую ставку. На каждую ставку — строка warn с `bet_id` и версией, без сумм. В DEC-100138 счётчик назван `settlement_skipped_total`; это имя уже у счётчика wallet-service ниже.
+- `settlement_skipped_total{reason}` у wallet-service — расчёты, которые не применены и денег не двинули: `voided` — ставка возвращена, `manual` — рассчитана вручную, `stale` — у ставки эта версия результата или новее. На `manual` — ещё строка warn и алерт.
+- `kafka_consumer_lag`, `dlq_messages_total` и `inbox_duplicates_total{consumer}` групп `settlement-results`, `settlement-bets` и `wallet-settlement`; outbox settlement-service — `outbox_pending_rows` и `outbox_oldest_age_seconds`; `watchdog_stalls_total{loop}` — его циклы `kafka-consumer`, `outbox-relay`, `outbox-cleanup` и `settlement-batch` (PRA-STAB-WATCHDOG).
+
+Задуманные `settlement_duration_seconds`, `settlement_batch_size` и `resettlements_total` не построены: задержку расчёта — от записи версии результата в `feed.results` до записи `BetSettlementApplied` этой версии — меряет выдержка (PRA-STAB-SOAK), размер страницы задан конфигурацией.
+
 Задуманные раньше метрики доставки линии построены не все. Вместо `ws_clients` есть `realtime_connections`, вместо `ws_dropped_clients_total` — `realtime_closes_total{code="1013"}`. `odds_propagation_seconds`, `ws_subscriptions` и `ws_conflated_total` не построены: задержку дельты от записи `LineUpdated` до клиента меряет выдержка со стороны клиентов (PRA-STAB-SOAK), подписок и схлопываний сервис не считает.
 
 ## Дашборды
@@ -111,6 +122,7 @@ realtime-service в трейс ставки не входит: Kafka он чит
 | Отстаёт проекция линии | `projection_lag_seconds` линии в wallet-service выше порога дольше 1 минуты | Предупреждение |
 | Медленный приём | p99 приёма выше порога 10 минут | Предупреждение |
 | Пул соединений исчерпан | Занято больше 90% пула 5 минут | Предупреждение |
+| Результат для ставки, рассчитанной вручную | Прирост `settlement_skipped_total{reason="manual"}` | Предупреждение |
 
 Пороги в таблице стартовые, итоговые подбираются по нагрузочным тестам. У каждого алерта есть ссылка на дашборд и на runbook в репозитории. Уведомления идут через Alertmanager в Telegram. Алерт на устаревание `ledger_reconcile_last_success_timestamp_seconds` добавляется на RM-0011 вместе с остальными (DEC-100062).
 
