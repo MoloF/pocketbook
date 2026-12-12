@@ -205,6 +205,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100136](records/DEC/DEC-100136.md) Как в рабочем ответе, с операцией void · docs · accepted
 - [DEC-100137](records/DEC/DEC-100137.md) Алиас wallet_settlement 4/16/4 и выборка 256 КиБ · docs · accepted
 - [DEC-100138](records/DEC/DEC-100138.md) Пропускать только эту ставку: остальные ставки рынка рассчитываютс… · docs · accepted
+- [DEC-100139](records/DEC/DEC-100139.md) Судить пул по ожиданию, а не по доле. pgxpool отдаёт EmptyAcquireCount и AcquireDuration:… · docs · accepted
 
 ## Specs
 
