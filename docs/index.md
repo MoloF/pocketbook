@@ -216,6 +216,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100145](records/DEC/DEC-100145.md) 1) Пользователь Keycloak игрока — только непрозрачный логин = player_id (UUID v7),… · docs · accepted
 - [DEC-100146](records/DEC/DEC-100146.md) 1) В Go — только uuid.NewV7 (github.com/google/uuid); uuid.New, uuid.NewRandom и v4 запрещены правил… · docs · accepted
 - [DEC-100147](records/DEC/DEC-100147.md) 1) Keycloak не берёт свой id: sub — имя пользователя (маппер в basic), у игрока pla… · docs · accepted
+- [DEC-100148](records/DEC/DEC-100148.md) 1) Регистрация: сначала полностью в нашей базе (player-service, статус «логи… · docs · accepted
 
 ## Specs
 
