@@ -537,7 +537,11 @@ func (t *betTally) called(req *walletv1.PlaceBetRequest, response *walletv1.Plac
 	if bet := response.GetAccepted().GetBet(); bet != nil {
 		t.answers["accepted"]++
 		t.accepted[bet.GetBetId()] = answered
-		t.placedBy[bet.GetBetId()] = acceptedBet{player: req.GetPlayerId(), sent: answered.Add(-took)}
+		placed := acceptedBet{player: req.GetPlayerId(), sent: answered.Add(-took), stake: bet.GetStake()}
+		if selections := bet.GetSelections(); len(selections) == 1 {
+			placed.selection, placed.odds = selections[0].GetSelectionId(), selections[0].GetOdds()
+		}
+		t.placedBy[bet.GetBetId()] = placed
 		t.betIDs = append(t.betIDs, bet.GetBetId())
 	} else {
 		t.answers[response.GetRejected().GetCode().String()]++
@@ -641,10 +645,24 @@ func (t *betTally) acceptedBets() map[string]time.Time {
 	return accepted
 }
 
-// acceptedBet is a bet accepted: its player and the moment it was sent.
+// acceptedSince returns the bets accepted after the first n, in their order.
+func (t *betTally) acceptedSince(n int) []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if n >= len(t.betIDs) {
+		return nil
+	}
+	return slices.Clone(t.betIDs[n:])
+}
+
+// acceptedBet is a bet accepted: its player and the moment it was sent, and
+// what its settlement is judged by: its selection, its stake and its odds.
 type acceptedBet struct {
-	player string
-	sent   time.Time
+	player    string
+	sent      time.Time
+	selection string
+	stake     string
+	odds      string
 }
 
 // acceptedByPlayers returns the bets accepted so far with their players.

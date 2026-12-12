@@ -41,7 +41,7 @@ type scraped struct {
 	// Unix time, and zero when no check of the ledger has succeeded yet.
 	LastReconcile float64
 	// Pools are the pools of connections of the service by their name, the
-	// label pool: the requests and the background.
+	// label pool: the requests, the background and the settlements.
 	Pools map[string]poolUse
 	// WatchdogStalls is watchdog_stalls_total of the service, summed over
 	// its loops: the pieces of work that outlived their deadline.
@@ -51,8 +51,11 @@ type scraped struct {
 	OutboxPending float64
 	OutboxAge     float64
 	// ConsumerLag is kafka_consumer_lag summed over the partitions: how far
-	// the consumer of player.events is behind its topic.
-	ConsumerLag float64
+	// the consumer of player.events is behind its topic. SettlementLag is
+	// the same of the consumer of settlement.events, which the settlement
+	// judges.
+	ConsumerLag   float64
+	SettlementLag float64
 	// ProjectionLag is projection_lag_seconds of the copy of the line.
 	ProjectionLag float64
 	// LineSelections is line_selections: the selections the copy of the line
@@ -93,11 +96,23 @@ type feedScraped struct {
 type poolUse struct {
 	Acquired float64 `json:"acquired"`
 	Max      float64 `json:"max"`
+	// Waits and WaitSeconds are db_pool_acquire_waits_total and
+	// db_pool_acquire_wait_seconds_total: the acquires that found no idle
+	// connection, and how long they waited, since the service started.
+	Waits       float64 `json:"waits"`
+	WaitSeconds float64 `json:"wait_seconds"`
 }
 
 // servicePools are the names of the pools of the service in the label pool
-// of its metrics; every sample has to have both.
-var servicePools = []string{"requests", "worker"}
+// of its metrics; every sample has to have all three.
+var servicePools = []string{"requests", workerPool, "settlement"}
+
+// workerPool is the pool of the background of the service: the relay, the
+// check of the ledger, the handlers of player.events and the cleanup of the
+// keys. Its loops each take a connection, and the pool may be full at an
+// instant without a wait: it is judged by its wait, not by its share in use
+// (C-0011).
+const workerPool = "worker"
 
 // watchdogStallsMetric is the counter a watchdog of package obs keeps, in
 // the service and in the harness alike.
@@ -213,6 +228,12 @@ func parseMetrics(body io.Reader) (scraped, error) {
 		if use.Max, err = labeledGauge(families, "db_pool_max_connections", "pool", pool); err != nil {
 			return scraped{}, err
 		}
+		if use.Waits, err = labeledCounter(families, "db_pool_acquire_waits_total", "pool", pool); err != nil {
+			return scraped{}, err
+		}
+		if use.WaitSeconds, err = labeledCounter(families, "db_pool_acquire_wait_seconds_total", "pool", pool); err != nil {
+			return scraped{}, err
+		}
 		state.Pools[pool] = use
 	}
 	if state.ProjectionLag, err = labeledGauge(families, "projection_lag_seconds", "projection", "line"); err != nil {
@@ -223,7 +244,12 @@ func parseMetrics(body io.Reader) (scraped, error) {
 	// stall. The lag of a consumer has a series for every partition it
 	// holds, and none before it holds one.
 	state.WatchdogStalls = sum(families[watchdogStallsMetric])
-	state.ConsumerLag = sum(families["kafka_consumer_lag"])
+	lags := lagByGroup(families["kafka_consumer_lag"])
+	state.SettlementLag = lags[walletSettlementGroup]
+	delete(lags, walletSettlementGroup)
+	for _, lag := range lags {
+		state.ConsumerLag += lag
+	}
 	state.DeadLetters = byGroup(families[deadLettersMetric])
 	return state, nil
 }
@@ -307,6 +333,19 @@ func gauge(families map[string]*dto.MetricFamily, name string) (float64, error) 
 		return 0, fmt.Errorf("/metrics has no gauge %s", name)
 	}
 	return family.GetMetric()[0].GetGauge().GetValue(), nil
+}
+
+// labeledCounter returns the value of the one series of a counter whose
+// label has the given value.
+func labeledCounter(families map[string]*dto.MetricFamily, name, label, value string) (float64, error) {
+	for _, metric := range families[name].GetMetric() {
+		for _, pair := range metric.GetLabel() {
+			if pair.GetName() == label && pair.GetValue() == value && metric.GetCounter() != nil {
+				return metric.GetCounter().GetValue(), nil
+			}
+		}
+	}
+	return 0, fmt.Errorf("/metrics has no counter %s{%s=%q}", name, label, value)
 }
 
 // labeledGauge returns the value of the one series of a gauge whose label

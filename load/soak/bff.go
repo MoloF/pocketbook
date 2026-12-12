@@ -84,6 +84,7 @@ type restWallet struct {
 	client  *http.Client
 	realm   *realm
 	support string // the id of the support user of the run
+	finance string // the id of the finance user of the run
 
 	mu         sync.Mutex
 	unexpected int // 429 to anyone but the noisy player
@@ -173,8 +174,10 @@ func (w *restWallet) ListBets(context.Context, *walletv1.ListBetsRequest, ...grp
 	return nil, status.Error(codes.Unimplemented, "the scenario lists no bets")
 }
 
-func (w *restWallet) VoidBet(context.Context, *walletv1.VoidBetRequest, ...grpc.CallOption) (*walletv1.VoidBetResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "the scenario voids no bets")
+func (w *restWallet) VoidBet(ctx context.Context, in *walletv1.VoidBetRequest, _ ...grpc.CallOption) (*walletv1.VoidBetResponse, error) {
+	// A member of staff of the brand with the role finance voids it, as
+	// the harness voided it as staff over gRPC.
+	return answerOf(w, ctx, http.MethodPost, "/admin/bets/"+in.GetBetId()+"/void", w.finance, &walletv1.VoidBetResponse{})
 }
 
 // answerOf sends a request without a body and reads its answer of 200.

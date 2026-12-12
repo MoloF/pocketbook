@@ -120,7 +120,7 @@ func TestMain(m *testing.M) {
 	}, func(stand *standtest.Stand) { theStand = stand }))
 }
 
-// chainTopicsOnce makes the two topics of the chain in the Kafka of the
+// chainTopicsOnce makes the three topics of the chain in the Kafka of the
 // package: the harness reads them from their ends, and the broker of the
 // tests creates no topic by itself.
 var chainTopicsOnce sync.Once
@@ -130,7 +130,7 @@ func chainTopics(t *testing.T) {
 	chainTopicsOnce.Do(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		for _, topic := range []string{feedTopic, lineTopic} {
+		for _, topic := range []string{feedTopic, resultsTopic, lineTopic} {
 			theStand.CreateTopic(ctx, t, topic, 1)
 		}
 	})
@@ -173,7 +173,7 @@ func sawASecret(variables ...string) bool {
 // password of its user of Redis and no connection string, and none of the
 // harness's own secrets.
 func standInLine(addr string) int {
-	if sawASecret(serviceDSNVariable, workerDSNVariable, loadDSNVariable, statsDSNVariable, redisPasswordVariable) ||
+	if sawASecret(serviceDSNVariable, workerDSNVariable, walletSettlementDSNVariable, loadDSNVariable, statsDSNVariable, settlementDSNVariable, redisPasswordVariable) ||
 		os.Getenv(lineRedisPasswordVariable) == "" {
 		return childSawASecret
 	}
@@ -189,7 +189,7 @@ func standInLine(addr string) int {
 // standInFeed answers /healthz and /metrics like feed-simulator. It needs a
 // seed and nothing secret at all.
 func standInFeed(addr string) int {
-	if sawASecret(serviceDSNVariable, workerDSNVariable, loadDSNVariable, statsDSNVariable,
+	if sawASecret(serviceDSNVariable, workerDSNVariable, walletSettlementDSNVariable, loadDSNVariable, statsDSNVariable, settlementDSNVariable,
 		redisPasswordVariable, lineRedisPasswordVariable) || os.Getenv("FEED_SEED") == "" {
 		return childSawASecret
 	}
@@ -292,7 +292,7 @@ func standInK6(args []string) int {
 	}
 	// k6 has no use for a connection string: a harness that hands one over
 	// fails its run here.
-	for _, variable := range []string{serviceDSNVariable, workerDSNVariable, loadDSNVariable, statsDSNVariable} {
+	for _, variable := range []string{serviceDSNVariable, workerDSNVariable, walletSettlementDSNVariable, loadDSNVariable, statsDSNVariable, settlementDSNVariable} {
 		if os.Getenv(variable) != "" {
 			return k6SawTheConnectionString
 		}
@@ -707,18 +707,21 @@ func TestEachChildGetsOnlyTheSecretsItNeeds(t *testing.T) {
 		t.Setenv(variable, "from-the-environment")
 	}
 	cfg := config{
-		ServiceDSN:        "postgres://wallet:given@db/wallet",
-		WorkerDSN:         "postgres://wallet:given@db/wallet_worker",
-		LineRedisPassword: "the-password-of-line",
-		RedisPassword:     "the-password-of-the-load",
-		ServiceAddr:       "0.0.0.0:8081",
-		LineAddr:          "0.0.0.0:8082",
-		FeedAddr:          "0.0.0.0:8083",
-		KafkaBroker:       "localhost:9092",
-		LineRemoveAfter:   30 * time.Second,
-		CatalogSyncEvery:  time.Second,
+		ServiceDSN:          "postgres://wallet:given@db/wallet",
+		WorkerDSN:           "postgres://wallet:given@db/wallet_worker",
+		WalletSettlementDSN: "postgres://wallet:given@db/wallet_settlement",
+		SettlementDSN:       "postgres://settlement:given@db/settlement",
+		SettlementAddr:      "0.0.0.0:8088",
+		LineRedisPassword:   "the-password-of-line",
+		RedisPassword:       "the-password-of-the-load",
+		ServiceAddr:         "0.0.0.0:8081",
+		LineAddr:            "0.0.0.0:8082",
+		FeedAddr:            "0.0.0.0:8083",
+		KafkaBroker:         "localhost:9092",
+		LineRemoveAfter:     30 * time.Second,
+		CatalogSyncEvery:    time.Second,
 	}
-	p := profile{FeedRate: 100}
+	p := profile{FeedRate: 100, ResultCorrectionShare: 0.05}
 
 	tests := []struct {
 		name string
@@ -729,14 +732,29 @@ func TestEachChildGetsOnlyTheSecretsItNeeds(t *testing.T) {
 		wantAbsent []string
 	}{
 		{
-			name: "wallet-service: its two connection strings",
+			name: "wallet-service: its three connection strings",
 			env:  serviceEnv(cfg),
 			want: map[string]string{
-				serviceDSNVariable: cfg.ServiceDSN,
-				workerDSNVariable:  cfg.WorkerDSN,
-				"WALLET_HTTP_ADDR": cfg.ServiceAddr,
+				serviceDSNVariable:          cfg.ServiceDSN,
+				workerDSNVariable:           cfg.WorkerDSN,
+				walletSettlementDSNVariable: cfg.WalletSettlementDSN,
+				"WALLET_HTTP_ADDR":          cfg.ServiceAddr,
 			},
-			wantAbsent: []string{loadDSNVariable, statsDSNVariable, lineRedisPasswordVariable, redisPasswordVariable},
+			wantAbsent: []string{loadDSNVariable, statsDSNVariable, settlementDSNVariable, lineRedisPasswordVariable, redisPasswordVariable},
+		},
+		{
+			name: "settlement-service: its own connection string",
+			env:  settlementEnv(cfg),
+			want: map[string]string{
+				settlementDSNVariable:         cfg.SettlementDSN,
+				"SETTLEMENT_ADMIN_ADDR":       cfg.SettlementAddr,
+				"SETTLEMENT_KAFKA_BROKERS":    cfg.KafkaBroker,
+				"SETTLEMENT_SHUTDOWN_TIMEOUT": serviceShutdown.String(),
+			},
+			wantAbsent: []string{
+				serviceDSNVariable, workerDSNVariable, walletSettlementDSNVariable, loadDSNVariable, statsDSNVariable,
+				lineRedisPasswordVariable, redisPasswordVariable, keycloakSecretVariable, bffRedisPasswordVariable, ticketKeyVariable,
+			},
 		},
 		{
 			name: "line-service: the password of its user of Redis",
@@ -749,19 +767,21 @@ func TestEachChildGetsOnlyTheSecretsItNeeds(t *testing.T) {
 				"LINE_CATALOG_SYNC_INTERVAL": "1s",
 				"LINE_SHUTDOWN_TIMEOUT":      serviceShutdown.String(),
 			},
-			wantAbsent: []string{serviceDSNVariable, workerDSNVariable, loadDSNVariable, statsDSNVariable, redisPasswordVariable},
+			wantAbsent: []string{serviceDSNVariable, workerDSNVariable, walletSettlementDSNVariable, loadDSNVariable, statsDSNVariable, settlementDSNVariable, redisPasswordVariable},
 		},
 		{
 			name: "feed-simulator: no secret at all, and the scenario of the run",
 			env:  feedEnv(cfg, p, 7),
 			want: map[string]string{
-				"FEED_SEED":          "7",
-				"FEED_RATE":          "100",
-				"FEED_HTTP_ADDR":     cfg.FeedAddr,
-				"FEED_KAFKA_BROKERS": cfg.KafkaBroker,
+				"FEED_SEED":                    "7",
+				"FEED_RATE":                    "100",
+				"FEED_RESULT_CORRECTION_SHARE": "0.05",
+				"FEED_RESULT_CORRECTION_DELAY": "10s",
+				"FEED_HTTP_ADDR":               cfg.FeedAddr,
+				"FEED_KAFKA_BROKERS":           cfg.KafkaBroker,
 			},
 			wantAbsent: []string{
-				serviceDSNVariable, workerDSNVariable, loadDSNVariable, statsDSNVariable,
+				serviceDSNVariable, workerDSNVariable, walletSettlementDSNVariable, loadDSNVariable, statsDSNVariable, settlementDSNVariable,
 				lineRedisPasswordVariable, redisPasswordVariable,
 			},
 		},
@@ -769,7 +789,7 @@ func TestEachChildGetsOnlyTheSecretsItNeeds(t *testing.T) {
 			name: "k6: nothing but the requests it sends",
 			env:  k6Env(os.Environ()),
 			wantAbsent: []string{
-				serviceDSNVariable, workerDSNVariable, loadDSNVariable, statsDSNVariable,
+				serviceDSNVariable, workerDSNVariable, walletSettlementDSNVariable, loadDSNVariable, statsDSNVariable, settlementDSNVariable,
 				lineRedisPasswordVariable, redisPasswordVariable,
 			},
 		},
@@ -896,6 +916,8 @@ func TestRunRefuses(t *testing.T) {
 			profile: "smoke",
 			change: func(t *testing.T, h *harness) {
 				h.cfg.BudgetsPath = writeBudgets(t, withBets)
+				h.cfg.WalletSettlementDSN = "postgres://wallet@db/wallet_settlement"
+				h.cfg.SettlementDSN = "postgres://settlement@db/settlement"
 				h.cfg.WorkerDSN = "postgres://wallet@db/wallet_worker"
 				h.cfg.ServicePath = filepath.Join(t.TempDir(), "absent")
 			},
@@ -906,6 +928,8 @@ func TestRunRefuses(t *testing.T) {
 			profile: "smoke",
 			change: func(t *testing.T, h *harness) {
 				h.cfg.BudgetsPath = writeBudgets(t, withBets)
+				h.cfg.WalletSettlementDSN = "postgres://wallet@db/wallet_settlement"
+				h.cfg.SettlementDSN = "postgres://settlement@db/settlement"
 				h.cfg.LoadDSN = "postgres://wallet@db/wallet_load"
 				h.cfg.ServicePath = filepath.Join(t.TempDir(), "absent")
 			},
@@ -917,6 +941,8 @@ func TestRunRefuses(t *testing.T) {
 			change: func(t *testing.T, h *harness) {
 				t.Setenv(k6SummaryEnv, cleanSummary)
 				h.cfg.BudgetsPath = writeBudgets(t, withBets)
+				h.cfg.WalletSettlementDSN = "postgres://wallet@db/wallet_settlement"
+				h.cfg.SettlementDSN = "postgres://settlement@db/settlement"
 				h.cfg.WorkerDSN = "postgres://wallet@db/wallet_worker"
 				h.cfg.LoadDSN = "user=wallet password = " + passwordOfTheTest + " host"
 			},
@@ -928,6 +954,8 @@ func TestRunRefuses(t *testing.T) {
 			change: func(t *testing.T, h *harness) {
 				t.Setenv(k6SummaryEnv, cleanSummary)
 				h.cfg.BudgetsPath = writeBudgets(t, withBets)
+				h.cfg.WalletSettlementDSN = "postgres://wallet@db/wallet_settlement"
+				h.cfg.SettlementDSN = "postgres://settlement@db/settlement"
 				h.cfg.WorkerDSN = "postgres://wallet@db/wallet_worker"
 				h.cfg.LoadDSN = "postgres://wallet:" + passwordOfTheTest + "@" + freeAddr(t) + "/pocketbook?sslmode=disable"
 			},
@@ -943,6 +971,8 @@ func TestRunRefuses(t *testing.T) {
 				t.Setenv(k6SummaryEnv, cleanSummary)
 				chainTopics(t)
 				h.cfg.BudgetsPath = writeBudgets(t, withBets)
+				h.cfg.WalletSettlementDSN = "postgres://wallet@db/wallet_settlement"
+				h.cfg.SettlementDSN = "postgres://settlement@db/settlement"
 				h.cfg.WorkerDSN = "postgres://wallet@db/wallet_worker"
 				h.cfg.LoadDSN = newDatabase(t)
 			},

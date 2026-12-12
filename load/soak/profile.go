@@ -47,6 +47,10 @@ type profile struct {
 	// harness publishes per second to player.events, in place of
 	// player-service.
 	PlayerRate int `json:"player_rate,omitempty"`
+	// ResultCorrectionShare is the share of the markets whose result
+	// feed-simulator corrects with a version 2 after the first one, which
+	// settles their bets again (FEED_RESULT_CORRECTION_SHARE).
+	ResultCorrectionShare float64 `json:"result_correction_share,omitempty"`
 	// Duration is how long the load runs.
 	Duration duration `json:"duration"`
 	Budgets  budgets  `json:"budgets"`
@@ -63,8 +67,9 @@ type profile struct {
 // and are set only by a profile that places bets. Two are about the waits
 // in PgBouncer. Nineteen are about the chain the feed drives —
 // feed-simulator, line-service and the catalog in Redis — and are set only
-// by a profile with a feed. The last fifteen are about realtime-service and
-// its clients, and are set only by a profile that places bets.
+// by a profile with a feed. Fifteen are about realtime-service and its
+// clients, and the last eleven about settlement-service and the settlement
+// of the bets; both are set only by a profile that places bets.
 type budgets struct {
 	LatencyP50Ms   *float64 `json:"latency_p50_ms,omitempty"`
 	LatencyP95Ms   *float64 `json:"latency_p95_ms,omitempty"`
@@ -92,8 +97,13 @@ type budgets struct {
 	// it under its interval.
 	ReconcileAgeWorstS *float64 `json:"reconcile_age_worst_s,omitempty"`
 	// PoolInUseShare is the share of a pool of connections the service may
-	// have in use in a sample, for example 0.9: for each of its pools.
+	// have in use in a sample, for example 0.9: for each of its pools but
+	// the background, which WorkerPoolAcquireWaitS judges.
 	PoolInUseShare *float64 `json:"pool_in_use_share,omitempty"`
+	// WorkerPoolAcquireWaitS is how long, in seconds over the run, the
+	// acquires of the pool of the background of the service may have waited
+	// for a connection, all of them together (C-0011).
+	WorkerPoolAcquireWaitS *float64 `json:"worker_pool_acquire_wait_s,omitempty"`
 	// WatchdogStalls is the number of stalls the watchdog of the service may
 	// report, all its loops together.
 	WatchdogStalls *float64 `json:"watchdog_stalls,omitempty"`
@@ -255,6 +265,37 @@ type budgets struct {
 	// RealtimeShutdownWorstS is how long the service may take to stop with
 	// clients connected, from SIGTERM to its exit.
 	RealtimeShutdownWorstS *float64 `json:"realtime_shutdown_worst_s,omitempty"`
+
+	// The memory and the goroutines of settlement-service, as those of the
+	// service: the slopes over the last two thirds of the run, the peaks
+	// over all of it.
+	SettlementRSSSlopeMiBPerMin     *float64 `json:"settlement_rss_slope_mib_per_min,omitempty"`
+	SettlementRSSPeakMiB            *float64 `json:"settlement_rss_peak_mib,omitempty"`
+	SettlementGoroutinesSlopePerMin *float64 `json:"settlement_goroutines_slope_per_min,omitempty"`
+	SettlementGoroutinesPeak        *float64 `json:"settlement_goroutines_peak,omitempty"`
+	// The time of a settlement, from the timestamp of a version of a result
+	// in feed.results to that of the BetSettlementApplied of a bet by that
+	// version in bet.events.
+	SettlementLatencyP50Ms *float64 `json:"settlement_latency_p50_ms,omitempty"`
+	SettlementLatencyP99Ms *float64 `json:"settlement_latency_p99_ms,omitempty"`
+	// SettlementUnsettledEnd is the number of accepted bets that may be
+	// neither settled by the latest version of their result nor voided at
+	// the end of the run; SettlementMoneyMismatches the number whose money
+	// in the ledger, or whose payout, may differ from the target of that
+	// version, the stake for a voided one; SettlementStaleApplied the number
+	// of BetSettlementApplied whose version of the result does not grow over
+	// the one applied to the bet before.
+	SettlementUnsettledEnd    *float64 `json:"settlement_unsettled_end,omitempty"`
+	SettlementMoneyMismatches *float64 `json:"settlement_money_mismatches,omitempty"`
+	SettlementStaleApplied    *float64 `json:"settlement_stale_applied,omitempty"`
+	// SettlementOutboxAgeWorstS is how long the oldest event of the outbox of
+	// settlement-service may have waited in a sample.
+	SettlementOutboxAgeWorstS *float64 `json:"settlement_outbox_age_worst_s,omitempty"`
+	// SettlementConsumerLagWorst is the number of messages a consumer group
+	// of the settlement may be behind in a sample, each on its own:
+	// settlement-results and settlement-bets of settlement-service and
+	// wallet-settlement of wallet-service.
+	SettlementConsumerLagWorst *float64 `json:"settlement_consumer_lag_worst,omitempty"`
 }
 
 // named lists the budgets with the names they have in the budgets file.
@@ -274,6 +315,7 @@ func (b budgets) named() []namedBudget {
 		{"ledger_invariant_violations", b.InvariantViolations},
 		{"reconcile_age_worst_s", b.ReconcileAgeWorstS},
 		{"pool_in_use_share", b.PoolInUseShare},
+		{"worker_pool_acquire_wait_s", b.WorkerPoolAcquireWaitS},
 		{"watchdog_stalls", b.WatchdogStalls},
 		{"dlq_messages", b.DeadLetters},
 		{"outbox_age_worst_s", b.OutboxAgeWorstS},
@@ -333,6 +375,36 @@ func (b budgets) named() []namedBudget {
 		{"realtime_messages_skipped", b.RealtimeMessagesSkipped},
 		{"realtime_projection_lag_worst_s", b.RealtimeProjectionLagWorstS},
 		{"realtime_shutdown_worst_s", b.RealtimeShutdownWorstS},
+		{"settlement_rss_slope_mib_per_min", b.SettlementRSSSlopeMiBPerMin},
+		{"settlement_rss_peak_mib", b.SettlementRSSPeakMiB},
+		{"settlement_goroutines_slope_per_min", b.SettlementGoroutinesSlopePerMin},
+		{"settlement_goroutines_peak", b.SettlementGoroutinesPeak},
+		{"settlement_latency_p50_ms", b.SettlementLatencyP50Ms},
+		{"settlement_latency_p99_ms", b.SettlementLatencyP99Ms},
+		{"settlement_unsettled_end", b.SettlementUnsettledEnd},
+		{"settlement_money_mismatches", b.SettlementMoneyMismatches},
+		{"settlement_stale_applied", b.SettlementStaleApplied},
+		{"settlement_outbox_age_worst_s", b.SettlementOutboxAgeWorstS},
+		{"settlement_consumer_lag_worst", b.SettlementConsumerLagWorst},
+	}
+}
+
+// ofSettlement lists the budgets of settlement-service and of the settlement
+// of the bets. It runs with the bets: what it settles are the bets of the
+// run, by the results of its feed.
+func (b budgets) ofSettlement() []namedBudget {
+	return []namedBudget{
+		{"settlement_rss_slope_mib_per_min", b.SettlementRSSSlopeMiBPerMin},
+		{"settlement_rss_peak_mib", b.SettlementRSSPeakMiB},
+		{"settlement_goroutines_slope_per_min", b.SettlementGoroutinesSlopePerMin},
+		{"settlement_goroutines_peak", b.SettlementGoroutinesPeak},
+		{"settlement_latency_p50_ms", b.SettlementLatencyP50Ms},
+		{"settlement_latency_p99_ms", b.SettlementLatencyP99Ms},
+		{"settlement_unsettled_end", b.SettlementUnsettledEnd},
+		{"settlement_money_mismatches", b.SettlementMoneyMismatches},
+		{"settlement_stale_applied", b.SettlementStaleApplied},
+		{"settlement_outbox_age_worst_s", b.SettlementOutboxAgeWorstS},
+		{"settlement_consumer_lag_worst", b.SettlementConsumerLagWorst},
 	}
 }
 
@@ -539,6 +611,17 @@ func (p profile) validate() error {
 				return fmt.Errorf("budget %s is set and bet_rate is not: realtime-service runs with the bets", budget.name)
 			}
 		}
+		for _, budget := range p.Budgets.ofSettlement() {
+			if budget.value != nil {
+				return fmt.Errorf("budget %s is set and bet_rate is not: settlement-service runs with the bets", budget.name)
+			}
+		}
+	}
+	if p.ResultCorrectionShare < 0 || p.ResultCorrectionShare > 1 {
+		return fmt.Errorf("result_correction_share is %v, want a share between 0 and 1", p.ResultCorrectionShare)
+	}
+	if p.ResultCorrectionShare > 0 && !placesBets {
+		return errors.New("result_correction_share is set and bet_rate is not: a correction settles bets again, and there would be none")
 	}
 	// The same for the chain: without the feed neither feed-simulator nor
 	// line-service runs, and nothing of them is measured.

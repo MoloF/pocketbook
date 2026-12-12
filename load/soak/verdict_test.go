@@ -35,6 +35,7 @@ func soakOfFiveMinutes() profile {
 			InvariantViolations:      value(0),
 			ReconcileAgeWorstS:       value(15),
 			PoolInUseShare:           value(0.9),
+			WorkerPoolAcquireWaitS:   value(1),
 			WatchdogStalls:           value(0),
 			DeadLetters:              value(0),
 			OutboxAgeWorstS:          value(1),
@@ -96,6 +97,18 @@ func soakOfFiveMinutes() profile {
 			RealtimeMessagesSkipped:       value(0),
 			RealtimeProjectionLagWorstS:   value(5),
 			RealtimeShutdownWorstS:        value(10),
+
+			SettlementRSSSlopeMiBPerMin:     value(1),
+			SettlementRSSPeakMiB:            value(100),
+			SettlementGoroutinesSlopePerMin: value(1),
+			SettlementGoroutinesPeak:        value(300),
+			SettlementLatencyP50Ms:          value(500),
+			SettlementLatencyP99Ms:          value(2000),
+			SettlementUnsettledEnd:          value(0),
+			SettlementMoneyMismatches:       value(0),
+			SettlementStaleApplied:          value(0),
+			SettlementOutboxAgeWorstS:       value(1),
+			SettlementConsumerLagWorst:      value(100),
 		},
 	}
 }
@@ -132,6 +145,17 @@ func healthyRealtime() *realtimeOutcome {
 	}
 }
 
+// healthySettlement is what the check of the bets at the end of five
+// minutes comes to on services that are well; the samples of the chain give
+// the rest.
+func healthySettlement() *settlementOutcome {
+	return &settlementOutcome{settlementMeasured: settlementMeasured{
+		Results: 3000, Corrections: 150,
+		Settled: 8800, Resettled: 300, VoidedBefore: 90, VoidedAfter: 90,
+		LatencyMs: latency{P50: 120, P95: 300, P99: 600, Worst: 1500},
+	}}
+}
+
 // fiveMinutesOfChainSamples is a sample of the chain every 5 s of a
 // five-minute run: line-service and feed-simulator with the memory and the
 // goroutines given, a line of 500 selections, a catalog synced a moment ago
@@ -150,6 +174,11 @@ func fiveMinutesOfChainSamples(lineRSSMiB, feedRSSMiB func(time.Duration) float6
 			RedisUsedMemoryBytes: 4 * bytesInMiB,
 			BFF:                  &bffScraped{RSSBytes: 30 * bytesInMiB, Goroutines: 25, RedisInUse: 2, RedisMax: 8},
 			Realtime:             &realtimeScraped{RSSBytes: 25 * bytesInMiB, Goroutines: 230, Connections: 101, LineSelections: 500},
+			Settlement: &settlementScraped{
+				RSSBytes: 30 * bytesInMiB, Goroutines: 150, OutboxAge: 0.2, PoolAcquired: 3, PoolMax: 10,
+				ConsumerLag: map[string]float64{settlementResultsGroup: 1, settlementBetsGroup: 4},
+				DeadLetters: map[string]float64{},
+			},
 		})
 	}
 	return samples
@@ -191,7 +220,7 @@ func fiveMinutesOfSamples(rssMiB, goroutines func(time.Duration) float64) []samp
 		samples = append(samples, sample{
 			At: at, RSSBytes: rssMiB(at) * bytesInMiB, Goroutines: goroutines(at),
 			ReconcileAge:   2 * time.Second,
-			Pools:          map[string]poolUse{"requests": {Acquired: 1, Max: 10}, "worker": {Acquired: 1, Max: 4}},
+			Pools:          map[string]poolUse{"requests": {Acquired: 1, Max: 10}, "worker": {Acquired: 1, Max: 4}, "settlement": {Acquired: 1, Max: 4}},
 			LineSelections: 500,
 		})
 	}
@@ -310,7 +339,7 @@ func TestVerdictOnGrowth(t *testing.T) {
 	p := soakOfFiveMinutes()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			measured, err := measure(p, healthySummary(), fiveMinutesOfSamples(tt.rssMiB, tt.goroutines), healthyBets(), healthyChain(), fiveMinutesOfChainSamples(flat(50), flat(30)), nil)
+			measured, err := measure(p, healthySummary(), fiveMinutesOfSamples(tt.rssMiB, tt.goroutines), healthyBets(), healthyChain(), fiveMinutesOfChainSamples(flat(50), flat(30)), nil, nil)
 			if err != nil {
 				t.Fatalf("measure: %v", err)
 			}
@@ -364,6 +393,10 @@ func TestJudge(t *testing.T) {
 	realtimeWithin.RSSSlopeMiBPerMin, realtimeWithin.RSSPeakMiB = 0.1, 25
 	realtimeWithin.GoroutinesSlopePerMin, realtimeWithin.GoroutinesPeak = 0, 230
 	realtimeWithin.ProjectionLagWorstS = 0.2
+	settlementWithin := *healthySettlement()
+	settlementWithin.RSSSlopeMiBPerMin, settlementWithin.RSSPeakMiB = 0.1, 30
+	settlementWithin.GoroutinesSlopePerMin, settlementWithin.GoroutinesPeak = 0, 150
+	settlementWithin.OutboxAgeWorstS, settlementWithin.PoolPeakShare = 0.2, 0.3
 
 	tests := []struct {
 		name       string
@@ -386,7 +419,11 @@ func TestJudge(t *testing.T) {
 		{name: "a ledger check a little over 15 s old", change: func(o *outcome) { o.ReconcileAgeWorstS = 15.1 }, wantFailed: "reconcile age worst"},
 		// The budget of the pools holds for each pool of the service.
 		{name: "the requests over 90% of their pool", change: func(o *outcome) { o.PoolInUsePeakShare["requests"] = 0.91 }, wantFailed: "pool in use peak requests"},
-		{name: "the background over 90% of its pool", change: func(o *outcome) { o.PoolInUsePeakShare["worker"] = 1 }, wantFailed: "pool in use peak worker"},
+		// The background is judged by its wait (C-0011): full in a sample
+		// with no wait is the pool at work, a wait over the run is a pool
+		// that starves.
+		{name: "the background full in a sample without a wait", change: func(o *outcome) { o.PoolInUsePeakShare["worker"] = 1 }},
+		{name: "the background waited over its budget", change: func(o *outcome) { o.PoolAcquireWaitS["worker"] = 1.5 }, wantFailed: "worker pool acquire wait"},
 		{name: "one stall of the watchdog of the service", change: func(o *outcome) { o.ServiceWatchdogStalls = 1 }, wantFailed: "watchdog stalls"},
 		// One budget over the watchdogs of all three processes.
 		{name: "one stall of the watchdog of line-service", change: func(o *outcome) { o.Chain.LineWatchdogStalls = 1 }, wantFailed: "watchdog stalls"},
@@ -512,13 +549,47 @@ func TestJudge(t *testing.T) {
 		{name: "realtime took over 10 s to read its line back", change: func(o *outcome) { o.Chain.RestoreS[realtimeProcess] = 11 }, wantFailed: "restore realtime-service"},
 		// Events excused for a player without a connection are no fault.
 		{name: "events excused", change: func(o *outcome) { o.Realtime.EventsExcused = 40 }},
+		// settlement-service and the settlement of the bets, RM-0009.
+		{name: "settlement whose memory grows", change: func(o *outcome) { o.Settlement.RSSSlopeMiBPerMin = 1.5 }, wantFailed: "settlement RSS slope"},
+		{name: "settlement over its memory", change: func(o *outcome) { o.Settlement.RSSPeakMiB = 101 }, wantFailed: "settlement RSS peak"},
+		{name: "settlement whose goroutines grow", change: func(o *outcome) { o.Settlement.GoroutinesSlopePerMin = 2 }, wantFailed: "settlement goroutines slope"},
+		{name: "settlement over its goroutines", change: func(o *outcome) { o.Settlement.GoroutinesPeak = 301 }, wantFailed: "settlement goroutines peak"},
+		{name: "settlements slower than 500 ms at p50", change: func(o *outcome) { o.Settlement.LatencyMs.P50 = 501 }, wantFailed: "settlement p50"},
+		{name: "settlements slower than 2 s at p99", change: func(o *outcome) { o.Settlement.LatencyMs.P99 = 2001 }, wantFailed: "settlement p99"},
+		{name: "a job left unfinished: a bet not at the latest version", change: func(o *outcome) { o.Settlement.UnsettledEnd = 1 }, wantFailed: "settlement unsettled at the end"},
+		{name: "a resettlement that moved the delta instead of reaching its target", change: func(o *outcome) { o.Settlement.MoneyMismatches = 1 }, wantFailed: "settlement money mismatches"},
+		{name: "an older version applied after a newer one", change: func(o *outcome) { o.Settlement.StaleApplied = 1 }, wantFailed: "settlement stale applied"},
+		{name: "a settlement that waited in the outbox for over 1 s", change: func(o *outcome) { o.Settlement.OutboxAgeWorstS = 1.1 }, wantFailed: "settlement outbox age worst"},
+		{name: "the results over 100 messages behind", change: func(o *outcome) { o.Settlement.ConsumerLagWorst[settlementResultsGroup] = 101 }, wantFailed: "settlement consumer lag worst settlement-results"},
+		{name: "the projection of the bets over 100 messages behind", change: func(o *outcome) { o.Settlement.ConsumerLagWorst[settlementBetsGroup] = 101 }, wantFailed: "settlement consumer lag worst settlement-bets"},
+		{name: "the consumer of the settlements over 100 messages behind", change: func(o *outcome) { o.Settlement.ConsumerLagWorst[walletSettlementGroup] = 101 }, wantFailed: "settlement consumer lag worst wallet-settlement"},
+		{name: "a stall of the watchdog of settlement", change: func(o *outcome) { o.Settlement.WatchdogStalls = 1 }, wantFailed: "watchdog stalls"},
+		{name: "the pool of settlement-service over its share", change: func(o *outcome) { o.PoolInUsePeakShare[settlementPool] = 0.95 }, wantFailed: "pool in use peak settlement-service"},
+		{name: "the pool of the settlements of wallet-service over its share", change: func(o *outcome) { o.PoolInUsePeakShare["settlement"] = 1 }, wantFailed: "pool in use peak settlement"},
+		{name: "a dead letter of the results", change: func(o *outcome) { o.DeadLetters[settlementResultsGroup] = 1 }, wantFailed: "dead letters settlement-results"},
+		{name: "a dead letter of the projection of the bets", change: func(o *outcome) { o.DeadLetters[settlementBetsGroup] = 1 }, wantFailed: "dead letters settlement-bets"},
+		{name: "a dead letter of the consumer of the settlements", change: func(o *outcome) { o.DeadLetters[walletSettlementGroup] = 1 }, wantFailed: "dead letters wallet-settlement"},
+		{
+			name: "settlement values equal to their budgets are within them",
+			change: func(o *outcome) {
+				o.Settlement.RSSSlopeMiBPerMin, o.Settlement.RSSPeakMiB = 1, 100
+				o.Settlement.GoroutinesSlopePerMin, o.Settlement.GoroutinesPeak = 1, 300
+				o.Settlement.LatencyMs = latency{P50: 500, P95: 1000, P99: 2000, Worst: 9000}
+				o.Settlement.OutboxAgeWorstS = 1
+				for group := range o.Settlement.ConsumerLagWorst {
+					o.Settlement.ConsumerLagWorst[group] = 100
+				}
+			},
+		},
 	}
 
 	b := soakOfFiveMinutes().Budgets
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			measured := within
-			measured.PoolInUsePeakShare = map[string]float64{"requests": 0.3, "worker": 0.5, bffRedisPool: 0.25}
+			measured.PoolInUsePeakShare = map[string]float64{"requests": 0.3, "worker": 0.5, "settlement": 0.5, bffRedisPool: 0.25, settlementPool: 0.3}
+			measured.PoolAcquireWaits = map[string]float64{"requests": 2, "worker": 3, "settlement": 2}
+			measured.PoolAcquireWaitS = map[string]float64{"requests": 0.01, "worker": 0.2, "settlement": 0.01}
 			measured.BFF = &bffOutcome{RSSSlopeMiBPerMin: 0.1, RSSPeakMiB: 40, GoroutinesSlopePerMin: 0, GoroutinesPeak: 30, RedisPoolPeakShare: 0.25}
 			bets := betsWithin
 			bets.Answers = map[string]int{"accepted": 9000}
@@ -528,13 +599,19 @@ func TestJudge(t *testing.T) {
 			chain.RestoreS = maps.Clone(chainWithin.RestoreS)
 			measured.Chain = &chain
 			measured.PgBouncer = slices.Clone(poolsWithin)
-			measured.DeadLetters = map[string]float64{lineGroup: 0, walletLineGroup: 0, walletPlayersGroup: 0}
+			measured.DeadLetters = map[string]float64{
+				lineGroup: 0, walletLineGroup: 0, walletPlayersGroup: 0,
+				walletSettlementGroup: 0, settlementResultsGroup: 0, settlementBetsGroup: 0,
+			}
 			realtime := realtimeWithin
 			measured.Realtime = &realtime
+			settlement := settlementWithin
+			settlement.ConsumerLagWorst = map[string]float64{settlementResultsGroup: 2, settlementBetsGroup: 5, walletSettlementGroup: 3}
+			measured.Settlement = &settlement
 			tt.change(&measured)
 			checks := judge(b, measured)
-			if len(checks) != 83 {
-				t.Fatalf("judge made %d checks, want 83: one for each of the 67 budgets that are one check, and one each for the two pools of the service and the one of Redis of BFF, the two pools of PgBouncer, the three copies of the line, the three services that read it back and the three consumer groups", len(checks))
+			if len(checks) != 101 {
+				t.Fatalf("judge made %d checks, want 101: one for each of the 78 budgets that are one check, the wait of the background of wallet-service among them, and one each for the two other pools of wallet-service, the one of Redis of BFF and the one of settlement-service, the two pools of PgBouncer, the three copies of the line, the three services that read it back, the six consumer groups and the three groups of the settlement", len(checks))
 			}
 			if got := failed(checks); got != tt.wantFailed {
 				t.Errorf("failed checks = %q, want %q", got, tt.wantFailed)
@@ -570,7 +647,7 @@ func TestMeasure(t *testing.T) {
 	t.Run("rate is the requests over the length of the run", func(t *testing.T) {
 		summary := healthySummary()
 		summary.Requests = 27000
-		measured, err := measure(p, summary, steady, healthyBets(), healthyChain(), steadyChain, nil)
+		measured, err := measure(p, summary, steady, healthyBets(), healthyChain(), steadyChain, nil, nil)
 		if err != nil {
 			t.Fatalf("measure: %v", err)
 		}
@@ -582,7 +659,7 @@ func TestMeasure(t *testing.T) {
 	t.Run("the bets: every first call of a key that ended, over the length of the run", func(t *testing.T) {
 		bets := healthyBets()
 		bets.Bets = 13500
-		measured, err := measure(p, healthySummary(), steady, bets, healthyChain(), steadyChain, nil)
+		measured, err := measure(p, healthySummary(), steady, bets, healthyChain(), steadyChain, nil, nil)
 		if err != nil {
 			t.Fatalf("measure: %v", err)
 		}
@@ -592,7 +669,7 @@ func TestMeasure(t *testing.T) {
 	})
 
 	t.Run("a profile without bets has no outcome of bets", func(t *testing.T) {
-		measured, err := measure(p, healthySummary(), steady, nil, nil, nil, nil)
+		measured, err := measure(p, healthySummary(), steady, nil, nil, nil, nil, nil)
 		if err != nil {
 			t.Fatalf("measure: %v", err)
 		}
@@ -602,7 +679,7 @@ func TestMeasure(t *testing.T) {
 	})
 
 	t.Run("a profile without a feed has no outcome of the chain", func(t *testing.T) {
-		measured, err := measure(p, healthySummary(), steady, nil, nil, nil, nil)
+		measured, err := measure(p, healthySummary(), steady, nil, nil, nil, nil, nil)
 		if err != nil {
 			t.Fatalf("measure: %v", err)
 		}
@@ -624,7 +701,7 @@ func TestMeasure(t *testing.T) {
 		chainSamples[53].Feed.Goroutines = 60
 		samples := fiveMinutesOfSamples(flat(120), flat(60))
 		samples[10].LineSelections = 1000
-		measured, err := measure(p, healthySummary(), samples, healthyBets(), healthyChain(), chainSamples, nil)
+		measured, err := measure(p, healthySummary(), samples, healthyBets(), healthyChain(), chainSamples, nil, nil)
 		if err != nil {
 			t.Fatalf("measure: %v", err)
 		}
@@ -646,7 +723,7 @@ func TestMeasure(t *testing.T) {
 		// A counter only grows; one sample that shows it is enough.
 		samples[20].DeadLetters = map[string]float64{walletLineGroup: 1}
 		chainSamples[25].Line.DeadLetters = 2
-		measured, err := measure(p, healthySummary(), samples, healthyBets(), healthyChain(), chainSamples, nil)
+		measured, err := measure(p, healthySummary(), samples, healthyBets(), healthyChain(), chainSamples, nil, nil)
 		if err != nil {
 			t.Fatalf("measure: %v", err)
 		}
@@ -669,7 +746,7 @@ func TestMeasure(t *testing.T) {
 		samples[51].OutboxAge = 3 * time.Second
 		samples[52].ConsumerLag = 250
 		samples[53].ProjectionLag = 6 * time.Second
-		measured, err := measure(p, healthySummary(), samples, healthyBets(), healthyChain(), steadyChain, nil)
+		measured, err := measure(p, healthySummary(), samples, healthyBets(), healthyChain(), steadyChain, nil, nil)
 		if err != nil {
 			t.Fatalf("measure: %v", err)
 		}
@@ -678,9 +755,38 @@ func TestMeasure(t *testing.T) {
 			t.Errorf("violations %v, oldest check %v s, pools in use %v; want 2, 42, 0.9 and 1",
 				measured.InvariantViolations, measured.ReconcileAgeWorstS, measured.PoolInUsePeakShare)
 		}
-		want := "invariant violations, reconcile age worst, pool in use peak worker, outbox age worst, consumer lag worst, projection lag worst"
+		// The background full in a sample is no failure: it is judged by
+		// its wait (C-0011).
+		want := "invariant violations, reconcile age worst, outbox age worst, consumer lag worst, projection lag worst"
 		if got := failed(judge(p.Budgets, measured)); got != want {
 			t.Errorf("failed checks = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("the wait of a pool is the one of the run, and a starved background fails", func(t *testing.T) {
+		samples := fiveMinutesOfSamples(flat(120), flat(60))
+		// The counters run from the start of the service: what the pool
+		// waited before the first sample, while the service opened its
+		// connections, is not the run's.
+		for i := range samples {
+			samples[i].Pools = map[string]poolUse{
+				"requests":   {Acquired: 1, Max: 10, Waits: 2, WaitSeconds: 0.005},
+				"worker":     {Acquired: 4, Max: 4, Waits: 3 + float64(i)*20, WaitSeconds: 0.5 + float64(i)*0.05},
+				"settlement": {Acquired: 1, Max: 4, Waits: 2, WaitSeconds: 0.005},
+			}
+		}
+		measured, err := measure(p, healthySummary(), samples, healthyBets(), healthyChain(), steadyChain, nil, nil)
+		if err != nil {
+			t.Fatalf("measure: %v", err)
+		}
+		last := float64(len(samples) - 1)
+		if !near(measured.PoolAcquireWaitS["worker"], last*0.05) || measured.PoolAcquireWaits["worker"] != last*20 ||
+			measured.PoolAcquireWaitS["requests"] != 0 {
+			t.Errorf("waits over the run %v, %v s; want %v waits and %v s of the background, none of the requests",
+				measured.PoolAcquireWaits, measured.PoolAcquireWaitS, last*20, last*0.05)
+		}
+		if got := failed(judge(p.Budgets, measured)); got != "worker pool acquire wait" {
+			t.Errorf("failed checks = %q, want the wait of the background, and not its share in use", got)
 		}
 	})
 
@@ -706,7 +812,7 @@ func TestMeasure(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			summary := healthySummary()
 			summary.Requests = tt.requests
-			if measured, err := measure(p, summary, tt.samples, tt.bets, tt.chain, tt.chainSamples, nil); err == nil {
+			if measured, err := measure(p, summary, tt.samples, tt.bets, tt.chain, tt.chainSamples, nil, nil); err == nil {
 				t.Errorf("measure = %+v, want an error", measured)
 			}
 		})

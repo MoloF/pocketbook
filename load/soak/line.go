@@ -12,6 +12,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/protobuf/proto"
 
+	commonv1 "github.com/MoloF/pocketbook/gen/pocketbook/common/v1"
 	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
@@ -29,15 +30,16 @@ const (
 // type of a state as well. They are taken from the contracts, so a message
 // renamed there does not leave the harness reading nothing.
 var (
-	oddsReceivedType = string((&feedv1.OddsReceived{}).ProtoReflect().Descriptor().FullName())
-	lineUpdatedType  = string((&linev1.LineUpdated{}).ProtoReflect().Descriptor().FullName())
+	oddsReceivedType   = string((&feedv1.OddsReceived{}).ProtoReflect().Descriptor().FullName())
+	resultReportedType = string((&feedv1.ResultReported{}).ProtoReflect().Descriptor().FullName())
+	lineUpdatedType    = string((&linev1.LineUpdated{}).ProtoReflect().Descriptor().FullName())
 )
 
-// lineWatch reads feed.odds and line.odds from their ends as they were when
-// it started, without a consumer group: what it reads is the chain of this
-// run and nothing an earlier one left. It keeps every record for the
-// measurements and the last state of every selection as the view the bets
-// are placed against.
+// lineWatch reads feed.odds, feed.results and line.odds from their ends as
+// they were when it started, without a consumer group: what it reads is the
+// chain of this run and nothing an earlier one left. It keeps every record
+// for the measurements and the last state of every selection as the view the
+// bets are placed against.
 type lineWatch struct {
 	client *kgo.Client
 
@@ -45,6 +47,9 @@ type lineWatch struct {
 	feed   []feedRecord
 	states []lineRecord
 	view   *lineView
+	// results are the versions of the results of the markets: what the
+	// bets of the run are settled by.
+	results []resultRecord
 	// undecodable counts the messages of the two topics that are no event
 	// the harness can read.
 	undecodable int
@@ -53,7 +58,7 @@ type lineWatch struct {
 // startLineWatch notes the ends of the two topics and begins to read from
 // them. run does the reading, until stop.
 func startLineWatch(ctx context.Context, broker string) (*lineWatch, error) {
-	ends, err := endsOf(ctx, broker, feedTopic, lineTopic)
+	ends, err := endsOf(ctx, broker, feedTopic, resultsTopic, lineTopic)
 	if err != nil {
 		return nil, err
 	}
@@ -96,6 +101,25 @@ func (w *lineWatch) note(record *kgo.Record, at time.Time) {
 			Selection:   event.GetSelectionId(),
 			FeedVersion: event.GetEnvelope().GetEntityVersion(),
 		})
+	case resultsTopic:
+		if headerValue(record, kafkax.HeaderEventType) != resultReportedType {
+			return
+		}
+		event := &feedv1.ResultReported{}
+		if proto.Unmarshal(record.Value, event) != nil {
+			w.undecodable++
+			return
+		}
+		result := resultRecord{
+			At:       record.Timestamp,
+			Market:   event.GetMarketId(),
+			Version:  event.GetEnvelope().GetEntityVersion(),
+			Outcomes: map[string]commonv1.Outcome{},
+		}
+		for _, selection := range event.GetResults() {
+			result.Outcomes[selection.GetSelectionId()] = selection.GetOutcome()
+		}
+		w.results = append(w.results, result)
 	case lineTopic:
 		if headerValue(record, kafkax.HeaderEventType) != lineUpdatedType {
 			return
@@ -214,6 +238,14 @@ func (w *lineWatch) probeTopics(n int) []string {
 	}
 	topics := append(events, markets...)
 	return topics[:min(n, len(topics))]
+}
+
+// resultsSoFar returns the versions of the results the harness has read so
+// far.
+func (w *lineWatch) resultsSoFar() []resultRecord {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.results)
 }
 
 // records returns what the harness has read of the two topics so far, and

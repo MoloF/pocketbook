@@ -27,6 +27,7 @@ const (
 	signInClient   = "pocketbook-dev"
 	playersGroup   = "/players"
 	supportsGroup  = "/supports"
+	financesGroup  = "/finances"
 	maxAnswerBytes = 1 << 20
 	// renewBefore is how long before its expiry a token is renewed.
 	renewBefore = 90 * time.Second
