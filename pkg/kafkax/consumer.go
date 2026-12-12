@@ -61,6 +61,14 @@ type ConsumerConfig struct {
 	// return. A partition whose reading is resumed waits for the fetch in
 	// flight to return first, so this is also the longest such wait.
 	FetchMaxWait time.Duration
+	// FetchMaxBytes is the most one fetch brings back, over all the
+	// partitions it asks for, and FetchMaxPartitionBytes the most it brings
+	// back of one partition. They bound the memory of what the client holds
+	// fetched and not handed out yet; the defaults of the client library
+	// are 50 MB and 1 MB. A record larger than either still comes, alone:
+	// the broker always returns the first batch of a partition whole.
+	FetchMaxBytes          int32
+	FetchMaxPartitionBytes int32
 
 	// Signals tell the caller what happens to the partitions.
 	Signals Signals
@@ -94,6 +102,10 @@ func DefaultConsumerConfig() ConsumerConfig {
 		// The default of the Java client. The client library waits ten
 		// times as long.
 		FetchMaxWait: 500 * time.Millisecond,
+		// As the readers of the line, which read without a group
+		// (DEC-100137).
+		FetchMaxBytes:          256 << 10,
+		FetchMaxPartitionBytes: 256 << 10,
 	}
 }
 
@@ -126,6 +138,12 @@ func (c ConsumerConfig) Validate() error {
 	// The client library takes nothing shorter.
 	case c.FetchMaxWait < 10*time.Millisecond:
 		return errors.New("kafka fetch max wait: must be at least 10ms")
+	case c.FetchMaxBytes <= 0:
+		return errors.New("kafka fetch max bytes: must be positive")
+	case c.FetchMaxPartitionBytes <= 0:
+		return errors.New("kafka fetch max partition bytes: must be positive")
+	case c.FetchMaxPartitionBytes > c.FetchMaxBytes:
+		return errors.New("kafka fetch max partition bytes: must not be above the fetch max bytes")
 	}
 	return nil
 }
@@ -284,6 +302,8 @@ func (c *Consumer) Run(ctx context.Context) error {
 		// service is skipped.
 		kgo.ConsumeStartOffset(kgo.NewOffset().AtStart()),
 		kgo.FetchMaxWait(c.cfg.FetchMaxWait),
+		kgo.FetchMaxBytes(c.cfg.FetchMaxBytes),
+		kgo.FetchMaxPartitionBytes(c.cfg.FetchMaxPartitionBytes),
 		// The offsets are committed here, by commit: the client knows what
 		// it handed out, not what the workers have processed.
 		kgo.DisableAutoCommit(),

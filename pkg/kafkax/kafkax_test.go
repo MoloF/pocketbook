@@ -160,6 +160,10 @@ func TestDefaultConsumerConfig(t *testing.T) {
 	if cfg.RetryJitter != 0.2 {
 		t.Errorf("retry jitter = %v, want 0.2", cfg.RetryJitter)
 	}
+	// DEC-100137: what one fetch brings back, in all and of one partition.
+	if cfg.FetchMaxBytes != 256<<10 || cfg.FetchMaxPartitionBytes != 256<<10 {
+		t.Errorf("fetch max bytes = %d, of a partition %d, want 256 KiB each", cfg.FetchMaxBytes, cfg.FetchMaxPartitionBytes)
+	}
 
 	// The defaults are complete once the service has said where and what.
 	cfg.Brokers = []string{"localhost:9092"}
@@ -196,6 +200,10 @@ func TestConsumerConfigValidate(t *testing.T) {
 		{"no commit interval", func(cfg *ConsumerConfig) { cfg.CommitInterval = 0 }},
 		{"no commit timeout", func(cfg *ConsumerConfig) { cfg.CommitTimeout = 0 }},
 		{"a fetch wait the client refuses", func(cfg *ConsumerConfig) { cfg.FetchMaxWait = time.Millisecond }},
+		{"no fetch size", func(cfg *ConsumerConfig) { cfg.FetchMaxBytes = 0 }},
+		{"no fetch size of a partition", func(cfg *ConsumerConfig) { cfg.FetchMaxPartitionBytes = 0 }},
+		{"a negative fetch size", func(cfg *ConsumerConfig) { cfg.FetchMaxBytes = -1 }},
+		{"a partition that may bring back more than a fetch", func(cfg *ConsumerConfig) { cfg.FetchMaxPartitionBytes = cfg.FetchMaxBytes + 1 }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

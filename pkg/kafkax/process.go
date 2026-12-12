@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -123,18 +124,24 @@ func (c *Consumer) attempt(ctx context.Context, handle handler, record *kgo.Reco
 const deadLetterTimeout = 10 * time.Second
 
 // deadLetter writes the record to the dead-letter topic of its topic, with
-// its key, its value and its headers as they came and one more header, the
-// reason. A record that could not be written there is not lost: the caller
-// tries again.
+// its key, its value and its headers as they came, and four more: the
+// reason, the group, and the partition and the offset it came from. A
+// record that could not be written there is not lost: the caller tries
+// again.
 func (c *Consumer) deadLetter(ctx context.Context, record *kgo.Record, eventType, reason string) error {
 	ctx, cancel := context.WithTimeout(ctx, deadLetterTimeout)
 	defer cancel()
 
 	deadLetter := &kgo.Record{
-		Topic:   record.Topic + DLQSuffix,
-		Key:     record.Key,
-		Value:   record.Value,
-		Headers: append(slices.Clone(record.Headers), kgo.RecordHeader{Key: HeaderDLQReason, Value: []byte(reason)}),
+		Topic: record.Topic + DLQSuffix,
+		Key:   record.Key,
+		Value: record.Value,
+		Headers: append(slices.Clone(record.Headers),
+			kgo.RecordHeader{Key: HeaderDLQReason, Value: []byte(reason)},
+			kgo.RecordHeader{Key: HeaderDLQGroup, Value: []byte(c.cfg.Group)},
+			kgo.RecordHeader{Key: HeaderDLQPartition, Value: []byte(strconv.FormatInt(int64(record.Partition), 10))},
+			kgo.RecordHeader{Key: HeaderDLQOffset, Value: []byte(strconv.FormatInt(record.Offset, 10))},
+		),
 	}
 	if err := c.sendToDLQ(ctx, deadLetter); err != nil {
 		return fmt.Errorf("write to %s: %w", deadLetter.Topic, err)
