@@ -1934,15 +1934,16 @@ The acceptance runs of the stage, two soaks back to back on one build and a smok
 them, all three PASS (85 of 85 budgets in the soaks, 23 of 23 in the smoke):
 `soak-20261212T005724Z`, `soak-20261212T010320Z` and `smoke-20261212T010913Z`; and the
 soak of CI on pull request #18, run 48912176380, which passed 107 of 107 checks. A dash
-is a number not taken from the run of CI.
+is a number not taken from the run of CI. Two more runs of CI, below the table, set the
+budgets of the latency.
 
-| Measure | Soak 1 | Soak 2 | CI | Budget |
+| Measure | Soak 1 | Soak 2 | CI, run 48912176380 | Budget |
 | --- | --- | --- | --- | --- |
 | Versions of results read; corrections | 933; 38 | 936; 41 | — | |
 | Bets settled by the latest version; settled again by a correction | 6879; 352 | 7448; 306 | 7154; 317 | |
 | Bets voided before and after their settlement | 70, 70 | 76, 75 | 73, 72 | |
 | Bets left unsettled at the end; money mismatches; settlements over a newer one | 0; 0; 0 | 0; 0; 0 | 0; 0; 0 | 0; 0; 0 |
-| Result to `BetSettlementApplied` p50 / p99 / worst, ms | 174 / 1522 / 1627 | 178 / 1465 / 1976 | 210 / 2005 / 2122 | p50 500, p99 5000 |
+| Result to `BetSettlementApplied` p50 / p99 / worst, ms | 174 / 1522 / 1627 | 178 / 1465 / 1976 | 210 / 2005 / 2122 | p50 750, p99 8000 |
 | settlement-service: RSS peak MiB, slope MiB/min; goroutines peak | 41.3, 0.64; 134 | 40.1, 0.17; 134 | 37.5, 0.54; 134 | 100, 1; 300 |
 | Oldest event in the outbox of settlement-service, s | 0.097 | 0.067 | — | 1 |
 | Lag, messages: `settlement-results`, `settlement-bets`, `wallet-settlement` | 0, 3, 25 | 0, 4, 51 | 0, 3, 19 | 150 each (100 for the two soaks) |
@@ -1959,9 +1960,12 @@ is a number not taken from the run of CI.
   and a budget of 100 is less than twice that: after them the budget of the lag of the
   three groups became 150, three times 51, the top of the range, because the runner of
   CI ran worse than the laptop in stage 8.
-- The p99 follows the run of CI 48912176380: its 2005 ms is the worst of the laptop and
-  CI, and 3200 ms was 1.6 times that, so the budget is 5000 ms, about 2.5 times. The p50
-  stays at 500 ms, 2.4 times the 210 ms of CI.
+- The latency follows the runs of CI, which run slower than the laptop: p50 / p99 of
+  210 / 2005 ms in 48912176380, a p99 of 1909 ms in 48914328183, and 251 / 2817 ms in
+  48915634225 on main, with a p95 of 2259 and a worst of 3242 ms. The p99 budget is
+  8000 ms, 2.84 times the worst p99 of 2817 ms, and the p50 budget 750 ms, 3 times the
+  worst p50 of 251 ms (DEC-100104); 3200 and then 5000 ms had fallen below twice the
+  worst of CI as its runs came in.
 - The settlements of wallet-service run three handlers on a pool of four. With four,
   the calibration run filled the pool in a burst, 100 % against the 90 % of the budget;
   the fourth connection is kept free so that a connection held past its handler shows.
