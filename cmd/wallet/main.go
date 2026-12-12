@@ -3,12 +3,12 @@ package main
 
 import (
 	"context"
-	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"github.com/MoloF/pocketbook/internal/wallet/app"
+	"github.com/MoloF/pocketbook/pkg/obs"
 	"github.com/caarlos0/env/v11"
 )
 
@@ -16,7 +16,7 @@ func main() {
 	if err := run(); err != nil {
 		// Telemetry may be what failed to start, so the last line is written
 		// by a logger of its own, in the same JSON format on stdout.
-		slog.New(slog.NewJSONHandler(os.Stdout, nil)).Error("wallet-service failed", "error", err.Error())
+		obs.NewLogger(os.Stdout).Error("wallet-service failed", "error", err.Error())
 		os.Exit(1)
 	}
 }

@@ -6,11 +6,22 @@ import (
 	"log/slog"
 
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/MoloF/pocketbook/pkg/pii"
 )
 
-// newLogger returns a logger that writes one JSON object per line to w.
+// NewLogger returns the logger of the services, writing to w, for a line
+// written before telemetry is set up or after it failed: the same JSON lines
+// with the same masks of personal data as Telemetry.Logger.
+func NewLogger(w io.Writer) *slog.Logger {
+	return newLogger(w)
+}
+
+// newLogger returns a logger that writes one JSON object per line to w. An
+// attribute named as personal data is written masked, whichever service
+// logs it and however deep in a group (MEC-PII).
 func newLogger(w io.Writer) *slog.Logger {
-	return slog.New(traceHandler{Handler: slog.NewJSONHandler(w, nil)})
+	return slog.New(traceHandler{Handler: slog.NewJSONHandler(w, &slog.HandlerOptions{ReplaceAttr: pii.ReplaceAttr})})
 }
 
 // traceHandler adds trace_id and span_id of the span in the context to every
