@@ -1,6 +1,6 @@
 ---
 id: MEC-SERVICES
-rev: 6
+rev: 7
 class: canon
 tier: 2
 title: "Сервисы и границы данных"
@@ -20,8 +20,8 @@ links:
 | bff | Ничем; в Redis читает индекс каталога и ведёт счётчики лимита запросов | REST от клиентов | gRPC-вызовы в доменные сервисы; билеты для realtime-service |
 | feed-simulator | Ничем | Конфигурацию сценария | `feed.odds`, `feed.results` |
 | line-service | Линия, в памяти | `feed.odds`, `feed.results` | `line.odds`; индекс каталога событий в Redis при синхронизации |
-| wallet-service | Два модуля в одном процессе. Ставки: ставки с защёлками, ключи идемпотентности, проекции линии (в памяти) и игрока (в таблице). Ledger: счета и проводки. Общие outbox и inbox | gRPC `PlaceBet`, `GetBet`, `ListBets`, `GetBalance` и тестовое пополнение `Deposit` от BFF; `settlement.events`, `line.odds`, `player.events` | `bet.events`, `wallet.events` |
-| settlement-service | Расчёты, outbox, inbox. Проекция: принятые ставки по исходам | `feed.results`, `bet.events` | `settlement.events` |
+| wallet-service | Два модуля в одном процессе. Ставки: ставки с защёлками, ключи идемпотентности, проекции линии (в памяти) и игрока (в таблице). Ledger: счета и проводки. Общие outbox и inbox | gRPC `PlaceBet`, `GetBet`, `ListBets`, `VoidBet`, `GetBalance` и тестовое пополнение `Deposit` от BFF; `settlement.events`, `line.odds`, `player.events` | `bet.events`, `wallet.events` |
+| settlement-service | Результаты с версиями и задания их расчёта, расчёты, outbox, inbox. Проекция: принятые ставки по исходам | `feed.results`, `bet.events` | `settlement.events` |
 | player-service | Персональные данные, статус и лимиты игрока, ключи шифрования, журнал доступа | gRPC от BFF: регистрация, профиль, заглушка KYC | `player.events` без персональных данных |
 | realtime-service | Ничем; соединения и копия линии в памяти | WebSocket-соединения клиентов по билету BFF и их команды подписки; `line.odds`, `bet.events`, `wallet.events` | Ничего в Kafka; только доставка клиентам |
 
@@ -29,9 +29,9 @@ links:
 
 Роль у сервиса одна. Она владеет схемами сервиса и имеет в них полный доступ: под ней идут и миграции, и работа сервиса, пароль один. Вне своих схем у роли ничего нет. Роли и схемы создаёт стенд, а не миграция; учётная запись администратора стенда нужна только для этого, и имён ролей в миграциях нет. У wallet-service роль `wallet` владеет обеими схемами, `wallet` и `bet`: ставка и холд пишутся одной транзакцией (DEC-100063).
 
-Строк подключения у роли две, обе обязательны и без значения в коде (DEC-100106, DEC-100060). Сервис ходит через PgBouncer, на свой алиас и только в транзакционном режиме (RULE-TRANSACTION-POOLING). Миграции идут напрямую в PostgreSQL, мимо пулера. У wallet-service это `WALLET_POSTGRES_DSN` и `WALLET_POSTGRES_MIGRATE_DSN`. У wallet-service есть и третья строка, тоже обязательная и без значения в коде, — `WALLET_WORKER_POSTGRES_DSN`: фон сервиса, которому нужна база, — relay outbox, сверка ledger, потребитель `player.events`, очистка ключей идемпотентности — ходит своим пулом на свой алиас `wallet_worker` той же роли. Так фон не занимает соединений, которыми сервис отвечает на запросы (DEC-100110).
+Строк подключения у роли две, обе обязательны и без значения в коде (DEC-100106, DEC-100060). Сервис ходит через PgBouncer, на свой алиас и только в транзакционном режиме (RULE-TRANSACTION-POOLING). Миграции идут напрямую в PostgreSQL, мимо пулера. У wallet-service это `WALLET_POSTGRES_DSN` и `WALLET_POSTGRES_MIGRATE_DSN`. У wallet-service есть и третья строка, тоже обязательная и без значения в коде, — `WALLET_WORKER_POSTGRES_DSN`: фон сервиса, которому нужна база, — relay outbox, сверка ledger, потребитель `player.events`, очистка ключей идемпотентности — ходит своим пулом на свой алиас `wallet_worker` той же роли. Так фон не занимает соединений, которыми сервис отвечает на запросы (DEC-100110). Четвёртая строка, `WALLET_SETTLEMENT_POSTGRES_DSN`, — пул обработчиков `settlement.events` на алиасе `wallet_settlement`: всплеск расчётов не занимает ни соединений запросов, ни соединений фона (DEC-100137). У settlement-service строк две: `SETTLEMENT_POSTGRES_DSN` и `SETTLEMENT_POSTGRES_MIGRATE_DSN`.
 
-У роли свои лимиты соединений, явно заданные на каждом слое (DEC-100105, RULE-CONNECTION-LIMITS-PER-ROLE): пул соединений сервиса, клиентские и серверные соединения в PgBouncer, `CONNECTION LIMIT` роли в PostgreSQL. Лимита на схему в PostgreSQL нет, поэтому схемы сервиса делят лимит его роли: `wallet` и `bet` — лимит роли `wallet`. Общего резерва нет: сервис, выбравший свой лимит, ждёт сам и не отнимает соединений у другого. Другие клиенты той же роли ходят через свои алиасы со своими лимитами: программа нагрузки — через `wallet_load` (DEC-100107), фон wallet-service — через `wallet_worker` (DEC-100110). Числа лимитов — в MEC-INFRA.
+У роли свои лимиты соединений, явно заданные на каждом слое (DEC-100105, RULE-CONNECTION-LIMITS-PER-ROLE): пул соединений сервиса, клиентские и серверные соединения в PgBouncer, `CONNECTION LIMIT` роли в PostgreSQL. Лимита на схему в PostgreSQL нет, поэтому схемы сервиса делят лимит его роли: `wallet` и `bet` — лимит роли `wallet`. Общего резерва нет: сервис, выбравший свой лимит, ждёт сам и не отнимает соединений у другого. Другие клиенты той же роли ходят через свои алиасы со своими лимитами: программа нагрузки — через `wallet_load` (DEC-100107), фон wallet-service — через `wallet_worker` (DEC-100110), его расчёты — через `wallet_settlement` (DEC-100137). Числа лимитов — в MEC-CONNECTION-LIMITS.
 
 Redis на стенде один на все сервисы (DEC-100116). Каждый клиент ходит в него своим пользователем ACL — только к своим ключам и нужным ему командам — и своим явным пулом; пользователь `default` отвечает только на `PING`. Пределов памяти и соединений на пользователя у Redis нет: `maxmemory` и `maxclients` общие. Поэтому сумма пулов сверяется с `maxclients` статически, а память клиенты делят, и правило о своих лимитах у каждого потребителя на каждом слое в Redis не выполняется. Риск принят до RM-0007, когда в Redis придут счётчики BFF; станет Redis узким местом — его масштабируют (ADR-100014). Числа — в MEC-INFRA.
 
@@ -55,7 +55,7 @@ Redis на стенде один на все сервисы (DEC-100116). Каж
 | --- | --- | --- |
 | `wallet` | wallet-service | `accounts`, `ledger_tx`, `ledger_entries`, `outbox_events`, `inbox`, `idempotency_keys` |
 | `bet` | wallet-service | `bets`, `bet_selections`, `player_projection`, `player_daily_stakes` |
-| `settlement` | settlement-service | `results`, `open_bets`, `settlements`, `outbox_events`, `inbox` |
+| `settlement` | settlement-service | `results`, `selections`, `bets`, `settlements`, `outbox_events`, `inbox` |
 | `player` | player-service | `players`, `player_keys`, `player_index`, `access_audit`, `outbox_events` |
 
 - Таблицы `outbox_events`, `inbox` и `idempotency_keys` приходят из пакетов `pkg/outbox`, `pkg/inbox` и `pkg/idem` вместе с индексами; сервис их не описывает (MEC-PACKAGES). Они ложатся в схему, на которую указывает `search_path` роли: у wallet-service это `wallet`, поэтому ключи идемпотентности лежат там, а не рядом со ставками в `bet` (DEC-100111).
