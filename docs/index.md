@@ -221,6 +221,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100149](records/DEC/DEC-100149.md) Add an empty player_id to FindPlayerRequest · docs · accepted
 - [DEC-100150](records/DEC/DEC-100150.md) 1) Незавершённая регистрация — защёлка login_made_at и SHA-256 ключа (1–128 байт… · docs · accepted
 - [DEC-100151](records/DEC/DEC-100151.md) 1) BFF больше не удаляет логин, сделанный при регистрации: при неудачно… · docs · accepted
+- [DEC-100152](records/DEC/DEC-100152.md) 1) У всех процессов ряд горутин для наклона — минимум за каждые 30 с; н… · docs · accepted
 
 ## Specs
 
