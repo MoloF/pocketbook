@@ -92,25 +92,31 @@ jobs:
   # the kind cluster through Terraform.
   #
   # A load profile drives the chain feed-simulator, line-service,
-  # wallet-service, BFF and realtime-service with requests and with bets: the
-  # load harness starts the five, makes the brand and the players of the run
-  # in Keycloak, publishes the players to the Kafka of the stand, places bets
-  # through BFF against the line it reads from line.odds, reads the events
+  # wallet-service, BFF, settlement-service and realtime-service with
+  # requests and with bets: the load harness starts the six, makes the brand
+  # and the players of the run in Keycloak, publishes the players to the
+  # Kafka of the stand, places bets through BFF against the line it reads
+  # from line.odds, voids some of them as a member of staff, reads the events
   # the service sends through its relay, keeps a WebSocket of every player
   # to realtime-service with its probes, and checks every bet in the
-  # database at the end. Then it stops the feed, compares the catalog in
-  # Redis with the line, waits until every copy of the line is empty, and
-  # stops realtime-service under connected clients. The soak run does so for
-  # five minutes and fails on any of its seventy-three budgets: a key with
+  # database at the end. The feed corrects a share of its results with a
+  # version 2. Then it stops the feed, compares the catalog in Redis with the
+  # line, waits until every copy of the line is empty, checks that every bet
+  # is settled by the latest version of its result or voided, with its money,
+  # and stops realtime-service under connected clients. The soak run does so
+  # for five minutes and fails on any of its eighty-five budgets: a key with
   # two answers, an event lost or with a second effect, an update of the
   # feed lost or a version of the line that goes back among them, a stall
   # of a watchdog, a dead letter of any consumer group, a client that waited
-  # too long for a server connection in any pool of PgBouncer, and a delta
-  # out of order, an unexpected close or a goroutine of a connection left
-  # behind in realtime-service. It fails too when a rule of PlaceBet never
-  # answered, PgBouncer restarted, the line did not empty, a probe of
-  # realtime-service never got its close, or a client of its stop did not
-  # get 1001.
+  # too long for a server connection in any pool of PgBouncer, the pool of
+  # the background of wallet-service waiting for its connections, a delta out
+  # of order, an unexpected close or a goroutine of a connection left behind
+  # in realtime-service, and a bet left unsettled, with money that is not
+  # its target, or with an older version of its result applied after a newer
+  # one. It fails too when a rule of PlaceBet never answered, PgBouncer
+  # restarted, the line did not empty, a probe of realtime-service never got
+  # its close, a client of its stop did not get 1001, or no bet was settled
+  # again or voided before and after its settlement.
   stand:
     runs-on: ubuntu-26.04
     timeout-minutes: 40
@@ -177,31 +183,35 @@ jobs:
             echo "PgBouncer has pools after make up: something connected through it, want only its console"
             exit 1
           fi
-          # Every alias of the role wallet with the server connections and
-          # the clients pgbouncer.ini gives it: the requests, the background
-          # and the load harness each have their own (DEC-100110). SHOW
-          # DATABASES names the columns, and they are picked by name.
-          aliases=$(console "SHOW DATABASES" | awk -F '|' '$1 == "wallet" || $1 == "wallet_load" || $1 == "wallet_worker"' | cut -d '|' -f 1)
-          for alias in wallet wallet_load wallet_worker; do
-            if ! echo "$aliases" | grep -qxF "$alias"; then
+          # Every alias with the server connections and the clients
+          # pgbouncer.ini gives it. The role wallet has four: the requests,
+          # the background (DEC-100110), the settlements it applies
+          # (DEC-100137) and the load harness; the role settlement has one.
+          # SHOW DATABASES names the columns, and they are picked by name.
+          databases=$($compose exec --no-TTY pgbouncer \
+            sh -c 'PGPASSWORD="$PGBOUNCER_STATS_PASSWORD" psql --host 127.0.0.1 --port 6432 --username pgbouncer_stats --dbname pgbouncer --no-align --field-separator "|" --command "SHOW DATABASES"')
+          for want in "wallet|10|10|40" "wallet_load|28|28|48" "wallet_worker|4|4|16" "wallet_settlement|4|4|16" "settlement|10|10|40"; do
+            alias=${want%%|*}
+            limits=$(printf '%s\n' "$databases" | awk -F '|' -v alias="$alias" 'NR == 1 { for (i = 1; i <= NF; i++) column[$i] = i; next }
+                $1 == alias { print $1 "|" $column["pool_size"] "|" $column["max_connections"] "|" $column["max_client_connections"] }')
+            echo "$alias: pool_size|max_connections|max_client_connections = ${limits#*|}"
+            if [ -z "$limits" ]; then
               echo "PgBouncer has no alias $alias"
               exit 1
             fi
+            if [ "$limits" != "$want" ]; then
+              echo "the alias $alias does not have the server connections and clients of pgbouncer.ini, want ${want#*|}"
+              exit 1
+            fi
           done
-          limits=$($compose exec --no-TTY pgbouncer \
-            sh -c 'PGPASSWORD="$PGBOUNCER_STATS_PASSWORD" psql --host 127.0.0.1 --port 6432 --username pgbouncer_stats --dbname pgbouncer --no-align --field-separator "|" --command "SHOW DATABASES"' \
-            | awk -F '|' 'NR == 1 { for (i = 1; i <= NF; i++) column[$i] = i; next }
-                $1 == "wallet_worker" { print $column["pool_size"] "|" $column["max_connections"] "|" $column["max_client_connections"] }')
-          echo "wallet_worker: pool_size|max_connections|max_client_connections = $limits"
-          if [ "$limits" != "4|4|16" ]; then
-            echo "the alias wallet_worker does not have the 4 server connections and 16 clients of pgbouncer.ini"
-            exit 1
-          fi
-          connlimit=$($compose exec --no-TTY postgres \
+          # The roles with the server connections of their aliases and 2
+          # for the migrations.
+          connlimits=$($compose exec --no-TTY postgres \
             sh -c 'psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --tuples-only --no-align --command "$0"' \
-            "SELECT rolconnlimit FROM pg_roles WHERE rolname = 'wallet'")
-          if [ "$connlimit" != "44" ]; then
-            echo "the role wallet has CONNECTION LIMIT $connlimit, want 44: the 42 server connections of its aliases and 2 for the migrations"
+            "SELECT rolname || '|' || rolconnlimit FROM pg_roles WHERE rolname IN ('wallet', 'settlement') ORDER BY 1")
+          echo "$connlimits"
+          if [ "$connlimits" != "$(printf 'settlement|12\nwallet|48')" ]; then
+            echo "want CONNECTION LIMIT 48 for wallet (46 server connections and 2 for the migrations) and 12 for settlement (10 and 2)"
             exit 1
           fi
 
@@ -326,31 +336,36 @@ jobs:
       # have them created here, and this step would fail on it.
       #
       # goose says so once for every history: those of the three shared
-      # packages wallet-service uses, and the one of the service. Fewer
+      # packages wallet-service uses and the one of the service, and those
+      # of the two packages settlement-service uses and its own. Fewer
       # lines mean that a history was applied only now, or was not asked
       # for at all.
       - name: A second make migrate applies nothing
         run: |
           make migrate 2>&1 | tee "$RUNNER_TEMP/migrate-again.log"
           histories=$(grep -c 'goose: no migrations to run' "$RUNNER_TEMP/migrate-again.log" || true)
-          if [ "$histories" -ne 4 ]; then
-            echo "goose found nothing to apply in $histories histories, want 4: idem, inbox, outbox and wallet"
+          if [ "$histories" -ne 7 ]; then
+            echo "goose found nothing to apply in $histories histories, want 7: idem, inbox, outbox and wallet; inbox, outbox and settlement"
             exit 1
           fi
 
       # The SQL of a shared package names no schema: its tables are in the
       # schema of the service because the role of the service says so. A
       # history applied under another account, or a role without its search
-      # path, would leave them in public.
+      # path, would leave them in public, or in the schema of the other
+      # service.
       - name: The tables of the shared packages are in the schema of the service
         run: |
-          query="SELECT schemaname || '.' || tablename FROM pg_tables WHERE schemaname IN ('wallet', 'bet', 'public') ORDER BY 1"
+          query="SELECT schemaname || '.' || tablename FROM pg_tables WHERE schemaname IN ('wallet', 'bet', 'settlement', 'public') ORDER BY 1"
           tables=$(docker compose --env-file .env --file deploy/compose/compose.yaml exec --no-TTY postgres \
             sh -c 'psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --tuples-only --no-align --command "$0"' "$query")
           echo "$tables"
           for table in wallet.goose_db_version wallet.goose_db_version_idem wallet.goose_db_version_inbox wallet.goose_db_version_outbox \
             wallet.idempotency_keys wallet.inbox wallet.outbox_events wallet.outbox_relay_lease \
-            bet.bets bet.bet_selections bet.player_projection bet.player_daily_stakes; do
+            bet.bets bet.bet_selections bet.player_projection bet.player_daily_stakes \
+            settlement.goose_db_version settlement.goose_db_version_inbox settlement.goose_db_version_outbox \
+            settlement.inbox settlement.outbox_events settlement.outbox_relay_lease \
+            settlement.results settlement.selections settlement.bets settlement.settlements; do
             if ! echo "$tables" | grep -qxF "$table"; then
               echo "the stand has no table $table"
               exit 1
@@ -380,8 +395,10 @@ jobs:
       # The smoke profile: half a minute, and only the budgets that are zero,
       # with the end of the chain: no update of the feed lost, no version of
       # the line that goes back, no dead letter, no difference between the
-      # catalog and the line, and no event missed, delta out of order,
-      # unexpected close or message skipped in realtime-service.
+      # catalog and the line, no event missed, delta out of order, unexpected
+      # close or message skipped in realtime-service, and no bet unsettled,
+      # with wrong money or with a stale version of its result applied once
+      # the feed has stopped: its results and their corrections come then.
       - run: make load
 
       # `make load` has built the service. Without its connection string it
@@ -400,13 +417,25 @@ jobs:
           fi
           echo "$out" | grep -q '"WALLET_POSTGRES_DSN\\" should not be empty'
 
+      # The same for settlement-service, which `make load` has built too.
+      - name: settlement-service does not start without its connection string
+        run: |
+          code=0
+          out=$(timeout -k 5 10 env -u SETTLEMENT_POSTGRES_DSN bin/settlement 2>&1) || code=$?
+          echo "$out"
+          if [ "$code" -eq 0 ] || [ "$code" -eq 124 ] || [ "$code" -eq 137 ]; then
+            echo "settlement-service started without SETTLEMENT_POSTGRES_DSN (exit code $code)"
+            exit 1
+          fi
+          echo "$out" | grep -q '"SETTLEMENT_POSTGRES_DSN\\" should not be empty'
+
       # The soak run, on the stand the smoke profile has just used: the smoke
       # run ends with an empty line, so line-service reads back nothing but
       # tombstones, and the feed of the soak has a seed of its own.
       - run: make load PROFILE=soak
 
       # Also after a failed load step: a run that broke a budget is the one
-      # whose report is needed. The logs of the five services and the
+      # whose report is needed. The logs of the six services and the
       # goroutine dumps of the watchdogs, if they wrote any, go with the
       # reports.
       - name: Upload the load reports
@@ -422,6 +451,7 @@ jobs:
             load/reports/*-feed-simulator.log
             load/reports/*-bff.log
             load/reports/*-realtime.log
+            load/reports/*-settlement.log
             load/reports/watchdog-*.txt
 
       - run: make down
