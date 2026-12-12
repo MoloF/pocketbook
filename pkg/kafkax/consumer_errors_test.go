@@ -205,6 +205,8 @@ func TestHandlerErrors(t *testing.T) {
 			wantValue []byte
 			// wantReason is what the reason starts with.
 			wantReason string
+			// wantOffset is where the message lay in its topic.
+			wantOffset string
 			// wantHeaders are the headers the message came with.
 			wantHeaders map[string]string
 		}{
@@ -212,17 +214,20 @@ func TestHandlerErrors(t *testing.T) {
 				key:         broken.key,
 				wantValue:   event(t, broken),
 				wantReason:  "stake is negative",
+				wantOffset:  "3",
 				wantHeaders: map[string]string{HeaderEventType: stringEvent, HeaderTraceParent: sentTrace},
 			},
 			{
 				key:        noType.key,
 				wantValue:  event(t, noType),
 				wantReason: "the message has no event-type header",
+				wantOffset: "5",
 			},
 			{
 				key:         garbage,
 				wantValue:   []byte{0xff},
 				wantReason:  "decode " + stringEvent,
+				wantOffset:  "6",
 				wantHeaders: map[string]string{HeaderEventType: stringEvent},
 			},
 		}
@@ -238,9 +243,17 @@ func TestHandlerErrors(t *testing.T) {
 			if reason := header(record, HeaderDLQReason); !strings.HasPrefix(reason, tt.wantReason) {
 				t.Errorf("key %s: the reason is %q, want it to start with %q", tt.key, reason, tt.wantReason)
 			}
-			// The headers it came with and the reason, nothing else.
-			if len(record.Headers) != len(tt.wantHeaders)+1 {
-				t.Errorf("key %s: headers %v, want %v and the reason", tt.key, record.Headers, tt.wantHeaders)
+			// Where it came from, for a replay: the group that could not
+			// process it, the partition and the offset in its topic.
+			for name, want := range map[string]string{HeaderDLQGroup: cfg.Group, HeaderDLQPartition: "0", HeaderDLQOffset: tt.wantOffset} {
+				if got := header(record, name); got != want {
+					t.Errorf("key %s: header %s = %q, want %q", tt.key, name, got, want)
+				}
+			}
+			// The headers it came with and the four of the dead-letter
+			// topic, nothing else.
+			if len(record.Headers) != len(tt.wantHeaders)+4 {
+				t.Errorf("key %s: headers %v, want %v, the reason, the group, the partition and the offset", tt.key, record.Headers, tt.wantHeaders)
 			}
 			for name, want := range tt.wantHeaders {
 				if got := header(record, name); got != want {

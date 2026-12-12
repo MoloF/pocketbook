@@ -44,7 +44,24 @@ const (
 	// HeaderDLQReason is added to a message on its way to a dead-letter
 	// topic and says why it could not be processed.
 	HeaderDLQReason = "dlq-reason"
+	// HeaderDLQGroup, HeaderDLQPartition and HeaderDLQOffset are added with
+	// it: the consumer group the message failed in, and where it lay in its
+	// topic, the partition and the offset in decimal. Every group of the
+	// topic reads a message that is replayed; the group named here is the
+	// one that has not processed it.
+	HeaderDLQGroup     = "dlq-group"
+	HeaderDLQPartition = "dlq-partition"
+	HeaderDLQOffset    = "dlq-offset"
+	// HeaderDLQReplayedFrom is added to a message Replay sends back to its
+	// topic: the dead-letter topic, the partition and the offset it was
+	// taken from, as "feed.results.dlq/3/17".
+	HeaderDLQReplayedFrom = "dlq-replayed-from"
 )
+
+// dlqHeaderPrefix starts the name of every header a message gets on its way
+// into a dead-letter topic and back. Replay takes them all off before it adds
+// its own, so a message replayed twice carries one dlq-replayed-from.
+const dlqHeaderPrefix = "dlq-"
 
 // DLQSuffix follows the name of a topic in the name of its dead-letter
 // topic: bet.events and bet.events.dlq.
