@@ -28,7 +28,7 @@ func TestTheSamplesOfBFFReachItsOutcome(t *testing.T) {
 		{name: "stalls of the watchdog", set: func(b *bffScraped) { b.WatchdogStalls = 1 }, counter: true,
 			got: func(o *bffOutcome) float64 { return o.WatchdogStalls }, want: 1},
 		{name: "the peak of the memory", set: func(b *bffScraped) { b.RSSBytes = 90 * bytesInMiB },
-			got: func(o *bffOutcome) float64 { return o.RSSPeakMiB }, want: 90},
+			got: func(o *bffOutcome) float64 { return o.MemoryPeakMiB }, want: 90},
 		{name: "the peak of the goroutines", set: func(b *bffScraped) { b.Goroutines = 250 },
 			got: func(o *bffOutcome) float64 { return o.GoroutinesPeak }, want: 250},
 		{name: "the peak of the pool of Redis in use", set: func(b *bffScraped) { b.RedisInUse = 8 },

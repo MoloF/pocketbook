@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 	"time"
 )
@@ -45,6 +46,9 @@ func startChild(logPath string, grace time.Duration, env []string, program strin
 		return nil, fmt.Errorf("start %s: %w", program, err)
 	}
 
+	// The memory of the process is judged by its footprint on macOS: from
+	// now on it is read under the name of its program.
+	processFootprints.watch(filepath.Base(program), cmd.Process.Pid)
 	c := &child{cmd: cmd, stop: stop, exited: make(chan struct{})}
 	go func() {
 		// The error of Wait is not used: after a stop it is the cancelled

@@ -101,7 +101,13 @@ func settlementEnv(cfg config) []string {
 // settlementScraped is what one reading of the /metrics of
 // settlement-service says.
 type settlementScraped struct {
-	RSSBytes       float64
+	RSSBytes float64
+	// FootprintBytes is the physical footprint of the process on macOS, read
+	// apart from /metrics (footprint.go); zero elsewhere.
+	FootprintBytes float64
+	// HeapInuseBytes is go_memstats_heap_inuse_bytes: the spans of the heap
+	// of the Go runtime in use.
+	HeapInuseBytes float64
 	Goroutines     float64
 	WatchdogStalls float64
 	// OutboxAge is outbox_oldest_age_seconds of its relay.
@@ -139,6 +145,7 @@ func parseSettlementMetrics(body io.Reader) (settlementScraped, error) {
 		into *float64
 	}{
 		{"process_resident_memory_bytes", &state.RSSBytes},
+		{"go_memstats_heap_inuse_bytes", &state.HeapInuseBytes},
 		{"go_goroutines", &state.Goroutines},
 		{"outbox_oldest_age_seconds", &state.OutboxAge},
 	} {

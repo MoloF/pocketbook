@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 )
@@ -55,8 +56,13 @@ type chainRun struct {
 	// too.
 	bffMetricsURL      string
 	realtimeMetricsURL string
-	// settlementMetricsURL is set once settlement-service runs.
+	// settlementMetricsURL is set once settlement-service runs,
+	// playerMetricsURL once player-service does.
 	settlementMetricsURL string
+	playerMetricsURL     string
+	// programs are the names the footprints of the processes are read
+	// under, the names of their programs.
+	programs programNames
 	// seed is the scenario of feed-simulator.
 	seed uint64
 	// started is when line-service was started, restore how long it took to
@@ -111,6 +117,7 @@ func startChain(ctx context.Context, cfg config, p profile, client *http.Client,
 		return nil, err
 	}
 	c := &chainRun{
+		programs:         programsOf(cfg),
 		lineLog:          base + "-line.log",
 		feedLog:          base + "-feed-simulator.log",
 		lineMetricsURL:   lineURL + "/metrics",
@@ -177,16 +184,31 @@ func (c *chainRun) take(ctx context.Context, client *http.Client, loadStarted ti
 	return &c.samples[len(c.samples)-1]
 }
 
+// programNames are the names of the programs of the processes a sample of
+// the chain reads, under which their footprints are read.
+type programNames struct {
+	line, feed, bff, realtime, settlement, player string
+}
+
+func programsOf(cfg config) programNames {
+	return programNames{
+		line: filepath.Base(cfg.LinePath), feed: filepath.Base(cfg.FeedPath), bff: filepath.Base(cfg.BFFPath),
+		realtime: filepath.Base(cfg.RealtimePath), settlement: filepath.Base(cfg.SettlementPath), player: filepath.Base(cfg.PlayerPath),
+	}
+}
+
 func (c *chainRun) read(ctx context.Context, client *http.Client, at time.Duration) (chainSample, error) {
 	now := time.Now()
 	line, err := scrapeLine(ctx, client, c.lineMetricsURL)
 	if err != nil {
 		return chainSample{}, fmt.Errorf("line-service: %w", err)
 	}
+	line.FootprintBytes = processFootprints.of(c.programs.line)
 	feed, err := scrapeFeed(ctx, client, c.feedMetricsURL)
 	if err != nil {
 		return chainSample{}, fmt.Errorf("feed-simulator: %w", err)
 	}
+	feed.FootprintBytes = processFootprints.of(c.programs.feed)
 	memory, err := c.redis.usedMemory(ctx)
 	if err != nil {
 		return chainSample{}, err
@@ -197,6 +219,7 @@ func (c *chainRun) read(ctx context.Context, client *http.Client, at time.Durati
 		if err != nil {
 			return chainSample{}, fmt.Errorf("bff: %w", err)
 		}
+		scraped.FootprintBytes = processFootprints.of(c.programs.bff)
 		bff = &scraped
 	}
 	var realtime *realtimeScraped
@@ -205,6 +228,7 @@ func (c *chainRun) read(ctx context.Context, client *http.Client, at time.Durati
 		if err != nil {
 			return chainSample{}, fmt.Errorf("realtime-service: %w", err)
 		}
+		scraped.FootprintBytes = processFootprints.of(c.programs.realtime)
 		realtime = &scraped
 	}
 	var settlement *settlementScraped
@@ -213,9 +237,20 @@ func (c *chainRun) read(ctx context.Context, client *http.Client, at time.Durati
 		if err != nil {
 			return chainSample{}, fmt.Errorf("settlement-service: %w", err)
 		}
+		scraped.FootprintBytes = processFootprints.of(c.programs.settlement)
 		settlement = &scraped
 	}
+	var player *playerScraped
+	if c.playerMetricsURL != "" {
+		scraped, err := scrapePlayer(ctx, client, c.playerMetricsURL)
+		if err != nil {
+			return chainSample{}, fmt.Errorf("player-service: %w", err)
+		}
+		scraped.FootprintBytes = processFootprints.of(c.programs.player)
+		player = &scraped
+	}
 	return chainSample{
+		Player:     player,
 		BFF:        bff,
 		Realtime:   realtime,
 		Settlement: settlement,

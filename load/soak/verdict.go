@@ -44,9 +44,15 @@ type latency struct {
 // /metrics reports it.
 type sample struct {
 	// At is the time since the load started.
-	At         time.Duration
-	RSSBytes   float64
-	Goroutines float64
+	At       time.Duration
+	RSSBytes float64
+	// FootprintBytes is the physical footprint of the process on macOS, read
+	// apart from /metrics (footprint.go); zero elsewhere.
+	FootprintBytes float64
+	// HeapInuseBytes is go_memstats_heap_inuse_bytes: the spans of the heap
+	// of the Go runtime in use.
+	HeapInuseBytes float64
+	Goroutines     float64
 	// Violations is what the metric ledger_invariant_violations showed.
 	Violations float64
 	// ReconcileAge is how long before the sample the service last checked
@@ -95,6 +101,8 @@ type chainSample struct {
 	// Settlement is nil before settlement-service runs, and in a run
 	// without bets.
 	Settlement *settlementScraped
+	// Player is nil before player-service runs, and in a run without bets.
+	Player *playerScraped
 }
 
 // outcome is what a run measured, in the units of the budgets.
@@ -108,10 +116,9 @@ type outcome struct {
 	RatePerSecond float64 `json:"rate_per_second"`
 	RateShare     float64 `json:"rate_share"`
 	LatencyMs     latency `json:"latency_ms"`
-	// The slopes are taken over the last two thirds of the run, the peaks
-	// over all of it.
-	RSSSlopeMiBPerMin     float64 `json:"rss_slope_mib_per_min"`
-	RSSPeakMiB            float64 `json:"rss_peak_mib"`
+	// The memory of the service, and its goroutines: the slopes are taken
+	// over the last two thirds of the run, the peaks over all of it.
+	memoryOutcome
 	GoroutinesSlopePerMin float64 `json:"goroutines_slope_per_min"`
 	GoroutinesPeak        float64 `json:"goroutines_peak"`
 	// The next ones are the worst of all the samples.
@@ -154,6 +161,10 @@ type outcome struct {
 	// Settlement is nil when the profile places no bets, and
 	// settlement-service does not run.
 	Settlement *settlementOutcome `json:"settlement"`
+	// Player is nil when the profile places no bets, and player-service
+	// does not run; Canary as well, or when the run did not reach it.
+	Player *playerOutcome `json:"player"`
+	Canary *canaryOutcome `json:"canary"`
 }
 
 // settlementOutcome is what settlement-service and the settlement of the
@@ -162,8 +173,7 @@ type outcome struct {
 // bets at the end of the run.
 type settlementOutcome struct {
 	settlementMeasured
-	RSSSlopeMiBPerMin     float64 `json:"rss_slope_mib_per_min"`
-	RSSPeakMiB            float64 `json:"rss_peak_mib"`
+	memoryOutcome
 	GoroutinesSlopePerMin float64 `json:"goroutines_slope_per_min"`
 	GoroutinesPeak        float64 `json:"goroutines_peak"`
 	WatchdogStalls        float64 `json:"watchdog_stalls"`
@@ -184,15 +194,15 @@ type settlementOutcome struct {
 func (o *settlementOutcome) fromSamples(samples []chainSample, ofService []sample, run time.Duration) error {
 	o.ConsumerLagWorst = map[string]float64{settlementResultsGroup: 0, settlementBetsGroup: 0, walletSettlementGroup: 0}
 	o.DeadLetters = map[string]float64{settlementResultsGroup: 0, settlementBetsGroup: 0}
-	var rss, goroutines []point
+	var memory memoryTrack
+	var goroutines []point
 	for _, s := range samples {
 		st := s.Settlement
 		if st == nil {
 			continue
 		}
-		rss = append(rss, point{at: s.At, value: st.RSSBytes / bytesInMiB})
+		memory.add(s.At, memoryReading{rss: st.RSSBytes, footprint: st.FootprintBytes, heap: st.HeapInuseBytes})
 		goroutines = append(goroutines, point{at: s.At, value: st.Goroutines})
-		o.RSSPeakMiB = max(o.RSSPeakMiB, st.RSSBytes/bytesInMiB)
 		o.GoroutinesPeak = max(o.GoroutinesPeak, st.Goroutines)
 		o.WatchdogStalls = max(o.WatchdogStalls, st.WatchdogStalls)
 		o.OutboxAgeWorstS = max(o.OutboxAgeWorstS, st.OutboxAge)
@@ -208,9 +218,8 @@ func (o *settlementOutcome) fromSamples(samples []chainSample, ofService []sampl
 		o.ConsumerLagWorst[walletSettlementGroup] = max(o.ConsumerLagWorst[walletSettlementGroup], s.SettlementLag)
 	}
 	var ok bool
-	o.RSSSlopeMiBPerMin, ok = theilSen(lastTwoThirds(rss, run))
-	if !ok {
-		return fmt.Errorf("%d samples of settlement-service in a run of %s: too few in its last two thirds to tell a slope", len(rss), run)
+	if o.memoryOutcome, ok = memory.result(run); !ok {
+		return fmt.Errorf("%d samples of the memory of settlement-service in a run of %s: too few in its last two thirds to tell a slope", memory.samplesWith(), run)
 	}
 	o.GoroutinesSlopePerMin, _ = theilSen(lastTwoThirds(goroutines, run))
 	return nil
@@ -220,8 +229,7 @@ func (o *settlementOutcome) fromSamples(samples []chainSample, ofService []sampl
 // process and its copy of the line from the samples of the chain, the rest
 // from the clients, the probes and the end of the run.
 type realtimeOutcome struct {
-	RSSSlopeMiBPerMin     float64 `json:"rss_slope_mib_per_min"`
-	RSSPeakMiB            float64 `json:"rss_peak_mib"`
+	memoryOutcome
 	GoroutinesSlopePerMin float64 `json:"goroutines_slope_per_min"`
 	GoroutinesPeak        float64 `json:"goroutines_peak"`
 	// The goroutines before the first client and once the last one had
@@ -343,15 +351,15 @@ func (rt *realtimeRun) realtimeFailures() []string {
 // fromSamples fills in what the samples of the chain say of
 // realtime-service: the ones taken while it ran.
 func (o *realtimeOutcome) fromSamples(samples []chainSample, run time.Duration) error {
-	var rss, goroutines []point
+	var memory memoryTrack
+	var goroutines []point
 	for _, s := range samples {
 		r := s.Realtime
 		if r == nil {
 			continue
 		}
-		rss = append(rss, point{at: s.At, value: r.RSSBytes / bytesInMiB})
+		memory.add(s.At, memoryReading{rss: r.RSSBytes, footprint: r.FootprintBytes, heap: r.HeapInuseBytes})
 		goroutines = append(goroutines, point{at: s.At, value: r.Goroutines})
-		o.RSSPeakMiB = max(o.RSSPeakMiB, r.RSSBytes/bytesInMiB)
 		o.GoroutinesPeak = max(o.GoroutinesPeak, r.Goroutines)
 		o.ConnectionsPeak = max(o.ConnectionsPeak, r.Connections)
 		o.ProjectionLagWorstS = max(o.ProjectionLagWorstS, r.ProjectionLag)
@@ -360,9 +368,8 @@ func (o *realtimeOutcome) fromSamples(samples []chainSample, run time.Duration) 
 		o.WatchdogStalls = max(o.WatchdogStalls, r.WatchdogStalls)
 	}
 	var ok bool
-	o.RSSSlopeMiBPerMin, ok = theilSen(lastTwoThirds(rss, run))
-	if !ok {
-		return fmt.Errorf("%d samples of realtime-service in a run of %s: too few in its last two thirds to tell a slope", len(rss), run)
+	if o.memoryOutcome, ok = memory.result(run); !ok {
+		return fmt.Errorf("%d samples of the memory of realtime-service in a run of %s: too few in its last two thirds to tell a slope", memory.samplesWith(), run)
 	}
 	o.GoroutinesSlopePerMin, _ = theilSen(lastTwoThirds(goroutines, run))
 	return nil
@@ -373,8 +380,7 @@ func (o *realtimeOutcome) fromSamples(samples []chainSample, run time.Duration) 
 // the others, and the pool of its user of Redis, which pool_in_use_share
 // judges with the pools of the service.
 type bffOutcome struct {
-	RSSSlopeMiBPerMin     float64 `json:"rss_slope_mib_per_min"`
-	RSSPeakMiB            float64 `json:"rss_peak_mib"`
+	memoryOutcome
 	GoroutinesSlopePerMin float64 `json:"goroutines_slope_per_min"`
 	GoroutinesPeak        float64 `json:"goroutines_peak"`
 	WatchdogStalls        float64 `json:"watchdog_stalls"`
@@ -393,14 +399,14 @@ const bffRedisPool = "bff redis"
 // taken while it ran.
 func measureBFF(samples []chainSample, run time.Duration) (*bffOutcome, error) {
 	var b bffOutcome
-	var rss, goroutines []point
+	var memory memoryTrack
+	var goroutines []point
 	for _, s := range samples {
 		if s.BFF == nil {
 			continue
 		}
-		rss = append(rss, point{at: s.At, value: s.BFF.RSSBytes / bytesInMiB})
+		memory.add(s.At, memoryReading{rss: s.BFF.RSSBytes, footprint: s.BFF.FootprintBytes, heap: s.BFF.HeapInuseBytes})
 		goroutines = append(goroutines, point{at: s.At, value: s.BFF.Goroutines})
-		b.RSSPeakMiB = max(b.RSSPeakMiB, s.BFF.RSSBytes/bytesInMiB)
 		b.GoroutinesPeak = max(b.GoroutinesPeak, s.BFF.Goroutines)
 		b.WatchdogStalls = max(b.WatchdogStalls, s.BFF.WatchdogStalls)
 		b.RateLimitFailures = max(b.RateLimitFailures, s.BFF.RateLimitFailures)
@@ -410,9 +416,8 @@ func measureBFF(samples []chainSample, run time.Duration) (*bffOutcome, error) {
 		}
 	}
 	var ok bool
-	b.RSSSlopeMiBPerMin, ok = theilSen(lastTwoThirds(rss, run))
-	if !ok {
-		return nil, fmt.Errorf("%d samples of BFF in a run of %s: too few in its last two thirds to tell a slope", len(rss), run)
+	if b.memoryOutcome, ok = memory.result(run); !ok {
+		return nil, fmt.Errorf("%d samples of the memory of BFF in a run of %s: too few in its last two thirds to tell a slope", memory.samplesWith(), run)
 	}
 	b.GoroutinesSlopePerMin, _ = theilSen(lastTwoThirds(goroutines, run))
 	return &b, nil
@@ -439,14 +444,12 @@ type chainOutcome struct {
 	// The memory and the goroutines of the two processes, as those of the
 	// service: the slopes over the last two thirds, the peaks over all of
 	// the run.
-	LineRSSSlopeMiBPerMin     float64 `json:"line_rss_slope_mib_per_min"`
-	LineRSSPeakMiB            float64 `json:"line_rss_peak_mib"`
-	LineGoroutinesSlopePerMin float64 `json:"line_goroutines_slope_per_min"`
-	LineGoroutinesPeak        float64 `json:"line_goroutines_peak"`
-	FeedRSSSlopeMiBPerMin     float64 `json:"feed_rss_slope_mib_per_min"`
-	FeedRSSPeakMiB            float64 `json:"feed_rss_peak_mib"`
-	FeedGoroutinesSlopePerMin float64 `json:"feed_goroutines_slope_per_min"`
-	FeedGoroutinesPeak        float64 `json:"feed_goroutines_peak"`
+	LineMemory                memoryOutcome `json:"line_memory"`
+	LineGoroutinesSlopePerMin float64       `json:"line_goroutines_slope_per_min"`
+	LineGoroutinesPeak        float64       `json:"line_goroutines_peak"`
+	FeedMemory                memoryOutcome `json:"feed_memory"`
+	FeedGoroutinesSlopePerMin float64       `json:"feed_goroutines_slope_per_min"`
+	FeedGoroutinesPeak        float64       `json:"feed_goroutines_peak"`
 	// The stalls of the watchdogs of the two processes: the budget
 	// watchdog_stalls counts them with those of the service.
 	LineWatchdogStalls float64 `json:"line_watchdog_stalls"`
@@ -474,6 +477,9 @@ func (o outcome) watchdogStalls() float64 {
 	}
 	if o.Settlement != nil {
 		stalls += o.Settlement.WatchdogStalls
+	}
+	if o.Player != nil {
+		stalls += o.Player.WatchdogStalls
 	}
 	return stalls
 }
@@ -512,12 +518,11 @@ func measure(p profile, summary k6Summary, samples []sample, bets *betsOutcome, 
 	if settlement != nil {
 		measured.DeadLetters[walletSettlementGroup] = 0
 	}
-	rss := make([]point, 0, len(samples))
+	var memory memoryTrack
 	goroutines := make([]point, 0, len(samples))
 	for _, s := range samples {
-		rss = append(rss, point{at: s.At, value: s.RSSBytes / bytesInMiB})
+		memory.add(s.At, memoryReading{rss: s.RSSBytes, footprint: s.FootprintBytes, heap: s.HeapInuseBytes})
 		goroutines = append(goroutines, point{at: s.At, value: s.Goroutines})
-		measured.RSSPeakMiB = max(measured.RSSPeakMiB, s.RSSBytes/bytesInMiB)
 		measured.GoroutinesPeak = max(measured.GoroutinesPeak, s.Goroutines)
 		measured.InvariantViolations = max(measured.InvariantViolations, s.Violations)
 		measured.ReconcileAgeWorstS = max(measured.ReconcileAgeWorstS, s.ReconcileAge.Seconds())
@@ -546,13 +551,12 @@ func measure(p profile, summary k6Summary, samples []sample, bets *betsOutcome, 
 	}
 
 	var ok bool
-	measured.RSSSlopeMiBPerMin, ok = theilSen(lastTwoThirds(rss, run))
-	if !ok {
-		return outcome{}, fmt.Errorf("%d samples of the service in a run of %s: too few in its last two thirds to tell a slope",
-			len(samples), run)
+	if measured.memoryOutcome, ok = memory.result(run); !ok {
+		return outcome{}, fmt.Errorf("%d samples of the memory of the service in a run of %s: too few in its last two thirds to tell a slope",
+			memory.samplesWith(), run)
 	}
-	// Both series come from the same samples: if one has a slope, so has
-	// the other.
+	// The goroutines come from the same samples: if the memory has a slope,
+	// so have they.
 	measured.GoroutinesSlopePerMin, _ = theilSen(lastTwoThirds(goroutines, run))
 
 	measured.RatePerSecond = float64(summary.Requests) / run.Seconds()
@@ -611,18 +615,15 @@ func measure(p profile, summary k6Summary, samples []sample, bets *betsOutcome, 
 // its own.
 func (c *chainOutcome) fromSamples(samples []chainSample, selectionsOfTheService float64, run time.Duration) error {
 	c.LineSelectionsPeak = map[string]float64{walletProcess: selectionsOfTheService}
-	lineRSS := make([]point, 0, len(samples))
+	var lineMemory, feedMemory memoryTrack
 	lineGoroutines := make([]point, 0, len(samples))
-	feedRSS := make([]point, 0, len(samples))
 	feedGoroutines := make([]point, 0, len(samples))
 	for _, s := range samples {
-		lineRSS = append(lineRSS, point{at: s.At, value: s.Line.RSSBytes / bytesInMiB})
+		lineMemory.add(s.At, memoryReading{rss: s.Line.RSSBytes, footprint: s.Line.FootprintBytes, heap: s.Line.HeapInuseBytes})
 		lineGoroutines = append(lineGoroutines, point{at: s.At, value: s.Line.Goroutines})
-		feedRSS = append(feedRSS, point{at: s.At, value: s.Feed.RSSBytes / bytesInMiB})
+		feedMemory.add(s.At, memoryReading{rss: s.Feed.RSSBytes, footprint: s.Feed.FootprintBytes, heap: s.Feed.HeapInuseBytes})
 		feedGoroutines = append(feedGoroutines, point{at: s.At, value: s.Feed.Goroutines})
-		c.LineRSSPeakMiB = max(c.LineRSSPeakMiB, s.Line.RSSBytes/bytesInMiB)
 		c.LineGoroutinesPeak = max(c.LineGoroutinesPeak, s.Line.Goroutines)
-		c.FeedRSSPeakMiB = max(c.FeedRSSPeakMiB, s.Feed.RSSBytes/bytesInMiB)
 		c.FeedGoroutinesPeak = max(c.FeedGoroutinesPeak, s.Feed.Goroutines)
 		c.LineSelectionsPeak[lineProcess] = max(c.LineSelectionsPeak[lineProcess], s.Line.Selections)
 		c.LineConsumerLagWorst = max(c.LineConsumerLagWorst, s.Line.ConsumerLag)
@@ -632,16 +633,16 @@ func (c *chainOutcome) fromSamples(samples []chainSample, selectionsOfTheService
 		c.FeedWatchdogStalls = max(c.FeedWatchdogStalls, s.Feed.WatchdogStalls)
 	}
 
-	var ok bool
-	c.LineRSSSlopeMiBPerMin, ok = theilSen(lastTwoThirds(lineRSS, run))
-	if !ok {
-		return fmt.Errorf("%d samples of the chain in a run of %s: too few in its last two thirds to tell a slope",
-			len(samples), run)
+	var lineOK, feedOK bool
+	c.LineMemory, lineOK = lineMemory.result(run)
+	c.FeedMemory, feedOK = feedMemory.result(run)
+	if !lineOK || !feedOK {
+		return fmt.Errorf("%d and %d samples of the memory of line-service and feed-simulator in a run of %s: too few in their last two thirds to tell a slope",
+			lineMemory.samplesWith(), feedMemory.samplesWith(), run)
 	}
-	// The four series come from the same samples: if one has a slope, so
-	// have the others.
+	// The goroutines come from the same samples: if the memory has a slope,
+	// so have they.
 	c.LineGoroutinesSlopePerMin, _ = theilSen(lastTwoThirds(lineGoroutines, run))
-	c.FeedRSSSlopeMiBPerMin, _ = theilSen(lastTwoThirds(feedRSS, run))
 	c.FeedGoroutinesSlopePerMin, _ = theilSen(lastTwoThirds(feedGoroutines, run))
 	return nil
 }
@@ -667,6 +668,13 @@ func judge(b budgets, o outcome) []check {
 			checks = append(checks, check{Name: name, Unit: unit, Value: value, Budget: *budget, Pass: value <= *budget})
 		}
 	}
+	// The memory of a process, its footprint on macOS and its RSS on Linux,
+	// and the heap of its runtime (PR-100308).
+	memoryChecks := func(process string, m memoryOutcome, slope, peak, heap *float64) {
+		atMost(process+"memory slope", "MiB/min", m.MemorySlopeMiBPerMin, slope)
+		atMost(process+"memory peak", "MiB", m.MemoryPeakMiB, peak)
+		atMost(process+"heap slope", "MiB/min", m.HeapSlopeMiBPerMin, heap)
+	}
 
 	atMost("latency p50", "ms", o.LatencyMs.P50, b.LatencyP50Ms)
 	atMost("latency p95", "ms", o.LatencyMs.P95, b.LatencyP95Ms)
@@ -674,8 +682,7 @@ func judge(b budgets, o outcome) []check {
 	atMost("latency worst", "ms", o.LatencyMs.Worst, b.LatencyWorstMs)
 	atMost("errors", "requests", float64(o.Errors), b.Errors)
 	atMost("hangs", "requests", float64(o.Hangs), b.Hangs)
-	atMost("RSS slope", "MiB/min", o.RSSSlopeMiBPerMin, b.RSSSlopeMiBPerMin)
-	atMost("RSS peak", "MiB", o.RSSPeakMiB, b.RSSPeakMiB)
+	memoryChecks("", o.memoryOutcome, b.MemorySlopeMiBPerMin, b.MemoryPeakMiB, b.HeapSlopeMiBPerMin)
 	atMost("goroutines slope", "per min", o.GoroutinesSlopePerMin, b.GoroutinesSlopePerMin)
 	atMost("goroutines peak", "goroutines", o.GoroutinesPeak, b.GoroutinesPeak)
 	if b.RateShare != nil {
@@ -737,8 +744,7 @@ func judge(b budgets, o outcome) []check {
 		atMost("rate limited unexpected", "requests", float64(bets.RateLimitedUnexpected), b.RateLimitedUnexpected)
 	}
 	if bff := o.BFF; bff != nil {
-		atMost("BFF RSS slope", "MiB/min", bff.RSSSlopeMiBPerMin, b.BFFRSSSlopeMiBPerMin)
-		atMost("BFF RSS peak", "MiB", bff.RSSPeakMiB, b.BFFRSSPeakMiB)
+		memoryChecks("BFF ", bff.memoryOutcome, b.BFFMemorySlopeMiBPerMin, b.BFFMemoryPeakMiB, b.BFFHeapSlopeMiBPerMin)
 		atMost("BFF goroutines slope", "per min", bff.GoroutinesSlopePerMin, b.BFFGoroutinesSlopePerMin)
 		atMost("BFF goroutines peak", "goroutines", bff.GoroutinesPeak, b.BFFGoroutinesPeak)
 		atMost("BFF rate limit failures", "requests", bff.RateLimitFailures, b.BFFRateLimitFailures)
@@ -746,8 +752,7 @@ func judge(b budgets, o outcome) []check {
 	}
 
 	if r := o.Realtime; r != nil {
-		atMost("realtime RSS slope", "MiB/min", r.RSSSlopeMiBPerMin, b.RealtimeRSSSlopeMiBPerMin)
-		atMost("realtime RSS peak", "MiB", r.RSSPeakMiB, b.RealtimeRSSPeakMiB)
+		memoryChecks("realtime ", r.memoryOutcome, b.RealtimeMemorySlopeMiBPerMin, b.RealtimeMemoryPeakMiB, b.RealtimeHeapSlopeMiBPerMin)
 		atMost("realtime goroutines slope", "per min", r.GoroutinesSlopePerMin, b.RealtimeGoroutinesSlopePerMin)
 		atMost("realtime goroutines peak", "goroutines", r.GoroutinesPeak, b.RealtimeGoroutinesPeak)
 		atMost("realtime goroutines end excess", "goroutines", r.GoroutinesEndExcess, b.RealtimeGoroutinesEndExcess)
@@ -764,8 +769,7 @@ func judge(b budgets, o outcome) []check {
 	}
 
 	if st := o.Settlement; st != nil {
-		atMost("settlement RSS slope", "MiB/min", st.RSSSlopeMiBPerMin, b.SettlementRSSSlopeMiBPerMin)
-		atMost("settlement RSS peak", "MiB", st.RSSPeakMiB, b.SettlementRSSPeakMiB)
+		memoryChecks("settlement ", st.memoryOutcome, b.SettlementMemorySlopeMiBPerMin, b.SettlementMemoryPeakMiB, b.SettlementHeapSlopeMiBPerMin)
 		atMost("settlement goroutines slope", "per min", st.GoroutinesSlopePerMin, b.SettlementGoroutinesSlopePerMin)
 		atMost("settlement goroutines peak", "goroutines", st.GoroutinesPeak, b.SettlementGoroutinesPeak)
 		atMost("settlement p50", "ms", st.LatencyMs.P50, b.SettlementLatencyP50Ms)
@@ -780,6 +784,23 @@ func judge(b budgets, o outcome) []check {
 				atMost("settlement consumer lag worst "+group, "messages", st.ConsumerLagWorst[group], b.SettlementConsumerLagWorst)
 			}
 		}
+	}
+
+	if pl := o.Player; pl != nil {
+		memoryChecks("player ", pl.memoryOutcome, b.PlayerMemorySlopeMiBPerMin, b.PlayerMemoryPeakMiB, b.PlayerHeapSlopeMiBPerMin)
+		atMost("player goroutines slope", "per min", pl.GoroutinesSlopePerMin, b.PlayerGoroutinesSlopePerMin)
+		atMost("player goroutines peak", "goroutines", pl.GoroutinesPeak, b.PlayerGoroutinesPeak)
+		atMost("player /me p99", "ms", pl.LatencyMs.P99, b.PlayerLatencyP99Ms)
+		atMost("player /signin p99", "ms", pl.SigninLatencyMs.P99, b.SigninLatencyP99Ms)
+		atMost("player outbox age worst", "s", pl.OutboxAgeWorstS, b.PlayerOutboxAgeWorstS)
+		atMost("player pool acquire wait", "s", pl.PoolAcquireWaitS, b.PlayerPoolAcquireWaitS)
+		atMost("player events lost", "events", float64(pl.EventsLost), b.PlayerEventsLost)
+		atMost("player projection mismatches", "players", float64(pl.ProjectionMismatches), b.PlayerProjectionMismatches)
+	}
+	// The canary judges every run that places bets: a run that did not get
+	// to it has failed already.
+	if c := o.Canary; c != nil {
+		atMost("PII canary hits", "hits", float64(c.Hits), b.PIICanaryHits)
 	}
 
 	// A profile sets a budget of the chain only when it has a feed.
@@ -810,12 +831,10 @@ func judge(b budgets, o outcome) []check {
 		atMost("catalog age worst", "s", chain.CatalogAgeWorstS, b.CatalogAgeWorstS)
 		atMost("catalog mismatches", "mismatches", float64(chain.CatalogMismatches), b.CatalogMismatches)
 		atMost("Redis used memory peak", "MiB", chain.RedisUsedMemoryPeakMiB, b.RedisUsedMemoryPeakMiB)
-		atMost("line RSS slope", "MiB/min", chain.LineRSSSlopeMiBPerMin, b.LineRSSSlopeMiBPerMin)
-		atMost("line RSS peak", "MiB", chain.LineRSSPeakMiB, b.LineRSSPeakMiB)
+		memoryChecks("line ", chain.LineMemory, b.LineMemorySlopeMiBPerMin, b.LineMemoryPeakMiB, b.LineHeapSlopeMiBPerMin)
 		atMost("line goroutines slope", "per min", chain.LineGoroutinesSlopePerMin, b.LineGoroutinesSlopePerMin)
 		atMost("line goroutines peak", "goroutines", chain.LineGoroutinesPeak, b.LineGoroutinesPeak)
-		atMost("feed RSS slope", "MiB/min", chain.FeedRSSSlopeMiBPerMin, b.FeedRSSSlopeMiBPerMin)
-		atMost("feed RSS peak", "MiB", chain.FeedRSSPeakMiB, b.FeedRSSPeakMiB)
+		memoryChecks("feed ", chain.FeedMemory, b.FeedMemorySlopeMiBPerMin, b.FeedMemoryPeakMiB, b.FeedHeapSlopeMiBPerMin)
 		atMost("feed goroutines slope", "per min", chain.FeedGoroutinesSlopePerMin, b.FeedGoroutinesSlopePerMin)
 		atMost("feed goroutines peak", "goroutines", chain.FeedGoroutinesPeak, b.FeedGoroutinesPeak)
 	}

@@ -43,9 +43,9 @@ type profile struct {
 	// feed-simulator publishes per second to feed.odds; line-service turns
 	// them into the line the bets are placed against.
 	FeedRate int `json:"feed_rate,omitempty"`
-	// PlayerRate is the number of states of a player, PlayerUpdated, the
-	// harness publishes per second to player.events, in place of
-	// player-service.
+	// PlayerRate is the number of states of the players per second: a
+	// daily limit set with PUT /me/limits and a profile read with GET /me,
+	// through BFF to player-service.
 	PlayerRate int `json:"player_rate,omitempty"`
 	// ResultCorrectionShare is the share of the markets whose result
 	// feed-simulator corrects with a version 2 after the first one, which
@@ -68,8 +68,9 @@ type profile struct {
 // in PgBouncer. Nineteen are about the chain the feed drives —
 // feed-simulator, line-service and the catalog in Redis — and are set only
 // by a profile with a feed. Fifteen are about realtime-service and its
-// clients, and the last eleven about settlement-service and the settlement
-// of the bets; both are set only by a profile that places bets.
+// clients, eleven about settlement-service and the settlement of the bets,
+// and the last ten about player-service, its players and the canary; the
+// three are set only by a profile that places bets.
 type budgets struct {
 	LatencyP50Ms   *float64 `json:"latency_p50_ms,omitempty"`
 	LatencyP95Ms   *float64 `json:"latency_p95_ms,omitempty"`
@@ -80,9 +81,14 @@ type budgets struct {
 	// Hangs is the number of requests that may get no reply within hangAfter.
 	Hangs *float64 `json:"hangs,omitempty"`
 	// The slopes are judged over the last two thirds of the run, the peaks
-	// over all of it.
-	RSSSlopeMiBPerMin     *float64 `json:"rss_slope_mib_per_min,omitempty"`
-	RSSPeakMiB            *float64 `json:"rss_peak_mib,omitempty"`
+	// over all of it. The memory of a process is its physical footprint on
+	// macOS and its RSS on Linux (PR-100308, footprint.go); the heap is the
+	// heap in use of its Go runtime, go_memstats_heap_inuse_bytes, on both.
+	// The other processes have budgets of the same three under their
+	// prefix.
+	MemorySlopeMiBPerMin  *float64 `json:"memory_slope_mib_per_min,omitempty"`
+	HeapSlopeMiBPerMin    *float64 `json:"heap_slope_mib_per_min,omitempty"`
+	MemoryPeakMiB         *float64 `json:"memory_peak_mib,omitempty"`
 	GoroutinesSlopePerMin *float64 `json:"goroutines_slope_per_min,omitempty"`
 	GoroutinesPeak        *float64 `json:"goroutines_peak,omitempty"`
 	// RateShare is the share of the target rate the run must reach at least,
@@ -155,8 +161,9 @@ type budgets struct {
 	RateLimitedUnexpected *float64 `json:"rate_limited_unexpected,omitempty"`
 	// The memory and the goroutines of BFF, as those of the service: the
 	// slopes over the last two thirds of the run, the peaks over all of it.
-	BFFRSSSlopeMiBPerMin     *float64 `json:"bff_rss_slope_mib_per_min,omitempty"`
-	BFFRSSPeakMiB            *float64 `json:"bff_rss_peak_mib,omitempty"`
+	BFFMemorySlopeMiBPerMin  *float64 `json:"bff_memory_slope_mib_per_min,omitempty"`
+	BFFHeapSlopeMiBPerMin    *float64 `json:"bff_heap_slope_mib_per_min,omitempty"`
+	BFFMemoryPeakMiB         *float64 `json:"bff_memory_peak_mib,omitempty"`
 	BFFGoroutinesSlopePerMin *float64 `json:"bff_goroutines_slope_per_min,omitempty"`
 	BFFGoroutinesPeak        *float64 `json:"bff_goroutines_peak,omitempty"`
 	// BFFRateLimitFailures is the number of requests the limit of BFF may
@@ -216,20 +223,23 @@ type budgets struct {
 	// The memory and the goroutines of line-service and of feed-simulator,
 	// as those of the service: the slopes over the last two thirds of the
 	// run, the peaks over all of it.
-	LineRSSSlopeMiBPerMin     *float64 `json:"line_rss_slope_mib_per_min,omitempty"`
-	LineRSSPeakMiB            *float64 `json:"line_rss_peak_mib,omitempty"`
+	LineMemorySlopeMiBPerMin  *float64 `json:"line_memory_slope_mib_per_min,omitempty"`
+	LineHeapSlopeMiBPerMin    *float64 `json:"line_heap_slope_mib_per_min,omitempty"`
+	LineMemoryPeakMiB         *float64 `json:"line_memory_peak_mib,omitempty"`
 	LineGoroutinesSlopePerMin *float64 `json:"line_goroutines_slope_per_min,omitempty"`
 	LineGoroutinesPeak        *float64 `json:"line_goroutines_peak,omitempty"`
-	FeedRSSSlopeMiBPerMin     *float64 `json:"feed_rss_slope_mib_per_min,omitempty"`
-	FeedRSSPeakMiB            *float64 `json:"feed_rss_peak_mib,omitempty"`
+	FeedMemorySlopeMiBPerMin  *float64 `json:"feed_memory_slope_mib_per_min,omitempty"`
+	FeedHeapSlopeMiBPerMin    *float64 `json:"feed_heap_slope_mib_per_min,omitempty"`
+	FeedMemoryPeakMiB         *float64 `json:"feed_memory_peak_mib,omitempty"`
 	FeedGoroutinesSlopePerMin *float64 `json:"feed_goroutines_slope_per_min,omitempty"`
 	FeedGoroutinesPeak        *float64 `json:"feed_goroutines_peak,omitempty"`
 
 	// The memory and the goroutines of realtime-service, as those of the
 	// service: the slopes over the last two thirds of the run, the peaks
 	// over all of it.
-	RealtimeRSSSlopeMiBPerMin     *float64 `json:"realtime_rss_slope_mib_per_min,omitempty"`
-	RealtimeRSSPeakMiB            *float64 `json:"realtime_rss_peak_mib,omitempty"`
+	RealtimeMemorySlopeMiBPerMin  *float64 `json:"realtime_memory_slope_mib_per_min,omitempty"`
+	RealtimeHeapSlopeMiBPerMin    *float64 `json:"realtime_heap_slope_mib_per_min,omitempty"`
+	RealtimeMemoryPeakMiB         *float64 `json:"realtime_memory_peak_mib,omitempty"`
 	RealtimeGoroutinesSlopePerMin *float64 `json:"realtime_goroutines_slope_per_min,omitempty"`
 	RealtimeGoroutinesPeak        *float64 `json:"realtime_goroutines_peak,omitempty"`
 	// RealtimeGoroutinesEndExcess is how many goroutines the service may
@@ -269,8 +279,9 @@ type budgets struct {
 	// The memory and the goroutines of settlement-service, as those of the
 	// service: the slopes over the last two thirds of the run, the peaks
 	// over all of it.
-	SettlementRSSSlopeMiBPerMin     *float64 `json:"settlement_rss_slope_mib_per_min,omitempty"`
-	SettlementRSSPeakMiB            *float64 `json:"settlement_rss_peak_mib,omitempty"`
+	SettlementMemorySlopeMiBPerMin  *float64 `json:"settlement_memory_slope_mib_per_min,omitempty"`
+	SettlementHeapSlopeMiBPerMin    *float64 `json:"settlement_heap_slope_mib_per_min,omitempty"`
+	SettlementMemoryPeakMiB         *float64 `json:"settlement_memory_peak_mib,omitempty"`
 	SettlementGoroutinesSlopePerMin *float64 `json:"settlement_goroutines_slope_per_min,omitempty"`
 	SettlementGoroutinesPeak        *float64 `json:"settlement_goroutines_peak,omitempty"`
 	// The time of a settlement, from the timestamp of a version of a result
@@ -296,6 +307,39 @@ type budgets struct {
 	// settlement-results and settlement-bets of settlement-service and
 	// wallet-settlement of wallet-service.
 	SettlementConsumerLagWorst *float64 `json:"settlement_consumer_lag_worst,omitempty"`
+
+	// The memory and the goroutines of player-service, as those of the
+	// service: the slopes over the last two thirds of the run, the peaks
+	// over all of it.
+	PlayerMemorySlopeMiBPerMin  *float64 `json:"player_memory_slope_mib_per_min,omitempty"`
+	PlayerHeapSlopeMiBPerMin    *float64 `json:"player_heap_slope_mib_per_min,omitempty"`
+	PlayerMemoryPeakMiB         *float64 `json:"player_memory_peak_mib,omitempty"`
+	PlayerGoroutinesSlopePerMin *float64 `json:"player_goroutines_slope_per_min,omitempty"`
+	PlayerGoroutinesPeak        *float64 `json:"player_goroutines_peak,omitempty"`
+	// PlayerLatencyP99Ms is the time of a request of /me, from its start to
+	// the answer of BFF.
+	PlayerLatencyP99Ms *float64 `json:"player_latency_p99_ms,omitempty"`
+	// SigninLatencyP99Ms is the time of POST /signin, a sign-in by an email
+	// through BFF, from its start to the answer (PR-100308).
+	SigninLatencyP99Ms *float64 `json:"signin_latency_p99_ms,omitempty"`
+	// PlayerOutboxAgeWorstS is how long the oldest event of the outbox of
+	// player-service may have waited in a sample; PlayerPoolAcquireWaitS how
+	// long, in seconds over the run, the acquires of its pool may have
+	// waited for a connection, all together, as the pool of the background
+	// of wallet-service is judged (DEC-100139).
+	PlayerOutboxAgeWorstS  *float64 `json:"player_outbox_age_worst_s,omitempty"`
+	PlayerPoolAcquireWaitS *float64 `json:"player_pool_acquire_wait_s,omitempty"`
+	// PlayerEventsLost is the number of versions of the players the calls
+	// of the run caused that may not reach player.events;
+	// PlayerProjectionMismatches the number of players of the run the
+	// projection of wallet-service may hold at another version, deleted or
+	// not, or with another limit at the end.
+	PlayerEventsLost           *float64 `json:"player_events_lost,omitempty"`
+	PlayerProjectionMismatches *float64 `json:"player_projection_mismatches,omitempty"`
+	// PIICanaryHits is the number of places the canary may find the marker
+	// of the personal data of the run in: the logs, the spans, Kafka and
+	// the tables (MEC-PII).
+	PIICanaryHits *float64 `json:"pii_canary_hits,omitempty"`
 }
 
 // named lists the budgets with the names they have in the budgets file.
@@ -307,8 +351,9 @@ func (b budgets) named() []namedBudget {
 		{"latency_worst_ms", b.LatencyWorstMs},
 		{"errors", b.Errors},
 		{"hangs", b.Hangs},
-		{"rss_slope_mib_per_min", b.RSSSlopeMiBPerMin},
-		{"rss_peak_mib", b.RSSPeakMiB},
+		{"memory_slope_mib_per_min", b.MemorySlopeMiBPerMin},
+		{"heap_slope_mib_per_min", b.HeapSlopeMiBPerMin},
+		{"memory_peak_mib", b.MemoryPeakMiB},
 		{"goroutines_slope_per_min", b.GoroutinesSlopePerMin},
 		{"goroutines_peak", b.GoroutinesPeak},
 		{"rate_share", b.RateShare},
@@ -333,8 +378,9 @@ func (b budgets) named() []namedBudget {
 		{"event_latency_p50_ms", b.EventLatencyP50Ms},
 		{"event_latency_p99_ms", b.EventLatencyP99Ms},
 		{"rate_limited_unexpected", b.RateLimitedUnexpected},
-		{"bff_rss_slope_mib_per_min", b.BFFRSSSlopeMiBPerMin},
-		{"bff_rss_peak_mib", b.BFFRSSPeakMiB},
+		{"bff_memory_slope_mib_per_min", b.BFFMemorySlopeMiBPerMin},
+		{"bff_heap_slope_mib_per_min", b.BFFHeapSlopeMiBPerMin},
+		{"bff_memory_peak_mib", b.BFFMemoryPeakMiB},
 		{"bff_goroutines_slope_per_min", b.BFFGoroutinesSlopePerMin},
 		{"bff_goroutines_peak", b.BFFGoroutinesPeak},
 		{"bff_rate_limit_failures", b.BFFRateLimitFailures},
@@ -352,16 +398,19 @@ func (b budgets) named() []namedBudget {
 		{"catalog_age_worst_s", b.CatalogAgeWorstS},
 		{"catalog_mismatches", b.CatalogMismatches},
 		{"redis_used_memory_peak_mib", b.RedisUsedMemoryPeakMiB},
-		{"line_rss_slope_mib_per_min", b.LineRSSSlopeMiBPerMin},
-		{"line_rss_peak_mib", b.LineRSSPeakMiB},
+		{"line_memory_slope_mib_per_min", b.LineMemorySlopeMiBPerMin},
+		{"line_heap_slope_mib_per_min", b.LineHeapSlopeMiBPerMin},
+		{"line_memory_peak_mib", b.LineMemoryPeakMiB},
 		{"line_goroutines_slope_per_min", b.LineGoroutinesSlopePerMin},
 		{"line_goroutines_peak", b.LineGoroutinesPeak},
-		{"feed_rss_slope_mib_per_min", b.FeedRSSSlopeMiBPerMin},
-		{"feed_rss_peak_mib", b.FeedRSSPeakMiB},
+		{"feed_memory_slope_mib_per_min", b.FeedMemorySlopeMiBPerMin},
+		{"feed_heap_slope_mib_per_min", b.FeedHeapSlopeMiBPerMin},
+		{"feed_memory_peak_mib", b.FeedMemoryPeakMiB},
 		{"feed_goroutines_slope_per_min", b.FeedGoroutinesSlopePerMin},
 		{"feed_goroutines_peak", b.FeedGoroutinesPeak},
-		{"realtime_rss_slope_mib_per_min", b.RealtimeRSSSlopeMiBPerMin},
-		{"realtime_rss_peak_mib", b.RealtimeRSSPeakMiB},
+		{"realtime_memory_slope_mib_per_min", b.RealtimeMemorySlopeMiBPerMin},
+		{"realtime_heap_slope_mib_per_min", b.RealtimeHeapSlopeMiBPerMin},
+		{"realtime_memory_peak_mib", b.RealtimeMemoryPeakMiB},
 		{"realtime_goroutines_slope_per_min", b.RealtimeGoroutinesSlopePerMin},
 		{"realtime_goroutines_peak", b.RealtimeGoroutinesPeak},
 		{"realtime_goroutines_end_excess", b.RealtimeGoroutinesEndExcess},
@@ -375,8 +424,9 @@ func (b budgets) named() []namedBudget {
 		{"realtime_messages_skipped", b.RealtimeMessagesSkipped},
 		{"realtime_projection_lag_worst_s", b.RealtimeProjectionLagWorstS},
 		{"realtime_shutdown_worst_s", b.RealtimeShutdownWorstS},
-		{"settlement_rss_slope_mib_per_min", b.SettlementRSSSlopeMiBPerMin},
-		{"settlement_rss_peak_mib", b.SettlementRSSPeakMiB},
+		{"settlement_memory_slope_mib_per_min", b.SettlementMemorySlopeMiBPerMin},
+		{"settlement_heap_slope_mib_per_min", b.SettlementHeapSlopeMiBPerMin},
+		{"settlement_memory_peak_mib", b.SettlementMemoryPeakMiB},
 		{"settlement_goroutines_slope_per_min", b.SettlementGoroutinesSlopePerMin},
 		{"settlement_goroutines_peak", b.SettlementGoroutinesPeak},
 		{"settlement_latency_p50_ms", b.SettlementLatencyP50Ms},
@@ -386,6 +436,38 @@ func (b budgets) named() []namedBudget {
 		{"settlement_stale_applied", b.SettlementStaleApplied},
 		{"settlement_outbox_age_worst_s", b.SettlementOutboxAgeWorstS},
 		{"settlement_consumer_lag_worst", b.SettlementConsumerLagWorst},
+		{"player_memory_slope_mib_per_min", b.PlayerMemorySlopeMiBPerMin},
+		{"player_heap_slope_mib_per_min", b.PlayerHeapSlopeMiBPerMin},
+		{"player_memory_peak_mib", b.PlayerMemoryPeakMiB},
+		{"player_goroutines_slope_per_min", b.PlayerGoroutinesSlopePerMin},
+		{"player_goroutines_peak", b.PlayerGoroutinesPeak},
+		{"player_latency_p99_ms", b.PlayerLatencyP99Ms},
+		{"signin_latency_p99_ms", b.SigninLatencyP99Ms},
+		{"player_outbox_age_worst_s", b.PlayerOutboxAgeWorstS},
+		{"player_pool_acquire_wait_s", b.PlayerPoolAcquireWaitS},
+		{"player_events_lost", b.PlayerEventsLost},
+		{"player_projection_mismatches", b.PlayerProjectionMismatches},
+		{"pii_canary_hits", b.PIICanaryHits},
+	}
+}
+
+// ofPlayer lists the budgets of player-service, its players and the canary.
+// They run with the bets: the players are the players of the bets, and
+// their personal data is what the canary searches for.
+func (b budgets) ofPlayer() []namedBudget {
+	return []namedBudget{
+		{"player_memory_slope_mib_per_min", b.PlayerMemorySlopeMiBPerMin},
+		{"player_heap_slope_mib_per_min", b.PlayerHeapSlopeMiBPerMin},
+		{"player_memory_peak_mib", b.PlayerMemoryPeakMiB},
+		{"player_goroutines_slope_per_min", b.PlayerGoroutinesSlopePerMin},
+		{"player_goroutines_peak", b.PlayerGoroutinesPeak},
+		{"player_latency_p99_ms", b.PlayerLatencyP99Ms},
+		{"signin_latency_p99_ms", b.SigninLatencyP99Ms},
+		{"player_outbox_age_worst_s", b.PlayerOutboxAgeWorstS},
+		{"player_pool_acquire_wait_s", b.PlayerPoolAcquireWaitS},
+		{"player_events_lost", b.PlayerEventsLost},
+		{"player_projection_mismatches", b.PlayerProjectionMismatches},
+		{"pii_canary_hits", b.PIICanaryHits},
 	}
 }
 
@@ -394,8 +476,9 @@ func (b budgets) named() []namedBudget {
 // run, by the results of its feed.
 func (b budgets) ofSettlement() []namedBudget {
 	return []namedBudget{
-		{"settlement_rss_slope_mib_per_min", b.SettlementRSSSlopeMiBPerMin},
-		{"settlement_rss_peak_mib", b.SettlementRSSPeakMiB},
+		{"settlement_memory_slope_mib_per_min", b.SettlementMemorySlopeMiBPerMin},
+		{"settlement_heap_slope_mib_per_min", b.SettlementHeapSlopeMiBPerMin},
+		{"settlement_memory_peak_mib", b.SettlementMemoryPeakMiB},
 		{"settlement_goroutines_slope_per_min", b.SettlementGoroutinesSlopePerMin},
 		{"settlement_goroutines_peak", b.SettlementGoroutinesPeak},
 		{"settlement_latency_p50_ms", b.SettlementLatencyP50Ms},
@@ -413,8 +496,9 @@ func (b budgets) ofSettlement() []namedBudget {
 // events are those of the bets.
 func (b budgets) ofRealtime() []namedBudget {
 	return []namedBudget{
-		{"realtime_rss_slope_mib_per_min", b.RealtimeRSSSlopeMiBPerMin},
-		{"realtime_rss_peak_mib", b.RealtimeRSSPeakMiB},
+		{"realtime_memory_slope_mib_per_min", b.RealtimeMemorySlopeMiBPerMin},
+		{"realtime_heap_slope_mib_per_min", b.RealtimeHeapSlopeMiBPerMin},
+		{"realtime_memory_peak_mib", b.RealtimeMemoryPeakMiB},
 		{"realtime_goroutines_slope_per_min", b.RealtimeGoroutinesSlopePerMin},
 		{"realtime_goroutines_peak", b.RealtimeGoroutinesPeak},
 		{"realtime_goroutines_end_excess", b.RealtimeGoroutinesEndExcess},
@@ -446,12 +530,14 @@ func (b budgets) ofChain() []namedBudget {
 		{"catalog_age_worst_s", b.CatalogAgeWorstS},
 		{"catalog_mismatches", b.CatalogMismatches},
 		{"redis_used_memory_peak_mib", b.RedisUsedMemoryPeakMiB},
-		{"line_rss_slope_mib_per_min", b.LineRSSSlopeMiBPerMin},
-		{"line_rss_peak_mib", b.LineRSSPeakMiB},
+		{"line_memory_slope_mib_per_min", b.LineMemorySlopeMiBPerMin},
+		{"line_heap_slope_mib_per_min", b.LineHeapSlopeMiBPerMin},
+		{"line_memory_peak_mib", b.LineMemoryPeakMiB},
 		{"line_goroutines_slope_per_min", b.LineGoroutinesSlopePerMin},
 		{"line_goroutines_peak", b.LineGoroutinesPeak},
-		{"feed_rss_slope_mib_per_min", b.FeedRSSSlopeMiBPerMin},
-		{"feed_rss_peak_mib", b.FeedRSSPeakMiB},
+		{"feed_memory_slope_mib_per_min", b.FeedMemorySlopeMiBPerMin},
+		{"feed_heap_slope_mib_per_min", b.FeedHeapSlopeMiBPerMin},
+		{"feed_memory_peak_mib", b.FeedMemoryPeakMiB},
 		{"feed_goroutines_slope_per_min", b.FeedGoroutinesSlopePerMin},
 		{"feed_goroutines_peak", b.FeedGoroutinesPeak},
 	}
@@ -474,8 +560,9 @@ func (b budgets) ofBets() []namedBudget {
 		{"event_latency_p99_ms", b.EventLatencyP99Ms},
 		// BFF runs with the bets: every request of them goes through it.
 		{"rate_limited_unexpected", b.RateLimitedUnexpected},
-		{"bff_rss_slope_mib_per_min", b.BFFRSSSlopeMiBPerMin},
-		{"bff_rss_peak_mib", b.BFFRSSPeakMiB},
+		{"bff_memory_slope_mib_per_min", b.BFFMemorySlopeMiBPerMin},
+		{"bff_heap_slope_mib_per_min", b.BFFHeapSlopeMiBPerMin},
+		{"bff_memory_peak_mib", b.BFFMemoryPeakMiB},
 		{"bff_goroutines_slope_per_min", b.BFFGoroutinesSlopePerMin},
 		{"bff_goroutines_peak", b.BFFGoroutinesPeak},
 		{"bff_rate_limit_failures", b.BFFRateLimitFailures},
@@ -616,6 +703,11 @@ func (p profile) validate() error {
 				return fmt.Errorf("budget %s is set and bet_rate is not: settlement-service runs with the bets", budget.name)
 			}
 		}
+		for _, budget := range p.Budgets.ofPlayer() {
+			if budget.value != nil {
+				return fmt.Errorf("budget %s is set and bet_rate is not: player-service and its players run with the bets", budget.name)
+			}
+		}
 	}
 	if p.ResultCorrectionShare < 0 || p.ResultCorrectionShare > 1 {
 		return fmt.Errorf("result_correction_share is %v, want a share between 0 and 1", p.ResultCorrectionShare)
@@ -635,8 +727,8 @@ func (p profile) validate() error {
 
 	// The rule is about the budget, not the name of the profile. A soak sets
 	// every budget, so a short soak is refused here too.
-	if p.Budgets.RSSSlopeMiBPerMin != nil && time.Duration(p.Duration) < minGrowthRun {
-		return fmt.Errorf("a run of %s with the budget rss_slope_mib_per_min is refused: memory growth is not judged on a run shorter than %s",
+	if p.Budgets.MemorySlopeMiBPerMin != nil && time.Duration(p.Duration) < minGrowthRun {
+		return fmt.Errorf("a run of %s with the budget memory_slope_mib_per_min is refused: memory growth is not judged on a run shorter than %s",
 			time.Duration(p.Duration), minGrowthRun)
 	}
 	return nil

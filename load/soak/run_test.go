@@ -93,6 +93,9 @@ var theStand *standtest.Stand
 // process the harness starts is waited for by a goroutine, so a leak here is
 // also a process that was not stopped.
 func TestMain(m *testing.M) {
+	// The tests judge the RSS on every system, as the runner of CI does: a
+	// test of the footprint of macOS turns it on for itself.
+	footprintMeasured = false
 	if os.Getenv(childEnv) != "" {
 		if len(os.Args) > 1 && os.Args[1] == "run" {
 			os.Exit(standInK6(os.Args[2:]))
@@ -362,6 +365,7 @@ func newHarness(t *testing.T, profileName, profiles string) *harness {
 		TracesEndpoint:     "http://127.0.0.1:4318/v1/traces",
 		CollectorHealthURL: collector.URL,
 		ReportsDir:         filepath.Join(t.TempDir(), "reports"),
+		SpansDir:           t.TempDir(),
 		SampleEvery:        20 * time.Millisecond,
 		ReconcileEvery:     20 * time.Millisecond,
 		// The waits at the end of a run are the service's own numbers: the
@@ -451,7 +455,7 @@ type writtenReport struct {
 const (
 	// A second of load: long enough for dozens of samples at the test's
 	// sampling interval, so the last two thirds of the run have a slope.
-	shortSmoke = `{"smoke": {"rate": 10, "duration": "1s", "budgets": {"errors": 0, "rss_peak_mib": 200}}}`
+	shortSmoke = `{"smoke": {"rate": 10, "duration": "1s", "budgets": {"errors": 0, "memory_peak_mib": 200}}}`
 	// A load the tests never let run to its end.
 	longSmoke = `{"smoke": {"rate": 10, "duration": "30s", "budgets": {"errors": 0}}}`
 
@@ -528,9 +532,9 @@ func TestRunJudgesTheLoad(t *testing.T) {
 		{
 			// The stand-in service reports 28 MiB.
 			name:         "memory over the budget fails the run",
-			profiles:     `{"smoke": {"rate": 10, "duration": "1s", "budgets": {"errors": 0, "rss_peak_mib": 20}}}`,
+			profiles:     `{"smoke": {"rate": 10, "duration": "1s", "budgets": {"errors": 0, "memory_peak_mib": 20}}}`,
 			env:          map[string]string{k6SummaryEnv: cleanSummary},
-			wantExceeded: "RSS peak",
+			wantExceeded: "memory peak",
 		},
 		{
 			name:        "a load that sent nothing fails the run",
@@ -626,7 +630,7 @@ func TestLastSample(t *testing.T) {
 	t.Run("waits, then reads the service", func(t *testing.T) {
 		const wait = 200 * time.Millisecond
 		called := time.Now()
-		got, err := lastSample(context.Background(), client, wait, loadStarted, loadStarted, server.URL)
+		got, err := lastSample(context.Background(), client, wait, loadStarted, loadStarted, server.URL, "wallet")
 		if err != nil {
 			t.Fatalf("lastSample: %v", err)
 		}
@@ -645,7 +649,7 @@ func TestLastSample(t *testing.T) {
 		ctx, interrupt := context.WithCancel(context.Background())
 		interrupt()
 		called := time.Now()
-		if _, err := lastSample(ctx, client, time.Minute, loadStarted, loadStarted, server.URL); !errors.Is(err, context.Canceled) {
+		if _, err := lastSample(ctx, client, time.Minute, loadStarted, loadStarted, server.URL, "wallet"); !errors.Is(err, context.Canceled) {
 			t.Errorf("lastSample = %v, want the interrupt", err)
 		}
 		if elapsed := time.Since(called); elapsed > 10*time.Second {
@@ -654,7 +658,7 @@ func TestLastSample(t *testing.T) {
 	})
 
 	t.Run("a service that does not answer is an error", func(t *testing.T) {
-		if _, err := lastSample(context.Background(), client, 0, loadStarted, loadStarted, "http://"+freeAddr(t)+"/metrics"); err == nil {
+		if _, err := lastSample(context.Background(), client, 0, loadStarted, loadStarted, "http://"+freeAddr(t)+"/metrics", "wallet"); err == nil {
 			t.Error("lastSample succeeded with nothing listening, want an error")
 		}
 	})
@@ -867,7 +871,7 @@ func TestRunRefuses(t *testing.T) {
 				h.cfg.BudgetsPath = writeBudgets(t, `{"soak": {`+soakRates+`, "duration": "4m", "budgets": `+allBudgets+`}}`)
 				h.cfg.ServicePath = filepath.Join(t.TempDir(), "absent")
 			},
-			wantErr: "a run of 4m0s with the budget rss_slope_mib_per_min is refused",
+			wantErr: "a run of 4m0s with the budget memory_slope_mib_per_min is refused",
 		},
 		{
 			// The same refusal for a profile that is not called soak: it
@@ -876,10 +880,10 @@ func TestRunRefuses(t *testing.T) {
 			profile: "stress",
 			change: func(t *testing.T, h *harness) {
 				h.cfg.BudgetsPath = writeBudgets(t,
-					`{"stress": {"rate": 100, "duration": "4m", "budgets": {"errors": 0, "rss_slope_mib_per_min": 1}}}`)
+					`{"stress": {"rate": 100, "duration": "4m", "budgets": {"errors": 0, "memory_slope_mib_per_min": 1}}}`)
 				h.cfg.ServicePath = filepath.Join(t.TempDir(), "absent")
 			},
-			wantErr: "a run of 4m0s with the budget rss_slope_mib_per_min is refused",
+			wantErr: "a run of 4m0s with the budget memory_slope_mib_per_min is refused",
 		},
 		{
 			name:    "a stand that is down",

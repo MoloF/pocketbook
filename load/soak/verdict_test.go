@@ -27,8 +27,9 @@ func soakOfFiveMinutes() profile {
 			LatencyWorstMs:           value(1000),
 			Errors:                   value(0),
 			Hangs:                    value(0),
-			RSSSlopeMiBPerMin:        value(1),
-			RSSPeakMiB:               value(200),
+			MemorySlopeMiBPerMin:     value(1),
+			HeapSlopeMiBPerMin:       value(1),
+			MemoryPeakMiB:            value(200),
 			GoroutinesSlopePerMin:    value(1),
 			GoroutinesPeak:           value(400),
 			RateShare:                value(0.95),
@@ -53,8 +54,9 @@ func soakOfFiveMinutes() profile {
 			EventLatencyP50Ms:        value(150),
 			EventLatencyP99Ms:        value(500),
 			RateLimitedUnexpected:    value(0),
-			BFFRSSSlopeMiBPerMin:     value(1),
-			BFFRSSPeakMiB:            value(150),
+			BFFMemorySlopeMiBPerMin:  value(1),
+			BFFHeapSlopeMiBPerMin:    value(1),
+			BFFMemoryPeakMiB:         value(150),
 			BFFGoroutinesSlopePerMin: value(1),
 			BFFGoroutinesPeak:        value(300),
 			BFFRateLimitFailures:     value(0),
@@ -73,17 +75,20 @@ func soakOfFiveMinutes() profile {
 			CatalogAgeWorstS:          value(5),
 			CatalogMismatches:         value(0),
 			RedisUsedMemoryPeakMiB:    value(32),
-			LineRSSSlopeMiBPerMin:     value(1),
-			LineRSSPeakMiB:            value(100),
+			LineMemorySlopeMiBPerMin:  value(1),
+			LineHeapSlopeMiBPerMin:    value(1),
+			LineMemoryPeakMiB:         value(100),
 			LineGoroutinesSlopePerMin: value(1),
 			LineGoroutinesPeak:        value(150),
-			FeedRSSSlopeMiBPerMin:     value(1),
-			FeedRSSPeakMiB:            value(64),
+			FeedMemorySlopeMiBPerMin:  value(1),
+			FeedHeapSlopeMiBPerMin:    value(1),
+			FeedMemoryPeakMiB:         value(64),
 			FeedGoroutinesSlopePerMin: value(1),
 			FeedGoroutinesPeak:        value(50),
 
-			RealtimeRSSSlopeMiBPerMin:     value(1),
-			RealtimeRSSPeakMiB:            value(100),
+			RealtimeMemorySlopeMiBPerMin:  value(1),
+			RealtimeHeapSlopeMiBPerMin:    value(1),
+			RealtimeMemoryPeakMiB:         value(100),
 			RealtimeGoroutinesSlopePerMin: value(1),
 			RealtimeGoroutinesPeak:        value(400),
 			RealtimeGoroutinesEndExcess:   value(10),
@@ -98,8 +103,9 @@ func soakOfFiveMinutes() profile {
 			RealtimeProjectionLagWorstS:   value(5),
 			RealtimeShutdownWorstS:        value(10),
 
-			SettlementRSSSlopeMiBPerMin:     value(1),
-			SettlementRSSPeakMiB:            value(100),
+			SettlementMemorySlopeMiBPerMin:  value(1),
+			SettlementHeapSlopeMiBPerMin:    value(1),
+			SettlementMemoryPeakMiB:         value(100),
 			SettlementGoroutinesSlopePerMin: value(1),
 			SettlementGoroutinesPeak:        value(300),
 			SettlementLatencyP50Ms:          value(500),
@@ -109,6 +115,18 @@ func soakOfFiveMinutes() profile {
 			SettlementStaleApplied:          value(0),
 			SettlementOutboxAgeWorstS:       value(1),
 			SettlementConsumerLagWorst:      value(100),
+			PlayerMemorySlopeMiBPerMin:      value(1),
+			PlayerHeapSlopeMiBPerMin:        value(1),
+			PlayerMemoryPeakMiB:             value(100),
+			PlayerGoroutinesSlopePerMin:     value(1),
+			PlayerGoroutinesPeak:            value(300),
+			PlayerLatencyP99Ms:              value(200),
+			SigninLatencyP99Ms:              value(1000),
+			PlayerOutboxAgeWorstS:           value(1),
+			PlayerPoolAcquireWaitS:          value(1),
+			PlayerEventsLost:                value(0),
+			PlayerProjectionMismatches:      value(0),
+			PIICanaryHits:                   value(0),
 		},
 	}
 }
@@ -277,7 +295,7 @@ func TestVerdictOnGrowth(t *testing.T) {
 			name:       "memory growing by 2 MiB a minute exceeds the budget of 1",
 			rssMiB:     growing(40, 2),
 			goroutines: flat(60),
-			wantFailed: "RSS slope",
+			wantFailed: "memory slope",
 		},
 		{
 			name:       "memory growing by half a MiB a minute stays within the budget",
@@ -303,13 +321,13 @@ func TestVerdictOnGrowth(t *testing.T) {
 			name:       "growing memory with a dip in the last sample still fails",
 			rssMiB:     withBump(growing(40, 2), 300*time.Second, -100),
 			goroutines: flat(60),
-			wantFailed: "RSS slope",
+			wantFailed: "memory slope",
 		},
 		{
 			name:       "growing memory with a dip at the start of the judged part still fails",
 			rssMiB:     withBump(growing(40, 2), 100*time.Second, -100),
 			goroutines: flat(60),
-			wantFailed: "RSS slope",
+			wantFailed: "memory slope",
 		},
 		{
 			name:       "warm-up growth in the first third is not judged",
@@ -320,7 +338,7 @@ func TestVerdictOnGrowth(t *testing.T) {
 			name:       "growth that starts after the first third is judged",
 			rssMiB:     flatThen(growing(40, 2)),
 			goroutines: flat(60),
-			wantFailed: "RSS slope",
+			wantFailed: "memory slope",
 		},
 		{
 			name:       "goroutines growing by 2 a minute exceed the budget of 1",
@@ -332,7 +350,7 @@ func TestVerdictOnGrowth(t *testing.T) {
 			name:       "a peak of the first third counts",
 			rssMiB:     withBump(flat(120), 10*time.Second, 100),
 			goroutines: withBump(flat(60), 10*time.Second, 400),
-			wantFailed: "RSS peak, goroutines peak",
+			wantFailed: "memory peak, goroutines peak",
 		},
 	}
 
@@ -346,7 +364,7 @@ func TestVerdictOnGrowth(t *testing.T) {
 			checks := judge(p.Budgets, measured)
 			if got := failed(checks); got != tt.wantFailed {
 				t.Errorf("failed checks = %q, want %q (RSS slope %v MiB/min, goroutines slope %v per minute)",
-					got, tt.wantFailed, measured.RSSSlopeMiBPerMin, measured.GoroutinesSlopePerMin)
+					got, tt.wantFailed, measured.MemorySlopeMiBPerMin, measured.GoroutinesSlopePerMin)
 			}
 			if allPass(checks) != (tt.wantFailed == "") {
 				t.Errorf("allPass = %v with failed checks %q", allPass(checks), failed(checks))
@@ -363,8 +381,8 @@ func TestJudge(t *testing.T) {
 		RatePerSecond:         100,
 		RateShare:             1,
 		LatencyMs:             latency{P50: 0.5, P95: 1, P99: 2, Worst: 20},
-		RSSSlopeMiBPerMin:     0.1,
-		RSSPeakMiB:            30,
+		MemorySlopeMiBPerMin:  0.1,
+		MemoryPeakMiB:         30,
 		GoroutinesSlopePerMin: 0,
 		GoroutinesPeak:        61,
 		ReconcileAgeWorstS:    5.1,
@@ -385,16 +403,16 @@ func TestJudge(t *testing.T) {
 	chainWithin := *healthyChain()
 	chainWithin.LineConsumerLagWorst, chainWithin.CatalogAgeWorstS = 4, 1.2
 	chainWithin.RedisUsedMemoryPeakMiB = 8
-	chainWithin.LineRSSSlopeMiBPerMin, chainWithin.LineRSSPeakMiB = 0.1, 45
+	chainWithin.LineMemory.MemorySlopeMiBPerMin, chainWithin.LineMemory.MemoryPeakMiB = 0.1, 45
 	chainWithin.LineGoroutinesSlopePerMin, chainWithin.LineGoroutinesPeak = 0, 40
-	chainWithin.FeedRSSSlopeMiBPerMin, chainWithin.FeedRSSPeakMiB = 0.1, 22
+	chainWithin.FeedMemory.MemorySlopeMiBPerMin, chainWithin.FeedMemory.MemoryPeakMiB = 0.1, 22
 	chainWithin.FeedGoroutinesSlopePerMin, chainWithin.FeedGoroutinesPeak = 0, 20
 	realtimeWithin := *healthyRealtime()
-	realtimeWithin.RSSSlopeMiBPerMin, realtimeWithin.RSSPeakMiB = 0.1, 25
+	realtimeWithin.MemorySlopeMiBPerMin, realtimeWithin.MemoryPeakMiB = 0.1, 25
 	realtimeWithin.GoroutinesSlopePerMin, realtimeWithin.GoroutinesPeak = 0, 230
 	realtimeWithin.ProjectionLagWorstS = 0.2
 	settlementWithin := *healthySettlement()
-	settlementWithin.RSSSlopeMiBPerMin, settlementWithin.RSSPeakMiB = 0.1, 30
+	settlementWithin.MemorySlopeMiBPerMin, settlementWithin.MemoryPeakMiB = 0.1, 30
 	settlementWithin.GoroutinesSlopePerMin, settlementWithin.GoroutinesPeak = 0, 150
 	settlementWithin.OutboxAgeWorstS, settlementWithin.PoolPeakShare = 0.2, 0.3
 
@@ -410,8 +428,8 @@ func TestJudge(t *testing.T) {
 		{name: "worst over 1 s", change: func(o *outcome) { o.LatencyMs.Worst = 1001 }, wantFailed: "latency worst"},
 		{name: "one error", change: func(o *outcome) { o.Errors = 1 }, wantFailed: "errors"},
 		{name: "one hang is an error too", change: func(o *outcome) { o.Errors, o.Hangs = 1, 1 }, wantFailed: "errors, hangs"},
-		{name: "RSS slope over 1 MiB a minute", change: func(o *outcome) { o.RSSSlopeMiBPerMin = 1.01 }, wantFailed: "RSS slope"},
-		{name: "RSS peak over 200 MiB", change: func(o *outcome) { o.RSSPeakMiB = 201 }, wantFailed: "RSS peak"},
+		{name: "RSS slope over 1 MiB a minute", change: func(o *outcome) { o.MemorySlopeMiBPerMin = 1.01 }, wantFailed: "memory slope"},
+		{name: "RSS peak over 200 MiB", change: func(o *outcome) { o.MemoryPeakMiB = 201 }, wantFailed: "memory peak"},
 		{name: "goroutine slope over 1 a minute", change: func(o *outcome) { o.GoroutinesSlopePerMin = 1.5 }, wantFailed: "goroutines slope"},
 		{name: "goroutine peak over 400", change: func(o *outcome) { o.GoroutinesPeak = 401 }, wantFailed: "goroutines peak"},
 		{name: "rate under 95% of the target", change: func(o *outcome) { o.RateShare = 0.94 }, wantFailed: "rate"},
@@ -457,12 +475,12 @@ func TestJudge(t *testing.T) {
 		{name: "a catalog over 5 s out of date", change: func(o *outcome) { o.Chain.CatalogAgeWorstS = 5.1 }, wantFailed: "catalog age worst"},
 		{name: "one mismatch of the catalog", change: func(o *outcome) { o.Chain.CatalogMismatches = 1 }, wantFailed: "catalog mismatches"},
 		{name: "a Redis of over 32 MiB", change: func(o *outcome) { o.Chain.RedisUsedMemoryPeakMiB = 32.5 }, wantFailed: "Redis used memory peak"},
-		{name: "the memory of line-service growing by 2 MiB a minute", change: func(o *outcome) { o.Chain.LineRSSSlopeMiBPerMin = 2 }, wantFailed: "line RSS slope"},
-		{name: "the memory of line-service over 100 MiB", change: func(o *outcome) { o.Chain.LineRSSPeakMiB = 101 }, wantFailed: "line RSS peak"},
+		{name: "the memory of line-service growing by 2 MiB a minute", change: func(o *outcome) { o.Chain.LineMemory.MemorySlopeMiBPerMin = 2 }, wantFailed: "line memory slope"},
+		{name: "the memory of line-service over 100 MiB", change: func(o *outcome) { o.Chain.LineMemory.MemoryPeakMiB = 101 }, wantFailed: "line memory peak"},
 		{name: "the goroutines of line-service growing by 2 a minute", change: func(o *outcome) { o.Chain.LineGoroutinesSlopePerMin = 2 }, wantFailed: "line goroutines slope"},
 		{name: "the goroutines of line-service over 150", change: func(o *outcome) { o.Chain.LineGoroutinesPeak = 151 }, wantFailed: "line goroutines peak"},
-		{name: "the memory of feed-simulator growing by 2 MiB a minute", change: func(o *outcome) { o.Chain.FeedRSSSlopeMiBPerMin = 2 }, wantFailed: "feed RSS slope"},
-		{name: "the memory of feed-simulator over 64 MiB", change: func(o *outcome) { o.Chain.FeedRSSPeakMiB = 65 }, wantFailed: "feed RSS peak"},
+		{name: "the memory of feed-simulator growing by 2 MiB a minute", change: func(o *outcome) { o.Chain.FeedMemory.MemorySlopeMiBPerMin = 2 }, wantFailed: "feed memory slope"},
+		{name: "the memory of feed-simulator over 64 MiB", change: func(o *outcome) { o.Chain.FeedMemory.MemoryPeakMiB = 65 }, wantFailed: "feed memory peak"},
 		{name: "the goroutines of feed-simulator growing by 2 a minute", change: func(o *outcome) { o.Chain.FeedGoroutinesSlopePerMin = 2 }, wantFailed: "feed goroutines slope"},
 		{name: "the goroutines of feed-simulator over 50", change: func(o *outcome) { o.Chain.FeedGoroutinesPeak = 51 }, wantFailed: "feed goroutines peak"},
 		// Updates excused by the close of their market, updates still on
@@ -479,7 +497,7 @@ func TestJudge(t *testing.T) {
 			name: "a value equal to its budget is within it",
 			change: func(o *outcome) {
 				o.LatencyMs = latency{P50: 5, P95: 20, P99: 50, Worst: 1000}
-				o.RSSSlopeMiBPerMin, o.RSSPeakMiB = 1, 200
+				o.MemorySlopeMiBPerMin, o.MemoryPeakMiB = 1, 200
 				o.GoroutinesSlopePerMin, o.GoroutinesPeak = 1, 400
 				o.RateShare = 0.95
 				o.ReconcileAgeWorstS = 15
@@ -495,19 +513,19 @@ func TestJudge(t *testing.T) {
 				o.Chain.LineSelectionsPeak[lineProcess], o.Chain.LineSelectionsPeak[walletProcess] = 800, 800
 				o.Chain.RestoreS[lineProcess], o.Chain.RestoreS[walletProcess] = 10, 10
 				o.Chain.RedisUsedMemoryPeakMiB = 32
-				o.Chain.LineRSSSlopeMiBPerMin, o.Chain.LineRSSPeakMiB = 1, 100
+				o.Chain.LineMemory.MemorySlopeMiBPerMin, o.Chain.LineMemory.MemoryPeakMiB = 1, 100
 				o.Chain.LineGoroutinesSlopePerMin, o.Chain.LineGoroutinesPeak = 1, 150
-				o.Chain.FeedRSSSlopeMiBPerMin, o.Chain.FeedRSSPeakMiB = 1, 64
+				o.Chain.FeedMemory.MemorySlopeMiBPerMin, o.Chain.FeedMemory.MemoryPeakMiB = 1, 64
 				o.Chain.FeedGoroutinesSlopePerMin, o.Chain.FeedGoroutinesPeak = 1, 50
 				o.Chain.LineSelectionsPeak[realtimeProcess], o.Chain.RestoreS[realtimeProcess] = 800, 10
-				o.Realtime.RSSSlopeMiBPerMin, o.Realtime.RSSPeakMiB = 1, 100
+				o.Realtime.MemorySlopeMiBPerMin, o.Realtime.MemoryPeakMiB = 1, 100
 				o.Realtime.GoroutinesSlopePerMin, o.Realtime.GoroutinesPeak, o.Realtime.GoroutinesEndExcess = 1, 400, 10
 				o.Realtime.DeltaLatencyMs = latency{P50: 20, P95: 60, P99: 100, Worst: 900}
 				o.Realtime.EventLatencyMs = latency{P50: 200, P95: 400, P99: 500, Worst: 2000}
 				o.Realtime.ProjectionLagWorstS, o.Realtime.ShutdownS = 5, 10
 			},
 		},
-		{name: "memory that shrinks is within its budget", change: func(o *outcome) { o.RSSSlopeMiBPerMin = -3 }},
+		{name: "memory that shrinks is within its budget", change: func(o *outcome) { o.MemorySlopeMiBPerMin = -3 }},
 		// The budgets of PgBouncer hold for every pool on its own.
 		{name: "a client of the requests waited over 100 ms in PgBouncer", change: func(o *outcome) { o.PgBouncer[0].WaitWorstMs = 100.5 }, wantFailed: "PgBouncer wait worst wallet/wallet"},
 		{name: "a client of the background waited over 100 ms in PgBouncer", change: func(o *outcome) { o.PgBouncer[1].WaitWorstMs = 250 }, wantFailed: "PgBouncer wait worst wallet_worker/wallet"},
@@ -520,8 +538,8 @@ func TestJudge(t *testing.T) {
 		{name: "a dead letter of the consumer of the players", change: func(o *outcome) { o.DeadLetters[walletPlayersGroup] = 1 }, wantFailed: "dead letters wallet-player"},
 		// BFF, RM-0007.
 		{name: "a 429 to a player of the scenario", change: func(o *outcome) { o.Bets.RateLimitedUnexpected = 1 }, wantFailed: "rate limited unexpected"},
-		{name: "BFF over its memory", change: func(o *outcome) { o.BFF.RSSPeakMiB = 151 }, wantFailed: "BFF RSS peak"},
-		{name: "BFF whose memory grows", change: func(o *outcome) { o.BFF.RSSSlopeMiBPerMin = 1.5 }, wantFailed: "BFF RSS slope"},
+		{name: "BFF over its memory", change: func(o *outcome) { o.BFF.MemoryPeakMiB = 151 }, wantFailed: "BFF memory peak"},
+		{name: "BFF whose memory grows", change: func(o *outcome) { o.BFF.MemorySlopeMiBPerMin = 1.5 }, wantFailed: "BFF memory slope"},
 		{name: "BFF over its goroutines", change: func(o *outcome) { o.BFF.GoroutinesPeak = 301 }, wantFailed: "BFF goroutines peak"},
 		{name: "BFF whose goroutines grow", change: func(o *outcome) { o.BFF.GoroutinesSlopePerMin = 2 }, wantFailed: "BFF goroutines slope"},
 		{name: "a stall of the watchdog of BFF", change: func(o *outcome) { o.BFF.WatchdogStalls = 1 }, wantFailed: "watchdog stalls"},
@@ -529,8 +547,8 @@ func TestJudge(t *testing.T) {
 		{name: "a request the limit let through, Redis away", change: func(o *outcome) { o.BFF.RateLimitFailures = 1 }, wantFailed: "BFF rate limit failures"},
 		{name: "a request that found no connection of the pool in time", change: func(o *outcome) { o.BFF.RedisPoolTimeouts = 1 }, wantFailed: "BFF Redis pool timeouts"},
 		// realtime-service, RM-0008.
-		{name: "realtime whose memory grows", change: func(o *outcome) { o.Realtime.RSSSlopeMiBPerMin = 1.5 }, wantFailed: "realtime RSS slope"},
-		{name: "realtime over its memory", change: func(o *outcome) { o.Realtime.RSSPeakMiB = 101 }, wantFailed: "realtime RSS peak"},
+		{name: "realtime whose memory grows", change: func(o *outcome) { o.Realtime.MemorySlopeMiBPerMin = 1.5 }, wantFailed: "realtime memory slope"},
+		{name: "realtime over its memory", change: func(o *outcome) { o.Realtime.MemoryPeakMiB = 101 }, wantFailed: "realtime memory peak"},
 		{name: "realtime whose goroutines grow", change: func(o *outcome) { o.Realtime.GoroutinesSlopePerMin = 2 }, wantFailed: "realtime goroutines slope"},
 		{name: "realtime over its goroutines", change: func(o *outcome) { o.Realtime.GoroutinesPeak = 401 }, wantFailed: "realtime goroutines peak"},
 		{name: "a goroutine of a connection left behind", change: func(o *outcome) { o.Realtime.GoroutinesEndExcess = 11 }, wantFailed: "realtime goroutines end excess"},
@@ -550,8 +568,8 @@ func TestJudge(t *testing.T) {
 		// Events excused for a player without a connection are no fault.
 		{name: "events excused", change: func(o *outcome) { o.Realtime.EventsExcused = 40 }},
 		// settlement-service and the settlement of the bets, RM-0009.
-		{name: "settlement whose memory grows", change: func(o *outcome) { o.Settlement.RSSSlopeMiBPerMin = 1.5 }, wantFailed: "settlement RSS slope"},
-		{name: "settlement over its memory", change: func(o *outcome) { o.Settlement.RSSPeakMiB = 101 }, wantFailed: "settlement RSS peak"},
+		{name: "settlement whose memory grows", change: func(o *outcome) { o.Settlement.MemorySlopeMiBPerMin = 1.5 }, wantFailed: "settlement memory slope"},
+		{name: "settlement over its memory", change: func(o *outcome) { o.Settlement.MemoryPeakMiB = 101 }, wantFailed: "settlement memory peak"},
 		{name: "settlement whose goroutines grow", change: func(o *outcome) { o.Settlement.GoroutinesSlopePerMin = 2 }, wantFailed: "settlement goroutines slope"},
 		{name: "settlement over its goroutines", change: func(o *outcome) { o.Settlement.GoroutinesPeak = 301 }, wantFailed: "settlement goroutines peak"},
 		{name: "settlements slower than 500 ms at p50", change: func(o *outcome) { o.Settlement.LatencyMs.P50 = 501 }, wantFailed: "settlement p50"},
@@ -572,7 +590,7 @@ func TestJudge(t *testing.T) {
 		{
 			name: "settlement values equal to their budgets are within them",
 			change: func(o *outcome) {
-				o.Settlement.RSSSlopeMiBPerMin, o.Settlement.RSSPeakMiB = 1, 100
+				o.Settlement.MemorySlopeMiBPerMin, o.Settlement.MemoryPeakMiB = 1, 100
 				o.Settlement.GoroutinesSlopePerMin, o.Settlement.GoroutinesPeak = 1, 300
 				o.Settlement.LatencyMs = latency{P50: 500, P95: 1000, P99: 2000, Worst: 9000}
 				o.Settlement.OutboxAgeWorstS = 1
@@ -590,7 +608,7 @@ func TestJudge(t *testing.T) {
 			measured.PoolInUsePeakShare = map[string]float64{"requests": 0.3, "worker": 0.5, "settlement": 0.5, bffRedisPool: 0.25, settlementPool: 0.3}
 			measured.PoolAcquireWaits = map[string]float64{"requests": 2, "worker": 3, "settlement": 2}
 			measured.PoolAcquireWaitS = map[string]float64{"requests": 0.01, "worker": 0.2, "settlement": 0.01}
-			measured.BFF = &bffOutcome{RSSSlopeMiBPerMin: 0.1, RSSPeakMiB: 40, GoroutinesSlopePerMin: 0, GoroutinesPeak: 30, RedisPoolPeakShare: 0.25}
+			measured.BFF = &bffOutcome{MemorySlopeMiBPerMin: 0.1, MemoryPeakMiB: 40, GoroutinesSlopePerMin: 0, GoroutinesPeak: 30, RedisPoolPeakShare: 0.25}
 			bets := betsWithin
 			bets.Answers = map[string]int{"accepted": 9000}
 			measured.Bets = &bets
@@ -610,8 +628,8 @@ func TestJudge(t *testing.T) {
 			measured.Settlement = &settlement
 			tt.change(&measured)
 			checks := judge(b, measured)
-			if len(checks) != 101 {
-				t.Fatalf("judge made %d checks, want 101: one for each of the 78 budgets that are one check, the wait of the background of wallet-service among them, and one each for the two other pools of wallet-service, the one of Redis of BFF and the one of settlement-service, the two pools of PgBouncer, the three copies of the line, the three services that read it back, the six consumer groups and the three groups of the settlement", len(checks))
+			if len(checks) != 107 {
+				t.Fatalf("judge made %d checks, want 107: one for each of the 84 budgets that are one check, the wait of the background of wallet-service among them, and one each for the two other pools of wallet-service, the one of Redis of BFF and the one of settlement-service, the two pools of PgBouncer, the three copies of the line, the three services that read it back, the six consumer groups and the three groups of the settlement", len(checks))
 			}
 			if got := failed(checks); got != tt.wantFailed {
 				t.Errorf("failed checks = %q, want %q", got, tt.wantFailed)
@@ -626,7 +644,7 @@ func TestJudge(t *testing.T) {
 // The smoke profile has a budget on errors only: nothing else is checked,
 // however bad it looks.
 func TestJudgeChecksOnlyTheBudgetsThatAreSet(t *testing.T) {
-	measured := outcome{LatencyMs: latency{P50: 900, Worst: 4000}, RSSPeakMiB: 5000, RateShare: 0.1}
+	measured := outcome{LatencyMs: latency{P50: 900, Worst: 4000}, MemoryPeakMiB: 5000, RateShare: 0.1}
 
 	checks := judge(budgets{Errors: value(0)}, measured)
 	if len(checks) != 1 || checks[0].Name != "errors" || !checks[0].Pass {

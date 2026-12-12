@@ -23,7 +23,6 @@ import (
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
-	"github.com/MoloF/pocketbook/pkg/kafkax"
 )
 
 const (
@@ -174,6 +173,34 @@ type config struct {
 	// after wallet-service.
 	SettlementPath string
 	SettlementAddr string
+	// PlayerPath is the binary of player-service, PlayerAddr the address of
+	// its /healthz and /metrics and PlayerGRPCAddr the one of its gRPC API,
+	// which BFF calls. A profile with bets starts it before BFF.
+	PlayerPath     string
+	PlayerAddr     string
+	PlayerGRPCAddr string
+	// PlayerDSN, PlayerMasterKey and PlayerIndexKey are the secrets of
+	// player-service, its connection string and the two secrets of its keys:
+	// only it is given them.
+	PlayerDSN       string
+	PlayerMasterKey string
+	PlayerIndexKey  string
+	// RealmAdminSecret is the secret of the service account BFF makes and
+	// removes the logins of the players with: only BFF is given it.
+	RealmAdminSecret string
+	// RealmSigninSecret is the secret of the client BFF signs a player in
+	// through, by its player_id; only BFF is given it.
+	RealmSigninSecret string
+	// ComposeFile and EnvFile are those of the stand: the canary reads the
+	// database of Keycloak in its container through docker compose.
+	ComposeFile string
+	EnvFile     string
+	// CanaryDSN is the account of the stand, to PostgreSQL directly: the
+	// canary copies every table with it at the end of a run.
+	CanaryDSN string
+	// SpansDir is where the Collector writes every span, which the canary
+	// searches (deploy/compose/otel-collector.yaml).
+	SpansDir string
 }
 
 // run does one load run: it starts the chain of the feed when the profile
@@ -194,6 +221,13 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		return false, err
 	}
 	placesBets := p.BetRate > 0
+	// On macOS the memory of every process is judged by its footprint,
+	// read apart from the samples for as long as the run lasts.
+	if footprintMeasured {
+		footprintCtx, stopFootprints := context.WithCancel(ctx)
+		defer stopFootprints()
+		go processFootprints.run(footprintCtx, readFootprint)
+	}
 	// The chain of the feed: feed-simulator and line-service. The rates of a
 	// profile are all set or all zero, so a run that places bets has a feed.
 	drivesChain := p.FeedRate > 0
@@ -291,6 +325,20 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		defer redis.close()
 	}
 
+	// The canary of the run: its marker, and where the spans of the run
+	// start in the files of the Collector, before any service of the run
+	// writes one.
+	var canary *canaryRun
+	if placesBets {
+		token, err := newRunToken()
+		if err != nil {
+			return false, err
+		}
+		if canary, err = startCanary(token, cfg.SpansDir); err != nil {
+			return false, err
+		}
+	}
+
 	// line-service first: it reads its line back from line.odds, and the
 	// harness reads the two topics from their ends before the feed starts,
 	// so that it sees every message of the run.
@@ -322,7 +370,7 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	if placesBets {
 		// The rates of a profile are all set or all zero, so the chain of
 		// the feed is up by now and the line has a reader.
-		bets, err = prepareBets(ctx, cfg, p, client, base, service, pool, chain, serviceStarted, logger)
+		bets, err = prepareBets(ctx, cfg, p, client, base, service, pool, chain, canary.token, serviceStarted, logger)
 		if err != nil {
 			return false, fmt.Errorf("%w; the log of the service is %s", err, serviceLog)
 		}
@@ -369,7 +417,7 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	k6Base, environ := serviceURL, k6Env(os.Environ())
 	if bets != nil {
 		k6Base = bets.bffURL
-		environ = append(environ, catalogUsersVariable+"="+catalogUsers(bets.realm, bets.catalogUsers))
+		environ = append(environ, catalogUsersVariable+"="+catalogUsers(bets.realm, bets.catalogUsers), catalogBrandVariable+"="+bets.realm.brand)
 	}
 	k6, err := startChild(k6Log, stopGrace, environ, cfg.K6Path, k6Args(cfg, p, k6Base, summaryPath)...)
 	if err != nil {
@@ -397,6 +445,8 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		abandoned = "the service exited during the run: " + service.ending()
 	case bets != nil && bets.bff.hasExited():
 		abandoned = "BFF exited during the run: " + bets.bff.ending()
+	case bets != nil && bets.player.hasExited():
+		abandoned = "player-service exited during the run: " + bets.player.ending()
 	case rt != nil && rt.child.hasExited():
 		abandoned = "realtime-service exited during the run: " + rt.child.ending()
 	case settlement != nil && settlement.hasExited():
@@ -433,7 +483,7 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	// check.
 	failedSamples := seen.failed
 	if bets != nil && loadEnded {
-		last, err := lastSample(ctx, client, checkWait(cfg.ReconcileEvery), loadStarted, serviceStarted, serviceURL+"/metrics")
+		last, err := lastSample(ctx, client, checkWait(cfg.ReconcileEvery), loadStarted, serviceStarted, serviceURL+"/metrics", filepath.Base(cfg.ServicePath))
 		switch {
 		case ctx.Err() != nil:
 			abandoned, loadEnded = errInterrupted.Error(), false
@@ -453,9 +503,21 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	// its database.
 	var betsMeasured *betsOutcome
 	var betFailures []string
+	var playersMeasured *playerMeasured
 	if bets != nil && loadEnded {
 		measured, failures := bets.judge(ctx)
 		betsMeasured, betFailures = &measured, failures
+		// The versions the calls of /me caused, in player.events and in the
+		// projection of wallet-service.
+		players, err := bets.me.judge(ctx, bets.playerWatch, bets.pool)
+		switch {
+		case errors.Is(err, errInterrupted):
+			abandoned, loadEnded = errInterrupted.Error(), false
+		case err != nil:
+			betFailures = append(betFailures, err.Error())
+		default:
+			playersMeasured = &players
+		}
 		// The check of the database is the work of the harness through
 		// wallet_load, and it came after the last sample of watch: one more
 		// sample of PgBouncer counts its transactions and its waits.
@@ -500,10 +562,16 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 			abandoned, loadEnded = errInterrupted.Error(), false
 		}
 	}
-	// BFF stops before the service it calls; settlement-service, which
+	// BFF stops before the services it calls; settlement-service, which
 	// calls nobody, with them.
 	if bets != nil {
 		bets.stopBFF()
+	}
+	// Nothing has asked player-service to stop yet: if it is gone, it
+	// crashed.
+	playerCrashed := bets != nil && bets.player != nil && bets.player.hasExited()
+	if bets != nil && bets.player != nil {
+		bets.player.halt()
 	}
 	// Nothing has asked settlement-service to stop yet: if it is gone, it
 	// crashed.
@@ -514,6 +582,25 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	service.halt()
 	if chain != nil {
 		chain.halt()
+	}
+
+	// The canary comes last, once every service has stopped and written its
+	// last line and span: what the run left is all there.
+	var searched *canaryOutcome
+	var canaryFailures []string
+	if canary != nil && loadEnded {
+		if !sleep(ctx, spansFlush) {
+			abandoned, loadEnded = errInterrupted.Error(), false
+		} else {
+			logs, err := serviceLogs(base)
+			if err != nil {
+				canaryFailures = append(canaryFailures, err.Error())
+			}
+			outcome, failures := canary.search(ctx, canarySourcesOf(cfg, bets, logs))
+			searched, canaryFailures = &outcome, append(canaryFailures, failures...)
+			logger.Printf("the canary searched %d sources in %d forms and found %d hits; the Collector wrote %s MiB of spans during the run",
+				len(outcome.Sources), outcome.Forms, outcome.Hits, number(float64(outcome.SpanBytesWritten)/bytesInMiB))
+		}
 	}
 
 	rep := report{
@@ -557,6 +644,20 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		for _, failure := range bets.bffFailures() {
 			fail("%s", failure)
 		}
+		switch {
+		case playerCrashed && !strings.HasPrefix(abandoned, "player-service exited"):
+			fail("player-service exited before the run asked it to stop: %s; its log is %s", bets.player.ending(), bets.playerLog)
+		case bets.player != nil && !playerCrashed && bets.player.exitCode() != 0:
+			fail("player-service did not stop cleanly within %s: %s; its log is %s", stopGrace, bets.player.ending(), bets.playerLog)
+		}
+		if loadEnded {
+			for _, failure := range bets.me.playerFailures() {
+				fail("%s", failure)
+			}
+		}
+	}
+	for _, failure := range canaryFailures {
+		fail("%s", failure)
 	}
 	if chain != nil {
 		if chain.failed > 0 {
@@ -611,6 +712,11 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		if err == nil && pools != nil {
 			measured.PgBouncer, err = measurePgBouncer(seen.pgbouncer)
 		}
+		if err == nil && playersMeasured != nil {
+			measured.Player = &playerOutcome{playerMeasured: *playersMeasured}
+			err = measured.Player.fromSamples(chainSamples, time.Duration(p.Duration))
+		}
+		measured.Canary = searched
 		if err != nil {
 			fail("%v", err)
 		} else {
@@ -634,12 +740,20 @@ type betRun struct {
 	events    *eventWatch
 	pool      *pgxpool.Pool
 	conn      *grpc.ClientConn
-	publisher *kafkax.Producer
 	stopWatch context.CancelFunc
 	watchDone chan struct{}
 	// restore is how long the service took to open to bets: from its start
 	// to SERVING on its gRPC health service.
 	restore time.Duration
+
+	// player is the process of player-service, playerLog its log;
+	// playerWatch reads player.events, me is the traffic of /me.
+	player      *child
+	playerLog   string
+	playerWatch *playerWatch
+	stopPlayers context.CancelFunc
+	playersDone chan struct{}
+	me          *meRun
 
 	// realm has the brand and the users of the run in Keycloak, and keeps
 	// their tokens fresh until stopRenew.
@@ -669,13 +783,14 @@ type betRun struct {
 }
 
 // prepareBets waits for the service to take bets, makes the brand and the
-// users of the run in Keycloak, starts BFF, connects to Kafka, begins to
-// read the events, seeds the players of the run and waits for a line to
-// place a bet against. pool is the harness's own pool of connections and
-// chain the chain of the feed, which samples BFF from then on. On an error
-// nothing is left open.
-func prepareBets(ctx context.Context, cfg config, p profile, client *http.Client, base string, service *child, pool *pgxpool.Pool, chain *chainRun, serviceStarted time.Time, logger *log.Logger) (prepared *betRun, err error) {
-	b := &betRun{pool: pool, bffLog: base + "-bff.log"}
+// users of the run in Keycloak, starts player-service and BFF, begins to
+// read the events, registers the players of the run with token as the
+// marker of their personal data, gives them their money and waits for a
+// line to place a bet against. pool is the harness's own pool of
+// connections and chain the chain of the feed, which samples BFF and
+// player-service from then on. On an error nothing is left open.
+func prepareBets(ctx context.Context, cfg config, p profile, client *http.Client, base string, service *child, pool *pgxpool.Pool, chain *chainRun, token string, serviceStarted time.Time, logger *log.Logger) (prepared *betRun, err error) {
+	b := &betRun{pool: pool, bffLog: base + "-bff.log", playerLog: base + "-player.log"}
 	defer func() {
 		if err != nil {
 			b.close()
@@ -692,34 +807,40 @@ func prepareBets(ctx context.Context, cfg config, p profile, client *http.Client
 		{cfg.KeycloakSecret, keycloakSecretVariable},
 		{cfg.BFFRedisPassword, bffRedisPasswordVariable},
 		{cfg.TicketKey, ticketKeyVariable},
+		{cfg.RealmAdminSecret, realmAdminSecretVariable},
+		{cfg.RealmSigninSecret, realmSigninSecretVariable},
+		{cfg.PlayerDSN, playerDSNVariable},
+		{cfg.PlayerMasterKey, playerMasterKeyVariable},
+		{cfg.PlayerIndexKey, playerIndexKeyVariable},
+		{cfg.CanaryDSN, canaryDSNVariable},
 	} {
 		if needed.value == "" {
 			return nil, fmt.Errorf("profile %s places bets through BFF and %s is not set: `make load` takes it from .env", p.Name, needed.variable)
 		}
 	}
 
-	// The brand of the run is an organization of the realm, and its players
-	// are users of it: BFF takes the player from the token and the brand
-	// from its organization. Two players are never published, so that the
-	// service does not know them; one player is the noisy one, one user
-	// reads as support, and k6 asks for the catalog as its own users.
-	b.realm = newRealm(cfg.KeycloakURL, cfg.KeycloakSecret, client)
+	// The brand of the run is an organization of the realm, and its users
+	// are members of it: BFF takes the player from the sub of the token,
+	// which is the user name, and the brand from its organization. Every
+	// player who registers signs up through BFF, which makes its login, once
+	// BFF runs, and signs in through BFF by its email (PR-100308): the
+	// players of the bets, the erasers, the noisy one, the users k6 asks for
+	// the catalog as and the probe of realtime-service. The harness makes the
+	// other users here, each an opaque login of a UUID v7 and nothing
+	// personal (PR-100303): two players who never register, so that the
+	// service does not know them, a user who reads as support and a member
+	// of staff of finance.
+	b.realm = newRealm(cfg.KeycloakURL, cfg.KeycloakSecret, cfg.RealmSigninSecret, client)
 	name := "run-" + time.Now().UTC().Format("20060102t150405")
 	users, err := b.realm.open(ctx, name, []userGroup{
-		{count: playerCount, path: playersGroup, prefix: "player"},
-		{count: strangerCount, path: playersGroup, prefix: "stranger"},
-		{count: 1, path: playersGroup, prefix: "noisy"},
-		{count: 1, path: supportsGroup, prefix: "support"},
-		{count: catalogUserCount(p.Rate), path: playersGroup, prefix: "catalog"},
-		{count: 1, path: playersGroup, prefix: "probe"},
-		{count: 1, path: financesGroup, prefix: "finance"},
+		{count: strangerCount, path: playersGroup},
+		{count: 1, path: supportsGroup},
+		{count: 1, path: financesGroup},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("the users of the run in Keycloak: %w", err)
 	}
-	players, strangers, noisy, support := users[0], users[1], users[2][0], users[3][0]
-	b.catalogUsers = users[4]
-	b.players, b.probe = players, users[5][0]
+	strangers, support, finance := users[0], users[1][0], users[2][0]
 	var renewCtx context.Context
 	renewCtx, b.stopRenew = context.WithCancel(context.Background())
 	b.renewDone = make(chan struct{})
@@ -741,6 +862,12 @@ func prepareBets(ctx context.Context, cfg config, p profile, client *http.Client
 	if err != nil {
 		return nil, err
 	}
+	// player-service before BFF, which calls it.
+	var playerMetricsURL string
+	if b.player, playerMetricsURL, err = startPlayer(ctx, cfg, client, b.playerLog, logger); err != nil {
+		return nil, err
+	}
+	chain.playerMetricsURL = playerMetricsURL
 	if b.bff, err = startChild(b.bffLog, stopGrace, bffEnv(cfg), cfg.BFFPath); err != nil {
 		return nil, err
 	}
@@ -751,9 +878,6 @@ func prepareBets(ctx context.Context, cfg config, p profile, client *http.Client
 	chain.bffMetricsURL = adminURL + "/metrics"
 	logger.Printf("BFF is up on %s, its log is %s", cfg.BFFAddr, b.bffLog)
 
-	if b.publisher, err = kafkax.NewProducer(kafkax.ProducerConfig{Brokers: []string{cfg.KafkaBroker}}); err != nil {
-		return nil, err
-	}
 	brand, err := uuid.Parse(b.realm.brand)
 	if err != nil {
 		return nil, fmt.Errorf("the organization of the run: %w", err)
@@ -768,16 +892,40 @@ func prepareBets(ctx context.Context, cfg config, p profile, client *http.Client
 		defer close(b.watchDone)
 		b.events.run(watchCtx)
 	}()
+	// player.events from its ends, before the first registration.
+	if b.playerWatch, err = startPlayerWatch(ctx, cfg.KafkaBroker, brand.String()); err != nil {
+		return nil, err
+	}
+	var playersCtx context.Context
+	playersCtx, b.stopPlayers = context.WithCancel(context.Background())
+	b.playersDone = make(chan struct{})
+	go func() {
+		defer close(b.playersDone)
+		b.playerWatch.run(playersCtx)
+	}()
 
 	b.bffClient = &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 2*betWorkers + noisyBurst}, Timeout: hangAfter}
-	api := &restWallet{url: bffURL, client: b.bffClient, realm: b.realm, support: support, finance: users[6][0]}
+	api := &restWallet{url: bffURL, client: b.bffClient, realm: b.realm, support: support, finance: finance}
+	tally := newBetTally()
+	b.realm.renewThrough(bffURL, tally)
+	catalogCount := catalogUserCount(p.Rate)
+	// The other players: the noisy one, the users of k6, the probe.
+	b.me = newMeRun(bffURL, b.bffClient, b.realm, brand, token, name, tally, 1+catalogCount+1)
+	if err := b.me.signUp(ctx); err != nil {
+		return nil, fmt.Errorf("sign the players of the run up: %w", err)
+	}
+	b.players = b.me.playerIDs()
+	others := b.me.otherIDs()
+	noisy := others[0]
+	b.catalogUsers, b.probe = others[1:1+catalogCount], others[1+catalogCount]
 	access := &probes{url: bffURL, client: b.bffClient, realm: b.realm, support: support, noisy: noisy}
-	b.load = newBetLoad(api, b.publisher, brand, chain.watch, uuids(players), uuids(strangers))
-	b.load.wallet, b.load.probes = api, access
+	b.load = newBetLoad(api, brand, chain.watch, uuids(b.players), uuids(strangers))
+	b.load.tally = tally
+	b.load.wallet, b.load.probes, b.load.me, b.load.pool = api, access, b.me, b.pool
 	if err := b.load.seed(ctx); err != nil {
 		return nil, fmt.Errorf("seed the players of the run: %w", err)
 	}
-	if err := waitForPlayers(ctx, b.pool, brand, playerCount); err != nil {
+	if err := waitForPlayers(ctx, b.pool, brand, b.me.registered()); err != nil {
 		return nil, err
 	}
 	// A bet needs a selection to be placed on: the first odds of the feed
@@ -884,8 +1032,16 @@ func (b *betRun) close() {
 	if b.events != nil {
 		b.events.stop()
 	}
-	if b.publisher != nil {
-		b.publisher.Close()
+	if b.stopPlayers != nil {
+		b.stopPlayers()
+		<-b.playersDone
+		b.stopPlayers = nil
+	}
+	if b.playerWatch != nil {
+		b.playerWatch.stop()
+	}
+	if b.player != nil {
+		b.player.halt()
 	}
 	if b.conn != nil {
 		_ = b.conn.Close()
@@ -991,7 +1147,7 @@ func watch(
 	defer limit.Stop()
 
 	takeOfService := func() *sample {
-		taken, err := takeSample(ctx, client, metricsURL, loadStarted, serviceStarted)
+		taken, err := takeSample(ctx, client, metricsURL, filepath.Base(cfg.ServicePath), loadStarted, serviceStarted)
 		if err != nil {
 			seen.failed++
 			logger.Printf("%s: sample failed: %v", time.Since(loadStarted).Round(time.Second), err)
@@ -1059,7 +1215,7 @@ func progress(service sample, chain *chainSample) string {
 }
 
 // takeSample reads the state of the service now.
-func takeSample(ctx context.Context, client *http.Client, metricsURL string, loadStarted, serviceStarted time.Time) (sample, error) {
+func takeSample(ctx context.Context, client *http.Client, metricsURL, program string, loadStarted, serviceStarted time.Time) (sample, error) {
 	at := time.Since(loadStarted)
 	state, err := scrape(ctx, client, metricsURL)
 	if err != nil {
@@ -1068,6 +1224,8 @@ func takeSample(ctx context.Context, client *http.Client, metricsURL string, loa
 	return sample{
 		At:             at,
 		RSSBytes:       state.RSSBytes,
+		FootprintBytes: processFootprints.of(program),
+		HeapInuseBytes: state.HeapInuseBytes,
 		Goroutines:     state.Goroutines,
 		Violations:     state.Violations,
 		ReconcileAge:   reconcileAge(time.Now(), state.LastReconcile, serviceStarted),
@@ -1097,7 +1255,7 @@ func checkWait(reconcileEvery time.Duration) time.Duration {
 
 // lastSample waits and then reads the state of the service once more. A
 // cancelled ctx ends the wait with its error.
-func lastSample(ctx context.Context, client *http.Client, wait time.Duration, loadStarted, serviceStarted time.Time, metricsURL string) (sample, error) {
+func lastSample(ctx context.Context, client *http.Client, wait time.Duration, loadStarted, serviceStarted time.Time, metricsURL, program string) (sample, error) {
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
@@ -1105,7 +1263,7 @@ func lastSample(ctx context.Context, client *http.Client, wait time.Duration, lo
 	case <-ctx.Done():
 		return sample{}, ctx.Err()
 	}
-	return takeSample(ctx, client, metricsURL, loadStarted, serviceStarted)
+	return takeSample(ctx, client, metricsURL, program, loadStarted, serviceStarted)
 }
 
 // reconcileAge returns how long before now the service last checked its
@@ -1193,9 +1351,10 @@ const (
 // never another.
 var secretVariables = []string{
 	serviceDSNVariable, workerDSNVariable, walletSettlementDSNVariable, loadDSNVariable, statsDSNVariable,
-	settlementDSNVariable,
+	settlementDSNVariable, playerDSNVariable, canaryDSNVariable,
 	lineRedisPasswordVariable, redisPasswordVariable,
-	keycloakSecretVariable, bffRedisPasswordVariable, ticketKeyVariable,
+	keycloakSecretVariable, bffRedisPasswordVariable, ticketKeyVariable, realmAdminSecretVariable, realmSigninSecretVariable,
+	playerMasterKeyVariable, playerIndexKeyVariable,
 }
 
 // poolsToWatch returns the pools of PgBouncer the connection strings of the
@@ -1214,9 +1373,11 @@ func poolsToWatch(cfg config, p profile) ([]poolKey, error) {
 		{cfg.WorkerDSN, workerDSNVariable},
 		{cfg.WalletSettlementDSN, walletSettlementDSNVariable},
 		{cfg.SettlementDSN, settlementDSNVariable},
+		{cfg.PlayerDSN, playerDSNVariable},
 		{cfg.LoadDSN, loadDSNVariable},
 	} {
-		withBets := use.variable == loadDSNVariable || use.variable == walletSettlementDSNVariable || use.variable == settlementDSNVariable
+		withBets := use.variable == loadDSNVariable || use.variable == walletSettlementDSNVariable ||
+			use.variable == settlementDSNVariable || use.variable == playerDSNVariable
 		if use.dsn == "" || (withBets && p.BetRate == 0) {
 			continue
 		}
@@ -1239,8 +1400,7 @@ func poolsToWatch(cfg config, p profile) ([]poolKey, error) {
 // password of Redis, which it does not touch, and with the service's own
 // variables set. Of two values for one variable the later wins.
 func serviceEnv(cfg config) []string {
-	env := append(withoutVariables(os.Environ(), loadDSNVariable, statsDSNVariable, settlementDSNVariable, lineRedisPasswordVariable, redisPasswordVariable,
-		keycloakSecretVariable, bffRedisPasswordVariable, ticketKeyVariable),
+	env := append(withoutVariables(os.Environ(), secretVariables...),
 		"WALLET_HTTP_ADDR="+cfg.ServiceAddr,
 		"WALLET_GRPC_ADDR="+cfg.ServiceGRPCAddr,
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="+cfg.TracesEndpoint,
@@ -1278,7 +1438,8 @@ func withoutVariables(environ []string, variables ...string) []string {
 }
 
 // k6Args is the command line of k6: baseURL is the service without bets,
-// BFF with them. The users k6 signs in with reach it in its environment.
+// BFF with them, through which k6 signs its users in. The users and their
+// brand reach it in its environment.
 func k6Args(cfg config, p profile, baseURL, summaryPath string) []string {
 	return []string{
 		"run",
@@ -1287,8 +1448,6 @@ func k6Args(cfg config, p profile, baseURL, summaryPath string) []string {
 		// k6 otherwise sends usage statistics to its vendor.
 		"--no-usage-report",
 		"--env", "BASE_URL=" + baseURL,
-		"--env", "TOKEN_URL=" + cfg.KeycloakURL + "/realms/" + realmName + "/protocol/openid-connect/token",
-		"--env", "CLIENT_ID=" + signInClient,
 		"--env", "RATE=" + strconv.Itoa(p.Rate),
 		"--env", "DURATION=" + time.Duration(p.Duration).String(),
 		"--env", "HANG_TIMEOUT=" + hangAfter.String(),

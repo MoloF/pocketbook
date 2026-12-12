@@ -427,7 +427,7 @@ func TestParseSettlementMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := settlementScraped{
-		RSSBytes: 28 * bytesInMiB, Goroutines: 61, WatchdogStalls: 2, OutboxAge: 0.3,
+		RSSBytes: 28 * bytesInMiB, HeapInuseBytes: 8 * bytesInMiB, Goroutines: 61, WatchdogStalls: 2, OutboxAge: 0.3,
 		ConsumerLag:  map[string]float64{settlementResultsGroup: 3, settlementBetsGroup: 5},
 		DeadLetters:  map[string]float64{settlementBetsGroup: 1},
 		PoolAcquired: 2, PoolMax: 10,

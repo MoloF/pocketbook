@@ -63,6 +63,8 @@ func (s sample) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		AtSeconds            float64            `json:"at_seconds"`
 		RSSMiB               float64            `json:"rss_mib"`
+		FootprintMiB         float64            `json:"footprint_mib,omitempty"`
+		HeapInuseMiB         float64            `json:"heap_inuse_mib"`
 		Goroutines           float64            `json:"goroutines"`
 		InvariantViolations  float64            `json:"ledger_invariant_violations"`
 		ReconcileAgeSeconds  float64            `json:"reconcile_age_seconds"`
@@ -77,6 +79,8 @@ func (s sample) MarshalJSON() ([]byte, error) {
 	}{
 		AtSeconds:            rounded(s.At.Seconds()),
 		RSSMiB:               rounded(s.RSSBytes / bytesInMiB),
+		FootprintMiB:         rounded(s.FootprintBytes / bytesInMiB),
+		HeapInuseMiB:         rounded(s.HeapInuseBytes / bytesInMiB),
 		Goroutines:           s.Goroutines,
 		InvariantViolations:  s.Violations,
 		ReconcileAgeSeconds:  rounded(s.ReconcileAge.Seconds()),
@@ -96,6 +100,8 @@ func (s chainSample) MarshalJSON() ([]byte, error) {
 		AtSeconds float64 `json:"at_seconds"`
 		// line-service.
 		LineRSSMiB         float64 `json:"line_rss_mib"`
+		LineFootprintMiB   float64 `json:"line_footprint_mib,omitempty"`
+		LineHeapInuseMiB   float64 `json:"line_heap_inuse_mib"`
 		LineGoroutines     float64 `json:"line_goroutines"`
 		LineSelections     float64 `json:"line_selections"`
 		LineWatchdogStalls float64 `json:"line_watchdog_stalls"`
@@ -103,11 +109,15 @@ func (s chainSample) MarshalJSON() ([]byte, error) {
 		CatalogAgeSeconds  float64 `json:"catalog_age_seconds"`
 		// feed-simulator.
 		FeedRSSMiB         float64 `json:"feed_rss_mib"`
+		FeedFootprintMiB   float64 `json:"feed_footprint_mib,omitempty"`
+		FeedHeapInuseMiB   float64 `json:"feed_heap_inuse_mib"`
 		FeedGoroutines     float64 `json:"feed_goroutines"`
 		FeedWatchdogStalls float64 `json:"feed_watchdog_stalls"`
 		// The shared Redis of the stand.
 		RedisUsedMemoryMiB float64 `json:"redis_used_memory_mib"`
 		// BFF, once it runs.
+		BFFFootprintMiB   *float64 `json:"bff_footprint_mib,omitempty"`
+		BFFHeapInuseMiB   *float64 `json:"bff_heap_inuse_mib,omitempty"`
 		BFFRSSMiB         *float64 `json:"bff_rss_mib,omitempty"`
 		BFFGoroutines     *float64 `json:"bff_goroutines,omitempty"`
 		BFFWatchdogStalls *float64 `json:"bff_watchdog_stalls,omitempty"`
@@ -116,6 +126,8 @@ func (s chainSample) MarshalJSON() ([]byte, error) {
 		BFFRateLimitFailures *float64 `json:"bff_rate_limit_failures,omitempty"`
 		BFFRedisPoolTimeouts *float64 `json:"bff_redis_pool_timeouts,omitempty"`
 		// realtime-service, once it runs.
+		RealtimeFootprintMiB    *float64 `json:"realtime_footprint_mib,omitempty"`
+		RealtimeHeapInuseMiB    *float64 `json:"realtime_heap_inuse_mib,omitempty"`
 		RealtimeRSSMiB          *float64 `json:"realtime_rss_mib,omitempty"`
 		RealtimeGoroutines      *float64 `json:"realtime_goroutines,omitempty"`
 		RealtimeConnections     *float64 `json:"realtime_connections,omitempty"`
@@ -124,31 +136,51 @@ func (s chainSample) MarshalJSON() ([]byte, error) {
 		RealtimeMessagesSkipped *float64 `json:"realtime_messages_skipped,omitempty"`
 		RealtimeWatchdogStalls  *float64 `json:"realtime_watchdog_stalls,omitempty"`
 		// settlement-service, once it runs.
+		SettlementFootprintMiB   *float64           `json:"settlement_footprint_mib,omitempty"`
+		SettlementHeapInuseMiB   *float64           `json:"settlement_heap_inuse_mib,omitempty"`
 		SettlementRSSMiB         *float64           `json:"settlement_rss_mib,omitempty"`
 		SettlementGoroutines     *float64           `json:"settlement_goroutines,omitempty"`
 		SettlementOutboxAge      *float64           `json:"settlement_outbox_oldest_age_seconds,omitempty"`
 		SettlementPoolInUse      *float64           `json:"settlement_pool_in_use,omitempty"`
 		SettlementWatchdogStalls *float64           `json:"settlement_watchdog_stalls,omitempty"`
 		SettlementConsumerLag    map[string]float64 `json:"settlement_consumer_lag,omitempty"`
+		// player-service, once it runs.
+		PlayerRSSMiB          *float64 `json:"player_rss_mib,omitempty"`
+		PlayerFootprintMiB    *float64 `json:"player_footprint_mib,omitempty"`
+		PlayerHeapInuseMiB    *float64 `json:"player_heap_inuse_mib,omitempty"`
+		PlayerHeapAllocMiB    *float64 `json:"player_heap_alloc_mib,omitempty"`
+		PlayerGoroutines      *float64 `json:"player_goroutines,omitempty"`
+		PlayerOutboxAge       *float64 `json:"player_outbox_oldest_age_seconds,omitempty"`
+		PlayerPoolInUse       *float64 `json:"player_pool_in_use,omitempty"`
+		PlayerPoolWaitSeconds *float64 `json:"player_pool_acquire_wait_seconds,omitempty"`
+		PlayerWatchdogStalls  *float64 `json:"player_watchdog_stalls,omitempty"`
 	}{
 		AtSeconds:                rounded(s.At.Seconds()),
 		LineRSSMiB:               rounded(s.Line.RSSBytes / bytesInMiB),
+		LineFootprintMiB:         rounded(s.Line.FootprintBytes / bytesInMiB),
+		LineHeapInuseMiB:         rounded(s.Line.HeapInuseBytes / bytesInMiB),
 		LineGoroutines:           s.Line.Goroutines,
 		LineSelections:           s.Line.Selections,
 		LineWatchdogStalls:       s.Line.WatchdogStalls,
 		LineConsumerLag:          s.Line.ConsumerLag,
 		CatalogAgeSeconds:        rounded(s.CatalogAge.Seconds()),
 		FeedRSSMiB:               rounded(s.Feed.RSSBytes / bytesInMiB),
+		FeedFootprintMiB:         rounded(s.Feed.FootprintBytes / bytesInMiB),
+		FeedHeapInuseMiB:         rounded(s.Feed.HeapInuseBytes / bytesInMiB),
 		FeedGoroutines:           s.Feed.Goroutines,
 		FeedWatchdogStalls:       s.Feed.WatchdogStalls,
 		RedisUsedMemoryMiB:       rounded(s.RedisUsedMemoryBytes / bytesInMiB),
 		BFFRSSMiB:                bffValue(s.BFF, func(b bffScraped) float64 { return rounded(b.RSSBytes / bytesInMiB) }),
+		BFFFootprintMiB:          measured(bffValue(s.BFF, func(b bffScraped) float64 { return rounded(b.FootprintBytes / bytesInMiB) })),
+		BFFHeapInuseMiB:          bffValue(s.BFF, func(b bffScraped) float64 { return rounded(b.HeapInuseBytes / bytesInMiB) }),
 		BFFGoroutines:            bffValue(s.BFF, func(b bffScraped) float64 { return b.Goroutines }),
 		BFFWatchdogStalls:        bffValue(s.BFF, func(b bffScraped) float64 { return b.WatchdogStalls }),
 		BFFRedisInUse:            bffValue(s.BFF, func(b bffScraped) float64 { return b.RedisInUse }),
 		BFFRateLimitFailures:     bffValue(s.BFF, func(b bffScraped) float64 { return b.RateLimitFailures }),
 		BFFRedisPoolTimeouts:     bffValue(s.BFF, func(b bffScraped) float64 { return b.PoolTimeouts }),
 		RealtimeRSSMiB:           realtimeValue(s.Realtime, func(r realtimeScraped) float64 { return rounded(r.RSSBytes / bytesInMiB) }),
+		RealtimeFootprintMiB:     measured(realtimeValue(s.Realtime, func(r realtimeScraped) float64 { return rounded(r.FootprintBytes / bytesInMiB) })),
+		RealtimeHeapInuseMiB:     realtimeValue(s.Realtime, func(r realtimeScraped) float64 { return rounded(r.HeapInuseBytes / bytesInMiB) }),
 		RealtimeGoroutines:       realtimeValue(s.Realtime, func(r realtimeScraped) float64 { return r.Goroutines }),
 		RealtimeConnections:      realtimeValue(s.Realtime, func(r realtimeScraped) float64 { return r.Connections }),
 		RealtimeLineSelections:   realtimeValue(s.Realtime, func(r realtimeScraped) float64 { return r.LineSelections }),
@@ -156,12 +188,33 @@ func (s chainSample) MarshalJSON() ([]byte, error) {
 		RealtimeMessagesSkipped:  realtimeValue(s.Realtime, func(r realtimeScraped) float64 { return r.Skipped }),
 		RealtimeWatchdogStalls:   realtimeValue(s.Realtime, func(r realtimeScraped) float64 { return r.WatchdogStalls }),
 		SettlementRSSMiB:         settlementValue(s.Settlement, func(st settlementScraped) float64 { return rounded(st.RSSBytes / bytesInMiB) }),
+		SettlementFootprintMiB:   measured(settlementValue(s.Settlement, func(st settlementScraped) float64 { return rounded(st.FootprintBytes / bytesInMiB) })),
+		SettlementHeapInuseMiB:   settlementValue(s.Settlement, func(st settlementScraped) float64 { return rounded(st.HeapInuseBytes / bytesInMiB) }),
 		SettlementGoroutines:     settlementValue(s.Settlement, func(st settlementScraped) float64 { return st.Goroutines }),
 		SettlementOutboxAge:      settlementValue(s.Settlement, func(st settlementScraped) float64 { return rounded(st.OutboxAge) }),
 		SettlementPoolInUse:      settlementValue(s.Settlement, func(st settlementScraped) float64 { return st.PoolAcquired }),
 		SettlementWatchdogStalls: settlementValue(s.Settlement, func(st settlementScraped) float64 { return st.WatchdogStalls }),
 		SettlementConsumerLag:    settlementLags(s.Settlement),
+		PlayerRSSMiB:             playerValue(s.Player, func(p playerScraped) float64 { return rounded(p.RSSBytes / bytesInMiB) }),
+		PlayerFootprintMiB:       measured(playerValue(s.Player, func(p playerScraped) float64 { return rounded(p.FootprintBytes / bytesInMiB) })),
+		PlayerHeapInuseMiB:       playerValue(s.Player, func(p playerScraped) float64 { return rounded(p.HeapInuseBytes / bytesInMiB) }),
+		PlayerHeapAllocMiB:       playerValue(s.Player, func(p playerScraped) float64 { return rounded(p.HeapAllocBytes / bytesInMiB) }),
+		PlayerGoroutines:         playerValue(s.Player, func(p playerScraped) float64 { return p.Goroutines }),
+		PlayerOutboxAge:          playerValue(s.Player, func(p playerScraped) float64 { return rounded(p.OutboxAge) }),
+		PlayerPoolInUse:          playerValue(s.Player, func(p playerScraped) float64 { return p.PoolAcquired }),
+		PlayerPoolWaitSeconds:    playerValue(s.Player, func(p playerScraped) float64 { return rounded(p.PoolWaitSeconds) }),
+		PlayerWatchdogStalls:     playerValue(s.Player, func(p playerScraped) float64 { return p.WatchdogStalls }),
 	})
+}
+
+// playerValue is a value of a sample of player-service, nil when it did not
+// run.
+func playerValue(p *playerScraped, value func(playerScraped) float64) *float64 {
+	if p == nil {
+		return nil
+	}
+	v := value(*p)
+	return &v
 }
 
 // settlementValue is a value of a sample of settlement-service, nil when it
@@ -262,7 +315,7 @@ func (r report) markdown() string {
 	// With bets every request goes through BFF.
 	if r.BetRate > 0 {
 		fmt.Fprintf(&b, "- Load: GET /catalog/events of BFF at %d requests/s for %s\n", r.Rate, time.Duration(r.Duration))
-		fmt.Fprintf(&b, "- Bets: %d POST /bets/s through BFF against the line of line-service, %d players of Keycloak in %s; the harness publishes the players\n",
+		fmt.Fprintf(&b, "- Bets: %d POST /bets/s through BFF against the line of line-service, %d players of Keycloak in %s, registered in player-service through BFF\n",
 			r.BetRate, playerCount, strings.Join(scenarioCurrencies, ", "))
 	} else {
 		fmt.Fprintf(&b, "- Load: GET /healthz at %d requests/s for %s\n", r.Rate, time.Duration(r.Duration))
@@ -295,8 +348,7 @@ func (r report) markdown() string {
 		fmt.Fprintf(&b, "| Requests k6 could not start | %d |\n", o.Dropped)
 		fmt.Fprintf(&b, "| Latency p50 / p95 / p99 / worst, ms | %s / %s / %s / %s |\n",
 			number(o.LatencyMs.P50), number(o.LatencyMs.P95), number(o.LatencyMs.P99), number(o.LatencyMs.Worst))
-		fmt.Fprintf(&b, "| RSS of wallet-service | slope %s MiB/min, peak %s MiB |\n",
-			number(o.RSSSlopeMiBPerMin), number(o.RSSPeakMiB))
+		memoryRows(&b, "wallet-service", o.memoryOutcome)
 		fmt.Fprintf(&b, "| Goroutines of wallet-service | slope %s per minute, peak %s |\n",
 			number(o.GoroutinesSlopePerMin), number(o.GoroutinesPeak))
 		fmt.Fprintf(&b, "| Ledger invariant violations, highest in a sample | %s |\n", number(o.InvariantViolations))
@@ -336,7 +388,7 @@ func (r report) markdown() string {
 			fmt.Fprintf(&b, "| Calls answered ABORTED while another call of their key ran | %d |\n", bets.Aborted)
 			fmt.Fprintf(&b, "| Bets the harness could not start | %d |\n", bets.Dropped)
 			fmt.Fprintf(&b, "| Reads, deposits | %d, %d |\n", bets.Reads, bets.Deposits)
-			fmt.Fprintf(&b, "| States of the players published | %d |\n", bets.PlayerStates)
+			fmt.Fprintf(&b, "| Limits the players set through BFF | %d |\n", bets.PlayerStates)
 			fmt.Fprintf(&b, "| Errors | %d |\n", bets.Errors)
 			if bets.FirstError != "" {
 				fmt.Fprintf(&b, "| First error | %s |\n", bets.FirstError)
@@ -371,7 +423,7 @@ func (r report) markdown() string {
 				fmt.Fprintf(&b, "| Answered 401, 403, and 429 to the noisy player | %d, %d, %d |\n", bets.Unauthorized, bets.Forbidden, bets.RateLimited)
 				fmt.Fprintf(&b, "| 429 to anyone else | %d |\n", bets.RateLimitedUnexpected)
 			}
-			fmt.Fprintf(&b, "| RSS slope / peak | %s MiB/min / %s MiB |\n", number(bff.RSSSlopeMiBPerMin), number(bff.RSSPeakMiB))
+			memoryRows(&b, "BFF", bff.memoryOutcome)
 			fmt.Fprintf(&b, "| Goroutines slope / peak | %s per min / %s |\n", number(bff.GoroutinesSlopePerMin), number(bff.GoroutinesPeak))
 			fmt.Fprintf(&b, "| Watchdog stalls | %s |\n", number(bff.WatchdogStalls))
 			fmt.Fprintf(&b, "| Pool of Redis in use, highest share | %s%% |\n", number(bff.RedisPoolPeakShare*100))
@@ -379,7 +431,8 @@ func (r report) markdown() string {
 				number(bff.RateLimitFailures), number(bff.RedisPoolTimeouts))
 			b.WriteString("\nEvery request of the bets goes through BFF with the token of a player of the\n")
 			b.WriteString("run, and k6 asks BFF for the catalog. Once a second a request without a token\n")
-			b.WriteString("must get 401 and one of the support user to a route of players 403; every few\n")
+			b.WriteString("must get 401, and two of the support user to routes of players, the balance and\n")
+			b.WriteString("the profile, 403; every few\n")
 			b.WriteString("seconds the noisy player sends more than its limit of a second, four at a time, and must\n")
 			b.WriteString("get 429 for some of it. A 429 to anyone else counts against its budget.\n")
 		}
@@ -387,7 +440,7 @@ func (r report) markdown() string {
 		if r := o.Realtime; r != nil {
 			b.WriteString("\n## Realtime\n\n")
 			b.WriteString("| What | Value |\n| --- | --- |\n")
-			fmt.Fprintf(&b, "| RSS slope / peak | %s MiB/min / %s MiB |\n", number(r.RSSSlopeMiBPerMin), number(r.RSSPeakMiB))
+			memoryRows(&b, "realtime-service", r.memoryOutcome)
 			fmt.Fprintf(&b, "| Goroutines slope / peak | %s per min / %s |\n", number(r.GoroutinesSlopePerMin), number(r.GoroutinesPeak))
 			fmt.Fprintf(&b, "| Goroutines before the clients, once they had gone, excess | %s, %s, %s |\n",
 				number(r.GoroutinesBaseline), number(r.GoroutinesEnd), number(r.GoroutinesEndExcess))
@@ -438,7 +491,7 @@ func (r report) markdown() string {
 			}
 			fmt.Fprintf(&b, "| Result to BetSettlementApplied p50 / p95 / p99 / worst, ms | %s / %s / %s / %s |\n",
 				number(st.LatencyMs.P50), number(st.LatencyMs.P95), number(st.LatencyMs.P99), number(st.LatencyMs.Worst))
-			fmt.Fprintf(&b, "| RSS of settlement-service | slope %s MiB/min, peak %s MiB |\n", number(st.RSSSlopeMiBPerMin), number(st.RSSPeakMiB))
+			memoryRows(&b, "settlement-service", st.memoryOutcome)
 			fmt.Fprintf(&b, "| Goroutines of settlement-service | slope %s per minute, peak %s |\n", number(st.GoroutinesSlopePerMin), number(st.GoroutinesPeak))
 			fmt.Fprintf(&b, "| Oldest event waiting in its outbox, worst sample | %s s |\n", number(st.OutboxAgeWorstS))
 			fmt.Fprintf(&b, "| Watchdog stalls of settlement-service | %s |\n", number(st.WatchdogStalls))
@@ -455,6 +508,60 @@ func (r report) markdown() string {
 			b.WriteString("settled by the latest version of its result or voided, and its money in the\n")
 			b.WriteString("ledger, on the cash and the debt of its player, must be the target of that\n")
 			b.WriteString("version: its payout, or its stake for a void.\n")
+		}
+
+		if pl := o.Player; pl != nil {
+			b.WriteString("\n## Players\n\n")
+			b.WriteString("| What | Value |\n| --- | --- |\n")
+			fmt.Fprintf(&b, "| Players registered, erased | %d, %d |\n", pl.Registered, pl.Erased)
+			fmt.Fprintf(&b, "| Limits set, of them changed; profiles read | %d, %d; %d |\n", pl.LimitsSet, pl.LimitChanges, pl.Reads)
+			fmt.Fprintf(&b, "| /me latency p50 / p95 / p99 / worst, ms | %s / %s / %s / %s |\n",
+				number(pl.LatencyMs.P50), number(pl.LatencyMs.P95), number(pl.LatencyMs.P99), number(pl.LatencyMs.Worst))
+			fmt.Fprintf(&b, "| Sign-ins by an email through BFF; their latency p50 / p95 / p99 / worst, ms | %d; %s / %s / %s / %s |\n",
+				pl.SignIns, number(pl.SigninLatencyMs.P50), number(pl.SigninLatencyMs.P95), number(pl.SigninLatencyMs.P99), number(pl.SigninLatencyMs.Worst))
+			fmt.Fprintf(&b, "| Versions of the players caused, lost in player.events | %d, %d |\n", pl.EventsExpected, pl.EventsLost)
+			fmt.Fprintf(&b, "| Players the projection of wallet-service holds otherwise | %d |\n", pl.ProjectionMismatches)
+			if pl.FirstProblem != "" {
+				fmt.Fprintf(&b, "| First problem of the players | %s |\n", pl.FirstProblem)
+			}
+			memoryRows(&b, "player-service", pl.memoryOutcome)
+			fmt.Fprintf(&b, "| Goroutines of player-service | slope %s per minute, peak %s |\n", number(pl.GoroutinesSlopePerMin), number(pl.GoroutinesPeak))
+			fmt.Fprintf(&b, "| Oldest event waiting in its outbox, worst sample | %s s |\n", number(pl.OutboxAgeWorstS))
+			fmt.Fprintf(&b, "| Pool %s in use, highest share; acquires waited in all | %s%%; %s s |\n", playerPool, number(pl.PoolPeakShare*100), number(pl.PoolAcquireWaitS))
+			fmt.Fprintf(&b, "| Watchdog stalls of player-service | %s |\n", number(pl.WatchdogStalls))
+			b.WriteString("\nEvery player of the run signs up through BFF with a name, an email and a\n")
+			b.WriteString("document that carry the marker of the run, and gets a login in Keycloak that\n")
+			b.WriteString("holds none of them; it signs in through BFF by its email and renews its\n")
+			b.WriteString("tokens through BFF. At the rate of the players one sets a daily limit,\n")
+			b.WriteString("sometimes the one it has, another reads its profile, which must be the one\n")
+			b.WriteString("it registered, and a third signs in. Halfway through, five players of their own bet and erase\n")
+			b.WriteString("themselves: then a bet of theirs is refused PLAYER_BLOCKED, their profile and\n")
+			b.WriteString("their login are gone and a sign-in by their email is refused. Every version\n")
+			b.WriteString("the calls caused must reach player.events, and the projection of\n")
+			b.WriteString("wallet-service must hold every player at its version, erased or not, with\n")
+			b.WriteString("its limit.\n")
+		}
+
+		if c := o.Canary; c != nil {
+			b.WriteString("\n## Canary\n\n")
+			fmt.Fprintf(&b, "The marker of the run, in %d forms, found %d times; the Collector wrote %s MiB of spans during the run, %d frames of them with spans of player-service.\n\n",
+				c.Forms, c.Hits, number(float64(c.SpanBytesWritten)/bytesInMiB), c.PlayerSpanFrames)
+			b.WriteString("| Source | Bytes | Items |\n| --- | --- | --- |\n")
+			for _, source := range c.Sources {
+				fmt.Fprintf(&b, "| %s | %d | %d |\n", source.Name, source.Bytes, source.Items)
+			}
+			if len(c.Shown) > 0 {
+				b.WriteString("\n| Hit: source | Form |\n| --- | --- |\n")
+				for _, hit := range c.Shown {
+					fmt.Fprintf(&b, "| %s | %s |\n", hit.Source, hit.Form)
+				}
+			}
+			b.WriteString("\nOnce the services have stopped, the canary searches the logs of the services,\n")
+			b.WriteString("every span the Collector wrote during the run, every message of every topic\n")
+			b.WriteString("of Kafka and every row of every table of every schema for the marker of the\n")
+			b.WriteString("personal data of the run: as it is, in hex and in base64 at each of its three\n")
+			b.WriteString("places in a group of three bytes. An item is a line, a frame of spans, a\n")
+			b.WriteString("message or a row. A source with nothing in it fails the run.\n")
 		}
 
 		if chain := o.Chain; chain != nil {
@@ -485,12 +592,10 @@ func (r report) markdown() string {
 				fmt.Fprintf(&b, "| First mismatch | %s |\n", chain.Mismatches[0])
 			}
 			fmt.Fprintf(&b, "| Memory of the Redis of the stand, highest in a sample | %s MiB |\n", number(chain.RedisUsedMemoryPeakMiB))
-			fmt.Fprintf(&b, "| RSS of line-service | slope %s MiB/min, peak %s MiB |\n",
-				number(chain.LineRSSSlopeMiBPerMin), number(chain.LineRSSPeakMiB))
+			memoryRows(&b, "line-service", chain.LineMemory)
 			fmt.Fprintf(&b, "| Goroutines of line-service | slope %s per minute, peak %s |\n",
 				number(chain.LineGoroutinesSlopePerMin), number(chain.LineGoroutinesPeak))
-			fmt.Fprintf(&b, "| RSS of feed-simulator | slope %s MiB/min, peak %s MiB |\n",
-				number(chain.FeedRSSSlopeMiBPerMin), number(chain.FeedRSSPeakMiB))
+			memoryRows(&b, "feed-simulator", chain.FeedMemory)
 			fmt.Fprintf(&b, "| Goroutines of feed-simulator | slope %s per minute, peak %s |\n",
 				number(chain.FeedGoroutinesSlopePerMin), number(chain.FeedGoroutinesPeak))
 			fmt.Fprintf(&b, "| Watchdog stalls of line-service, of feed-simulator | %s, %s |\n",
@@ -600,4 +705,30 @@ func rounded(value float64) float64 {
 		return 0
 	}
 	return r
+}
+
+// memoryRows writes the rows of the memory of a process in a table of two
+// columns: the memory judged, its physical footprint on macOS and its RSS on
+// Linux, its RSS beside it on macOS, which has no budget there, and the heap
+// in use of its Go runtime (PR-100308).
+func memoryRows(b *strings.Builder, process string, m memoryOutcome) {
+	if footprintMeasured {
+		fmt.Fprintf(b, "| Physical footprint of %s | slope %s MiB/min, peak %s MiB |\n", process, number(m.MemorySlopeMiBPerMin), number(m.MemoryPeakMiB))
+		fmt.Fprintf(b, "| RSS of %s, no budget on macOS | slope %s MiB/min, peak %s MiB |\n", process, number(m.RSSSlopeMiBPerMin), number(m.RSSPeakMiB))
+	} else {
+		fmt.Fprintf(b, "| RSS of %s | slope %s MiB/min, peak %s MiB |\n", process, number(m.MemorySlopeMiBPerMin), number(m.MemoryPeakMiB))
+	}
+	fmt.Fprintf(b, "| Heap in use of %s | slope %s MiB/min, peak %s MiB |\n", process, number(m.HeapSlopeMiBPerMin), number(m.HeapPeakMiB))
+	if m.MissingFootprints > 0 {
+		fmt.Fprintf(b, "| Samples of %s without a footprint | %d |\n", process, m.MissingFootprints)
+	}
+}
+
+// measured drops a value of a process that is zero: a footprint is read on
+// macOS alone, and a report of Linux has none.
+func measured(value *float64) *float64 {
+	if value == nil || *value == 0 {
+		return nil
+	}
+	return value
 }

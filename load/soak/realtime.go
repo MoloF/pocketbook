@@ -1182,7 +1182,13 @@ func stamp() string {
 // realtimeScraped is what one reading of the /metrics of realtime-service
 // says.
 type realtimeScraped struct {
-	RSSBytes       float64
+	RSSBytes float64
+	// FootprintBytes is the physical footprint of the process on macOS, read
+	// apart from /metrics (footprint.go); zero elsewhere.
+	FootprintBytes float64
+	// HeapInuseBytes is go_memstats_heap_inuse_bytes: the spans of the heap
+	// of the Go runtime in use.
+	HeapInuseBytes float64
 	Goroutines     float64
 	Connections    float64
 	LineSelections float64
@@ -1214,6 +1220,7 @@ func parseRealtimeMetrics(body io.Reader) (realtimeScraped, error) {
 		into *float64
 	}{
 		{"process_resident_memory_bytes", &state.RSSBytes},
+		{"go_memstats_heap_inuse_bytes", &state.HeapInuseBytes},
 		{"go_goroutines", &state.Goroutines},
 		{"realtime_connections", &state.Connections},
 		{"line_selections", &state.LineSelections},

@@ -33,8 +33,14 @@ func answers(ctx context.Context, client *http.Client, url string) error {
 
 // scraped is what one reading of /metrics says about the service.
 type scraped struct {
-	RSSBytes   float64
-	Goroutines float64
+	RSSBytes float64
+	// FootprintBytes is the physical footprint of the process on macOS, read
+	// apart from /metrics (footprint.go); zero elsewhere.
+	FootprintBytes float64
+	// HeapInuseBytes is go_memstats_heap_inuse_bytes: the spans of the heap
+	// of the Go runtime in use.
+	HeapInuseBytes float64
+	Goroutines     float64
 	// Violations is ledger_invariant_violations.
 	Violations float64
 	// LastReconcile is ledger_reconcile_last_success_timestamp_seconds:
@@ -68,8 +74,14 @@ type scraped struct {
 
 // lineScraped is what one reading of the /metrics of line-service says.
 type lineScraped struct {
-	RSSBytes   float64
-	Goroutines float64
+	RSSBytes float64
+	// FootprintBytes is the physical footprint of the process on macOS, read
+	// apart from /metrics (footprint.go); zero elsewhere.
+	FootprintBytes float64
+	// HeapInuseBytes is go_memstats_heap_inuse_bytes: the spans of the heap
+	// of the Go runtime in use.
+	HeapInuseBytes float64
+	Goroutines     float64
 	// Selections is line_selections: what the line holds in memory.
 	Selections float64
 	// WatchdogStalls is watchdog_stalls_total, summed over the loops.
@@ -86,7 +98,13 @@ type lineScraped struct {
 
 // feedScraped is what one reading of the /metrics of feed-simulator says.
 type feedScraped struct {
-	RSSBytes       float64
+	RSSBytes float64
+	// FootprintBytes is the physical footprint of the process on macOS, read
+	// apart from /metrics (footprint.go); zero elsewhere.
+	FootprintBytes float64
+	// HeapInuseBytes is go_memstats_heap_inuse_bytes: the spans of the heap
+	// of the Go runtime in use.
+	HeapInuseBytes float64
 	Goroutines     float64
 	WatchdogStalls float64
 }
@@ -207,6 +225,7 @@ func parseMetrics(body io.Reader) (scraped, error) {
 		into *float64
 	}{
 		{"process_resident_memory_bytes", &state.RSSBytes},
+		{"go_memstats_heap_inuse_bytes", &state.HeapInuseBytes},
 		{"go_goroutines", &state.Goroutines},
 		{"ledger_invariant_violations", &state.Violations},
 		{"ledger_reconcile_last_success_timestamp_seconds", &state.LastReconcile},
@@ -268,6 +287,7 @@ func parseLineMetrics(body io.Reader) (lineScraped, error) {
 		into *float64
 	}{
 		{"process_resident_memory_bytes", &state.RSSBytes},
+		{"go_memstats_heap_inuse_bytes", &state.HeapInuseBytes},
 		{"go_goroutines", &state.Goroutines},
 		{"line_selections", &state.Selections},
 		{"catalog_synced_timestamp_seconds", &state.CatalogSynced},
@@ -298,6 +318,7 @@ func parseFeedMetrics(body io.Reader) (feedScraped, error) {
 		into *float64
 	}{
 		{"process_resident_memory_bytes", &state.RSSBytes},
+		{"go_memstats_heap_inuse_bytes", &state.HeapInuseBytes},
 		{"go_goroutines", &state.Goroutines},
 	} {
 		if *read.into, err = gauge(families, read.name); err != nil {

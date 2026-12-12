@@ -1,9 +1,12 @@
 // Command soak is the harness behind `make load`. It starts wallet-service,
 // drives it with k6 at the rate of the chosen profile and, when the profile
-// says so, places bets at the same time: it publishes the line and the
-// players to Kafka in place of their owners, calls the gRPC API in place of
-// the BFF, reads the events the service sends after its answers, and checks
-// the bets in the database at the end. It samples the service while the
+// says so, starts the chain of services around it and places bets at the
+// same time through BFF: its players register in player-service, set their
+// limits, read their profiles and some erase themselves; it reads the
+// events the services send after their answers, and checks the bets and
+// the players in the database at the end. Last, its canary searches every
+// log, span, message and row the run left for the personal data of its
+// players. It samples the service while the
 // load runs: its memory and goroutines, what it says of the invariants of
 // its ledger, its pools of connections, its outbox, its consumer and its
 // copy of the line, and the waits of its pools in PgBouncer. Then it judges
@@ -52,6 +55,12 @@ func realMain() int {
 		KeycloakSecret:      os.Getenv(keycloakSecretVariable),
 		BFFRedisPassword:    os.Getenv(bffRedisPasswordVariable),
 		TicketKey:           os.Getenv(ticketKeyVariable),
+		PlayerDSN:           os.Getenv(playerDSNVariable),
+		PlayerMasterKey:     os.Getenv(playerMasterKeyVariable),
+		PlayerIndexKey:      os.Getenv(playerIndexKeyVariable),
+		RealmAdminSecret:    os.Getenv(realmAdminSecretVariable),
+		RealmSigninSecret:   os.Getenv(realmSigninSecretVariable),
+		CanaryDSN:           os.Getenv(canaryDSNVariable),
 	}
 	flag.StringVar(&cfg.Profile, "profile", "smoke", "profile of the budgets file to run: smoke or soak")
 	flag.StringVar(&cfg.BudgetsPath, "budgets", "load/healthz.budgets.json", "file with the profiles and their budgets")
@@ -83,7 +92,15 @@ func realMain() int {
 	// Every interface, as the services: the Prometheus of the stand scrapes
 	// /metrics of settlement-service from a container.
 	flag.StringVar(&cfg.SettlementAddr, "settlement-addr", "0.0.0.0:8088", "address /healthz and /metrics of settlement-service are started on")
+	flag.StringVar(&cfg.PlayerPath, "player", "bin/player", "player-service binary")
+	// Every interface, as the services: the Prometheus of the stand scrapes
+	// /metrics of player-service from a container.
+	flag.StringVar(&cfg.PlayerAddr, "player-addr", "0.0.0.0:8089", "address /healthz and /metrics of player-service are started on")
+	flag.StringVar(&cfg.PlayerGRPCAddr, "player-grpc-addr", "127.0.0.1:9089", "address the gRPC API of player-service is started on")
+	flag.StringVar(&cfg.SpansDir, "spans", "load/reports/spans", "directory the Collector writes every span to, which the canary searches")
 	flag.StringVar(&cfg.KeycloakURL, "keycloak", "http://localhost:8080", "Keycloak of the stand, where a run makes its brand and its users")
+	flag.StringVar(&cfg.ComposeFile, "compose-file", "deploy/compose/compose.yaml", "compose file of the stand, whose Keycloak the canary reads")
+	flag.StringVar(&cfg.EnvFile, "env-file", ".env", "env file of the stand")
 	flag.StringVar(&cfg.RedisAddr, "redis", "localhost:6379", "address of the shared Redis of the stand")
 	flag.StringVar(&cfg.RedisUser, "redis-user", "line_load", "ACL user of Redis the harness reads the catalog as")
 	flag.IntVar(&cfg.RedisPoolSize, "redis-pool", 2, "connections to Redis the harness may open")
