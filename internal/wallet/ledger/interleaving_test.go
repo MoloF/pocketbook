@@ -346,16 +346,35 @@ func TestCallBehindOneThatHasNotCommitted(t *testing.T) {
 			afterRollback: answer{refusal: ErrNotSettled, cash: "80", hold: "20", debt: "0"},
 		},
 		{
-			// A loss locks the hold only and a resettlement the cash only:
-			// the resettlement does not wait, and does not see a loss that
-			// is not committed.
-			name:          "a resettlement beside the loss it corrects",
+			// Every operation locks the cash and the hold of the player
+			// (MEC-LEDGER, «Версия баланса»): the resettlement waits for
+			// the loss it corrects, and then reads it.
+			name:          "a resettlement behind the loss it corrects",
 			before:        held,
 			first:         func(p *player) call { return p.lose(bet, 1, "10") },
 			second:        func(p *player) call { return p.resettle(bet, 2, "5") },
-			free:          true,
-			afterCommit:   answer{refusal: ErrNotSettled, cash: "80", hold: "10", debt: "0"},
+			afterCommit:   answer{cash: "85", hold: "10", debt: "0"},
 			afterRollback: answer{refusal: ErrNotSettled, cash: "80", hold: "20", debt: "0"},
+		},
+		{
+			// A loss moves only the hold and a deposit only the cash, and
+			// each still locks both (MEC-LEDGER, «Версия баланса»): the
+			// balance is the two, and two operations that read one version
+			// of it would give two BalanceChanged of one version.
+			name:          "a deposit behind a loss",
+			before:        held,
+			first:         func(p *player) call { return p.lose(bet, 1, "10") },
+			second:        func(p *player) call { return p.deposit("10", "late") },
+			afterCommit:   answer{cash: "90", hold: "10", debt: "0"},
+			afterRollback: answer{cash: "90", hold: "20", debt: "0"},
+		},
+		{
+			name:          "a loss behind a deposit",
+			before:        held,
+			first:         func(p *player) call { return p.deposit("10", "late") },
+			second:        func(p *player) call { return p.lose(bet, 1, "10") },
+			afterCommit:   answer{cash: "90", hold: "10", debt: "0"},
+			afterRollback: answer{cash: "80", hold: "10", debt: "0"},
 		},
 		{
 			name:          "the same resettlement",

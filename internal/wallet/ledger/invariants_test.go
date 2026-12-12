@@ -21,8 +21,8 @@ import (
 // first invariant the data breaks:
 //
 //  1. the entries of every operation sum to zero and lie on accounts of one
-//     currency and of one brand, and only a resettlement that changed
-//     nothing has none;
+//     currency and of one brand, and only a resettlement or a void that
+//     changed nothing has none;
 //  2. the balance of every account of a player is the sum of its entries,
 //     and the balance of every house account is zero: a house account
 //     keeps no balance;
@@ -41,10 +41,10 @@ func checkInvariants(ctx context.Context, pool *pgxpool.Pool) error {
 			GROUP BY t.id, t.kind
 			HAVING coalesce(sum(e.amount), 0) <> 0
 				OR count(e.id) = 1
-				OR (count(e.id) = 0 AND t.kind <> $1)
+				OR (count(e.id) = 0 AND NOT t.kind = ANY($1))
 				OR count(DISTINCT a.currency) > 1
 				OR count(DISTINCT a.brand_id) > 1
-		) AS broken`, string(kindResettlement)).Scan(&brokenOperations)
+		) AS broken`, []string{string(kindResettlement), string(kindVoid)}).Scan(&brokenOperations)
 	if err != nil {
 		return fmt.Errorf("check the entries of the operations: %w", err)
 	}

@@ -146,6 +146,69 @@ func TestSettlementMovesMoney(t *testing.T) {
 			cash: "0", hold: "115", debt: "-25", house: "10",
 			operations: 4, entries: 10,
 		},
+		{
+			// DEC-100136: the void of a settled bet moves the difference
+			// between the stake and what the bet has paid.
+			name: "void after a win: the winnings above the stake go back",
+			settle: func(p *player, betID uuid.UUID) {
+				p.do(p.win(betID, 1, "10", "25"))
+				p.do(p.void(betID))
+			},
+			cash: "100", hold: "0", debt: "0", house: "0",
+			operations: 2, entries: 6,
+		},
+		{
+			name: "void after a loss: the stake comes back",
+			settle: func(p *player, betID uuid.UUID) {
+				p.do(p.lose(betID, 1, "10"))
+				p.do(p.void(betID))
+			},
+			cash: "100", hold: "0", debt: "0", house: "0",
+			operations: 2, entries: 4,
+		},
+		{
+			name: "void after resettlements: the difference to the last of them",
+			settle: func(p *player, betID uuid.UUID) {
+				p.do(p.win(betID, 1, "10", "25"))
+				p.do(p.resettle(betID, 2, "0"))
+				p.do(p.resettle(betID, 3, "40"))
+				p.do(p.void(betID))
+			},
+			cash: "100", hold: "0", debt: "0", house: "0",
+			operations: 4, entries: 10,
+		},
+		{
+			name: "void of a bet that paid its stake: an operation without entries",
+			settle: func(p *player, betID uuid.UUID) {
+				p.do(p.win(betID, 1, "10", "10"))
+				p.do(p.void(betID))
+			},
+			cash: "100", hold: "0", debt: "0", house: "0",
+			operations: 2, entries: 4,
+		},
+		{
+			name: "void after spent winnings: the cash gives what it has, the rest is debt",
+			settle: func(p *player, betID uuid.UUID) {
+				p.do(p.win(betID, 1, "10", "25"))
+				p.do(p.hold(uuid.New(), "110"))
+				p.do(p.void(betID))
+			},
+			cash: "0", hold: "110", debt: "-10", house: "0",
+			operations: 3, entries: 10,
+		},
+		{
+			name: "a repeated void moves nothing",
+			settle: func(p *player, betID uuid.UUID) {
+				p.do(p.lose(betID, 1, "10"))
+				first := p.do(p.void(betID))
+				again, err := commit(p.ctx, p.pool, p.void(betID))
+				if err != nil || !again.Repeated || again.ID != first.ID || again.BalanceMoved {
+					p.t.Errorf("the second void = %+v, %v; want the first operation %s as a repeat that moved nothing", again, err, first.ID)
+				}
+			},
+			cash: "100", hold: "0", debt: "0", house: "0",
+			operations: 2, entries: 4,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -182,6 +245,24 @@ func TestWrongStatesAreRefused(t *testing.T) {
 			before: func(p *player, betID uuid.UUID) {},
 			wrong:  func(p *player, betID uuid.UUID) call { return p.hold(betID, "11") },
 			want:   ErrKeyReused,
+		},
+		{
+			name:   "a void of a bet that is not settled",
+			before: func(p *player, betID uuid.UUID) {},
+			wrong:  func(p *player, betID uuid.UUID) call { return p.void(betID) },
+			want:   ErrNotSettled,
+		},
+		{
+			name:   "a void of a bet that was released",
+			before: func(p *player, betID uuid.UUID) { p.do(p.release(betID, "10")) },
+			wrong:  func(p *player, betID uuid.UUID) call { return p.void(betID) },
+			want:   ErrNotSettled,
+		},
+		{
+			name:   "a void in another currency",
+			before: func(p *player, betID uuid.UUID) { p.do(p.lose(betID, 1, "10")) },
+			wrong:  func(p *player, betID uuid.UUID) call { return inUSD(p).void(betID) },
+			want:   ErrNotSettled,
 		},
 		{
 			name:   "a release after a loss",
