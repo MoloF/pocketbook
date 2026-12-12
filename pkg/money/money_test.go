@@ -257,6 +257,53 @@ func TestAddSubNeg(t *testing.T) {
 	}
 }
 
+// The payout of a bet is the stake times the odds, and the digits past the
+// 18th are dropped toward zero: never rounded up (DEC-100136).
+func TestMulTrunc(t *testing.T) {
+	tests := []struct {
+		name string
+		a, b string
+		want string
+	}{
+		{name: "a payout without a fraction", a: "10", b: "2.5", want: "25"},
+		{name: "odds of two decimals", a: "12.34", b: "1.85", want: "22.829"},
+		{name: "zero", a: "0", b: "3.1", want: "0"},
+		{name: "exactly 18 decimals, nothing dropped", a: "0.333333333333333333", b: "3", want: "0.999999999999999999"},
+		{name: "the 19th decimal is dropped, not rounded up", a: "1.000000000000000001", b: "1.5", want: "1.500000000000000001"},
+		{name: "a product just under the next unit stays under it", a: "0.999999999999999999", b: "0.999999999999999999", want: "0.999999999999999998"},
+		{name: "every digit past the 18th is dropped", a: "0.000000000000000001", b: "0.5", want: "0"},
+		{name: "toward zero for a negative product", a: "-1.000000000000000001", b: "1.5", want: "-1.500000000000000001"},
+		{name: "the largest product a column holds", a: "499999999999999999.5", b: "2", want: "999999999999999999"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a, b := mustParse(t, tt.a), mustParse(t, tt.b)
+			got, err := a.MulTrunc(b)
+			if err != nil {
+				t.Fatalf("%s × %s: %v", tt.a, tt.b, err)
+			}
+			if got.String() != tt.want {
+				t.Errorf("%s × %s = %s, want %s", tt.a, tt.b, got, tt.want)
+			}
+			// What comes out goes into a column of money: it reads back
+			// as itself.
+			if back := mustParse(t, got.String()); back.Cmp(got) != 0 {
+				t.Errorf("%s does not read back as itself", got)
+			}
+		})
+	}
+
+	for _, tt := range []struct{ a, b string }{
+		{a: "999999999999999999", b: "2"},
+		{a: "500000000000000000", b: "2"},
+		{a: "-999999999999999999", b: "1.1"},
+	} {
+		if got, err := mustParse(t, tt.a).MulTrunc(mustParse(t, tt.b)); err == nil {
+			t.Errorf("%s × %s = %s, want an error: more than 18 digits before the point", tt.a, tt.b, got)
+		}
+	}
+}
+
 func TestCmpAndSign(t *testing.T) {
 	tests := []struct {
 		name  string
