@@ -1,6 +1,6 @@
 ---
 id: MEC-PROJECTIONS
-rev: 5
+rev: 6
 class: canon
 tier: 2
 title: "Проекции"
@@ -19,7 +19,9 @@ links:
 | --- | --- | --- | --- | --- |
 | Линия: исход, коэффициент, версия, статус рынка | line-service | wallet-service, realtime-service | Память, из сжатого топика `line.odds` | Проверка ставки без вызова; рассылка клиентам |
 | Игрок: статус, ограничения, лимиты, активная валюта | player-service | wallet-service | Таблица `bet.player_projection`, без кэша | Правила приёма ставки |
-| Принятые ставки по исходам | wallet-service | settlement-service | Таблица `settlement.open_bets` | Расчёт по результату |
+| Принятые ставки по исходам | wallet-service | settlement-service | Таблицы `settlement.bets` и `settlement.selections` | Расчёт по результату |
+
+Проекция принятых ставок не следует контракту ниже: `bet.events` — поток фактов о ставке с ключом `player_id`, а не сжатое состояние сущности. settlement-service применяет его через inbox, вставкой `ON CONFLICT DO NOTHING` и условной защёлкой `voided_at`, без версии ставки (MEC-SETTLEMENT).
 
 Хранилище выбирается по частоте изменений. Ограничения игрока меняются редко и лежат в таблице. Линия меняется тысячи раз в секунду, писать каждое изменение в PostgreSQL нельзя, поэтому она живёт в памяти каждого экземпляра.
 
