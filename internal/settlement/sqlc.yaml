@@ -1,0 +1,54 @@
+# How sqlc turns the queries of settlement-service into Go code. `make test`,
+# `make lint`, `make proto` and `make load` run it in their first step,
+# gen-ready; the code it writes is not in the repository.
+#
+# sqlc knows only the tables listed under `schema` below, so a query that
+# names a table of another service does not compile.
+#
+# The paths are relative to this file.
+version: "2"
+sql:
+  - engine: postgresql
+    schema:
+      # The migrations create no schema (the stand does), and sqlc stops at
+      # the first table of a schema it has not seen created. This file
+      # creates it for sqlc alone.
+      - sqlc_schema.sql
+      - migrations
+    queries: queries.sql
+    gen:
+      go:
+        package: settlementdb
+        out: settlementdb
+        sql_package: pgx/v5
+        # A generated method takes the connection as an argument instead of
+        # keeping one: every query runs in the transaction of its handler.
+        emit_methods_with_db_argument: true
+        # Only the row types the queries use, not one per table.
+        omit_unused_structs: true
+        overrides:
+          # Money never leaves the decimal type on its way to the database
+          # and back.
+          - db_type: pg_catalog.numeric
+            go_type:
+              import: github.com/MoloF/pocketbook/pkg/money
+              type: Amount
+          - db_type: uuid
+            go_type:
+              import: github.com/google/uuid
+              type: UUID
+          - db_type: uuid
+            nullable: true
+            go_type:
+              import: github.com/google/uuid
+              type: NullUUID
+          - db_type: timestamptz
+            go_type:
+              import: time
+              type: Time
+          - db_type: timestamptz
+            nullable: true
+            go_type:
+              import: time
+              type: Time
+              pointer: true
