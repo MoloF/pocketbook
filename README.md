@@ -1932,22 +1932,24 @@ settled again, or without a void before or after a settlement, fails.
 
 The acceptance runs of the stage, two soaks back to back on one build and a smoke after
 them, all three PASS (85 of 85 budgets in the soaks, 23 of 23 in the smoke):
-`soak-20261212T005724Z`, `soak-20261212T010320Z` and `smoke-20261212T010913Z`.
+`soak-20261212T005724Z`, `soak-20261212T010320Z` and `smoke-20261212T010913Z`; and the
+soak of CI on pull request #18, run 48912176380, which passed 107 of 107 checks. A dash
+is a number not taken from the run of CI.
 
-| Measure | Soak 1 | Soak 2 | Budget |
-| --- | --- | --- | --- |
-| Versions of results read; corrections | 933; 38 | 936; 41 | |
-| Bets settled by the latest version; settled again by a correction | 6879; 352 | 7448; 306 | |
-| Bets voided before and after their settlement | 70, 70 | 76, 75 | |
-| Bets left unsettled at the end; money mismatches; settlements over a newer one | 0; 0; 0 | 0; 0; 0 | 0; 0; 0 |
-| Result to `BetSettlementApplied` p50 / p99 / worst, ms | 174 / 1522 / 1627 | 178 / 1465 / 1976 | p50 500, p99 3200 |
-| settlement-service: RSS peak MiB, slope MiB/min; goroutines peak | 41.3, 0.64; 134 | 40.1, 0.17; 134 | 100, 1; 300 |
-| Oldest event in the outbox of settlement-service, s | 0.097 | 0.067 | 1 |
-| Lag, messages: `settlement-results`, `settlement-bets`, `wallet-settlement` | 0, 3, 25 | 0, 4, 51 | 150 each (100 for these runs) |
-| Pools in use, peak: settlement-service / the settlements of wallet-service | 40 % / 75 % | 30 % / 75 % | 90 % |
-| Pool of the background of wallet-service: acquires that waited, time waited | 0, 0 s | 0, 0 s | 1 s (0, 0 s in the smoke) |
-| PgBouncer, longest wait on `settlement` and `wallet_settlement`, ms | 0, 0 | 0, 0 | 100 |
-| Dead letters of the three new groups; watchdog stalls | 0; 0 | 0; 0 | 0; 0 |
+| Measure | Soak 1 | Soak 2 | CI | Budget |
+| --- | --- | --- | --- | --- |
+| Versions of results read; corrections | 933; 38 | 936; 41 | — | |
+| Bets settled by the latest version; settled again by a correction | 6879; 352 | 7448; 306 | 7154; 317 | |
+| Bets voided before and after their settlement | 70, 70 | 76, 75 | 73, 72 | |
+| Bets left unsettled at the end; money mismatches; settlements over a newer one | 0; 0; 0 | 0; 0; 0 | 0; 0; 0 | 0; 0; 0 |
+| Result to `BetSettlementApplied` p50 / p99 / worst, ms | 174 / 1522 / 1627 | 178 / 1465 / 1976 | 210 / 2005 / 2122 | p50 500, p99 5000 |
+| settlement-service: RSS peak MiB, slope MiB/min; goroutines peak | 41.3, 0.64; 134 | 40.1, 0.17; 134 | 37.5, 0.54; 134 | 100, 1; 300 |
+| Oldest event in the outbox of settlement-service, s | 0.097 | 0.067 | — | 1 |
+| Lag, messages: `settlement-results`, `settlement-bets`, `wallet-settlement` | 0, 3, 25 | 0, 4, 51 | 0, 3, 19 | 150 each (100 for the two soaks) |
+| Pools in use, peak: settlement-service / the settlements of wallet-service | 40 % / 75 % | 30 % / 75 % | — | 90 % |
+| Pool of the background of wallet-service: acquires that waited, time waited | 0, 0 s | 0, 0 s | 0, 0 s | 1 s (0, 0 s in the smoke) |
+| PgBouncer, longest wait on `settlement` and `wallet_settlement`, ms | 0, 0 | 0, 0 | — | 100 |
+| Dead letters of the three new groups; watchdog stalls | 0; 0 | 0; 0 | — | 0; 0 |
 
 - The budgets of the settlement were set before the acceptance runs, from the worst of
   two soaks and one calibration run on the laptop, times two to three (DEC-100104): RSS
@@ -1955,8 +1957,11 @@ them, all three PASS (85 of 85 budgets in the soaks, 23 of 23 in the smoke):
   `wallet-settlement` 37 → 100. The plan had the p99 at 2000 ms, below twice the worst.
   The acceptance runs stayed within them, but the lag of `wallet-settlement` reached 51,
   and a budget of 100 is less than twice that: after them the budget of the lag of the
-  three groups became 150, three times 51, the top of the range, because the runner of CI ran worse
-  than the laptop in stage 8. The run of the runner of CI is still to be added.
+  three groups became 150, three times 51, the top of the range, because the runner of
+  CI ran worse than the laptop in stage 8.
+- The p99 follows the run of CI 48912176380: its 2005 ms is the worst of the laptop and
+  CI, and 3200 ms was 1.6 times that, so the budget is 5000 ms, about 2.5 times. The p50
+  stays at 500 ms, 2.4 times the 210 ms of CI.
 - The settlements of wallet-service run three handlers on a pool of four. With four,
   the calibration run filled the pool in a burst, 100 % against the 90 % of the budget;
   the fourth connection is kept free so that a connection held past its handler shows.
