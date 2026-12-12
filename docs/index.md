@@ -212,6 +212,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100141](records/DEC/DEC-100141.md) Ключ из окружения и честная оговорка про бэкапы · docs · accepted
 - [DEC-100142](records/DEC/DEC-100142.md) Как в рабочем ответе · docs · accepted
 - [DEC-100143](records/DEC/DEC-100143.md) Файлы логов, экспорт спанов, Kafka и база · docs · accepted
+- [DEC-100144](records/DEC/DEC-100144.md) 1) Причина отказа PlayerService — в ErrorInfo: PLAYER_EXISTS, EMAIL_TAKEN (ALREADY_EXISTS), PLAYER_ERASED (FA… · docs · accepted
 
 ## Specs
 
