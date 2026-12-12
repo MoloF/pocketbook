@@ -92,19 +92,25 @@ jobs:
   # the kind cluster through Terraform.
   #
   # A load profile drives the chain feed-simulator, line-service,
-  # wallet-service, BFF, settlement-service and realtime-service with
-  # requests and with bets: the load harness starts the six, makes the brand
-  # and the players of the run in Keycloak, publishes the players to the
-  # Kafka of the stand, places bets through BFF against the line it reads
-  # from line.odds, voids some of them as a member of staff, reads the events
+  # wallet-service, player-service, BFF, settlement-service and
+  # realtime-service with requests and with bets: the load harness starts the
+  # seven, makes the brand and the users of the run in Keycloak, registers
+  # the players through BFF with marked personal data, sets their limits and
+  # reads their profiles, has five of them erase themselves halfway, places
+  # bets through BFF against the line it reads from line.odds, voids some of them as a member of staff, reads the events
   # the service sends through its relay, keeps a WebSocket of every player
   # to realtime-service with its probes, and checks every bet in the
   # database at the end. The feed corrects a share of its results with a
   # version 2. Then it stops the feed, compares the catalog in Redis with the
   # line, waits until every copy of the line is empty, checks that every bet
   # is settled by the latest version of its result or voided, with its money,
-  # and stops realtime-service under connected clients. The soak run does so
-  # for five minutes and fails on any of its eighty-five budgets: a key with
+  # and stops realtime-service under connected clients. Its last phase is
+  # the canary of the personal data: the logs of the services, every span
+  # the Collector received, every topic of Kafka and every table of every
+  # schema are searched for the markers of the run, as they are, in hex and
+  # in base64, and one hit or a source with nothing in it fails the run
+  # (MEC-PII). The soak run does so for five minutes and fails on any of its
+  # ninety-five budgets: a key with
   # two answers, an event lost or with a second effect, an update of the
   # feed lost or a version of the line that goes back among them, a stall
   # of a watchdog, a dead letter of any consumer group, a client that waited
@@ -186,11 +192,12 @@ jobs:
           # Every alias with the server connections and the clients
           # pgbouncer.ini gives it. The role wallet has four: the requests,
           # the background (DEC-100110), the settlements it applies
-          # (DEC-100137) and the load harness; the role settlement has one.
+          # (DEC-100137) and the load harness; the roles settlement and
+          # player have one each.
           # SHOW DATABASES names the columns, and they are picked by name.
           databases=$($compose exec --no-TTY pgbouncer \
             sh -c 'PGPASSWORD="$PGBOUNCER_STATS_PASSWORD" psql --host 127.0.0.1 --port 6432 --username pgbouncer_stats --dbname pgbouncer --no-align --field-separator "|" --command "SHOW DATABASES"')
-          for want in "wallet|10|10|40" "wallet_load|28|28|48" "wallet_worker|4|4|16" "wallet_settlement|4|4|16" "settlement|10|10|40"; do
+          for want in "wallet|10|10|40" "wallet_load|28|28|48" "wallet_worker|4|4|16" "wallet_settlement|4|4|16" "settlement|10|10|40" "player|5|5|20"; do
             alias=${want%%|*}
             limits=$(printf '%s\n' "$databases" | awk -F '|' -v alias="$alias" 'NR == 1 { for (i = 1; i <= NF; i++) column[$i] = i; next }
                 $1 == alias { print $1 "|" $column["pool_size"] "|" $column["max_connections"] "|" $column["max_client_connections"] }')
@@ -208,10 +215,10 @@ jobs:
           # for the migrations.
           connlimits=$($compose exec --no-TTY postgres \
             sh -c 'psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --tuples-only --no-align --command "$0"' \
-            "SELECT rolname || '|' || rolconnlimit FROM pg_roles WHERE rolname IN ('wallet', 'settlement') ORDER BY 1")
+            "SELECT rolname || '|' || rolconnlimit FROM pg_roles WHERE rolname IN ('wallet', 'settlement', 'player') ORDER BY 1")
           echo "$connlimits"
-          if [ "$connlimits" != "$(printf 'settlement|12\nwallet|48')" ]; then
-            echo "want CONNECTION LIMIT 48 for wallet (46 server connections and 2 for the migrations) and 12 for settlement (10 and 2)"
+          if [ "$connlimits" != "$(printf 'player|7\nsettlement|12\nwallet|48')" ]; then
+            echo "want CONNECTION LIMIT 48 for wallet (46 server connections and 2 for the migrations), 12 for settlement (10 and 2) and 7 for player (5 and 2)"
             exit 1
           fi
 
@@ -297,27 +304,57 @@ jobs:
             esac
           done
 
-      # The realm of the stand as BFF needs it (RM-0007): a player of brand-a
-      # signs in through the client of the stand, and the token carries the
-      # role player, the id of the organization brand-a and the audience of
-      # BFF. The password is read from .env and reaches curl on its standard
-      # input, never on a command line.
-      - name: The realm of the stand gives a player of brand-a its token
+      # The realm of the stand as BFF needs it (RM-0007): the player of
+      # brand-a signs in through the client of the sign-in of BFF by its
+      # login, a UUID v7 and nothing personal (PR-100303), and the token
+      # carries that login as its sub, the role player, the id of the
+      # organization brand-a and the audience of BFF, and no email; its access
+      # token lives 5 minutes and its refresh token 7 days (PR-100308). The
+      # public client of the stand gives a player no token at all, and it
+      # denies the player before it checks the password: the right and a
+      # wrong password get the same status and Content-Type, so that the
+      # client confirms no password (round 4 of T-0015). The password and the
+      # secret are read from .env and reach curl on its standard input, never
+      # on a command line.
+      - name: The realm of the stand gives the player of brand-a its token through BFF's client only
         run: |
           port=$(grep '^KEYCLOAK_PORT=' .env | cut -d = -f 2)
           password=$(grep '^KEYCLOAK_TEST_USER_PASSWORD=' .env | cut -d = -f 2-)
-          printf '%s' "$password" | curl --fail --silent --show-error \
-            --data grant_type=password --data client_id=pocketbook-dev --data username=player-a \
-            --data-urlencode password@- \
-            "http://localhost:$port/realms/pocketbook/protocol/openid-connect/token" > "$RUNNER_TEMP/token.json"
+          secret=$(grep '^KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET=' .env | cut -d = -f 2-)
+          endpoint="http://localhost:$port/realms/pocketbook/protocol/openid-connect/token"
+          staff_client() {
+            curl --silent --output /dev/null --write-out '%{http_code} %{content_type}' \
+              --data grant_type=password --data client_id=pocketbook-dev --data username=019b2400-0000-7000-8000-00000000000a \
+              --data-urlencode password@- "$endpoint"
+          }
+          right=$(printf '%s' "$password" | staff_client)
+          wrong=$(printf '%s' "not the password of the player" | staff_client)
+          if [ "${right%% *}" != 401 ]; then
+            echo "keycloak: pocketbook-dev answered $right to the password of a player, want 401: players sign in through BFF"
+            exit 1
+          fi
+          if [ "$right" != "$wrong" ]; then
+            echo "keycloak: pocketbook-dev answered $right to the right password of a player and $wrong to a wrong one: it must deny the player before the password"
+            exit 1
+          fi
+          printf 'password=%s&client_secret=%s' "$(printf '%s' "$password" | python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.stdin.read(), safe=""), end="")')" \
+            "$(printf '%s' "$secret" | python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.stdin.read(), safe=""), end="")')" |
+            curl --fail --silent --show-error \
+              --data grant_type=password --data client_id=pocketbook-bff-signin --data username=019b2400-0000-7000-8000-00000000000a \
+              --data @- "$endpoint" > "$RUNNER_TEMP/token.json"
           python3 - "$RUNNER_TEMP/token.json" <<'CHECK'
           import base64, json, sys
-          token = json.load(open(sys.argv[1]))["access_token"]
+          answer = json.load(open(sys.argv[1]))
+          token = answer["access_token"]
           payload = token.split(".")[1]
           claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
           audience = claims.get("aud")
           audience = audience if isinstance(audience, list) else [audience]
           problems = []
+          if claims.get("sub") != "019b2400-0000-7000-8000-00000000000a":
+              problems.append(f"the sub is {claims.get('sub')}, want the login of the player")
+          if "email" in claims:
+              problems.append("the token carries an email")
           if "pocketbook-bff" not in audience:
               problems.append(f"the audience is {audience}, want pocketbook-bff in it")
           if claims.get("realm_access", {}).get("roles") != ["player"]:
@@ -325,7 +362,9 @@ jobs:
           want = {"brand-a": {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}}
           if claims.get("organization") != want:
               problems.append(f"the organization is {claims.get('organization')}, want {want}")
-          print({name: claims.get(name) for name in ("iss", "aud", "realm_access", "organization")})
+          if answer.get("expires_in") != 300 or answer.get("refresh_expires_in") != 604800:
+              problems.append(f"the tokens live {answer.get('expires_in')} s and {answer.get('refresh_expires_in')} s, want 300 and 604800")
+          print({name: claims.get(name) for name in ("sub", "iss", "aud", "realm_access", "organization")})
           for problem in problems:
               print("keycloak:", problem)
           sys.exit(1 if problems else 0)
@@ -336,16 +375,16 @@ jobs:
       # have them created here, and this step would fail on it.
       #
       # goose says so once for every history: those of the three shared
-      # packages wallet-service uses and the one of the service, and those
-      # of the two packages settlement-service uses and its own. Fewer
-      # lines mean that a history was applied only now, or was not asked
-      # for at all.
+      # packages wallet-service uses and the one of the service, those of
+      # the two packages settlement-service uses and its own, and those of
+      # the outbox of player-service and its own. Fewer lines mean that a
+      # history was applied only now, or was not asked for at all.
       - name: A second make migrate applies nothing
         run: |
           make migrate 2>&1 | tee "$RUNNER_TEMP/migrate-again.log"
           histories=$(grep -c 'goose: no migrations to run' "$RUNNER_TEMP/migrate-again.log" || true)
-          if [ "$histories" -ne 7 ]; then
-            echo "goose found nothing to apply in $histories histories, want 7: idem, inbox, outbox and wallet; inbox, outbox and settlement"
+          if [ "$histories" -ne 9 ]; then
+            echo "goose found nothing to apply in $histories histories, want 9: idem, inbox, outbox and wallet; inbox, outbox and settlement; outbox and player"
             exit 1
           fi
 
@@ -356,7 +395,7 @@ jobs:
       # service.
       - name: The tables of the shared packages are in the schema of the service
         run: |
-          query="SELECT schemaname || '.' || tablename FROM pg_tables WHERE schemaname IN ('wallet', 'bet', 'settlement', 'public') ORDER BY 1"
+          query="SELECT schemaname || '.' || tablename FROM pg_tables WHERE schemaname IN ('wallet', 'bet', 'settlement', 'player', 'public') ORDER BY 1"
           tables=$(docker compose --env-file .env --file deploy/compose/compose.yaml exec --no-TTY postgres \
             sh -c 'psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" --tuples-only --no-align --command "$0"' "$query")
           echo "$tables"
@@ -365,7 +404,9 @@ jobs:
             bet.bets bet.bet_selections bet.player_projection bet.player_daily_stakes \
             settlement.goose_db_version settlement.goose_db_version_inbox settlement.goose_db_version_outbox \
             settlement.inbox settlement.outbox_events settlement.outbox_relay_lease \
-            settlement.results settlement.selections settlement.bets settlement.settlements; do
+            settlement.results settlement.selections settlement.bets settlement.settlements \
+            player.goose_db_version player.goose_db_version_outbox player.outbox_events player.outbox_relay_lease \
+            player.players player.player_keys player.player_index player.access_audit; do
             if ! echo "$tables" | grep -qxF "$table"; then
               echo "the stand has no table $table"
               exit 1
@@ -429,13 +470,28 @@ jobs:
           fi
           echo "$out" | grep -q '"SETTLEMENT_POSTGRES_DSN\\" should not be empty'
 
+      # The same for player-service, which `make load` has built too, and
+      # without either secret of its keys.
+      - name: player-service does not start without its connection string or its keys
+        run: |
+          for variable in PLAYER_POSTGRES_DSN PLAYER_MASTER_KEY PLAYER_BLIND_INDEX_KEY; do
+            code=0
+            out=$(set -a && . ./.env && set +a && timeout -k 5 10 env -u "$variable" bin/player 2>&1) || code=$?
+            echo "$out"
+            if [ "$code" -eq 0 ] || [ "$code" -eq 124 ] || [ "$code" -eq 137 ]; then
+              echo "player-service started without $variable (exit code $code)"
+              exit 1
+            fi
+            echo "$out" | grep -qF "$variable\\\" should not be empty"
+          done
+
       # The soak run, on the stand the smoke profile has just used: the smoke
       # run ends with an empty line, so line-service reads back nothing but
       # tombstones, and the feed of the soak has a seed of its own.
       - run: make load PROFILE=soak
 
       # Also after a failed load step: a run that broke a budget is the one
-      # whose report is needed. The logs of the six services and the
+      # whose report is needed. The logs of the seven services and the
       # goroutine dumps of the watchdogs, if they wrote any, go with the
       # reports.
       - name: Upload the load reports
@@ -452,6 +508,7 @@ jobs:
             load/reports/*-bff.log
             load/reports/*-realtime.log
             load/reports/*-settlement.log
+            load/reports/*-player.log
             load/reports/watchdog-*.txt
 
       - run: make down
