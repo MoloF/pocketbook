@@ -210,6 +210,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100139](records/DEC/DEC-100139.md) Судить пул по ожиданию, а не по доле. pgxpool отдаёт EmptyAcquireCount и AcquireDuration:… · docs · accepted
 - [DEC-100140](records/DEC/DEC-100140.md) 1) Задание — в строке версии результата (settlement.results: курсор и done_at), таб… · docs · accepted
 - [DEC-100141](records/DEC/DEC-100141.md) Ключ из окружения и честная оговорка про бэкапы · docs · accepted
+- [DEC-100142](records/DEC/DEC-100142.md) Как в рабочем ответе · docs · accepted
 
 ## Specs
 
