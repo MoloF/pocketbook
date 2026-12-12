@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"time"
 
@@ -22,58 +23,86 @@ const watchdogRequest = "request"
 // passes the request on to the service that answers it. It holds no
 // business rule and no money (MEC-BFF).
 type api struct {
-	cfg      Config
-	auth     *authenticator
-	limiter  *rateLimiter
-	catalog  *catalogReader
-	wallet   wallet
-	tickets  *ticket.Signer
-	now      func() time.Time
-	logger   *slog.Logger
-	watchdog *obs.Watchdog
+	cfg       Config
+	auth      *authenticator
+	limiter   *rateLimiter
+	ipLimiter *rateLimiter
+	lockout   *signinLockout
+	catalog   *catalogReader
+	wallet    wallet
+	players   players
+	accounts  accounts
+	tickets   *ticket.Signer
+	now       func() time.Time
+	logger    *slog.Logger
+	watchdog  *obs.Watchdog
 
-	// inFlight holds a token for every request being served.
-	inFlight   chan struct{}
-	overloaded prometheus.Counter
+	// inFlight holds a token for every request of a route with a token
+	// being served, openInFlight one for every request of a route without.
+	inFlight       chan struct{}
+	overloaded     prometheus.Counter
+	openInFlight   chan struct{}
+	openOverloaded prometheus.Counter
 }
 
-// newAPI returns the API over its dependencies: the client of
-// wallet-service, the Redis of the catalog and of the counters, the keys of
-// the realm and the signer of the tickets. now is the clock of the tokens,
-// of the counters and of the tickets.
-func newAPI(cfg Config, w wallet, client *redis.Client, keys oidc.KeySet, tickets *ticket.Signer, now func() time.Time, logger *slog.Logger, watchdog *obs.Watchdog) *api {
+// newAPI returns the API over its dependencies: the clients of
+// wallet-service and of player-service, the users of the realm, the Redis
+// of the catalog and of the counters, the keys of the realm and the signer
+// of the tickets. now is the clock of the tokens, of the counters and of the
+// tickets.
+func newAPI(cfg Config, w wallet, p players, users accounts, client *redis.Client, keys oidc.KeySet, tickets *ticket.Signer, now func() time.Time, logger *slog.Logger, watchdog *obs.Watchdog) *api {
 	return &api{
-		cfg:      cfg,
-		auth:     newAuthenticator(cfg.Issuer, cfg.Audience, keys, now),
-		limiter:  newRateLimiter(client, cfg.RedisTimeout, cfg.RateLimitPerSecond, now, logger),
-		catalog:  &catalogReader{client: client, timeout: cfg.RedisTimeout},
-		wallet:   w,
-		tickets:  tickets,
-		now:      now,
-		logger:   logger,
-		watchdog: watchdog,
-		inFlight: make(chan struct{}, cfg.MaxInFlight),
+		cfg:       cfg,
+		auth:      newAuthenticator(cfg.Issuer, cfg.Audience, keys, now),
+		limiter:   newRateLimiter(client, cfg.RedisTimeout, cfg.RateLimitPerSecond, now, logger),
+		ipLimiter: newIPRateLimiter(client, cfg.RedisTimeout, cfg.IPRateLimitPerSecond, now, logger),
+		lockout:   newSigninLockout(client, cfg.RedisTimeout, cfg.SigninFailuresMax, cfg.SigninLockout, logger),
+		catalog:   &catalogReader{client: client, timeout: cfg.RedisTimeout},
+		wallet:    w,
+		players:   p,
+		accounts:  users,
+		tickets:   tickets,
+		now:       now,
+		logger:    logger,
+		watchdog:  watchdog,
+		inFlight:  make(chan struct{}, cfg.MaxInFlight),
 		overloaded: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "bff_requests_overloaded_total",
 			Help: "Requests answered 503 at once: BFF was serving BFF_MAX_IN_FLIGHT requests already.",
+		}),
+		openInFlight: make(chan struct{}, cfg.OpenMaxInFlight),
+		openOverloaded: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "bff_open_requests_overloaded_total",
+			Help: "Requests of the routes without a token answered 503 at once: BFF was serving BFF_OPEN_MAX_IN_FLIGHT of them already.",
 		}),
 	}
 }
 
 func (a *api) collectors() []prometheus.Collector {
-	return append(a.limiter.collectors(), a.overloaded)
+	collectors := append(a.limiter.collectors(), a.ipLimiter.collectors()...)
+	collectors = append(collectors, a.lockout.collectors()...)
+	return append(collectors, a.overloaded, a.openOverloaded)
 }
 
 // handler serves a request of a caller that may do its operation.
 type handler func(w http.ResponseWriter, r *http.Request, who identity)
 
-// routes returns the API: the routes of RM-0007 and the void of RM-0009
-// behind the limit of requests in flight. A path that is no route gets 404
-// from the mux.
+// routes returns the API: the routes of RM-0007, the void of RM-0009 and
+// the profile of RM-0010 behind the limit of requests in flight, and the
+// sign-up, the sign-in and the refresh behind a limit of their own, so that
+// a flood of them never takes the place of a bet (PR-100308). The answers of
+// /me and of the routes without a token, refusals too, are not stored on
+// the way. A path that is no route gets 404 from the mux.
 func (a *api) routes(telemetry *obs.Telemetry) http.Handler {
 	mux := http.NewServeMux()
 	route := func(pattern string, op operation, h handler) {
-		mux.Handle(pattern, newTrace(telemetry.Middleware(pattern, a.guard(op, h))))
+		mux.Handle(pattern, newTrace(telemetry.Middleware(pattern, limitInFlight(a.inFlight, a.overloaded, a.guard(op, h)))))
+	}
+	private := func(pattern string, op operation, h handler) {
+		mux.Handle(pattern, newTrace(telemetry.Middleware(pattern, noStore(limitInFlight(a.inFlight, a.overloaded, a.guard(op, h))))))
+	}
+	public := func(pattern string, h http.HandlerFunc) {
+		mux.Handle(pattern, newTrace(telemetry.Middleware(pattern, noStore(limitInFlight(a.openInFlight, a.openOverloaded, a.open(h))))))
 	}
 	route("GET /catalog/events", opReadCatalog, a.listEvents)
 	route("GET /catalog/events/{id}", opReadCatalog, a.getEvent)
@@ -86,7 +115,25 @@ func (a *api) routes(telemetry *obs.Telemetry) http.Handler {
 	}
 	route("POST /realtime/ticket", opIssueTicket, a.issueTicket)
 	route("POST /admin/bets/{id}/void", opVoidBet, a.voidBet)
-	return a.limitInFlight(mux)
+	public("POST /signup", a.signUp)
+	public("POST /signin", a.signIn)
+	public("POST /token/refresh", a.refreshTokens)
+	private("GET /me", opReadProfile, a.getProfile)
+	private("DELETE /me", opErase, a.erase)
+	private("PUT /me/limits", opSetLimits, a.setLimits)
+	private("POST /me/kyc", opSubmitKyc, a.submitKyc)
+	return mux
+}
+
+// noStore marks every answer of the route, a refusal of the guard or of a
+// limit too, as one that no cache on the way may keep: the answers of /me
+// carry the personal data of the player, those of the routes without a
+// token a profile or a token.
+func noStore(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // newTrace makes every request the start of a trace of its own. BFF faces
@@ -102,18 +149,19 @@ func newTrace(next http.Handler) http.Handler {
 	})
 }
 
-// limitInFlight answers 503 at once to a request above MaxInFlight: a burst
-// is refused before it takes memory and goroutines, not queued.
-func (a *api) limitInFlight(next http.Handler) http.Handler {
+// limitInFlight answers 503 at once to a request that finds every one of
+// the slots taken: a burst is refused before it takes memory and
+// goroutines, not queued.
+func limitInFlight(slots chan struct{}, overloaded prometheus.Counter, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
-		case a.inFlight <- struct{}{}:
+		case slots <- struct{}{}:
 		default:
-			a.overloaded.Inc()
+			overloaded.Inc()
 			writeProblem(w, http.StatusServiceUnavailable, codeOverloaded, "too many requests at once, try again")
 			return
 		}
-		defer func() { <-a.inFlight }()
+		defer func() { <-slots }()
 		next.ServeHTTP(w, r)
 	})
 }
@@ -158,6 +206,38 @@ func (a *api) guard(op operation, h handler) http.Handler {
 		}
 		h(w, r, who)
 	})
+}
+
+// open runs a route that takes no token, the sign-up, the sign-in and the
+// refresh: the same deadline, watchdog and bound of the body as guard, and
+// instead of the checks of a token, of a right and of the limit of a
+// player, who has no token yet, the limit of the address the request comes
+// from, 429 above it.
+func (a *api) open(h http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		end := a.watchdog.Begin(watchdogRequest, a.cfg.WriteTimeout)
+		defer end()
+		ctx, cancel := context.WithTimeout(r.Context(), a.cfg.WriteTimeout-answerMargin)
+		defer cancel()
+		r = r.WithContext(ctx)
+		r.Body = http.MaxBytesReader(w, r.Body, a.cfg.MaxBodyBytes)
+		if !a.ipLimiter.allow(ctx, ipPrefix+clientAddress(r)) {
+			writeProblem(w, http.StatusTooManyRequests, codeRateLimited, "too many requests this second, slow down")
+			return
+		}
+		h(w, r)
+	})
+}
+
+// clientAddress is the address the connection of the request comes from.
+// BFF trusts no header for it: a proxy in front of it would need its own
+// rule, and the stand has none.
+func clientAddress(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
 
 // isTooLarge tells the error of a body above MaxBodyBytes.

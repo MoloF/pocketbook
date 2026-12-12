@@ -28,6 +28,10 @@ const (
 	opDeposit     operation = "deposit"
 	opIssueTicket operation = "issue a ticket"
 	opVoidBet     operation = "void a bet"
+	opReadProfile operation = "read the profile"
+	opErase       operation = "erase the player"
+	opSetLimits   operation = "set the limits"
+	opSubmitKyc   operation = "submit KYC"
 )
 
 // right is who may do an operation.
@@ -39,7 +43,7 @@ type right struct {
 }
 
 // rights is the table "role -> operations" of MEC-BFF, for the routes of
-// RM-0007 and the void of RM-0009. A role that is not in the row of an
+// RM-0007, the void of RM-0009 and the profile of RM-0010. A role that is not in the row of an
 // operation is answered 403.
 var rights = map[operation]right{
 	opReadCatalog: {anyToken: true},
@@ -51,6 +55,13 @@ var rights = map[operation]right{
 	opIssueTicket: {roles: []role{rolePlayer}},
 	// Staff returns a bet of its brand; a player never voids one.
 	opVoidBet: {roles: []role{roleFinance, roleAdmin}},
+	// A player and its own profile only: the player is the one of the
+	// token, and staff has no route to a profile. The sign-up and the
+	// sign-in take no token and are not in this table.
+	opReadProfile: {roles: []role{rolePlayer}},
+	opErase:       {roles: []role{rolePlayer}},
+	opSetLimits:   {roles: []role{rolePlayer}},
+	opSubmitKyc:   {roles: []role{rolePlayer}},
 }
 
 // allowed reports whether who may do op.

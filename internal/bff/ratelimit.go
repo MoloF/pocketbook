@@ -15,7 +15,8 @@ import (
 // The counter of a player for one second lives under
 // ratelimit:<player_id>:<unix second> for two seconds: long enough to count
 // the whole second, short enough that the counters of a player are never
-// more than two.
+// more than two. The counter of an address that calls the routes without a
+// token lives the same way under ratelimit:ip:<address>:<unix second>.
 const (
 	rateLimitPrefix = "ratelimit:"
 	rateLimitTTL    = 2 * time.Second
@@ -24,8 +25,9 @@ const (
 	failureLogEvery = 10 * time.Second
 )
 
-// rateLimiter counts the requests of every player in Redis, a window of one
-// calendar second, so that the replicas of BFF count together.
+// rateLimiter counts the requests of every player, or of every address, in
+// Redis, a window of one calendar second, so that the replicas of BFF count
+// together.
 //
 // Redis that does not answer lets the request through: the limit protects
 // the services from a noisy client, and taking money must not depend on
@@ -59,6 +61,25 @@ func newRateLimiter(client *redis.Client, timeout time.Duration, perSecond int64
 			Help: "Requests let through without being counted, because Redis did not answer.",
 		}),
 	}
+}
+
+// ipPrefix is put before an address in the key of its counter.
+const ipPrefix = "ip:"
+
+// newIPRateLimiter counts the requests of the routes without a token by the
+// address they come from (PR-100308), apart from the limit of the players
+// and with counters of its own.
+func newIPRateLimiter(client *redis.Client, timeout time.Duration, perSecond int64, now func() time.Time, logger *slog.Logger) *rateLimiter {
+	l := newRateLimiter(client, timeout, perSecond, now, logger)
+	l.limited = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "bff_ip_rate_limited_total",
+		Help: "Requests of the routes without a token answered 429: their address made more than its limit in one second.",
+	})
+	l.failures = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "bff_ip_rate_limit_failures_total",
+		Help: "Requests of the routes without a token let through without being counted, because Redis did not answer.",
+	})
+	return l
 }
 
 func (l *rateLimiter) collectors() []prometheus.Collector {

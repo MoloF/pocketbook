@@ -265,7 +265,7 @@ func TestTheAnswerIsWrittenWithinWriteTimeout(t *testing.T) {
 		server.Stop()
 		<-served
 	})
-	conn, err := newWalletClient(listener.Addr().String(), 5*time.Second, noop.NewTracerProvider().Tracer(""))
+	conn, err := newGRPCClient(listener.Addr().String(), 5*time.Second, noop.NewTracerProvider().Tracer(""))
 	if err != nil {
 		t.Fatal(err)
 	}

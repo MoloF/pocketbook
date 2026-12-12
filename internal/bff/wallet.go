@@ -16,12 +16,13 @@ import (
 	"github.com/MoloF/pocketbook/pkg/obs"
 )
 
-// newWalletClient returns the connection to the gRPC API of wallet-service
-// at addr. Every call through it has the deadline timeout, is a client span
-// of the trace of its request and carries that span to the service as
-// traceparent in its metadata, where the interceptor of wallet-service reads
-// it (MEC-OBSERVABILITY). The connection is opened on the first call.
-func newWalletClient(addr string, timeout time.Duration, tracer trace.Tracer) (*grpc.ClientConn, error) {
+// newGRPCClient returns the connection to the gRPC API of a service at addr:
+// wallet-service or player-service. Every call through it has the deadline
+// timeout, is a client span of the trace of its request and carries that
+// span to the service as traceparent in its metadata, where the interceptor
+// of the service reads it (MEC-OBSERVABILITY). The connection is opened on
+// the first call.
+func newGRPCClient(addr string, timeout time.Duration, tracer trace.Tracer) (*grpc.ClientConn, error) {
 	return grpc.NewClient(addr,
 		// The network of the stand: BFF and the service on one host, and in
 		// the cluster a NetworkPolicy that lets only BFF in (MEC-BFF).
@@ -30,7 +31,7 @@ func newWalletClient(addr string, timeout time.Duration, tracer trace.Tracer) (*
 	)
 }
 
-// callInterceptor wraps every call of wallet-service.
+// callInterceptor wraps every call of a service.
 func callInterceptor(timeout time.Duration, tracer trace.Tracer) grpc.UnaryClientInterceptor {
 	return func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 		// BFF never waits without a deadline: a call that runs over it ends

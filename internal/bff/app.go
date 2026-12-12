@@ -1,8 +1,9 @@
 // Package bff is BFF, the one entry of the clients: REST, the tokens of
 // Keycloak and the rights of their roles, the limit of requests, the
 // catalog from Redis, the calls of wallet-service and the tickets of
-// realtime-service (MEC-BFF). It knows no Kafka, no business rule and no
-// balance of its own (RULE-BFF-NO-KAFKA).
+// realtime-service, and the profile in player-service with the removal of
+// the user of an erased player from the realm (MEC-BFF). It knows no Kafka,
+// no business rule and no balance of its own (RULE-BFF-NO-KAFKA).
 package bff
 
 import (
@@ -20,6 +21,7 @@ import (
 	"github.com/redis/go-redis/v9/maintnotifications"
 	"google.golang.org/grpc"
 
+	playerv1 "github.com/MoloF/pocketbook/gen/pocketbook/player/v1"
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
 	"github.com/MoloF/pocketbook/pkg/obs"
 	"github.com/MoloF/pocketbook/pkg/ticket"
@@ -78,6 +80,8 @@ type parts struct {
 	api      *api
 	keys     *keySet
 	conn     *grpc.ClientConn
+	player   *grpc.ClientConn
+	realm    *realmAdmin
 	redis    *redis.Client
 	watchdog *obs.Watchdog
 	logger   *slog.Logger
@@ -110,11 +114,15 @@ func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry) (p *parts, 
 	if err := p.keys.Refresh(ctx); err != nil {
 		return p, err
 	}
-	if p.conn, err = newWalletClient(cfg.WalletAddr, cfg.WalletTimeout, telemetry.Tracer()); err != nil {
+	if p.conn, err = newGRPCClient(cfg.WalletAddr, cfg.WalletTimeout, telemetry.Tracer()); err != nil {
 		return p, fmt.Errorf("BFF_WALLET_GRPC_ADDR: %w", err)
 	}
+	if p.player, err = newGRPCClient(cfg.PlayerAddr, cfg.PlayerTimeout, telemetry.Tracer()); err != nil {
+		return p, fmt.Errorf("BFF_PLAYER_GRPC_ADDR: %w", err)
+	}
+	p.realm = newRealmAdmin(cfg)
 	p.redis = newRedisClient(cfg)
-	p.api = newAPI(cfg, walletv1.NewWalletServiceClient(p.conn), p.redis, p.keys, tickets, time.Now, logger, p.watchdog)
+	p.api = newAPI(cfg, walletv1.NewWalletServiceClient(p.conn), playerv1.NewPlayerServiceClient(p.player), p.realm, p.redis, p.keys, tickets, time.Now, logger, p.watchdog)
 
 	metrics := slices.Concat(
 		p.api.collectors(),
@@ -283,6 +291,14 @@ func (p *parts) close() {
 		if err := p.conn.Close(); err != nil {
 			p.logger.Warn("the connection to wallet-service not closed", "error", err.Error())
 		}
+	}
+	if p.player != nil {
+		if err := p.player.Close(); err != nil {
+			p.logger.Warn("the connection to player-service not closed", "error", err.Error())
+		}
+	}
+	if p.realm != nil {
+		p.realm.close()
 	}
 	if p.redis != nil {
 		if err := p.redis.Close(); err != nil {

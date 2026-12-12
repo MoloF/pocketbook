@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 
+	playerv1 "github.com/MoloF/pocketbook/gen/pocketbook/player/v1"
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
 	"github.com/MoloF/pocketbook/pkg/obs"
 	"github.com/MoloF/pocketbook/pkg/standtest"
@@ -188,22 +190,30 @@ func testConfig(jwksURL string) Config {
 	return Config{
 		ShutdownTimeout: 10 * time.Second, Profile: profileDev,
 		ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: time.Minute,
-		MaxHeaderBytes: 16384, MaxBodyBytes: 16384, MaxInFlight: 256,
+		MaxHeaderBytes: 16384, MaxBodyBytes: 16384, MaxInFlight: 256, OpenMaxInFlight: 32,
+		IPRateLimitPerSecond: 1000, SigninFailuresMax: 5, SigninLockout: 15 * time.Minute,
 		Issuer: testIssuer, Audience: testAudience, JWKSURL: jwksURL, JWKSRefreshInterval: 5 * time.Minute, JWKSTimeout: 5 * time.Second,
 		WalletTimeout: 5 * time.Second, RedisPoolSize: 8, RedisTimeout: time.Second, RateLimitPerSecond: 20,
-		TicketKey: testTicket,
+		TicketKey: testTicket, PlayerTimeout: time.Second, KeycloakTimeout: 750 * time.Millisecond,
+		// Nothing listens there: a test that needs player-service or the
+		// realm gives the API fakes of them.
+		PlayerAddr: "127.0.0.1:1", KeycloakAdminURL: "http://127.0.0.1:1/admin/realms/pocketbook",
+		KeycloakTokenURL: "http://127.0.0.1:1/token", KeycloakAdminClient: "pocketbook-bff-admin", KeycloakAdminSecret: "realm-secret",
+		KeycloakSigninClient: "pocketbook-bff-signin", KeycloakSigninSecret: "signin-secret",
 	}
 }
 
 // testBFF is the API of BFF on a test server, with what a test looks at.
 type testBFF struct {
 	*httptest.Server
-	api    *api
-	wallet *fakeWallet
-	jwks   *jwksServer
-	keys   *keySet
-	logs   *lockedBuffer
-	now    time.Time
+	api      *api
+	wallet   *fakeWallet
+	player   *fakePlayer
+	accounts *fakeAccounts
+	jwks     *jwksServer
+	keys     *keySet
+	logs     *lockedBuffer
+	now      time.Time
 }
 
 // options change the BFF of one test.
@@ -249,11 +259,11 @@ func newBFF(t *testing.T, o options) *testBFF {
 		t.Fatal(err)
 	}
 	now := time.Now().Truncate(time.Second).Add(500 * time.Millisecond)
-	fake := &fakeWallet{}
-	a := newAPI(cfg, fake, client, keys, tickets, func() time.Time { return now }, telemetry.Logger, watchdog)
+	fake, player, users := &fakeWallet{}, &fakePlayer{}, &fakeAccounts{}
+	a := newAPI(cfg, fake, player, users, client, keys, tickets, func() time.Time { return now }, telemetry.Logger, watchdog)
 	server := httptest.NewServer(a.routes(telemetry))
 	t.Cleanup(server.Close)
-	return &testBFF{Server: server, api: a, wallet: fake, jwks: jwks, keys: keys, logs: logs, now: now}
+	return &testBFF{Server: server, api: a, wallet: fake, player: player, accounts: users, jwks: jwks, keys: keys, logs: logs, now: now}
 }
 
 // bffRedis is the client of Redis of the service, as the user bff, with
@@ -375,6 +385,146 @@ func (f *fakeWallet) Deposit(_ context.Context, in *walletv1.DepositRequest, _ .
 	return call(f, "Deposit", in, &walletv1.DepositResponse{})
 }
 
+// fakePlayer is player-service for the tests of BFF: it answers what a test
+// set and keeps the requests, as fakeWallet does.
+type fakePlayer struct{ fakeWallet }
+
+func (f *fakePlayer) Register(_ context.Context, in *playerv1.RegisterRequest, _ ...grpc.CallOption) (*playerv1.RegisterResponse, error) {
+	return call(&f.fakeWallet, "Register", in, &playerv1.RegisterResponse{})
+}
+
+func (f *fakePlayer) FindPlayer(_ context.Context, in *playerv1.FindPlayerRequest, _ ...grpc.CallOption) (*playerv1.FindPlayerResponse, error) {
+	return call(&f.fakeWallet, "FindPlayer", in, &playerv1.FindPlayerResponse{})
+}
+
+func (f *fakePlayer) FinishRegistration(_ context.Context, in *playerv1.FinishRegistrationRequest, _ ...grpc.CallOption) (*playerv1.FinishRegistrationResponse, error) {
+	return call(&f.fakeWallet, "FinishRegistration", in, &playerv1.FinishRegistrationResponse{})
+}
+
+func (f *fakePlayer) GetProfile(_ context.Context, in *playerv1.GetProfileRequest, _ ...grpc.CallOption) (*playerv1.GetProfileResponse, error) {
+	return call(&f.fakeWallet, "GetProfile", in, &playerv1.GetProfileResponse{})
+}
+
+func (f *fakePlayer) SetLimits(_ context.Context, in *playerv1.SetLimitsRequest, _ ...grpc.CallOption) (*playerv1.SetLimitsResponse, error) {
+	return call(&f.fakeWallet, "SetLimits", in, &playerv1.SetLimitsResponse{})
+}
+
+func (f *fakePlayer) SubmitKyc(_ context.Context, in *playerv1.SubmitKycRequest, _ ...grpc.CallOption) (*playerv1.SubmitKycResponse, error) {
+	return call(&f.fakeWallet, "SubmitKyc", in, &playerv1.SubmitKycResponse{})
+}
+
+func (f *fakePlayer) Erase(_ context.Context, in *playerv1.EraseRequest, _ ...grpc.CallOption) (*playerv1.EraseResponse, error) {
+	return call(&f.fakeWallet, "Erase", in, &playerv1.EraseResponse{})
+}
+
+// fakeAccounts is the realm for the tests of BFF: it makes, signs in and
+// removes the logins of players, and fails while failing is set.
+type fakeAccounts struct {
+	mu        sync.Mutex
+	created   []fakeLogin
+	removed   []string
+	signedIn  []string
+	failing   error
+	passwords map[string]string
+	// attempts are the logins of every sign-in asked for, taken or not.
+	attempts []string
+	// noBrands are the brands the fake realm has no organization of.
+	noBrands map[string]bool
+	// refreshed are the refresh tokens the fake realm took.
+	refreshed []string
+}
+
+// fakeLogin is a login the fake realm made.
+type fakeLogin struct {
+	playerID, password, brandID string
+}
+
+func (f *fakeAccounts) create(_ context.Context, playerID, password, brandID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failing != nil {
+		return f.failing
+	}
+	f.created = append(f.created, fakeLogin{playerID: playerID, password: password, brandID: brandID})
+	if f.passwords == nil {
+		f.passwords = map[string]string{}
+	}
+	f.passwords[playerID] = password
+	return nil
+}
+
+// brandExists answers whatever fail sets: a realm that fails is tried on the
+// logins, after the brand.
+func (f *fakeAccounts) brandExists(_ context.Context, brandID string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.noBrands[brandID], nil
+}
+
+func (f *fakeAccounts) signIn(_ context.Context, playerID, password string) (signedIn, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.attempts = append(f.attempts, playerID)
+	if f.failing != nil {
+		return signedIn{}, f.failing
+	}
+	if want, found := f.passwords[playerID]; !found || want != password {
+		return signedIn{}, errWrongCredentials
+	}
+	f.signedIn = append(f.signedIn, playerID)
+	return signedIn{AccessToken: "token-of-" + playerID, TokenType: "Bearer", ExpiresIn: 300, RefreshToken: "refresh-of-" + playerID, RefreshExpiresIn: 2592000}, nil
+}
+
+func (f *fakeAccounts) refresh(_ context.Context, refreshToken string) (signedIn, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failing != nil {
+		return signedIn{}, f.failing
+	}
+	playerID, found := strings.CutPrefix(refreshToken, "refresh-of-")
+	if !found {
+		return signedIn{}, errWrongCredentials
+	}
+	f.refreshed = append(f.refreshed, refreshToken)
+	return signedIn{AccessToken: "token-of-" + playerID, TokenType: "Bearer", ExpiresIn: 300, RefreshToken: refreshToken, RefreshExpiresIn: 2592000}, nil
+}
+
+// signInAttempts are the logins of every sign-in the fake realm was asked
+// for.
+func (f *fakeAccounts) signInAttempts() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.attempts...)
+}
+
+func (f *fakeAccounts) logins() []fakeLogin {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]fakeLogin(nil), f.created...)
+}
+
+func (f *fakeAccounts) remove(_ context.Context, userID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failing != nil {
+		return f.failing
+	}
+	f.removed = append(f.removed, userID)
+	return nil
+}
+
+func (f *fakeAccounts) fail(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failing = err
+}
+
+func (f *fakeAccounts) removals() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.removed...)
+}
+
 // lockedBuffer is the log of a test: the requests write to it while the
 // test reads it.
 type lockedBuffer struct {
@@ -411,7 +561,7 @@ func (b *testBFF) throughGRPC(t *testing.T) {
 		defer close(served)
 		_ = server.Serve(listener)
 	}()
-	conn, err := newWalletClient(listener.Addr().String(), b.api.cfg.WalletTimeout, noop.NewTracerProvider().Tracer(""))
+	conn, err := newGRPCClient(listener.Addr().String(), b.api.cfg.WalletTimeout, noop.NewTracerProvider().Tracer(""))
 	if err != nil {
 		t.Fatal(err)
 	}
