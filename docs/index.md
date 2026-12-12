@@ -209,6 +209,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100138](records/DEC/DEC-100138.md) Пропускать только эту ставку: остальные ставки рынка рассчитываютс… · docs · accepted
 - [DEC-100139](records/DEC/DEC-100139.md) Судить пул по ожиданию, а не по доле. pgxpool отдаёт EmptyAcquireCount и AcquireDuration:… · docs · accepted
 - [DEC-100140](records/DEC/DEC-100140.md) 1) Задание — в строке версии результата (settlement.results: курсор и done_at), таб… · docs · accepted
+- [DEC-100141](records/DEC/DEC-100141.md) Ключ из окружения и честная оговорка про бэкапы · docs · accepted
 
 ## Specs
 
