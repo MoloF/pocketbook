@@ -12,18 +12,33 @@ import "pocketbook/player/v1/player.proto";
 // player-service is the only place that keeps personal data. The fields
 // marked "Personal data" must not reach an event, a log line or a span.
 service PlayerService {
-  // REST: POST /me/profile. The player_id is the one in the token, as in
-  // every other request: the service does not issue its own.
+  // REST: POST /signup. BFF gives the player a new player_id, a UUID v7,
+  // and registers it here first, with the state "login not created"; then it
+  // makes the login in Keycloak, with that id as its user name and no
+  // personal data, and calls FinishRegistration. A repeat with the same
+  // idempotency_key and email answers the unfinished registration it
+  // started, whose player_id the login is then made for.
   rpc Register(RegisterRequest) returns (RegisterResponse);
+  // REST: POST /signup, once the login of the player is made: the
+  // registration is finished, and the player can sign in by its email. A
+  // finished registration gets the same empty answer.
+  rpc FinishRegistration(FinishRegistrationRequest) returns (FinishRegistrationResponse);
+  // REST: POST /signin. The player of an email in a brand whose registration
+  // is finished, found by the blind index of the email: nothing is
+  // decrypted, and an erased player is not found. NOT_FOUND when there is
+  // none.
+  rpc FindPlayer(FindPlayerRequest) returns (FindPlayerResponse);
   // REST: GET /me.
   rpc GetProfile(GetProfileRequest) returns (GetProfileResponse);
-  // No REST route calls it yet.
+  // REST: PUT /me/limits.
   rpc SetLimits(SetLimitsRequest) returns (SetLimitsResponse);
   // REST: POST /me/kyc.
   rpc SubmitKyc(SubmitKycRequest) returns (SubmitKycResponse);
-  // REST: DELETE /me. Destroys the data key of the player: the personal data
-  // can no longer be read, in the database or in its backups. Bets and
-  // ledger entries stay, they know the player by player_id only.
+  // REST: DELETE /me. Destroys the data key of the player: its personal data
+  // can no longer be read in the database. A backup taken before the erasure
+  // still holds the data key, wrapped by the master key, and with that key it
+  // gives the data back (DEC-100141). Bets and ledger entries stay, they know
+  // the player by player_id only.
   rpc Erase(EraseRequest) returns (EraseResponse);
 }
 
@@ -36,10 +51,33 @@ message RegisterRequest {
   string email = 4;
   // The one currency of the player.
   string currency = 5;
+  // The Idempotency-Key of POST /signup, 1 to 128 bytes. The service keeps
+  // only its SHA-256: a repeat with the same key and email finishes the
+  // registration it started, and no other request can.
+  string idempotency_key = 6;
 }
 
 message RegisterResponse {
   Profile profile = 1;
+}
+
+message FinishRegistrationRequest {
+  string brand_id = 1;
+  string player_id = 2;
+}
+
+message FinishRegistrationResponse {}
+
+message FindPlayerRequest {
+  string brand_id = 1;
+  // Empty: the player is not known before it is found (MEC-CONTRACTS).
+  string player_id = 2;
+  // Personal data.
+  string email = 3;
+}
+
+message FindPlayerResponse {
+  string player_id = 1;
 }
 
 message GetProfileRequest {
