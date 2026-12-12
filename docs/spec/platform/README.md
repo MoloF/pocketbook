@@ -1,5 +1,6 @@
 ---
 id: DOM-PLATFORM
+rev: 2
 class: canon
 tier: 1
 title: "Платформа"
@@ -18,3 +19,4 @@ reviewed: 2026-12-09
 | MEC-PACKAGES | Общие пакеты `pkg/` и как их изменение доходит до всех сервисов |
 | MEC-OBSERVABILITY | Трейсы, метрики, логи, выборка, дашборды и алерты |
 | MEC-INFRA | docker-compose для разработки и Terraform с kind для полного стенда |
+| MEC-CONNECTION-LIMITS | Лимиты соединений PostgreSQL каждой роли на каждом слое и их проверка |
