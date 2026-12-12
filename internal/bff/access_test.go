@@ -156,8 +156,8 @@ func TestTheChecksRunInTheirOrder(t *testing.T) {
 	}
 }
 
-// The table "role -> operations" of MEC-BFF for the routes of RM-0007:
-// every route, every role, allowed or 403.
+// The table "role -> operations" of MEC-BFF for the routes of RM-0007 and
+// the void of RM-0009: every route, every role, allowed or 403.
 func TestEveryRoleGetsTheRightsOfItsRow(t *testing.T) {
 	b := newBFF(t, options{})
 	eventID := uuid.NewString()
@@ -173,6 +173,7 @@ func TestEveryRoleGetsTheRightsOfItsRow(t *testing.T) {
 		{req: request{method: http.MethodGet, path: "/balance"}, allowed: []string{"player"}},
 		{req: request{method: http.MethodPost, path: "/deposits", body: `{"amount":"300","currency":"USD"}`}, allowed: []string{"player"}},
 		{req: request{method: http.MethodPost, path: "/realtime/ticket"}, allowed: []string{"player"}},
+		{req: request{method: http.MethodPost, path: "/admin/bets/" + uuid.NewString() + "/void"}, allowed: []string{"finance", "admin"}},
 	}
 	b.wallet.answer("PlaceBet", &walletv1.PlaceBetResponse{Result: &walletv1.PlaceBetResponse_Accepted{Accepted: &walletv1.PlaceBetAccepted{}}}, nil)
 	for _, route := range routes {

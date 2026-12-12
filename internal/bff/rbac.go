@@ -27,6 +27,7 @@ const (
 	opReadBalance operation = "read the balance"
 	opDeposit     operation = "deposit"
 	opIssueTicket operation = "issue a ticket"
+	opVoidBet     operation = "void a bet"
 )
 
 // right is who may do an operation.
@@ -38,7 +39,8 @@ type right struct {
 }
 
 // rights is the table "role -> operations" of MEC-BFF, for the routes of
-// RM-0007. A role that is not in the row of an operation is answered 403.
+// RM-0007 and the void of RM-0009. A role that is not in the row of an
+// operation is answered 403.
 var rights = map[operation]right{
 	opReadCatalog: {anyToken: true},
 	opPlaceBet:    {roles: []role{rolePlayer}},
@@ -47,6 +49,8 @@ var rights = map[operation]right{
 	opReadBalance: {roles: []role{rolePlayer}},
 	opDeposit:     {roles: []role{rolePlayer}},
 	opIssueTicket: {roles: []role{rolePlayer}},
+	// Staff returns a bet of its brand; a player never voids one.
+	opVoidBet: {roles: []role{roleFinance, roleAdmin}},
 }
 
 // allowed reports whether who may do op.

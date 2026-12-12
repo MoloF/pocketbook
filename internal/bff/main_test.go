@@ -441,6 +441,10 @@ func (s walletServer) ListBets(ctx context.Context, in *walletv1.ListBetsRequest
 	return s.fake.ListBets(ctx, in)
 }
 
+func (s walletServer) VoidBet(ctx context.Context, in *walletv1.VoidBetRequest) (*walletv1.VoidBetResponse, error) {
+	return s.fake.VoidBet(ctx, in)
+}
+
 func (s walletServer) GetBalance(ctx context.Context, in *walletv1.GetBalanceRequest) (*walletv1.GetBalanceResponse, error) {
 	return s.fake.GetBalance(ctx, in)
 }

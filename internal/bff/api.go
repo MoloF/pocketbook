@@ -67,8 +67,9 @@ func (a *api) collectors() []prometheus.Collector {
 // handler serves a request of a caller that may do its operation.
 type handler func(w http.ResponseWriter, r *http.Request, who identity)
 
-// routes returns the API: the routes of RM-0007 behind the limit of
-// requests in flight. A path that is no route gets 404 from the mux.
+// routes returns the API: the routes of RM-0007 and the void of RM-0009
+// behind the limit of requests in flight. A path that is no route gets 404
+// from the mux.
 func (a *api) routes(telemetry *obs.Telemetry) http.Handler {
 	mux := http.NewServeMux()
 	route := func(pattern string, op operation, h handler) {
@@ -84,6 +85,7 @@ func (a *api) routes(telemetry *obs.Telemetry) http.Handler {
 		route("POST /deposits", opDeposit, a.deposit)
 	}
 	route("POST /realtime/ticket", opIssueTicket, a.issueTicket)
+	route("POST /admin/bets/{id}/void", opVoidBet, a.voidBet)
 	return a.limitInFlight(mux)
 }
 

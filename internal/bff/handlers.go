@@ -127,6 +127,19 @@ func (a *api) getBet(w http.ResponseWriter, r *http.Request, who identity) {
 	writeProto(w, http.StatusOK, response)
 }
 
+// voidBet returns a bet of the brand of the member of staff: the service
+// takes an empty player for that (MEC-CONTRACTS). It needs no key of
+// idempotency: the latch voided_at is set once, and a repeat gets the bet
+// as the first void left it.
+func (a *api) voidBet(w http.ResponseWriter, r *http.Request, who identity) {
+	response, err := a.wallet.VoidBet(r.Context(), &walletv1.VoidBetRequest{BrandId: who.brandID, BetId: r.PathValue("id")})
+	if err != nil {
+		writeCallError(r.Context(), w, a.logger, "VoidBet", err)
+		return
+	}
+	writeProto(w, http.StatusOK, response)
+}
+
 func (a *api) getBalance(w http.ResponseWriter, r *http.Request, who identity) {
 	response, err := a.wallet.GetBalance(r.Context(), &walletv1.GetBalanceRequest{
 		BrandId:  who.brandID,
