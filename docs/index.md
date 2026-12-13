@@ -249,6 +249,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100175](records/DEC/DEC-100175.md) Создание правкой с версией 0, сид стенда · docs · accepted
 - [DEC-100176](records/DEC/DEC-100176.md) Инспектор из потока сторожа · docs · accepted
 - [DEC-100177](records/DEC/DEC-100177.md) 1. Маршрут с токеном: предел одновременных → маршрут → токен 401 → CSRF 4… · docs · accepted
+- [DEC-100178](records/DEC/DEC-100178.md) 1. Проверено на OrbStack: соединение контейнера с host.docker.internal приходит к с… · docs · accepted
 
 ## Specs
 
