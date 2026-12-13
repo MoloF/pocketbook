@@ -34,6 +34,29 @@ WHERE player_id = sqlc.arg(player_id)
   AND erased_at IS NULL
   AND login_made_at IS NULL;
 
+-- Links a live player of the brand to its user in the identity provider;
+-- another link of the player replaces it. No row is written for an erased
+-- player or one that is not there.
+-- name: RecordLogin :execrows
+INSERT INTO player.player_logins (player_id, issuer, user_id)
+SELECT p.player_id, sqlc.arg(issuer), sqlc.arg(user_id)
+FROM player.players AS p
+WHERE p.player_id = sqlc.arg(player_id)
+  AND p.brand_id = sqlc.arg(brand_id)
+  AND p.erased_at IS NULL
+ON CONFLICT (player_id) DO UPDATE
+SET issuer = EXCLUDED.issuer,
+    user_id = EXCLUDED.user_id,
+    recorded_at = now();
+
+-- The link of a player of the brand, live or erased, to its user.
+-- name: GetLogin :one
+SELECT l.issuer, l.user_id
+FROM player.player_logins AS l
+JOIN player.players AS p ON p.player_id = l.player_id
+WHERE l.player_id = sqlc.arg(player_id)
+  AND p.brand_id = sqlc.arg(brand_id);
+
 -- Whether a live player of the brand has finished its registration.
 -- name: GetRegistration :one
 SELECT (login_made_at IS NOT NULL)::bool AS finished

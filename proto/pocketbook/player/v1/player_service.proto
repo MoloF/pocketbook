@@ -19,6 +19,13 @@ service PlayerService {
   // idempotency_key and email answers the unfinished registration it
   // started, whose player_id the login is then made for.
   rpc Register(RegisterRequest) returns (RegisterResponse);
+  // REST: POST /signup, as soon as the user of the player is made in
+  // Keycloak, before its membership of the brand: the link of the player to
+  // that user, which a repeat of the sign-up and DELETE /me use instead of a
+  // search. It is no personal data. Another link replaces it. NOT_FOUND for
+  // an erased player or one that is not there; ALREADY_EXISTS when the user
+  // is linked to another player.
+  rpc RecordLogin(RecordLoginRequest) returns (RecordLoginResponse);
   // REST: POST /signup, once the login of the player is made: the
   // registration is finished, and the player can sign in by its email. A
   // finished registration gets the same empty answer.
@@ -59,7 +66,27 @@ message RegisterRequest {
 
 message RegisterResponse {
   Profile profile = 1;
+  // The link RecordLogin recorded for the player, for a repeat of a sign-up
+  // that made its user; absent when none is recorded.
+  Login login = 2;
 }
+
+// The link of a player to its user in the identity provider. It is no
+// personal data.
+message Login {
+  // The issuer of the tokens of the user: the URL of the realm.
+  string issuer = 1;
+  // The id of the user in the realm.
+  string user_id = 2;
+}
+
+message RecordLoginRequest {
+  string brand_id = 1;
+  string player_id = 2;
+  Login login = 3;
+}
+
+message RecordLoginResponse {}
 
 message FinishRegistrationRequest {
   string brand_id = 1;
@@ -116,4 +143,8 @@ message EraseRequest {
   string player_id = 2;
 }
 
-message EraseResponse {}
+message EraseResponse {
+  // The link of the player to its user, kept after the erasure, whose user
+  // DELETE /me removes; absent when none was recorded.
+  Login login = 1;
+}
