@@ -636,6 +636,8 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"player_pool_acquire_wait_s":      1,
 				"player_events_lost":              0,
 				"player_projection_mismatches":    0,
+				"player_signup_retries":           3,
+				"player_erase_retries":            3,
 				"pii_canary_hits":                 0,
 			},
 		},

@@ -235,6 +235,9 @@ type meRun struct {
 	limitChanges int
 	reads        int
 	erased       int
+	// retries are the repeats of a sign-up or an erasure BFF answered 503,
+	// by route: a client repeats them, and the repeat finishes them.
+	retries map[string]int
 	// failures are the reasons the players fail the run beyond their
 	// budgets: an erasure that did not take.
 	failures []string
@@ -246,7 +249,8 @@ type meRun struct {
 func newMeRun(url string, client *http.Client, r *realm, brand uuid.UUID, token, runName string, tally *betTally, others int) *meRun {
 	m := &meRun{
 		url: url, client: client, realm: r, brand: brand, token: token, runName: runName, tally: tally,
-		key: func() string { return uuid.Must(uuid.NewV7()).String() },
+		key:     func() string { return uuid.Must(uuid.NewV7()).String() },
+		retries: map[string]int{},
 	}
 	state := func(i int) *meState {
 		return &meState{
@@ -337,7 +341,9 @@ func (m *meRun) signUp(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		status, answer, err := m.sendWith(ctx, http.MethodPost, "/signup", uuid.Nil, map[string]string{
+		// A repeat after a 503 keeps the Idempotency-Key: it finishes the
+		// registration the first one started (PR-100308).
+		status, answer, err := m.sendRetried(ctx, http.MethodPost, "/signup", uuid.Nil, map[string]string{
 			"brand_id": m.brand.String(), "full_name": s.fullName, "email": s.email, "currency": s.currency, "password": password,
 		}, map[string]string{"Idempotency-Key": m.key()})
 		if err != nil {
@@ -592,16 +598,11 @@ func (m *meRun) erase(ctx context.Context, s *meState, bets *betLoad, pool *pgxp
 	}
 	bets.place(ctx, m.eraserBet(bets, s), firstCall)
 
-	status, _, err := m.send(ctx, http.MethodDelete, "/me", s.id, nil)
-	if err != nil || status != http.StatusNoContent {
+	status, answer, err := m.sendRetried(ctx, http.MethodDelete, "/me", s.id, nil, nil)
+	if m.noteErasure(s, status, answer); err != nil || status != http.StatusNoContent {
 		fail("DELETE /me: status %d, %v; want 204", status, err)
 		return
 	}
-	m.mu.Lock()
-	s.erased = true
-	s.version++
-	m.erased++
-	m.mu.Unlock()
 
 	if err := m.realm.userGone(ctx, s.id.String()); err != nil {
 		fail("after DELETE /me: %v", err)
@@ -627,6 +628,71 @@ func (m *meRun) erase(ctx context.Context, s *meState, bets *betLoad, pool *pgxp
 		fail("POST /signin by the email after the erasure: status %d, %v; want 401", status, err)
 	}
 	m.realm.forget(s.id.String())
+}
+
+// The repeats of a client, after BFF answered 503 to a sign-up or an
+// erasure: retryTries in all, the first repeat after retryFirst, every next
+// one after twice as long, up to retryCeiling.
+const (
+	retryTries   = 5
+	retryFirst   = 250 * time.Millisecond
+	retryCeiling = 4 * time.Second
+)
+
+// accountNotRemoved is the code of a 503 of DELETE /me after which the
+// player is erased and its login is still in the realm.
+const accountNotRemoved = "ACCOUNT_NOT_REMOVED"
+
+// sendRetried sends the request until BFF answers it with anything but 503,
+// as a client repeats a sign-up or an erasure that did not finish: the same
+// body and headers, the Idempotency-Key of a sign-up among them, retryTries
+// at the most. Every repeat is counted under its route; the run counts a
+// failure only by the last answer, which it returns.
+func (m *meRun) sendRetried(ctx context.Context, method, path string, player uuid.UUID, body any, headers map[string]string) (int, []byte, error) {
+	wait := retryFirst
+	for try := 1; ; try++ {
+		status, answer, err := m.sendWith(ctx, method, path, player, body, headers)
+		if status != http.StatusServiceUnavailable || try == retryTries {
+			return status, answer, err
+		}
+		m.mu.Lock()
+		m.retries[method+" "+path]++
+		m.mu.Unlock()
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return status, answer, err
+		}
+		wait = min(2*wait, retryCeiling)
+	}
+}
+
+// noteErasure notes what the last answer of DELETE /me says of the player:
+// 204, erased, and one more eraser done; 503 ACCOUNT_NOT_REMOVED, erased by
+// player-service with its login left in the realm, so that its tombstone is
+// in player.events all the same and the projection must hold it; anything
+// else, not erased.
+func (m *meRun) noteErasure(s *meState, status int, answer []byte) {
+	done := status == http.StatusNoContent
+	if !done && (status != http.StatusServiceUnavailable || problemCode(answer) != accountNotRemoved) {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s.erased = true
+	s.version++
+	if done {
+		m.erased++
+	}
+}
+
+// problemCode is the code of an error body of BFF, empty without one.
+func problemCode(answer []byte) string {
+	var problem struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(answer, &problem)
+	return problem.Code
 }
 
 // eraserBet is a bet of an eraser on a selection of the line.
@@ -891,6 +957,11 @@ type playerMeasured struct {
 	// sign-up and under the load, and SigninLatencyMs their time.
 	SignIns         int     `json:"sign_ins"`
 	SigninLatencyMs latency `json:"signin_latency_ms"`
+	// SignUpRetries and EraseRetries are the repeats of POST /signup and of
+	// DELETE /me after a 503, as a client repeats them: they are no errors,
+	// unless the last try fails too.
+	SignUpRetries int `json:"signup_retries"`
+	EraseRetries  int `json:"erase_retries"`
 	// EventsExpected are the versions the calls of the harness caused,
 	// EventsLost those the reader of player.events did not see.
 	EventsExpected       int    `json:"events_expected"`
@@ -929,6 +1000,7 @@ func (m *meRun) judge(ctx context.Context, watch *playerWatch, pool *pgxpool.Poo
 	measured.Erased, measured.LimitsSet, measured.LimitChanges, measured.Reads = m.erased, m.limitsSet, m.limitChanges, m.reads
 	measured.LatencyMs = percentiles(m.latencies)
 	measured.SignIns, measured.SigninLatencyMs = len(m.signInTimes), percentiles(m.signInTimes)
+	measured.SignUpRetries, measured.EraseRetries = m.retries[http.MethodPost+" /signup"], m.retries[http.MethodDelete+" /me"]
 	return measured, readErr
 }
 
@@ -990,7 +1062,10 @@ func (o *playerOutcome) fromSamples(samples []chainSample, run time.Duration) er
 	if o.memoryOutcome, ok = memory.result(run); !ok {
 		return fmt.Errorf("%d samples of the memory of player-service in a run of %s: too few in its last two thirds to tell a slope", memory.samplesWith(), run)
 	}
-	o.GoroutinesSlopePerMin = goroutineSlope(goroutines, run)
+	var err error
+	if o.GoroutinesSlopePerMin, err = goroutineSlope(goroutines, run); err != nil {
+		return fmt.Errorf("player-service: %w", err)
+	}
 	return nil
 }
 

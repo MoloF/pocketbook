@@ -52,7 +52,8 @@ const allBudgets = `{
 	"player_memory_slope_mib_per_min": 1, "player_heap_slope_mib_per_min": 1, "player_memory_peak_mib": 100,
 	"player_goroutines_slope_per_min": 1, "player_goroutines_peak": 300,
 	"player_latency_p99_ms": 200, "signin_latency_p99_ms": 1000, "player_outbox_age_worst_s": 1, "player_pool_acquire_wait_s": 1,
-	"player_events_lost": 0, "player_projection_mismatches": 0, "pii_canary_hits": 0
+	"player_events_lost": 0, "player_projection_mismatches": 0,
+	"player_signup_retries": 3, "player_erase_retries": 3, "pii_canary_hits": 0
 }`
 
 // smokeRates is the five rates of a smoke that places bets.
@@ -529,9 +530,11 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "player_pool_acquire_wait_s"},
 		{missing: "player_events_lost"},
 		{missing: "player_projection_mismatches"},
+		{missing: "player_signup_retries"},
+		{missing: "player_erase_retries"},
 		{missing: "pii_canary_hits"},
 	}
-	if len(tests) != len(limits) || len(tests) != 103 || len(tests) != len(budgets{}.named()) {
+	if len(tests) != len(limits) || len(tests) != 105 || len(tests) != len(budgets{}.named()) {
 		t.Fatalf("%d budgets are left out in turn, want each of the %d", len(tests), len(limits))
 	}
 
@@ -566,7 +569,7 @@ func TestTheBudgetsOfTheBetsAndOfTheChain(t *testing.T) {
 		{name: "the chain", of: (budgets{}).ofChain(), count: 21},
 		{name: "realtime-service", of: (budgets{}).ofRealtime(), count: 16},
 		{name: "the settlement", of: (budgets{}).ofSettlement(), count: 12},
-		{name: "player-service and the canary", of: (budgets{}).ofPlayer(), count: 12},
+		{name: "player-service and the canary", of: (budgets{}).ofPlayer(), count: 14},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

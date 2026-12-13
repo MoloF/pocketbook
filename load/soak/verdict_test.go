@@ -126,6 +126,8 @@ func soakOfFiveMinutes() profile {
 			PlayerPoolAcquireWaitS:          value(1),
 			PlayerEventsLost:                value(0),
 			PlayerProjectionMismatches:      value(0),
+			PlayerSignupRetries:             value(3),
+			PlayerEraseRetries:              value(3),
 			PIICanaryHits:                   value(0),
 		},
 	}

@@ -336,6 +336,12 @@ type budgets struct {
 	// not, or with another limit at the end.
 	PlayerEventsLost           *float64 `json:"player_events_lost,omitempty"`
 	PlayerProjectionMismatches *float64 `json:"player_projection_mismatches,omitempty"`
+	// PlayerSignupRetries and PlayerEraseRetries are how many times in a run
+	// a POST /signup and a DELETE /me BFF answered 503 may be repeated: a
+	// floor for a rare transient of a slow runner, not a share of the
+	// requests (review #4 of T-0015).
+	PlayerSignupRetries *float64 `json:"player_signup_retries,omitempty"`
+	PlayerEraseRetries  *float64 `json:"player_erase_retries,omitempty"`
 	// PIICanaryHits is the number of places the canary may find the marker
 	// of the personal data of the run in: the logs, the spans, Kafka and
 	// the tables (MEC-PII).
@@ -447,6 +453,8 @@ func (b budgets) named() []namedBudget {
 		{"player_pool_acquire_wait_s", b.PlayerPoolAcquireWaitS},
 		{"player_events_lost", b.PlayerEventsLost},
 		{"player_projection_mismatches", b.PlayerProjectionMismatches},
+		{"player_signup_retries", b.PlayerSignupRetries},
+		{"player_erase_retries", b.PlayerEraseRetries},
 		{"pii_canary_hits", b.PIICanaryHits},
 	}
 }
@@ -467,6 +475,8 @@ func (b budgets) ofPlayer() []namedBudget {
 		{"player_pool_acquire_wait_s", b.PlayerPoolAcquireWaitS},
 		{"player_events_lost", b.PlayerEventsLost},
 		{"player_projection_mismatches", b.PlayerProjectionMismatches},
+		{"player_signup_retries", b.PlayerSignupRetries},
+		{"player_erase_retries", b.PlayerEraseRetries},
 		{"pii_canary_hits", b.PIICanaryHits},
 	}
 }
