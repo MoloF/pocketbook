@@ -233,6 +233,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100161](records/DEC/DEC-100161.md) React 19 и TypeScript в режиме strict, сборка Vite. Сайт — React Router 8 в режиме фреймво… · docs · accepted
 - [DEC-100162](records/DEC/DEC-100162.md) Один источник на бренд. На стенде — контейнер `web-proxy` (nginx, образ закре… · docs · accepted
 - [DEC-100163](records/DEC/DEC-100163.md) Cookie ставит и стирает сам BFF; в теле ответа токенов нет. Игрок: `POST /session`… · docs · accepted
+- [DEC-100164](records/DEC/DEC-100164.md) Без токена, под пределами открытых маршрутов MEC-BFF (свой предел однов… · docs · accepted
 
 ## Specs
 
