@@ -173,6 +173,27 @@ test: docker-ready gen-ready $(BUF_STAMP)
 # forbidigo has to reject each of them. A function dropped from the rule in
 # .golangci.yml leaves one call accepted and fails the step.
 #
+# Two steps after the fixture of the player client prove that every
+# identifier is a UUID v7 (RULE-UUID-V7). In the first, the fixture in
+# testdata/uuidv7 calls each generator of github.com/google/uuid the rule
+# forbids, UUID_FIXTURE_CALLS calls in all, and uuid.NewV7 and
+# uuid.NewV7FromReader once each more: forbidigo has to reject exactly the
+# forbidden calls. A generator dropped from the rule leaves one call
+# accepted, and a pattern widened until it catches a v7 generator rejects a
+# call too many; either fails the step. The rule holds the tests too, so the
+# first step of all holds the whole module to it.
+# The second checks SQL, which no Go linter reads: git grep has to find none
+# of UUID_SQL_PATTERN (gen_random_uuid, uuidv4, uuid_generate_v* and the
+# uuid-ossp extension; uuidv7 is not in it) in any *.sql or *.go file of the
+# repository outside testdata/; an identifier's default, where one is
+# needed, is uuidv7(). It reads the files git tracks and, with --untracked,
+# the new ones it does not track yet, such as a new migration, but nothing
+# .gitignore names: neither the code generated in gen/ and by sqlc nor the
+# agent worktrees in .claude/worktrees, copies of the repository that are
+# not its own files. Then it has to find each of the UUID_SQL_FIXTURE_LINES
+# lines of its fixture in testdata/uuidsql: a generator dropped from the
+# pattern fails the step.
+#
 # The last four steps check the Terraform code: its format, the layer as a
 # whole (`validate` needs the provider, so `init` downloads it first) and the
 # tflint rules in every directory under infra/.
@@ -180,6 +201,9 @@ BOUNDARY_FIXTURE_RULES   := pkg-no-internal ledger-no-betting line-own-internal-
 BOUNDARY_FIXTURE_IMPORTS := 25
 FLOAT_FIXTURE_CALLS      := 7
 PLAYER_CLIENT_FIXTURE_CALLS := 1
+UUID_FIXTURE_CALLS          := 12
+UUID_SQL_PATTERN            := gen_random_uuid|uuidv4|uuid_generate_v|uuid-ossp
+UUID_SQL_FIXTURE_LINES      := 4
 
 lint: gen-ready $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP)
 	$(GOLANGCI_LINT) run ./...
@@ -222,6 +246,34 @@ lint: gen-ready $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP)
 	fi; \
 	printf '%s\n' "$$out" | grep '(forbidigo)'; \
 	echo "lint: player client fixture rejected, as it must be"
+	@out=$$($(GOLANGCI_LINT) run --enable-only forbidigo ./testdata/uuidv7/... 2>&1); code=$$?; \
+	rejected=$$(printf '%s\n' "$$out" | grep -c 'RULE-UUID-V7.*(forbidigo)'); \
+	if [ $$code -ne 1 ] || [ "$$rejected" -ne $(UUID_FIXTURE_CALLS) ]; then \
+		printf '%s\n' "$$out"; \
+		echo "lint: forbidigo rejected $$rejected of the $(UUID_FIXTURE_CALLS) UUID generators of the fixture, NewV7 not among them (exit code $$code)"; \
+		exit 1; \
+	fi; \
+	printf '%s\n' "$$out" | grep '(forbidigo)'; \
+	echo "lint: UUID generator fixture rejected and NewV7 allowed, as they must be"
+	@found=$$(git grep --untracked -n -i -E -e '$(UUID_SQL_PATTERN)' -- '*.sql' '*.go' ':(exclude,glob)**/testdata/**'); code=$$?; \
+	if [ $$code -eq 0 ]; then \
+		printf '%s\n' "$$found"; \
+		echo "lint: SQL makes an identifier with uuidv7() and nothing else (RULE-UUID-V7)"; \
+		exit 1; \
+	fi; \
+	if [ $$code -ne 1 ]; then \
+		echo "lint: grep failed to read the SQL and Go code (exit code $$code)"; \
+		exit 1; \
+	fi; \
+	out=$$(grep -rniE --include='*.sql' --include='*.go' '$(UUID_SQL_PATTERN)' testdata/uuidsql); code=$$?; \
+	rejected=$$(printf '%s\n' "$$out" | grep -c .); \
+	if [ $$code -ne 0 ] || [ "$$rejected" -ne $(UUID_SQL_FIXTURE_LINES) ]; then \
+		printf '%s\n' "$$out"; \
+		echo "lint: the SQL check found $$rejected of the $(UUID_SQL_FIXTURE_LINES) lines of its fixture (exit code $$code)"; \
+		exit 1; \
+	fi; \
+	printf '%s\n' "$$out"; \
+	echo "lint: SQL UUID fixture rejected, as it must be"
 	$(TERRAFORM) fmt -check -diff -recursive infra
 	$(TERRAFORM) -chdir=$(INFRA_LAYER) init -input=false
 	$(TERRAFORM) -chdir=$(INFRA_LAYER) validate
