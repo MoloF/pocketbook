@@ -116,12 +116,15 @@ func (s chainSample) MarshalJSON() ([]byte, error) {
 		// The shared Redis of the stand.
 		RedisUsedMemoryMiB float64 `json:"redis_used_memory_mib"`
 		// BFF, once it runs.
-		BFFFootprintMiB   *float64 `json:"bff_footprint_mib,omitempty"`
-		BFFHeapInuseMiB   *float64 `json:"bff_heap_inuse_mib,omitempty"`
-		BFFRSSMiB         *float64 `json:"bff_rss_mib,omitempty"`
-		BFFGoroutines     *float64 `json:"bff_goroutines,omitempty"`
-		BFFWatchdogStalls *float64 `json:"bff_watchdog_stalls,omitempty"`
-		BFFRedisInUse     *float64 `json:"bff_redis_in_use,omitempty"`
+		BFFFootprintMiB *float64 `json:"bff_footprint_mib,omitempty"`
+		BFFHeapInuseMiB *float64 `json:"bff_heap_inuse_mib,omitempty"`
+		BFFRSSMiB       *float64 `json:"bff_rss_mib,omitempty"`
+		BFFGoroutines   *float64 `json:"bff_goroutines,omitempty"`
+		// BFFRequestsInFlight are the requests BFF was serving at the sample,
+		// which the slope of its goroutines leaves out.
+		BFFRequestsInFlight *float64 `json:"bff_requests_in_flight,omitempty"`
+		BFFWatchdogStalls   *float64 `json:"bff_watchdog_stalls,omitempty"`
+		BFFRedisInUse       *float64 `json:"bff_redis_in_use,omitempty"`
 		// The requests the limit let through uncounted, since BFF started.
 		BFFRateLimitFailures *float64 `json:"bff_rate_limit_failures,omitempty"`
 		BFFRedisPoolTimeouts *float64 `json:"bff_redis_pool_timeouts,omitempty"`
@@ -174,6 +177,7 @@ func (s chainSample) MarshalJSON() ([]byte, error) {
 		BFFFootprintMiB:          measured(bffValue(s.BFF, func(b bffScraped) float64 { return rounded(b.FootprintBytes / bytesInMiB) })),
 		BFFHeapInuseMiB:          bffValue(s.BFF, func(b bffScraped) float64 { return rounded(b.HeapInuseBytes / bytesInMiB) }),
 		BFFGoroutines:            bffValue(s.BFF, func(b bffScraped) float64 { return b.Goroutines }),
+		BFFRequestsInFlight:      bffValue(s.BFF, func(b bffScraped) float64 { return b.RequestsInFlight }),
 		BFFWatchdogStalls:        bffValue(s.BFF, func(b bffScraped) float64 { return b.WatchdogStalls }),
 		BFFRedisInUse:            bffValue(s.BFF, func(b bffScraped) float64 { return b.RedisInUse }),
 		BFFRateLimitFailures:     bffValue(s.BFF, func(b bffScraped) float64 { return b.RateLimitFailures }),

@@ -243,7 +243,7 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 			"feed_rss_mib": 20.0, "feed_heap_inuse_mib": 0.0, "feed_goroutines": 20.0, "feed_watchdog_stalls": 0.0,
 			"redis_used_memory_mib": 4.0,
 			"bff_rss_mib":           30.0, "bff_heap_inuse_mib": 0.0, "bff_goroutines": 25.0, "bff_watchdog_stalls": 0.0, "bff_redis_in_use": 2.0,
-			"bff_rate_limit_failures": 0.0, "bff_redis_pool_timeouts": 0.0,
+			"bff_rate_limit_failures": 0.0, "bff_redis_pool_timeouts": 0.0, "bff_requests_in_flight": 0.0,
 			"realtime_rss_mib": 25.0, "realtime_heap_inuse_mib": 0.0, "realtime_goroutines": 230.0, "realtime_connections": 101.0,
 			"realtime_line_selections": 500.0, "realtime_projection_lag_seconds": 0.0,
 			"realtime_messages_skipped": 0.0, "realtime_watchdog_stalls": 0.0,

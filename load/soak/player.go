@@ -990,7 +990,7 @@ func (o *playerOutcome) fromSamples(samples []chainSample, run time.Duration) er
 	if o.memoryOutcome, ok = memory.result(run); !ok {
 		return fmt.Errorf("%d samples of the memory of player-service in a run of %s: too few in its last two thirds to tell a slope", memory.samplesWith(), run)
 	}
-	o.GoroutinesSlopePerMin, _ = theilSen(lastTwoThirds(goroutines, run))
+	o.GoroutinesSlopePerMin = goroutineSlope(goroutines, run)
 	return nil
 }
 

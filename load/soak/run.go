@@ -831,6 +831,10 @@ func prepareBets(ctx context.Context, cfg config, p profile, client *http.Client
 	// service does not know them, a user who reads as support and a member
 	// of staff of finance.
 	b.realm = newRealm(cfg.KeycloakURL, cfg.KeycloakSecret, cfg.RealmSigninSecret, client)
+	// Every token is renewed the first time at a point of its period the
+	// seed of the run draws, so that the renewals of the users, who all sign
+	// in here, come at a steady rate over the run (firstRenewal).
+	b.realm.seedRenewals(chain.seed)
 	name := "run-" + time.Now().UTC().Format("20060102t150405")
 	users, err := b.realm.open(ctx, name, []userGroup{
 		{count: strangerCount, path: playersGroup},
@@ -904,10 +908,10 @@ func prepareBets(ctx context.Context, cfg config, p profile, client *http.Client
 		b.playerWatch.run(playersCtx)
 	}()
 
-	b.bffClient = &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 2*betWorkers + noisyBurst}, Timeout: hangAfter}
+	b.bffClient = newBFFClient()
 	api := &restWallet{url: bffURL, client: b.bffClient, realm: b.realm, support: support, finance: finance}
 	tally := newBetTally()
-	b.realm.renewThrough(bffURL, tally)
+	b.realm.renewThrough(bffURL, b.bffClient, tally)
 	catalogCount := catalogUserCount(p.Rate)
 	// The other players: the noisy one, the users of k6, the probe.
 	b.me = newMeRun(bffURL, b.bffClient, b.realm, brand, token, name, tally, 1+catalogCount+1)

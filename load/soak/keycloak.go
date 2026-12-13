@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mathrand "math/rand/v2"
 	"net/http"
 	"net/url"
 	"path"
@@ -52,10 +53,16 @@ type realm struct {
 	signinSecret string // of pocketbook-bff-signin
 	client       *http.Client
 	// bffURL is the API of BFF, through which the tokens of the players are
-	// renewed, once BFF runs; tally counts the renewals that fail as errors
-	// of the run, once the bets have one.
-	bffURL string
-	tally  *betTally
+	// renewed, once BFF runs, by bffClient, the client of the harness for
+	// BFF; tally counts the renewals that fail as errors of the run, once the
+	// bets have one.
+	bffURL    string
+	bffClient *http.Client
+	tally     *betTally
+
+	// phases draws the first renewal of every token (firstRenewal), from
+	// the seed of the run once it is given (seedRenewals).
+	phases *mathrand.Rand
 
 	// brand is the id of the organization of the run.
 	brand string
@@ -76,14 +83,51 @@ type session struct {
 	username, email, password string
 	access, refresh           string
 	expires                   time.Time
-	throughBFF                bool
+	// renewAt is when the token is renewed: at a point of its first period
+	// the generator of the run draws, then a period after every renewal
+	// (renewalPeriod).
+	renewAt    time.Time
+	throughBFF bool
+}
+
+// renewalStream tells the generator of the first renewals apart from the
+// other generators the seed of a run may seed.
+const renewalStream = 0x72656e6577
+
+// renewalPeriod is how long a token of the lifetime is used before it is
+// renewed: until renewBefore before it expires.
+func renewalPeriod(lifetime time.Duration) time.Duration {
+	return max(lifetime-renewBefore, 0)
 }
 
 func newRealm(baseURL, secret, signinSecret string, client *http.Client) *realm {
 	return &realm{
 		baseURL: strings.TrimSuffix(baseURL, "/"), secret: secret, signinSecret: signinSecret, client: client,
 		tokens: map[string]*session{}, ids: map[string]string{},
+		phases: mathrand.New(mathrand.NewPCG(0, renewalStream)),
 	}
+}
+
+// seedRenewals draws the first renewals of the tokens of the run from its
+// seed: a run is repeated with the same renewals.
+func (r *realm) seedRenewals(seed uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.phases = mathrand.New(mathrand.NewPCG(seed, renewalStream))
+}
+
+// firstRenewal is when a token issued at issued with the lifetime is
+// renewed the first time: at a point of its first period drawn at random,
+// so that the tokens of the players who all sign in before the load are
+// renewed one by one over the run, at a steady rate, as players who do not
+// sign in in lockstep renew theirs, and not all at once late in the run,
+// where the slopes are judged (round 4 of T-0015). The caller holds r.mu.
+func (r *realm) firstRenewal(issued time.Time, lifetime time.Duration) time.Time {
+	period := renewalPeriod(lifetime)
+	if period <= 0 {
+		return issued
+	}
+	return issued.Add(time.Duration(r.phases.Int64N(int64(period))))
 }
 
 // tokenAnswer is the answer of the token endpoint, and of POST /signin and
@@ -117,6 +161,11 @@ func (r *realm) admin(ctx context.Context) (string, error) {
 // names it; the body of the request, which may hold a password, is never
 // quoted.
 func (r *realm) call(ctx context.Context, method, target, bearer, contentType string, body io.Reader, want int, into any) error {
+	return r.callWith(ctx, r.client, method, target, bearer, contentType, body, want, into)
+}
+
+// callWith is call through the client given.
+func (r *realm) callWith(ctx context.Context, client *http.Client, method, target, bearer, contentType string, body io.Reader, want int, into any) error {
 	ctx, cancel := context.WithTimeout(ctx, hangAfter)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, method, target, body)
@@ -129,7 +178,7 @@ func (r *realm) call(ctx context.Context, method, target, bearer, contentType st
 	if contentType != "" {
 		request.Header.Set("Content-Type", contentType)
 	}
-	response, err := r.client.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		return fmt.Errorf("%s %s: %w", method, path.Base(request.URL.Path), err)
 	}
@@ -274,10 +323,12 @@ func (r *realm) addPlayer(ctx context.Context, playerID string) error {
 func (r *realm) keepPlayer(playerID, email, password string, answer tokenAnswer) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	now, lifetime := time.Now(), time.Duration(answer.ExpiresIn)*time.Second
 	r.tokens[playerID] = &session{
 		username: playerID, email: email, password: password,
 		access: answer.AccessToken, refresh: answer.RefreshToken,
-		expires:    time.Now().Add(time.Duration(answer.ExpiresIn) * time.Second),
+		expires:    now.Add(lifetime),
+		renewAt:    r.firstRenewal(now, lifetime),
 		throughBFF: true,
 	}
 }
@@ -314,10 +365,12 @@ func (r *realm) signIn(ctx context.Context, username, password string, player bo
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	now, lifetime := time.Now(), time.Duration(answer.ExpiresIn)*time.Second
 	r.tokens[username] = &session{
 		username: username, password: password,
 		access: answer.AccessToken, refresh: answer.RefreshToken,
-		expires:    time.Now().Add(time.Duration(answer.ExpiresIn) * time.Second),
+		expires:    now.Add(lifetime),
+		renewAt:    r.firstRenewal(now, lifetime),
 		throughBFF: player,
 	}
 	return nil
@@ -365,13 +418,15 @@ func (r *realm) renew(ctx context.Context, failed func(error)) {
 	}
 }
 
-// renewDue renews the tokens that expire within renewBefore, once.
+// renewDue renews, once, the tokens whose time of renewal has come, and
+// those that expire within renewBefore whatever their time.
 func (r *realm) renewDue(ctx context.Context, failed func(error)) {
 	r.mu.Lock()
-	bffURL := r.bffURL
+	bffURL, now := r.bffURL, time.Now()
 	due := map[string]session{}
 	for id, s := range r.tokens {
-		if time.Until(s.expires) < renewBefore && (!s.throughBFF || bffURL != "") {
+		come := !s.renewAt.IsZero() && !now.Before(s.renewAt)
+		if (come || s.expires.Sub(now) < renewBefore) && (!s.throughBFF || bffURL != "") {
 			due[id] = *s
 		}
 	}
@@ -396,8 +451,9 @@ func (r *realm) renewDue(ctx context.Context, failed func(error)) {
 		}
 		r.mu.Lock()
 		if kept := r.tokens[id]; kept != nil {
+			renewed, lifetime := time.Now(), time.Duration(answer.ExpiresIn)*time.Second
 			kept.access, kept.refresh = answer.AccessToken, answer.RefreshToken
-			kept.expires = time.Now().Add(time.Duration(answer.ExpiresIn) * time.Second)
+			kept.expires, kept.renewAt = renewed.Add(lifetime), renewed.Add(renewalPeriod(lifetime))
 		}
 		r.mu.Unlock()
 	}
@@ -413,8 +469,11 @@ func (r *realm) refreshThroughBFF(ctx context.Context, bffURL, refresh string) (
 	if err != nil {
 		return tokenAnswer{}, err
 	}
+	r.mu.Lock()
+	client := r.bffClient
+	r.mu.Unlock()
 	var answer tokenAnswer
-	if err := r.call(ctx, http.MethodPost, bffURL+refreshRoute, "", "application/json", bytes.NewReader(body), http.StatusOK, &answer); err != nil {
+	if err := r.callWith(ctx, client, http.MethodPost, bffURL+refreshRoute, "", "application/json", bytes.NewReader(body), http.StatusOK, &answer); err != nil {
 		return tokenAnswer{}, err
 	}
 	if answer.AccessToken == "" || answer.RefreshToken == "" {
@@ -436,10 +495,10 @@ func (r *realm) failRefresh(err error) {
 
 // renewThrough makes the renewals of the players go through BFF at url and
 // count their failures in tally, once BFF runs and the bets have a tally.
-func (r *realm) renewThrough(url string, tally *betTally) {
+func (r *realm) renewThrough(url string, client *http.Client, tally *betTally) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.bffURL, r.tally = url, tally
+	r.bffURL, r.bffClient, r.tally = url, client, tally
 }
 
 // userGone checks through the admin API that the user is no longer in the

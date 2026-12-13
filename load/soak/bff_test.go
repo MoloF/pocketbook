@@ -181,6 +181,8 @@ process_resident_memory_bytes 3.145728e+07
 go_memstats_heap_inuse_bytes 8.388608e+06
 # TYPE go_goroutines gauge
 go_goroutines 25
+# TYPE bff_requests_in_flight gauge
+bff_requests_in_flight 4
 # TYPE bff_redis_pool_in_use_connections gauge
 bff_redis_pool_in_use_connections 2
 # TYPE bff_redis_pool_max_connections gauge
@@ -197,7 +199,7 @@ bff_redis_pool_timeouts_total 2
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := bffScraped{RSSBytes: 31457280, HeapInuseBytes: 8 * bytesInMiB, Goroutines: 25, WatchdogStalls: 1, RedisInUse: 2, RedisMax: 8, RateLimitFailures: 3, PoolTimeouts: 2}
+	want := bffScraped{RSSBytes: 31457280, HeapInuseBytes: 8 * bytesInMiB, Goroutines: 25, RequestsInFlight: 4, WatchdogStalls: 1, RedisInUse: 2, RedisMax: 8, RateLimitFailures: 3, PoolTimeouts: 2}
 	if got != want {
 		t.Errorf("parseBFFMetrics = %+v, want %+v", got, want)
 	}

@@ -221,7 +221,7 @@ func (o *settlementOutcome) fromSamples(samples []chainSample, ofService []sampl
 	if o.memoryOutcome, ok = memory.result(run); !ok {
 		return fmt.Errorf("%d samples of the memory of settlement-service in a run of %s: too few in its last two thirds to tell a slope", memory.samplesWith(), run)
 	}
-	o.GoroutinesSlopePerMin, _ = theilSen(lastTwoThirds(goroutines, run))
+	o.GoroutinesSlopePerMin = goroutineSlope(goroutines, run)
 	return nil
 }
 
@@ -371,7 +371,7 @@ func (o *realtimeOutcome) fromSamples(samples []chainSample, run time.Duration) 
 	if o.memoryOutcome, ok = memory.result(run); !ok {
 		return fmt.Errorf("%d samples of the memory of realtime-service in a run of %s: too few in its last two thirds to tell a slope", memory.samplesWith(), run)
 	}
-	o.GoroutinesSlopePerMin, _ = theilSen(lastTwoThirds(goroutines, run))
+	o.GoroutinesSlopePerMin = goroutineSlope(goroutines, run)
 	return nil
 }
 
@@ -406,7 +406,10 @@ func measureBFF(samples []chainSample, run time.Duration) (*bffOutcome, error) {
 			continue
 		}
 		memory.add(s.At, memoryReading{rss: s.BFF.RSSBytes, footprint: s.BFF.FootprintBytes, heap: s.BFF.HeapInuseBytes})
-		goroutines = append(goroutines, point{at: s.At, value: s.BFF.Goroutines})
+		// Every request BFF is serving holds goroutines while it is
+		// served: they are taken off before the minimum, as the owner
+		// decided.
+		goroutines = append(goroutines, point{at: s.At, value: s.BFF.Goroutines - s.BFF.RequestsInFlight})
 		b.GoroutinesPeak = max(b.GoroutinesPeak, s.BFF.Goroutines)
 		b.WatchdogStalls = max(b.WatchdogStalls, s.BFF.WatchdogStalls)
 		b.RateLimitFailures = max(b.RateLimitFailures, s.BFF.RateLimitFailures)
@@ -419,7 +422,7 @@ func measureBFF(samples []chainSample, run time.Duration) (*bffOutcome, error) {
 	if b.memoryOutcome, ok = memory.result(run); !ok {
 		return nil, fmt.Errorf("%d samples of the memory of BFF in a run of %s: too few in its last two thirds to tell a slope", memory.samplesWith(), run)
 	}
-	b.GoroutinesSlopePerMin, _ = theilSen(lastTwoThirds(goroutines, run))
+	b.GoroutinesSlopePerMin = goroutineSlope(goroutines, run)
 	return &b, nil
 }
 
@@ -557,7 +560,7 @@ func measure(p profile, summary k6Summary, samples []sample, bets *betsOutcome, 
 	}
 	// The goroutines come from the same samples: if the memory has a slope,
 	// so have they.
-	measured.GoroutinesSlopePerMin, _ = theilSen(lastTwoThirds(goroutines, run))
+	measured.GoroutinesSlopePerMin = goroutineSlope(goroutines, run)
 
 	measured.RatePerSecond = float64(summary.Requests) / run.Seconds()
 	measured.RateShare = measured.RatePerSecond / float64(p.Rate)
@@ -642,8 +645,8 @@ func (c *chainOutcome) fromSamples(samples []chainSample, selectionsOfTheService
 	}
 	// The goroutines come from the same samples: if the memory has a slope,
 	// so have they.
-	c.LineGoroutinesSlopePerMin, _ = theilSen(lastTwoThirds(lineGoroutines, run))
-	c.FeedGoroutinesSlopePerMin, _ = theilSen(lastTwoThirds(feedGoroutines, run))
+	c.LineGoroutinesSlopePerMin = goroutineSlope(lineGoroutines, run)
+	c.FeedGoroutinesSlopePerMin = goroutineSlope(feedGoroutines, run)
 	return nil
 }
 
