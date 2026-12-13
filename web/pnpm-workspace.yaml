@@ -1,0 +1,4 @@
+# The packages of the web layer (MEC-WEB). The site, the back-office and the
+# shared design system come with stages 11d and 11e.
+packages:
+  - e2e

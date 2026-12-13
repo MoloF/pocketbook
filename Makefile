@@ -98,7 +98,17 @@ KIND_CLUSTER := pocketbook
 # answer in the home directory. The version is pinned here, so it does not.
 export CHECKPOINT_DISABLE := 1
 
-.PHONY: test lint proto migrate up down load dlq infra-up infra-down docker-ready gen-ready
+# The address the connections of web-proxy reach the services on the host
+# from, which BFF trusts with X-Forwarded-For (DEC-100171). OrbStack hands
+# host.docker.internal to the loopback of the Mac, and the services see
+# 127.0.0.1, the value of .env. On Linux they see the fixed address of the
+# container on its own network, WEB_PROXY_ADDR of compose.yaml, which the
+# services make starts trust instead, and nothing else of that network.
+ifeq ($(shell uname -s),Linux)
+BFF_TRUSTED_PROXIES := $(WEB_PROXY_ADDR)/32
+endif
+
+.PHONY: test lint proto migrate up down load e2e dlq infra-up infra-down docker-ready gen-ready web-ready
 
 # ---------------------------------------------------------------- checks ---
 
@@ -137,8 +147,12 @@ gen-ready: $(BUF_STAMP) $(PROTOC_GEN_GO_STAMP) $(PROTOC_GEN_GO_GRPC_STAMP) $(SQL
 # themselves, so the command needs Docker and says so before it runs
 # anything. Without Docker the tests would fail, never skip: a criterion
 # that was not checked must not look checked.
-test: docker-ready gen-ready $(BUF_STAMP)
+#
+# The packages of the web layer have their tests too (pnpm, web/): none runs
+# a stand. Their end-to-end tests do, and run by `make e2e`.
+test: docker-ready gen-ready web-ready $(BUF_STAMP)
 	go test -race ./...
+	pnpm --dir web run test
 
 # The generated code comes first: the linter loads every package, the tests
 # in proto/ among them, and they import it. The linter itself leaves gen/
@@ -205,8 +219,12 @@ UUID_FIXTURE_CALLS          := 12
 UUID_SQL_PATTERN            := gen_random_uuid|uuidv4|uuid_generate_v|uuid-ossp
 UUID_SQL_FIXTURE_LINES      := 4
 
-lint: gen-ready $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP)
+#
+# The web layer is linted by its packages, so far the type check of the
+# end-to-end tests.
+lint: gen-ready web-ready $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP)
 	$(GOLANGCI_LINT) run ./...
+	pnpm --dir web run lint
 	@out=$$($(GOLANGCI_LINT) run --enable-only depguard ./testdata/boundaries/... 2>&1); code=$$?; \
 	if [ $$code -ne 1 ]; then \
 		printf '%s\n' "$$out"; \
@@ -409,14 +427,33 @@ docker-ready:
 		exit 1; \
 	}
 
+# The packages of the web layer, as web/pnpm-lock.yaml pins them, with the
+# Node of web/.nvmrc and the pnpm of web/package.json. pnpm puts them in
+# web/node_modules and changes nothing else. A Node of another major
+# version than web/.nvmrc stops the command: pnpm itself only warns of the
+# engines of web/package.json, and the checks would run on a Node that CI,
+# which takes web/.nvmrc, never runs.
+web-ready:
+	@want=$$(cat web/.nvmrc); have=$$(node --version 2>/dev/null | sed 's/^v//'); \
+	if [ "$${have%%.*}" != "$${want%%.*}" ]; then \
+		echo "web-ready: Node $${have:-is not installed}, want $$want of web/.nvmrc"; \
+		echo "Switch with nvm install $$want, which also uses it in your shell, then run the command again"; \
+		exit 1; \
+	fi
+	@command -v pnpm >/dev/null 2>&1 || { \
+		echo "pnpm is not installed: install it for the Node of web/.nvmrc, then run the command again"; \
+		exit 1; \
+	}
+	pnpm --dir web install --frozen-lockfile
+
 # The Collector writes every span to files here for the canary of the load
 # runs (deploy/compose/otel-collector.yaml), as the user that runs make. The
 # directory is made before the stand starts, so that it belongs to that user
 # and not to the root of Docker, which would make a missing one.
 SPANS_DIR := load/reports/spans
 
-# Returns 0 only when all ten containers are ready, the topics are declared
-# and the migrations are applied. Nine containers have a healthcheck and
+# Returns 0 only when all eleven containers are ready, the topics are declared
+# and the migrations are applied. Ten containers have a healthcheck and
 # compose waits for them; the Collector is asked from the host, because its
 # image has no shell to run a check in.
 #
@@ -488,8 +525,9 @@ down: docker-ready
 # account of the stand, which only the canary uses — two passwords of Redis:
 # that of line-service, which only the service it starts is given, and that
 # of the user kept for the load, which the harness keeps to itself — the
-# password of Redis of BFF, the key of the tickets and the secret of the
-# service account of BFF in the realm, which only BFF is given; the two
+# password of Redis of BFF, the key of the tickets and the secrets of the
+# service account of BFF and of its clients in the realm, which only BFF is
+# given; the two
 # secrets of the keys of player-service, which only it is given; and the
 # secret of the service account of the load in the realm, which the harness
 # keeps to itself.
@@ -499,9 +537,11 @@ down: docker-ready
 # realtime-service, of settlement-service and of player-service: the
 # Prometheus of the stand runs in a container and scrapes them on the host
 # (deploy/compose/prometheus.yaml), where a service bound to the loopback
-# does not listen. The API of BFF, the gRPC API of player-service and the
-# WebSocket of realtime-service stay on the loopback; realtime-service is
-# given the key of the tickets as BFF is.
+# does not listen. So are the API of BFF and the WebSocket of
+# realtime-service, which web-proxy reaches from its container the same way
+# (DEC-100171), and BFF trusts the address of the proxy with
+# X-Forwarded-For. The gRPC API of player-service stays on the loopback;
+# realtime-service is given the key of the tickets as BFF is.
 load: export WALLET_POSTGRES_DSN := $(WALLET_POSTGRES_DSN)
 load: export WALLET_WORKER_POSTGRES_DSN := $(WALLET_WORKER_POSTGRES_DSN)
 load: export WALLET_SETTLEMENT_POSTGRES_DSN := $(WALLET_SETTLEMENT_POSTGRES_DSN)
@@ -515,6 +555,8 @@ load: export REALTIME_TICKET_KEY := $(REALTIME_TICKET_KEY)
 load: export KEYCLOAK_LOAD_CLIENT_SECRET := $(KEYCLOAK_LOAD_CLIENT_SECRET)
 load: export KEYCLOAK_BFF_ADMIN_CLIENT_SECRET := $(KEYCLOAK_BFF_ADMIN_CLIENT_SECRET)
 load: export KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET := $(KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET)
+load: export KEYCLOAK_BFF_STAFF_CLIENT_SECRET := $(KEYCLOAK_BFF_STAFF_CLIENT_SECRET)
+load: export BFF_TRUSTED_PROXIES := $(BFF_TRUSTED_PROXIES)
 load: export PLAYER_POSTGRES_DSN := $(PLAYER_POSTGRES_DSN)
 load: export PLAYER_MASTER_KEY := $(PLAYER_MASTER_KEY)
 load: export PLAYER_BLIND_INDEX_KEY := $(PLAYER_BLIND_INDEX_KEY)
@@ -538,10 +580,10 @@ load: gen-ready $(K6_STAMP)
 		-feed $(BIN)/feed-simulator \
 		-feed-addr "0.0.0.0:8083" \
 		-bff $(BIN)/bff \
-		-bff-addr "$(BFF_HTTP_ADDR)" \
+		-bff-addr "0.0.0.0:8084" \
 		-bff-admin-addr "0.0.0.0:8085" \
 		-realtime $(BIN)/realtime \
-		-realtime-addr "$(REALTIME_HTTP_ADDR)" \
+		-realtime-addr "0.0.0.0:8086" \
 		-realtime-admin-addr "0.0.0.0:8087" \
 		-realtime-origins "$(REALTIME_ALLOWED_ORIGINS)" \
 		-settlement $(BIN)/settlement \
@@ -557,6 +599,40 @@ load: gen-ready $(K6_STAMP)
 		-traces-endpoint "$(OTEL_EXPORTER_OTLP_TRACES_ENDPOINT)" \
 		-collector-health "http://127.0.0.1:$(OTELCOL_HEALTH_PORT)/" \
 		-kafka "localhost:$(KAFKA_PORT)"
+
+# `make e2e` runs the end-to-end tests of the web layer in Chromium through
+# web-proxy of the stand, which `make up` starts (web/e2e). Playwright starts
+# wallet-service, player-service and BFF on the host for the run and stops
+# them at its end (web/e2e/playwright.config.ts): BFF on every interface, for
+# the proxy to reach, trusting the address of the proxy. The browser comes
+# from `pnpm --dir web/e2e exec playwright install chromium`, once.
+#
+# The secrets reach the services through the environment, as for `make
+# load`: the three connection strings of wallet-service, the one of
+# player-service and the two secrets of its keys, and the password of Redis
+# of BFF, the key of the tickets and the secrets of the clients of BFF in the
+# realm. The tests sign the staff in with the password of the users of the
+# realm; they read the counters of Redis and the log of the proxy through
+# docker compose.
+e2e: export WALLET_POSTGRES_DSN := $(WALLET_POSTGRES_DSN)
+e2e: export WALLET_WORKER_POSTGRES_DSN := $(WALLET_WORKER_POSTGRES_DSN)
+e2e: export WALLET_SETTLEMENT_POSTGRES_DSN := $(WALLET_SETTLEMENT_POSTGRES_DSN)
+e2e: export PLAYER_POSTGRES_DSN := $(PLAYER_POSTGRES_DSN)
+e2e: export PLAYER_MASTER_KEY := $(PLAYER_MASTER_KEY)
+e2e: export PLAYER_BLIND_INDEX_KEY := $(PLAYER_BLIND_INDEX_KEY)
+e2e: export BFF_REDIS_PASSWORD := $(BFF_REDIS_PASSWORD)
+e2e: export REALTIME_TICKET_KEY := $(REALTIME_TICKET_KEY)
+e2e: export KEYCLOAK_BFF_ADMIN_CLIENT_SECRET := $(KEYCLOAK_BFF_ADMIN_CLIENT_SECRET)
+e2e: export KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET := $(KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET)
+e2e: export KEYCLOAK_BFF_STAFF_CLIENT_SECRET := $(KEYCLOAK_BFF_STAFF_CLIENT_SECRET)
+e2e: export BFF_TRUSTED_PROXIES := $(BFF_TRUSTED_PROXIES)
+e2e: export KEYCLOAK_TEST_USER_PASSWORD := $(KEYCLOAK_TEST_USER_PASSWORD)
+e2e: export WEB_PROXY_PORT := $(WEB_PROXY_PORT)
+e2e: docker-ready gen-ready web-ready
+	go build -o $(BIN)/wallet ./cmd/wallet
+	go build -o $(BIN)/player ./cmd/player
+	go build -o $(BIN)/bff ./cmd/bff
+	pnpm --dir web run e2e
 
 # `bin/dlq` lists the messages of a dead-letter topic without their bodies
 # and sends one of them, or all, back to the topic they came from, after the

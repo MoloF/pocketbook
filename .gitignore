@@ -38,6 +38,14 @@ coverage.*
 # Load and soak reports are evidence attached to a task, not source
 /load/reports/
 
+# The packages of the web layer, installed by pnpm from web/pnpm-lock.yaml,
+# and what a run of the end-to-end tests leaves: the logs of the services,
+# the traces of the failures, the report
+node_modules/
+/web/e2e/logs/
+/web/e2e/test-results/
+/web/e2e/playwright-report/
+
 # Editors and OS
 .DS_Store
 .idea/
