@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/obs"
 )
@@ -60,6 +61,9 @@ type publisher struct {
 	rate     int
 	logger   *slog.Logger
 	watchdog *obs.Watchdog
+	// origin is when the publisher was made: step n goes out about n / rate
+	// after it, and a match kicks off at the time of its step.
+	origin time.Time
 
 	// acc is the quota of the slots so far that no whole step was due for
 	// yet.
@@ -80,9 +84,9 @@ func newPublisher(s *scenario, p producer, t topics, rate int, logger *slog.Logg
 		Name: "feed_published_total",
 		Help: "Messages of the feed the brokers have confirmed, by topic.",
 	}, []string{"topic"})
-	// Both series exist from the start: a topic nothing was written to yet
-	// then reads zero on /metrics instead of being absent.
-	for _, topic := range []string{t.odds, t.results} {
+	// Every series exists from the start: a topic nothing was written to
+	// yet then reads zero on /metrics instead of being absent.
+	for _, topic := range []string{t.odds, t.results, t.events} {
 		published.WithLabelValues(topic)
 	}
 	return &publisher{
@@ -91,6 +95,7 @@ func newPublisher(s *scenario, p producer, t topics, rate int, logger *slog.Logg
 		rate:      rate,
 		logger:    logger,
 		watchdog:  watchdog,
+		origin:    time.Now(),
 		published: published,
 	}
 }
@@ -196,7 +201,7 @@ func (p *publisher) finish(ctx context.Context) {
 func (p *publisher) messages(records []record) []kafkax.Message {
 	messages := make([]kafkax.Message, 0, len(records))
 	for _, r := range records {
-		message, err := messageOf(r)
+		message, err := p.messageOf(r)
 		if err != nil {
 			// The step is lost: the generator has already moved past it.
 			// Nothing else is, because a message that cannot be built is
@@ -210,11 +215,19 @@ func (p *publisher) messages(records []record) []kafkax.Message {
 }
 
 // messageOf is the Kafka message of a record. The two fields of the
-// envelope that name the delivery come from the clock here, and nothing
-// else does: a deterministic event_id would make the inbox of a consumer
-// take the second run of a scenario on the same stand for a repeat of the
-// first and drop it.
-func messageOf(r record) (kafkax.Message, error) {
+// envelope that name the delivery come from the clock here: a
+// deterministic event_id would make the inbox of a consumer take the second
+// run of a scenario on the same stand for a repeat of the first and drop
+// it. So does the start of a match in its description: the time of its
+// kick-off step in this run. A record without an event is a tombstone, a
+// message without a value.
+func (p *publisher) messageOf(r record) (kafkax.Message, error) {
+	if r.Event == nil {
+		return kafkax.Message{Topic: r.Topic, Key: r.Key, EventType: r.EventType}, nil
+	}
+	if described, is := r.Event.(*feedv1.EventDescribed); is {
+		described.StartsAt = timestamppb.New(p.timeOfStep(r.Kickoff))
+	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		return kafkax.Message{}, fmt.Errorf("make the id of the event: %w", err)
@@ -228,4 +241,12 @@ func messageOf(r record) (kafkax.Message, error) {
 		return kafkax.Message{}, fmt.Errorf("marshal the event: %w", err)
 	}
 	return kafkax.Message{Topic: r.Topic, Key: r.Key, EventType: r.EventType, Payload: payload}, nil
+}
+
+// timeOfStep is when the step goes out at the rate: origin + step / rate,
+// the seconds and the rest apart, so that a long run at a high rate does
+// not overflow.
+func (p *publisher) timeOfStep(step int) time.Time {
+	rate := int64(p.rate)
+	return p.origin.Add(time.Duration(int64(step)/rate)*time.Second + time.Duration(int64(step)%rate)*time.Second/time.Duration(rate))
 }

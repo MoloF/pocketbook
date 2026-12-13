@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	commonv1 "github.com/MoloF/pocketbook/gen/pocketbook/common/v1"
 	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 )
@@ -108,9 +109,9 @@ func TestFeedIsReproducibleThroughKafka(t *testing.T) {
 		want = 200
 	)
 
-	// A life of a hundred steps at this rate, so that both topics are
+	// A life of a hundred steps at this rate, so that the three topics are
 	// written in a run of a moment.
-	run := func(t *testing.T) (odds, results []published) {
+	run := func(t *testing.T) (odds, results, descriptions []published) {
 		t.Helper()
 		writeTo := newTopics(ctx, t)
 		cfg := standConfig(t, 42, rate, writeTo)
@@ -119,12 +120,13 @@ func TestFeedIsReproducibleThroughKafka(t *testing.T) {
 		feed := startPublisher(t, cfg)
 		odds = readPublished(ctx, t, writeTo.odds, want)
 		results = readPublished(ctx, t, writeTo.results, want)
+		descriptions = readPublished(ctx, t, writeTo.events, want)
 		feed.stop(t)
-		return odds, results
+		return odds, results, descriptions
 	}
 
-	firstOdds, firstResults := run(t)
-	secondOdds, secondResults := run(t)
+	firstOdds, firstResults, firstDescriptions := run(t)
+	secondOdds, secondResults, secondDescriptions := run(t)
 
 	for _, topic := range []struct {
 		name          string
@@ -132,6 +134,7 @@ func TestFeedIsReproducibleThroughKafka(t *testing.T) {
 	}{
 		{name: "odds", first: firstOdds, second: secondOdds},
 		{name: "results", first: firstResults, second: secondResults},
+		{name: "descriptions", first: firstDescriptions, second: secondDescriptions},
 	} {
 		t.Run("the messages of "+topic.name+" are the same", func(t *testing.T) {
 			for i := range want {
@@ -146,6 +149,10 @@ func TestFeedIsReproducibleThroughKafka(t *testing.T) {
 			ids := map[string]bool{}
 			for i := range want {
 				for _, read := range []published{topic.first[i], topic.second[i]} {
+					if read.record.Event == nil {
+						// A tombstone has no envelope.
+						continue
+					}
 					id, err := uuid.Parse(read.eventID)
 					if err != nil || id.Version() != 7 {
 						t.Fatalf("message %d carries the event_id %q, want a UUID v7: %v", i, read.eventID, err)
@@ -222,6 +229,26 @@ func TestFeedEndsItsEventsWhenItStops(t *testing.T) {
 		t.Errorf("%d markets that were live got no result: %v", len(want), want)
 	}
 
+	// Every match that was live is described as over, and then taken out
+	// of the compacted topic of the descriptions.
+	last := map[string][]published{}
+	for _, read := range readPublished(ctx, t, writeTo.events, recordsIn(ctx, t, writeTo.events)) {
+		last[read.record.Key] = append(last[read.record.Key], read)
+	}
+	for _, event := range feed.publisher.scenario.live {
+		read := last[event.id]
+		if len(read) < 3 {
+			t.Errorf("the match %s has %d messages in %s, want a description as it came, one as it ended and a tombstone", event.id, len(read), writeTo.events)
+			continue
+		}
+		over, tombstone := read[len(read)-2].record, read[len(read)-1].record
+		described, is := over.Event.(*feedv1.EventDescribed)
+		if !is || described.GetState() != commonv1.EventState_EVENT_STATE_FINISHED || tombstone.Event != nil {
+			t.Errorf("the match %s ends its messages with %s and %s, want a description of the state FINISHED and a tombstone",
+				event.id, describe(over), describe(tombstone))
+		}
+	}
+
 	// Nothing of the feed follows those results: the last update of odds
 	// was handed to Kafka before the first of them.
 	_, lastOdds := spanOf(readRecords(ctx, t, writeTo.odds, recordsIn(ctx, t, writeTo.odds)))
@@ -235,7 +262,7 @@ func TestFeedEndsItsEventsWhenItStops(t *testing.T) {
 // nothing: what was not confirmed goes first in the next slot, which takes
 // that many fewer new steps. Only the confirmed messages are counted.
 func TestPublisherSendsTheTailOfAFailedSendFirst(t *testing.T) {
-	writeTo := topics{odds: "odds-of-the-test", results: "results-of-the-test"}
+	writeTo := topics{odds: "odds-of-the-test", results: "results-of-the-test", events: "events-of-the-test"}
 	fake := &fakeProducer{err: errors.New("the broker is silent")}
 	log := &lockedBuffer{}
 	// One step a slot: the quota of a slot is then exactly one step, and a
@@ -283,7 +310,7 @@ func TestPublisherSendsTheTailOfAFailedSendFirst(t *testing.T) {
 // quota of one slot, not of thirty-one, whether it looks at the clock or at
 // the time of its tick, and in one batch or in many.
 func TestPublisherDoesNotCatchUpMissedSlots(t *testing.T) {
-	writeTo := topics{odds: "odds-of-the-test", results: "results-of-the-test"}
+	writeTo := topics{odds: "odds-of-the-test", results: "results-of-the-test", events: "events-of-the-test"}
 	fake := &countingProducer{odds: writeTo.odds, sent: make(chan struct{}, 1)}
 	log := &lockedBuffer{}
 	// Five steps a slot: five updates of odds, and the results of the
@@ -330,7 +357,7 @@ func TestPublisherDoesNotCatchUpMissedSlots(t *testing.T) {
 // slotsPerSecond, acc %= slotsPerSecond. A step is one update of odds. The
 // rate against a real broker is TestFeedHoldsItsRate's.
 func TestEverySlotSendsTheQuotaOfTheRate(t *testing.T) {
-	writeTo := topics{odds: "odds-of-the-test", results: "results-of-the-test"}
+	writeTo := topics{odds: "odds-of-the-test", results: "results-of-the-test", events: "events-of-the-test"}
 	const slots = 250 // two and a half seconds: the remainders of the quota show
 	tests := []struct {
 		name string
