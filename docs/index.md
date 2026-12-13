@@ -226,7 +226,6 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 
 ## Specs
 
-- [docs/features/stage-10-player-and-pii.md](features/stage-10-player-and-pii.md) Этап 10. Игрок и PII · player · draft
 - [docs/features/stage-11-stand-and-proof.md](features/stage-11-stand-and-proof.md) Этап 11. Стенд и доказательства · platform · draft
 
 ## Archive — Tier 3, by id only
@@ -241,3 +240,4 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [docs/features/stage-07-bff.md](features/stage-07-bff.md) shipped
 - [docs/features/stage-08-realtime.md](features/stage-08-realtime.md) shipped
 - [docs/features/stage-09-settlement.md](features/stage-09-settlement.md) shipped
+- [docs/features/stage-10-player-and-pii.md](features/stage-10-player-and-pii.md) shipped
