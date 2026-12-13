@@ -27,11 +27,13 @@ const (
 	voidParts = 200
 )
 
-// The full names of the two protobuf messages, which travel in the Kafka
-// header event-type.
+// The full names of the three protobuf messages, which travel in the Kafka
+// header event-type; a tombstone of a description carries the name of its
+// message too.
 var (
-	oddsEventType   = string((&feedv1.OddsReceived{}).ProtoReflect().Descriptor().FullName())
-	resultEventType = string((&feedv1.ResultReported{}).ProtoReflect().Descriptor().FullName())
+	oddsEventType        = string((&feedv1.OddsReceived{}).ProtoReflect().Descriptor().FullName())
+	resultEventType      = string((&feedv1.ResultReported{}).ProtoReflect().Descriptor().FullName())
+	descriptionEventType = string((&feedv1.EventDescribed{}).ProtoReflect().Descriptor().FullName())
 )
 
 // params are the parameters of a scenario: everything the generator needs
@@ -65,12 +67,16 @@ type params struct {
 // envelope are the publisher's, from the clock.
 //
 // A record is made for one send and is not kept by the generator: the
-// publisher fills those two fields in the event it holds here.
+// publisher fills those two fields in the event it holds here, and the
+// start of a match in its description, from Kickoff. A record without an
+// event is a tombstone: the feed is done with the match of its key.
 type record struct {
 	Topic     string
 	Key       string
 	EventType string
 	Event     enveloped
+	// Kickoff is the step the match of a description kicks off at.
+	Kickoff int
 }
 
 // enveloped is an event of the feed. Both of them carry the envelope as
@@ -86,14 +92,20 @@ type enveloped interface {
 // the envelope differ between two runs, because the publisher takes them
 // from the clock.
 //
-// A step is one update of one selection, and the results of an event that
-// ends at that step right after it. The feed carries no status of a market:
-// line-service decides the status itself, from the silence of the feed and
-// from the result of the market (DEC-100114).
+// A step is one update of one selection, then the descriptions of the
+// matches that changed at that step, and the results of an event that ends
+// at that step with its last description. The feed carries no status of a
+// market: line-service decides the status itself, from the silence of the
+// feed and from the result of the market (DEC-100114).
+//
+// The stories of the matches, their names and goals, come from a stream of
+// their own: the odds and the results of a seed are the ones it gave before
+// the feed described its matches.
 type scenario struct {
-	params params
-	topics topics
-	rng    *rand.Rand
+	params  params
+	topics  topics
+	rng     *rand.Rand
+	stories *rand.Rand
 	// stepNo is the number of the last step made, from 1.
 	stepNo int
 	// live are the events of the feed, one slot per event of the
@@ -123,8 +135,10 @@ type liveEvent struct {
 	endStep int
 	// silentFrom and silentTo bound the one window the feed says nothing
 	// about the event in, both steps included; silentFrom is zero when the
-	// event has no window.
+	// event has no window. The window silences the odds: the descriptions
+	// of the match go out all the same.
 	silentFrom, silentTo int
+	story                *story
 }
 
 // liveMarket is one market of a live event.
@@ -159,8 +173,11 @@ func newScenario(seed uint64, p params, t topics) *scenario {
 		// seeded with, so one FEED_SEED is one feed on every machine. The
 		// second word is a constant, because the configuration has one
 		// number for the whole stream.
-		rng:  rand.New(rand.NewPCG(seed, 0)),
-		live: make([]*liveEvent, p.Events),
+		rng: rand.New(rand.NewPCG(seed, 0)),
+		// The same seed with another second word: one more stream of
+		// the seed, apart from the first.
+		stories: rand.New(rand.NewPCG(seed, 1)),
+		live:    make([]*liveEvent, p.Events),
 	}
 	for k := range s.live {
 		// The initial event k ends at (k+1)·L/E, so the feed replaces one
@@ -173,8 +190,10 @@ func newScenario(seed uint64, p params, t topics) *scenario {
 }
 
 // nextStep makes the messages of the next step: one OddsReceived, the
-// corrections due at this step, and then the results of every event whose
-// end step this is, each replaced at once by a new event in its slot.
+// corrections due at this step, and then, slot by slot, the description of
+// a match that changed, or the results of an event whose end step this is
+// with its last description and its tombstone, the event replaced at once
+// by a new one that is described as it comes.
 func (s *scenario) nextStep() []record {
 	s.stepNo++
 	records := []record{s.odds(s.pick())}
@@ -185,11 +204,18 @@ func (s *scenario) nextStep() []record {
 	}
 	s.corrections = slices.Delete(s.corrections, 0, due)
 	for slot, event := range s.live {
+		if event.story.due(s.stepNo) {
+			records = append(records, s.description(event, false))
+		}
 		if event.endStep != s.stepNo {
 			continue
 		}
 		records = append(records, s.results(event)...)
+		records = append(records, s.description(event, true), s.tombstone(event))
 		s.live[slot] = s.newEvent(s.stepNo, s.stepNo+s.params.Lifetime)
+		if s.live[slot].story.due(s.stepNo) {
+			records = append(records, s.description(s.live[slot], false))
+		}
 	}
 	return records
 }
@@ -207,6 +233,10 @@ func (s *scenario) nextStep() []record {
 // included, without waiting for their step: a correction the feed has drawn
 // is part of its run, and a run that stops owes it as it owes the results.
 //
+// Every event also gets its last description, over at the step of the
+// stop, and its tombstone: what the feed owes the compacted topic of the
+// descriptions.
+//
 // It is the last call of a scenario: it draws from the stream like a step
 // does, so the steps after it would not be the ones of a run that was not
 // stopped.
@@ -216,9 +246,10 @@ func (s *scenario) endAll() []record {
 	if s.stepNo == 0 {
 		return nil
 	}
-	records := make([]record, 0, len(s.live)*s.params.Markets)
+	records := make([]record, 0, len(s.live)*(s.params.Markets+2))
 	for _, event := range s.live {
 		records = append(records, s.results(event)...)
+		records = append(records, s.description(event, true), s.tombstone(event))
 	}
 	for _, c := range s.corrections {
 		records = append(records, c.result)
@@ -357,7 +388,26 @@ func (s *scenario) newEvent(created, end int) *liveEvent {
 	if s.roll(s.params.SilentParts) {
 		event.silentFrom, event.silentTo = s.silentWindow(created, end)
 	}
+	event.story = newStory(s.stories, created, end)
 	return event
+}
+
+// description is the description of an event as it stands at this step;
+// with finished, the event is over.
+func (s *scenario) description(event *liveEvent, finished bool) record {
+	return record{
+		Topic:     s.topics.events,
+		Key:       event.id,
+		EventType: descriptionEventType,
+		Event:     event.story.describe(event, s.stepNo, finished),
+		Kickoff:   event.story.kickoff,
+	}
+}
+
+// tombstone takes the description of an event that is over out of the
+// compacted topic: a message of its key with no event.
+func (s *scenario) tombstone(event *liveEvent) record {
+	return record{Topic: s.topics.events, Key: event.id, EventType: descriptionEventType}
 }
 
 // silentWindow is the one window the feed says nothing about an event in,

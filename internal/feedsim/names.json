@@ -1,0 +1,41 @@
+{
+  "comment": "The sports, leagues and teams the scenario names its matches with. Every league and team name here is made up: the repository is public, and no real club, league or person is named.",
+  "sports": [
+    {
+      "sport": "football",
+      "periods": 2,
+      "period_minutes": 45,
+      "max_goals": 5,
+      "leagues": [
+        {
+          "name": "Vellmoor League",
+          "teams": ["Brenmarsh Otters", "Quillford Herons", "Dunvarrow Lynx", "Saltreach Foxes", "Ostervik Badgers", "Kelmorrow Hawks", "Tarnwick Stags", "Lowenhal Wolves"]
+        },
+        {
+          "name": "Ostrand Premier Division",
+          "teams": ["Varnholm Ravens", "Elmcairn Bears", "Halvern Pikes", "Drossel Falcons", "Myrrhaven Owls", "Corrowyn Bisons", "Pellingrad Hornets", "Wexmoor Martens"]
+        },
+        {
+          "name": "Kaldera Coast Cup",
+          "teams": ["Sundrel Marlins", "Kaldera Gulls", "Brisolen Crabs", "Torvane Seals", "Mareth Dolphins", "Quessa Pelicans", "Ondrava Orcas", "Ilvaro Tritons"]
+        }
+      ]
+    },
+    {
+      "sport": "ice_hockey",
+      "periods": 3,
+      "period_minutes": 20,
+      "max_goals": 7,
+      "leagues": [
+        {
+          "name": "Iskarra Ice League",
+          "teams": ["Frosthelm Wolverines", "Tundrel Caribou", "Glimmerfjord Ptarmigans", "Ravnsund Walruses", "Ysterberg Elk", "Kolvik Snowhawks", "Hallingrad Yetis", "Brennvik Ermines"]
+        },
+        {
+          "name": "Nordvell Hockey Series",
+          "teams": ["Nordvell Huskies", "Skarnholm Beavers", "Velkarra Comets", "Merrowind Narwhals", "Dravik Snow Leopards", "Thalmora Moose", "Quarnhal Petrels", "Ebbesund Stoats"]
+        }
+      ]
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 // Package feedsim assembles and runs feed-simulator: the service that
-// publishes a reproducible feed of odds and results to Kafka.
+// publishes a reproducible feed of odds, results and descriptions of the
+// matches to Kafka.
 package feedsim
 
 import (
@@ -46,6 +47,7 @@ const maxRate = 10000
 const (
 	oddsTopic    = "feed.odds"
 	resultsTopic = "feed.results"
+	eventsTopic  = "feed.events"
 )
 
 // Config is the configuration of feed-simulator. cmd/feed-simulator fills it
@@ -111,14 +113,14 @@ type Config struct {
 	topics topics
 }
 
-// topics are the two Kafka topics the feed writes.
+// topics are the three Kafka topics the feed writes.
 type topics struct {
-	odds, results string
+	odds, results, events string
 }
 
 // standTopics are the topics of MEC-KAFKA.
 func standTopics() topics {
-	return topics{odds: oddsTopic, results: resultsTopic}
+	return topics{odds: oddsTopic, results: resultsTopic, events: eventsTopic}
 }
 
 func (c Config) topicsOrStand() topics {

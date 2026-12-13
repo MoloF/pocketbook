@@ -113,13 +113,14 @@ func testParams() params {
 	}
 }
 
-// newTopics makes the two topics of the feed for one test. One partition
+// newTopics makes the three topics of the feed for one test. One partition
 // each, so that a test reads the messages in the order they were written.
 func newTopics(ctx context.Context, t *testing.T) topics {
 	t.Helper()
 	return topics{
 		odds:    theStand.NewTopic(ctx, t, 1),
 		results: theStand.NewTopic(ctx, t, 1),
+		events:  theStand.NewTopicWith(ctx, t, 1, map[string]string{"cleanup.policy": "compact"}),
 	}
 }
 
@@ -327,6 +328,12 @@ func publishedOf(t *testing.T, r *kgo.Record) published {
 		event = &feedv1.OddsReceived{}
 	case resultEventType:
 		event = &feedv1.ResultReported{}
+	case descriptionEventType:
+		if r.Value == nil {
+			// A tombstone: there is no envelope to take apart.
+			return published{record: record{Topic: r.Topic, Key: string(r.Key), EventType: eventType}}
+		}
+		event = &feedv1.EventDescribed{}
 	default:
 		t.Fatalf("%s holds a message of the type %q, which the feed does not publish", r.Topic, eventType)
 	}
@@ -337,6 +344,11 @@ func publishedOf(t *testing.T, r *kgo.Record) published {
 	envelope := event.GetEnvelope()
 	id, occurredAt := envelope.GetEventId(), envelope.GetOccurredAt().AsTime()
 	envelope.EventId, envelope.OccurredAt = "", nil
+	// The start of a match is the clock's too: the time of its kick-off
+	// step in this run.
+	if described, is := event.(*feedv1.EventDescribed); is {
+		described.StartsAt = nil
+	}
 	return published{
 		record:     record{Topic: r.Topic, Key: string(r.Key), EventType: eventType, Event: event},
 		eventID:    id,
@@ -358,10 +370,10 @@ func headerOf(t *testing.T, r *kgo.Record, name string) string {
 
 // sameMessage tells whether two records carry the same message: the key,
 // the type and the event, with the event_id and the occurred_at of the
-// envelope already out of it. The topic is left out: two runs of one test
-// write to topics of their own.
+// envelope already out of it, and the kick-off of a description. The topic
+// is left out: two runs of one test write to topics of their own.
 func sameMessage(a, b record) bool {
-	return a.Key == b.Key && a.EventType == b.EventType && proto.Equal(a.Event, b.Event)
+	return a.Key == b.Key && a.EventType == b.EventType && a.Kickoff == b.Kickoff && proto.Equal(a.Event, b.Event)
 }
 
 // describe names a record in a failure message.

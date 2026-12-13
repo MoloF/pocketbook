@@ -20,6 +20,13 @@ func stepsOf(s *scenario, steps int) []record {
 	return records
 }
 
+// withoutDescriptions leaves out the descriptions of the matches and their
+// tombstones: the odds and the results of a step are what the tests of the
+// odds and of the results look at.
+func withoutDescriptions(records []record) []record {
+	return slices.DeleteFunc(slices.Clone(records), func(r record) bool { return r.EventType == descriptionEventType })
+}
+
 // RM-0006 AC-02: the same seed gives the same feed, message for message,
 // and another seed another feed. The envelope's event_id and occurred_at are
 // not in a record at all: the publisher adds them from the clock.
@@ -57,15 +64,26 @@ func TestScenarioIsReproducible(t *testing.T) {
 }
 
 // Every message says which match it is about in its key, and which message
-// it is in its event type: that is what the two topics are read by.
+// it is in its event type: that is what the three topics are read by. A
+// tombstone of a description has no event, and the type of a description.
 func TestScenarioKeysEveryMessageByItsMatch(t *testing.T) {
 	p := testParams()
 	p.Lifetime = 20
-	writeTo := topics{odds: "odds-of-the-test", results: "results-of-the-test"}
+	writeTo := topics{odds: "odds-of-the-test", results: "results-of-the-test", events: "events-of-the-test"}
 
-	var odds, results int
+	var odds, results, descriptions, tombstones int
 	for i, r := range stepsOf(newScenario(3, p, writeTo), 200) {
 		switch event := r.Event.(type) {
+		case nil:
+			tombstones++
+			if r.Topic != writeTo.events || r.EventType != "pocketbook.feed.v1.EventDescribed" || r.Key == "" {
+				t.Fatalf("message %d: %s", i, describe(r))
+			}
+		case *feedv1.EventDescribed:
+			descriptions++
+			if r.Topic != writeTo.events || r.EventType != "pocketbook.feed.v1.EventDescribed" || r.Key != event.GetEventId() {
+				t.Fatalf("message %d: %s", i, describe(r))
+			}
 		case *feedv1.OddsReceived:
 			odds++
 			if r.Topic != writeTo.odds || r.EventType != "pocketbook.feed.v1.OddsReceived" || r.Key != event.GetEventId() {
@@ -80,8 +98,9 @@ func TestScenarioKeysEveryMessageByItsMatch(t *testing.T) {
 			t.Fatalf("message %d is a %T, which the feed does not publish", i, r.Event)
 		}
 	}
-	if odds != 200 || results == 0 {
-		t.Errorf("200 steps made %d updates of odds and %d results, want 200 updates and some results", odds, results)
+	if odds != 200 || results == 0 || descriptions == 0 || tombstones == 0 {
+		t.Errorf("200 steps made %d updates of odds, %d results, %d descriptions and %d tombstones, want 200 updates and some of the rest",
+			odds, results, descriptions, tombstones)
 	}
 }
 
@@ -120,10 +139,14 @@ func TestScenarioEndsEventsOneAfterAnother(t *testing.T) {
 		records := s.nextStep()
 		var results int
 		for _, r := range records {
+			endedAt, gone := ended[r.Key]
+			// The last description of a match and its tombstone follow its
+			// results in the step it ends at; nothing else does.
+			lastWords := r.EventType == descriptionEventType && endedAt == tt.step
 			if _, is := r.Event.(*feedv1.ResultReported); is {
 				results++
 				ended[r.Key] = tt.step
-			} else if endedAt, gone := ended[r.Key]; gone {
+			} else if gone && !lastWords {
 				t.Errorf("step %d: the match %s was updated after it ended at the step %d", tt.step, r.Key, endedAt)
 			}
 		}
@@ -326,7 +349,7 @@ func TestScenarioVersionsOfASelection(t *testing.T) {
 			records := make([]record, 0, len(tt.wantVersions))
 			versions := make([]int64, 0, len(tt.wantVersions))
 			for range tt.wantVersions {
-				step := s.nextStep()
+				step := withoutDescriptions(s.nextStep())
 				if len(step) != 1 {
 					t.Fatalf("a step made %d messages, want one update of odds and nothing else", len(step))
 				}
