@@ -189,6 +189,16 @@ type testRealm struct {
 	passwords map[string]string
 	brands    map[string]string
 	deleted   []string
+	// searches counts the searches of users by their name, which a login
+	// whose id player-service recorded never needs.
+	searches int
+}
+
+// searchCount is the number of searches of users so far.
+func (r *testRealm) searchCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.searches
 }
 
 func newTestRealm(t *testing.T, key *rsa.PrivateKey) *testRealm {
@@ -280,6 +290,7 @@ func newTestRealm(t *testing.T, key *rsa.PrivateKey) *testRealm {
 	mux.HandleFunc("GET /admin/realms/pocketbook/users", func(w http.ResponseWriter, r *http.Request) {
 		realm.mu.Lock()
 		defer realm.mu.Unlock()
+		realm.searches++
 		found := []map[string]string{}
 		for id, username := range realm.users {
 			if username == r.URL.Query().Get("username") {
@@ -589,6 +600,9 @@ func TestErasureLeavesTheMoneyWhole(t *testing.T) {
 	if deleted := c.realm.deletions(); len(deleted) != 1 || deleted[0] != playerID.String() {
 		t.Fatalf("the realm deleted %v, want the user of the player", deleted)
 	}
+	if searches := c.realm.searchCount(); searches != 0 {
+		t.Fatalf("the realm was searched %d times, want none: player-service recorded the id of the login", searches)
+	}
 
 	c.waitFor(t, 30*time.Second, "the tombstone of the player", `SELECT count(*) FROM bet.player_projection WHERE player_id = $1 AND deleted_at IS NOT NULL AND version = 2`, playerID)
 	status, body = c.placeBet(t, token)
@@ -680,6 +694,9 @@ func TestASignUpThatDidNotFinishIsFinishedByItsRepeat(t *testing.T) {
 	got, answer := c.callWithKey(t, "", http.MethodPost, "/signup", body, key)
 	if got != http.StatusCreated {
 		t.Fatalf("the repeat with the same key: status %d, body %s; want 201", got, answer)
+	}
+	if searches := c.realm.searchCount(); searches != 0 {
+		t.Fatalf("the repeat searched the realm %d times, want none: the first sign-up recorded the id of its login", searches)
 	}
 	var profile struct {
 		Profile struct {
