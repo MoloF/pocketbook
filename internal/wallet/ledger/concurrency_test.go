@@ -154,7 +154,7 @@ func TestThousandParallelHolds(t *testing.T) {
 	// ask for in all. None of it may move: a balance is of one currency.
 	usd := p.in("USD")
 	usd.do(usd.deposit("5000", "five thousand in USD"))
-	usd.do(usd.hold(uuid.New(), "2000"))
+	usd.do(usd.hold(uuid.Must(uuid.NewV7()), "2000"))
 
 	// A thousand transactions cannot be open at once, so the calls share
 	// the connections of the pool, all of them busy from the start. Every
@@ -167,7 +167,7 @@ func TestThousandParallelHolds(t *testing.T) {
 	for i := range holds {
 		wg.Go(func() {
 			<-start
-			operations[i], results[i] = commit(p.ctx, p.pool, p.hold(uuid.New(), "1"))
+			operations[i], results[i] = commit(p.ctx, p.pool, p.hold(uuid.Must(uuid.NewV7()), "1"))
 		})
 	}
 	close(start)
@@ -193,7 +193,7 @@ func TestThousandParallelHolds(t *testing.T) {
 // unique key, and that is how they learn they are repeats.
 func TestRepeatWithSameKeyAtOnce(t *testing.T) {
 	const calls = 50
-	won := uuid.New()
+	won := uuid.Must(uuid.NewV7())
 
 	tests := []struct {
 		name string
@@ -218,7 +218,7 @@ func TestRepeatWithSameKeyAtOnce(t *testing.T) {
 			// if the ledger were to allow that.
 			name:   "fifty holds of one bet",
 			before: func(p *player) { p.do(p.deposit("100", "hundred")) },
-			call:   func(p *player) call { return p.hold(uuid.New(), "30") },
+			call:   func(p *player) call { return p.hold(uuid.Must(uuid.NewV7()), "30") },
 			cash:   "70", hold: "30",
 		},
 		{
@@ -227,7 +227,7 @@ func TestRepeatWithSameKeyAtOnce(t *testing.T) {
 				p.do(p.deposit("100", "hundred"))
 				p.do(p.hold(won, "30"))
 				// A second bet keeps money on hold for a second win.
-				p.do(p.hold(uuid.New(), "30"))
+				p.do(p.hold(uuid.Must(uuid.NewV7()), "30"))
 			},
 			call: func(p *player) call { return p.win(won, 1, "30", "45") },
 			cash: "85", hold: "30",
@@ -310,10 +310,10 @@ func TestOneKeyForManyPlayersAtOnce(t *testing.T) {
 func TestHoldIsClosedOnceAtOnce(t *testing.T) {
 	const each = 15
 	p := newPlayer(t, parallelConns)
-	betID := uuid.New()
+	betID := uuid.Must(uuid.NewV7())
 	p.do(p.deposit("100", "hundred"))
 	p.do(p.hold(betID, "10"))
-	p.do(p.hold(uuid.New(), "10"))
+	p.do(p.hold(uuid.Must(uuid.NewV7()), "10"))
 
 	var calls []call
 	calls = append(calls, times(each, p.release(betID, "10"))...)
@@ -360,7 +360,7 @@ func TestHoldIsClosedOnceAtOnce(t *testing.T) {
 func TestResettlementsAtOnceLeaveOnePayout(t *testing.T) {
 	const versions = 40
 	p := newPlayer(t, parallelConns)
-	betID := uuid.New()
+	betID := uuid.Must(uuid.NewV7())
 	p.do(p.deposit("1000", "thousand"))
 	p.do(p.hold(betID, "10"))
 	p.do(p.win(betID, 1, "10", "500"))
@@ -410,7 +410,7 @@ func TestHoldsAndReleasesDoNotDeadlock(t *testing.T) {
 	toRelease := make([]uuid.UUID, releases)
 	err := pgx.BeginFunc(p.ctx, p.pool, func(tx pgx.Tx) error {
 		for i := range toRelease {
-			toRelease[i] = uuid.New()
+			toRelease[i] = uuid.Must(uuid.NewV7())
 			if _, err := p.hold(toRelease[i], "1")(tx); err != nil {
 				return err
 			}
@@ -437,7 +437,7 @@ func TestHoldsAndReleasesDoNotDeadlock(t *testing.T) {
 		wg.Go(func() {
 			<-start
 			for round := range rounds {
-				c := working.hold(uuid.New(), "1")
+				c := working.hold(uuid.Must(uuid.NewV7()), "1")
 				if i%2 == 1 {
 					c = working.release(toRelease[i/2*rounds+round], "1")
 				}

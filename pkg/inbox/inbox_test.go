@@ -145,7 +145,7 @@ func TestRecordFailsOnATableWithoutItsPrimaryKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if first, err := in.Record(ctx, tx, uuid.New()); err == nil {
+	if first, err := in.Record(ctx, tx, uuid.Must(uuid.NewV7())); err == nil {
 		t.Errorf("Record = %v, nil on a table without its primary key; want an error", first)
 	}
 }

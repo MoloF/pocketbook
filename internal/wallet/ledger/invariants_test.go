@@ -594,13 +594,17 @@ func (s *randomSequence) amount() money.Amount {
 	return a
 }
 
-// uuid draws a bet id from the sequence, so that a seed repeats its calls to
-// the last byte.
+// uuid draws a bet id from the sequence. It is seeded and not uuid.NewV7,
+// which reads the clock and crypto/rand: a failing seed has to replay its
+// calls to the last byte. The version and variant bits are those of a UUID v7
+// (RFC 9562), so every id is a v7 by its bits; the time in it is random.
 func (s *randomSequence) uuid() uuid.UUID {
 	var id uuid.UUID
 	for i := range id {
 		id[i] = byte(s.random.UintN(256))
 	}
+	id[6] = id[6]&0x0f | 0x70 // version 7
+	id[8] = id[8]&0x3f | 0x80 // variant 10, RFC 9562
 	return id
 }
 

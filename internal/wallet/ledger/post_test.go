@@ -29,7 +29,7 @@ func TestTransferAcrossCurrenciesOrBrandsIsNotApplied(t *testing.T) {
 	eur := newPlayer(t, 2)
 	usd := eur.in("USD")
 	otherBrand := eur.another()
-	otherBrand.brandID = uuid.New()
+	otherBrand.brandID = uuid.Must(uuid.NewV7())
 	for _, p := range []*player{eur, usd, otherBrand} {
 		p.do(p.deposit("100", "top-up of "+p.playerID.String()+" in "+p.currency))
 	}

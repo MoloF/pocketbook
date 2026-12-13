@@ -189,7 +189,7 @@ func TestBetsTakeTheLineFromTheView(t *testing.T) {
 	for _, record := range line {
 		watch.view.apply(record, time.Now())
 	}
-	stranger := uuid.New()
+	stranger := uuid.Must(uuid.NewV7())
 	load := newBetLoad(nil, uuid.Must(uuid.NewV7()), watch, []uuid.UUID{uuid.Must(uuid.NewV7())}, []uuid.UUID{stranger})
 
 	var asked, above, unknown, strangers int

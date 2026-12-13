@@ -109,7 +109,7 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{
 		t: t, ctx: ctx, pool: pool,
 		clock: &clock{now: time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)},
-		brand: uuid.New(), player: uuid.New(), selection: uuid.New(),
+		brand: uuid.Must(uuid.NewV7()), player: uuid.Must(uuid.NewV7()), selection: uuid.Must(uuid.NewV7()),
 	}
 	f.line = NewLine(staleAfter, f.clock.Now)
 	f.line.StartFrom(map[int32]int64{})
@@ -172,7 +172,7 @@ func (f *fixture) setPlayerOfBrand(brand, player uuid.UUID, version int64, statu
 
 func playerUpdated(brand, player uuid.UUID, version int64, status playerv1.PlayerStatus, dailyStake string, deleted bool) *playerv1.PlayerUpdated {
 	return &playerv1.PlayerUpdated{
-		Envelope: &commonv1.Envelope{EventId: uuid.NewString(), EntityVersion: version, BrandId: brand.String(), OccurredAt: timestamppb.Now()},
+		Envelope: &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: version, BrandId: brand.String(), OccurredAt: timestamppb.Now()},
 		PlayerId: player.String(),
 		Status:   status,
 		Currency: "USD",
@@ -194,7 +194,7 @@ func (f *fixture) setLine(selection uuid.UUID, odds string, status linev1.Market
 
 func lineUpdated(selection uuid.UUID, odds string, status linev1.MarketStatus, version int64) *linev1.LineUpdated {
 	return &linev1.LineUpdated{
-		Envelope:     &commonv1.Envelope{EventId: uuid.NewString(), EntityVersion: version},
+		Envelope:     &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: version},
 		SelectionId:  selection.String(),
 		Odds:         odds,
 		MarketStatus: status,
@@ -205,7 +205,7 @@ func (f *fixture) deposit(player uuid.UUID, currency, amount string) {
 	f.t.Helper()
 	_, err := f.client.Deposit(f.ctx, &walletv1.DepositRequest{
 		BrandId: f.brand.String(), PlayerId: player.String(),
-		IdempotencyKey: uuid.NewString(), Amount: amount, Currency: currency,
+		IdempotencyKey: uuid.Must(uuid.NewV7()).String(), Amount: amount, Currency: currency,
 	})
 	if err != nil {
 		f.t.Fatal(err)
@@ -218,7 +218,7 @@ func (f *fixture) request() *walletv1.PlaceBetRequest {
 	return &walletv1.PlaceBetRequest{
 		BrandId:        f.brand.String(),
 		PlayerId:       f.player.String(),
-		IdempotencyKey: uuid.NewString(),
+		IdempotencyKey: uuid.Must(uuid.NewV7()).String(),
 		Selections:     []*betv1.BetSelection{{SelectionId: f.selection.String(), Odds: "1.85", OddsVersion: 1}},
 		Stake:          "10",
 		Currency:       "USD",

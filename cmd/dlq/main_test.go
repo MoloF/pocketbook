@@ -278,7 +278,7 @@ func TestReplayIsAppliedOnceByTheGroupThatFailed(t *testing.T) {
 	}
 	t.Cleanup(pool.Close)
 
-	failed, other := uuid.NewString(), uuid.NewString()
+	failed, other := uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String()
 	producer, err := kafkax.NewProducer(kafkax.ProducerConfig{Brokers: theStand.KafkaBrokers(t)})
 	if err != nil {
 		t.Fatal(err)

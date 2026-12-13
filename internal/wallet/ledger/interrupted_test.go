@@ -144,7 +144,7 @@ func interruptedOperations(bet, won uuid.UUID) []interruptedOperation {
 // cancelled before the commit. Nothing of the call stays, and the same call
 // made again is a new operation, not a repeat of the one that never was.
 func TestCallThatDidNotCommitLeavesNothing(t *testing.T) {
-	bet, won := uuid.New(), uuid.New()
+	bet, won := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 
 	ways := []struct {
 		name string
@@ -220,7 +220,7 @@ func TestCallThatDidNotCommitLeavesNothing(t *testing.T) {
 // stays, no session is left waiting, and the same call goes through when it
 // is made again.
 func TestCallCutWhileItWaitsLeavesNothing(t *testing.T) {
-	bet, won := uuid.New(), uuid.New()
+	bet, won := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 
 	ways := []struct {
 		name string
@@ -334,7 +334,7 @@ func TestCallsCutAtRandomApplyOnceWhenRetried(t *testing.T) {
 		random := rand.New(rand.NewPCG(seed, uint64(i)))
 		wg.Go(func() {
 			for range cycles {
-				bet, key := uuid.New(), uuid.NewString()
+				bet, key := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()).String()
 				// A cycle leaves the player 5 richer: 10 comes in, is
 				// held, wins 15, and the win is corrected to 5.
 				steps := []func(p *player) call{

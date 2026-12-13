@@ -81,7 +81,7 @@ func TestLineReaderTakesATombstoneForARemoval(t *testing.T) {
 	topic := theStand.NewTopic(ctx, t, 1)
 	theStand.CreateTopic(ctx, t, topic+kafkax.DLQSuffix, 1)
 
-	removed, kept := uuid.New(), uuid.New()
+	removed, kept := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	publish(t, topic, removed.String(), stateOf(removed, 1))
 	publish(t, topic, kept.String(), stateOf(kept, 1))
 	// No payload: kafkax writes a record with no value.
@@ -111,7 +111,7 @@ func TestLineReaderIsReadyAfterATransaction(t *testing.T) {
 
 	writer, err := kgo.NewClient(
 		kgo.SeedBrokers(theStand.KafkaBrokers(t)...),
-		kgo.TransactionalID("line-test-"+uuid.NewString()),
+		kgo.TransactionalID("line-test-"+uuid.Must(uuid.NewV7()).String()),
 		kgo.DefaultProduceTopic(topic),
 	)
 	if err != nil {
@@ -121,7 +121,7 @@ func TestLineReaderIsReadyAfterATransaction(t *testing.T) {
 	if err := writer.BeginTransaction(); err != nil {
 		t.Fatal(err)
 	}
-	selection := uuid.New()
+	selection := uuid.Must(uuid.NewV7())
 	for version := int64(1); version <= 2; version++ {
 		value, err := proto.Marshal(stateOf(selection, version))
 		if err != nil {
@@ -162,7 +162,7 @@ func TestLineReaderIsReadyWhenATombstoneEndsACompactedPartition(t *testing.T) {
 		"delete.retention.ms":       "0",
 	})
 
-	removed, kept := uuid.New(), uuid.New()
+	removed, kept := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	publish(t, topic, removed.String(), stateOf(removed, 1))
 	publish(t, topic, removed.String(), stateOf(removed, 2))
 	publish(t, topic, kept.String(), stateOf(kept, 1))

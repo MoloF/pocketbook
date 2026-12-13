@@ -96,7 +96,7 @@ func newFixture(t *testing.T) *fixture {
 		t: t, ctx: ctx, pool: pool,
 		results: &results{pool: pool, inbox: resultsInbox, topic: "settlement.events", pageSize: pageSize, logger: logger, watchdog: watchdog, settled: settled, leftOut: leftOut},
 		bets:    &bets{pool: pool, inbox: betsInbox, topic: "settlement.events", settled: settled, leftOut: leftOut, logger: logger},
-		brand:   uuid.New(),
+		brand:   uuid.Must(uuid.NewV7()),
 	}
 }
 
@@ -104,9 +104,9 @@ func newFixture(t *testing.T) *fixture {
 // selection.
 func (f *fixture) acceptedEvent(selection uuid.UUID, stake, odds string) *betv1.BetAccepted {
 	return &betv1.BetAccepted{
-		Envelope:   &commonv1.Envelope{EventId: uuid.NewString(), EntityVersion: 1, BrandId: f.brand.String(), OccurredAt: timestamppb.Now()},
-		BetId:      uuid.NewString(),
-		PlayerId:   uuid.NewString(),
+		Envelope:   &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: 1, BrandId: f.brand.String(), OccurredAt: timestamppb.Now()},
+		BetId:      uuid.Must(uuid.NewV7()).String(),
+		PlayerId:   uuid.Must(uuid.NewV7()).String(),
 		Selections: []*betv1.BetSelection{{SelectionId: selection.String(), Odds: odds, OddsVersion: 1}},
 		Stake:      stake,
 		Currency:   "USD",
@@ -130,9 +130,9 @@ type market struct {
 }
 
 func newMarket(selections int) market {
-	m := market{match: uuid.New(), id: uuid.New()}
+	m := market{match: uuid.Must(uuid.NewV7()), id: uuid.Must(uuid.NewV7())}
 	for range selections {
-		m.selections = append(m.selections, uuid.New())
+		m.selections = append(m.selections, uuid.Must(uuid.NewV7()))
 	}
 	return m
 }
@@ -141,7 +141,7 @@ func newMarket(selections int) market {
 // order of its selections, under an event id of its own.
 func (m market) result(version int64, outcomes ...commonv1.Outcome) *feedv1.ResultReported {
 	event := &feedv1.ResultReported{
-		Envelope: &commonv1.Envelope{EventId: uuid.NewString(), EntityVersion: version, OccurredAt: timestamppb.Now()},
+		Envelope: &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: version, OccurredAt: timestamppb.Now()},
 		EventId:  m.match.String(),
 		MarketId: m.id.String(),
 	}

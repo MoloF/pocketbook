@@ -61,7 +61,7 @@ func TestHangingReadersAreStallsOfTheirLoops(t *testing.T) {
 	cfg := kafkaConfig(t)
 	kafka := newProducer(t)
 	owner := newPlayer()
-	kafka.lineState(cfg.topics.line, "s1", uuid.NewString(), uuid.NewString(), "1.85", 1)
+	kafka.lineState(cfg.topics.line, "s1", uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String(), "1.85", 1)
 
 	watchdog, err := obs.NewWatchdog(discardLogger, obs.WatchdogConfig{Grace: 50 * time.Millisecond, DumpDir: t.TempDir()})
 	if err != nil {

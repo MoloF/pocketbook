@@ -94,7 +94,7 @@ func TestLineIsReadBackAfterARestart(t *testing.T) {
 	var again []*feedv1.OddsReceived
 	for _, update := range open0 {
 		repeat := proto.Clone(update).(*feedv1.OddsReceived)
-		repeat.Envelope.EventId, repeat.Envelope.OccurredAt = uuid.NewString(), timestamppb.Now()
+		repeat.Envelope.EventId, repeat.Envelope.OccurredAt = uuid.Must(uuid.NewV7()).String(), timestamppb.Now()
 		again = append(again, repeat)
 	}
 	again = append(again, closing...)
@@ -146,7 +146,7 @@ func TestCatalogIsKeptInRedis(t *testing.T) {
 	cfg := testConfig(t, made)
 	admin := redisAs(t, "admin")
 
-	leftOver := uuid.New()
+	leftOver := uuid.Must(uuid.NewV7())
 	putInCatalog(ctx, t, admin, leftOver)
 
 	service := startService(t, cfg)
@@ -179,7 +179,7 @@ func TestCatalogIsKeptInRedis(t *testing.T) {
 	service.stop(t)
 
 	// Somebody else's match in the index while the service is away.
-	stranger := uuid.New()
+	stranger := uuid.Must(uuid.NewV7())
 	putInCatalog(ctx, t, admin, append(indexOf(ctx, t, admin), stranger)...)
 	startService(t, cfg)
 	waitFor(t, "the index written anew without the stranger", func() bool {
@@ -317,7 +317,7 @@ func TestReadingBackEndsAtAControlRecord(t *testing.T) {
 	topic := theStand.NewTopic(ctx, t, 1)
 	m := newMatch()
 	value, err := proto.Marshal(&linev1.LineUpdated{
-		Envelope:    &commonv1.Envelope{EventId: uuid.NewString(), EntityVersion: 1, OccurredAt: timestamppb.Now()},
+		Envelope:    &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: 1, OccurredAt: timestamppb.Now()},
 		SelectionId: m.selections[0][0].String(), EventId: m.event.String(), MarketId: m.markets[0].String(),
 		Odds: "1.90", MarketStatus: open, FeedVersion: 1,
 	})
@@ -325,7 +325,7 @@ func TestReadingBackEndsAtAControlRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	writer, err := kgo.NewClient(kgo.SeedBrokers(theStand.KafkaBrokers(t)...),
-		kgo.TransactionalID("line-test-"+uuid.NewString()), kgo.DefaultProduceTopic(topic))
+		kgo.TransactionalID("line-test-"+uuid.Must(uuid.NewV7()).String()), kgo.DefaultProduceTopic(topic))
 	if err != nil {
 		t.Fatal(err)
 	}

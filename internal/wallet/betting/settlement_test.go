@@ -47,12 +47,12 @@ func (f *fixture) newSettler() *Settler {
 // own, and returns the id of the bet.
 func (f *fixture) placeAt(player uuid.UUID, stake, odds string) uuid.UUID {
 	f.t.Helper()
-	selection := uuid.New()
+	selection := uuid.Must(uuid.NewV7())
 	f.setLine(selection, odds, linev1.MarketStatus_MARKET_STATUS_OPEN, 1)
 	response, err := f.place(&walletv1.PlaceBetRequest{
 		BrandId:        f.brand.String(),
 		PlayerId:       player.String(),
-		IdempotencyKey: uuid.NewString(),
+		IdempotencyKey: uuid.Must(uuid.NewV7()).String(),
 		Selections:     []*betv1.BetSelection{{SelectionId: selection.String(), Odds: odds, OddsVersion: 1}},
 		Stake:          stake,
 		Currency:       "USD",
@@ -70,7 +70,7 @@ func (f *fixture) placeAt(player uuid.UUID, stake, odds string) uuid.UUID {
 // result, under an event id of its own.
 func (f *fixture) settledEvent(bet, player uuid.UUID, version int64, outcome commonv1.Outcome, payout string) *settlementv1.BetSettled {
 	return &settlementv1.BetSettled{
-		Envelope:      &commonv1.Envelope{EventId: uuid.NewString(), EntityVersion: version, BrandId: f.brand.String(), OccurredAt: timestamppb.Now()},
+		Envelope:      &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: version, BrandId: f.brand.String(), OccurredAt: timestamppb.Now()},
 		BetId:         bet.String(),
 		PlayerId:      player.String(),
 		Outcome:       outcome,
@@ -183,7 +183,7 @@ func outboxOf[E proto.Message](f *fixture, player uuid.UUID) []E {
 func TestNewVersionMovesOnlyTheDifference(t *testing.T) {
 	f := newFixture(t)
 	settler := f.newSettler()
-	player := uuid.New()
+	player := uuid.Must(uuid.NewV7())
 	f.setPlayer(player, 1, playerv1.PlayerStatus_PLAYER_STATUS_ACTIVE, "", false)
 	f.deposit(player, "USD", "10")
 	bet := f.placeAt(player, "10", "2.5")
@@ -278,7 +278,7 @@ func TestOrderAndRepeatsOfSettlementsDoNotChangeTheEnd(t *testing.T) {
 	for _, order := range orders {
 		for repeats := 1; repeats <= 3; repeats++ {
 			t.Run(fmt.Sprintf("order %v, each %d times", order, repeats), func(t *testing.T) {
-				player := uuid.New()
+				player := uuid.Must(uuid.NewV7())
 				f.setPlayer(player, 1, playerv1.PlayerStatus_PLAYER_STATUS_ACTIVE, "", false)
 				f.deposit(player, "USD", "100")
 				bet := f.placeAt(player, "10", "2.5")
@@ -330,7 +330,7 @@ func TestOrderAndRepeatsOfSettlementsDoNotChangeTheEnd(t *testing.T) {
 func TestSettlementWaitsForTheRowOfTheBet(t *testing.T) {
 	f := newFixture(t)
 	settler := f.newSettler()
-	player := uuid.New()
+	player := uuid.Must(uuid.NewV7())
 	f.setPlayer(player, 1, playerv1.PlayerStatus_PLAYER_STATUS_ACTIVE, "", false)
 	f.deposit(player, "USD", "100")
 	bet := f.placeAt(player, "10", "2.5")
@@ -412,21 +412,21 @@ func TestSettlementThatCannotBeAppliedIsInvalid(t *testing.T) {
 	f := newFixture(t)
 	settler := f.newSettler()
 	bet := f.placeAt(f.player, "10", "2.5")
-	other := uuid.New()
+	other := uuid.Must(uuid.NewV7())
 
 	tests := []struct {
 		name  string
 		event func() *settlementv1.BetSettled
 	}{
 		{name: "no such bet", event: func() *settlementv1.BetSettled {
-			return f.settledEvent(uuid.New(), f.player, 1, commonv1.Outcome_OUTCOME_WIN, "25")
+			return f.settledEvent(uuid.Must(uuid.NewV7()), f.player, 1, commonv1.Outcome_OUTCOME_WIN, "25")
 		}},
 		{name: "the bet of another player", event: func() *settlementv1.BetSettled {
 			return f.settledEvent(bet, other, 1, commonv1.Outcome_OUTCOME_WIN, "25")
 		}},
 		{name: "the bet of another brand", event: func() *settlementv1.BetSettled {
 			e := f.settledEvent(bet, f.player, 1, commonv1.Outcome_OUTCOME_WIN, "25")
-			e.Envelope.BrandId = uuid.NewString()
+			e.Envelope.BrandId = uuid.Must(uuid.NewV7()).String()
 			return e
 		}},
 		{name: "no outcome", event: func() *settlementv1.BetSettled {
@@ -640,9 +640,9 @@ func TestVoidBetOfAnotherBrandOrPlayer(t *testing.T) {
 		req  *walletv1.VoidBetRequest
 		code codes.Code
 	}{
-		{name: "no such bet", req: &walletv1.VoidBetRequest{BrandId: f.brand.String(), BetId: uuid.NewString()}, code: codes.NotFound},
-		{name: "another brand", req: &walletv1.VoidBetRequest{BrandId: uuid.NewString(), BetId: bet.String()}, code: codes.NotFound},
-		{name: "another player", req: &walletv1.VoidBetRequest{BrandId: f.brand.String(), PlayerId: uuid.NewString(), BetId: bet.String()}, code: codes.NotFound},
+		{name: "no such bet", req: &walletv1.VoidBetRequest{BrandId: f.brand.String(), BetId: uuid.Must(uuid.NewV7()).String()}, code: codes.NotFound},
+		{name: "another brand", req: &walletv1.VoidBetRequest{BrandId: uuid.Must(uuid.NewV7()).String(), BetId: bet.String()}, code: codes.NotFound},
+		{name: "another player", req: &walletv1.VoidBetRequest{BrandId: f.brand.String(), PlayerId: uuid.Must(uuid.NewV7()).String(), BetId: bet.String()}, code: codes.NotFound},
 		{name: "a bet id that is no UUID", req: &walletv1.VoidBetRequest{BrandId: f.brand.String(), BetId: "bet"}, code: codes.InvalidArgument},
 		{name: "no brand", req: &walletv1.VoidBetRequest{BetId: bet.String()}, code: codes.InvalidArgument},
 	} {
@@ -714,7 +714,7 @@ func TestFirstSettlementPicksTheOperationByThePayout(t *testing.T) {
 // ledgerError keeps a refusal of the ledger apart from a failure that may
 // pass.
 func TestLedgerRefusalsAreInvalidSettlements(t *testing.T) {
-	in := settled{betID: uuid.New(), resultVersion: 1}
+	in := settled{betID: uuid.Must(uuid.NewV7()), resultVersion: 1}
 	for _, refusal := range []error{ledger.ErrNotHeld, ledger.ErrHoldClosed, ledger.ErrKeyReused, ledger.ErrNotSettled, ledger.ErrInsufficientFunds} {
 		if err := ledgerError(in, refusal); !errors.Is(err, ErrInvalidSettlement) || !errors.Is(err, refusal) {
 			t.Errorf("ledgerError(%v) = %v, want ErrInvalidSettlement wrapping it", refusal, err)

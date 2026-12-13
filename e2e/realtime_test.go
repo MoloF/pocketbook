@@ -147,8 +147,8 @@ func TestBetsAreTakenWhileRealtimeIsDown(t *testing.T) {
 	defer cancel()
 	provider := sdktrace.NewTracerProvider()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	brand, player, selection := uuid.New(), uuid.New(), uuid.New()
-	event, market := uuid.NewString(), uuid.NewString()
+	brand, player, selection := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	event, market := uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String()
 
 	topicsCreated.Do(func() {
 		for _, topic := range []string{"line.odds", "bet.events", "wallet.events"} {
@@ -170,7 +170,7 @@ func TestBetsAreTakenWhileRealtimeIsDown(t *testing.T) {
 			t.Fatal(err)
 		}
 		request.Header.Set("Authorization", "Bearer "+token)
-		request.Header.Set("Idempotency-Key", uuid.NewString())
+		request.Header.Set("Idempotency-Key", uuid.Must(uuid.NewV7()).String())
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
 			t.Fatal(err)
@@ -322,7 +322,7 @@ func publishSelection(ctx context.Context, t *testing.T, selection, event, marke
 	}
 	defer client.Close()
 	update := &linev1.LineUpdated{
-		Envelope:    &commonv1.Envelope{EventId: uuid.NewString(), EntityVersion: 1},
+		Envelope:    &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: 1},
 		SelectionId: selection, EventId: event, MarketId: market, Odds: "1.85",
 		MarketStatus: linev1.MarketStatus_MARKET_STATUS_OPEN,
 	}

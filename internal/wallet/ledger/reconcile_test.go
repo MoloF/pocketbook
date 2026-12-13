@@ -148,7 +148,7 @@ func TestReconcileCountsWhatWasWrittenPastTheLedger(t *testing.T) {
 			// moves nothing among them.
 			eur := newPlayer(t, 2)
 			usd := eur.in("USD")
-			lost, won := uuid.New(), uuid.New()
+			lost, won := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 			eur.do(eur.deposit("100", "top-up in EUR"))
 			usd.do(usd.deposit("100", "top-up in USD"))
 			eur.do(eur.hold(lost, "10"))
@@ -156,17 +156,17 @@ func TestReconcileCountsWhatWasWrittenPastTheLedger(t *testing.T) {
 			usd.do(usd.hold(won, "10"))
 			usd.do(usd.win(won, 1, "10", "25"))
 			usd.do(usd.resettle(won, 2, "25"))
-			released := uuid.New()
+			released := uuid.Must(uuid.NewV7())
 			eur.do(eur.hold(released, "5"))
 			eur.do(eur.release(released, "5"))
 			// A second brand with a player of its own: every operation of
 			// the ledger stays inside one brand, its house accounts included.
 			other := eur.another()
-			other.brandID = uuid.New()
+			other.brandID = uuid.Must(uuid.NewV7())
 			other.do(other.deposit("100", "top-up in another brand"))
 			eur.wantInvariants()
 
-			args := pgx.NamedArgs{"forged": uuid.New(), "player": eur.playerID, "other": other.playerID}
+			args := pgx.NamedArgs{"forged": uuid.Must(uuid.NewV7()), "player": eur.playerID, "other": other.playerID}
 			for _, statement := range tt.statements {
 				if _, err := eur.pool.Exec(eur.ctx, statement, args); err != nil {
 					t.Fatalf("the database refused %s: %v", statement, err)
@@ -210,8 +210,8 @@ func TestReconcileFindsNothingWhileOperationsRun(t *testing.T) {
 		go func() {
 			defer working.Done()
 			for range betsOfEachPlayer {
-				betID := uuid.New()
-				calls := []call{p.deposit("10", uuid.NewString()), p.hold(betID, "10"), p.win(betID, 1, "10", "15"), p.resettle(betID, 2, "5")}
+				betID := uuid.Must(uuid.NewV7())
+				calls := []call{p.deposit("10", uuid.Must(uuid.NewV7()).String()), p.hold(betID, "10"), p.win(betID, 1, "10", "15"), p.resettle(betID, 2, "5")}
 				for _, c := range calls {
 					if _, err := commit(p.ctx, p.pool, c); err != nil {
 						t.Errorf("an operation failed: %v", err)

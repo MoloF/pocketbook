@@ -211,7 +211,7 @@ func TestEveryRefusalIsAnsweredAndStored(t *testing.T) {
 			f.deposit(unknownPlayer, "USD", "100")
 		}, want: blocked},
 		{name: "the player is of another brand", arrange: func(f *fixture, _ *walletv1.PlaceBetRequest) {
-			f.setPlayerOfBrand(uuid.New(), f.player, 2, active, "", false)
+			f.setPlayerOfBrand(uuid.Must(uuid.NewV7()), f.player, 2, active, "", false)
 		}, fix: func(f *fixture) { f.setPlayer(f.player, 3, active, "", false) }, want: blocked},
 	}
 	for _, tt := range tests {
@@ -242,7 +242,7 @@ func TestEveryRefusalIsAnsweredAndStored(t *testing.T) {
 				t.Errorf("the repeat = %v, want the stored answer %v", again, response)
 			}
 			// While the same request under a new key is taken now.
-			req.IdempotencyKey = uuid.NewString()
+			req.IdempotencyKey = uuid.Must(uuid.NewV7()).String()
 			if fresh, err := f.place(req); err != nil || fresh.GetAccepted() == nil {
 				t.Errorf("the request under a new key once the cause is gone = %v, %v; want it accepted", fresh, err)
 			}
@@ -388,7 +388,7 @@ func TestErrorsThatAreNotStored(t *testing.T) {
 		{"a currency the service does not take", func(req *walletv1.PlaceBetRequest) { req.Currency = "GBP" }},
 		{"no currency", func(req *walletv1.PlaceBetRequest) { req.Currency = "" }},
 		{"two selections", func(req *walletv1.PlaceBetRequest) {
-			req.Selections = append(req.Selections, &betv1.BetSelection{SelectionId: uuid.NewString(), Odds: "2", OddsVersion: 1})
+			req.Selections = append(req.Selections, &betv1.BetSelection{SelectionId: uuid.Must(uuid.NewV7()).String(), Odds: "2", OddsVersion: 1})
 		}},
 		{"no selection", func(req *walletv1.PlaceBetRequest) { req.Selections = nil }},
 		{"a stake that is no number", func(req *walletv1.PlaceBetRequest) { req.Stake = "ten" }},
@@ -528,7 +528,7 @@ func (f *fixture) fallBehind(by time.Duration) {
 	f.t.Helper()
 	at := Position{Partition: 0, Offset: f.offset, Written: f.clock.Now(), End: f.offset + 10}
 	f.offset++
-	if err := f.line.Apply(lineUpdated(uuid.New(), "2", open, 1), at); err != nil {
+	if err := f.line.Apply(lineUpdated(uuid.Must(uuid.NewV7()), "2", open, 1), at); err != nil {
 		f.t.Fatal(err)
 	}
 	f.clock.advance(by)

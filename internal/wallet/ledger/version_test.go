@@ -70,7 +70,7 @@ func (p *player) entriesOn(op Operation) map[int64]int64 {
 // exactly when it has an entry on the cash or the hold.
 func TestEveryChangeOfABalanceRaisesItsVersionByOne(t *testing.T) {
 	p := newPlayer(t, 4)
-	released, lost, won, held, spent := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	released, lost, won, held, spent := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	steps := []struct {
 		name string
 		call call

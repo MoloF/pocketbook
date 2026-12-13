@@ -35,10 +35,10 @@ func TestTheLogHasNoTokenAndNoBody(t *testing.T) {
 		{err: status.Error(codes.Internal, "the request failed, try again")},
 	} {
 		b.wallet.answer("PlaceBet", answer.response, answer.err)
-		b.do(t, request{method: http.MethodPost, path: "/bets", token: token, body: body, headers: map[string]string{idempotencyKeyHeader: uuid.NewString()}})
+		b.do(t, request{method: http.MethodPost, path: "/bets", token: token, body: body, headers: map[string]string{idempotencyKeyHeader: uuid.Must(uuid.NewV7()).String()}})
 	}
-	b.do(t, request{method: http.MethodPost, path: "/bets", token: expiredToken, body: body, headers: map[string]string{idempotencyKeyHeader: uuid.NewString()}})
-	b.do(t, request{method: http.MethodPost, path: "/bets", token: token, body: `{"currency":"` + marker + strings.Repeat("x", 20_000) + `"}`, headers: map[string]string{idempotencyKeyHeader: uuid.NewString()}})
+	b.do(t, request{method: http.MethodPost, path: "/bets", token: expiredToken, body: body, headers: map[string]string{idempotencyKeyHeader: uuid.Must(uuid.NewV7()).String()}})
+	b.do(t, request{method: http.MethodPost, path: "/bets", token: token, body: `{"currency":"` + marker + strings.Repeat("x", 20_000) + `"}`, headers: map[string]string{idempotencyKeyHeader: uuid.Must(uuid.NewV7()).String()}})
 
 	logs := b.logs.String()
 	if strings.Count(logs, `"msg":"http request"`) != 5 {

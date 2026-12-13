@@ -59,12 +59,13 @@ func (e event) GetEnvelope() *commonv1.Envelope { return e.Envelope }
 // they are in Kafka: the number of the event among the events of its key,
 // as a rule.
 //
-// The id is random, not a UUID v7 as the ids of real events are: it says
-// nothing of the order the events were made in. A relay that sends them in
-// that order can then have it from one place only, the seq of the outbox.
+// The id is a UUID v7, as the ids of real events are, and grows in the
+// order the events are made. A test of the order the relay sends in makes
+// its events in another order than it writes them: the relay can then have
+// the order of the writes from one place only, the seq of the outbox.
 func NewEvent(entityVersion int64) outbox.Message {
 	return event{&commonv1.Envelope{
-		EventId:       uuid.NewString(),
+		EventId:       uuid.Must(uuid.NewV7()).String(),
 		EntityVersion: entityVersion,
 	}}
 }
@@ -186,7 +187,7 @@ func unsendableEventIsRefused(t *testing.T, pool *pgxpool.Pool) {
 		// The producer sends no message over its limit, so the relay could
 		// never send this one.
 		{"a message larger than Kafka takes", outbox.Event{Topic: topic, Key: "player-1", Message: event{&commonv1.Envelope{
-			EventId: uuid.NewString(),
+			EventId: uuid.Must(uuid.NewV7()).String(),
 			BrandId: strings.Repeat("x", kafkax.MaxMessageBytes),
 		}}}},
 	}
@@ -223,7 +224,7 @@ func (withoutEnvelope) GetEnvelope() *commonv1.Envelope { return nil }
 func leaseHasOneHolder(t *testing.T, pool *pgxpool.Pool) {
 	ctx := testContext(t)
 	queries := outboxdb.New()
-	first, second := uuid.New(), uuid.New()
+	first, second := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	const name = "relay"
 
 	runOut := func(t *testing.T) {
@@ -292,9 +293,16 @@ func relaySendsInOrder(t *testing.T, pool *pgxpool.Pool) {
 		confirmedOfFirst = 4
 	)
 
+	// The events are made from the last to the first, so that their ids
+	// fall as they are written: a relay that sent by id would send them
+	// backwards.
+	made := make([]outbox.Message, events+1)
+	for n := events; n >= 1; n-- {
+		made[n] = NewEvent(int64(n))
+	}
 	var written []string
 	for n := 1; n <= events; n++ {
-		message := NewEvent(int64(n))
+		message := made[n]
 		written = append(written, message.GetEnvelope().GetEventId())
 		add(ctx, t, pool, fmt.Sprintf("player-%d", n%3), message)
 	}

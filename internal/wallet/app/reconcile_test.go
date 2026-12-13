@@ -27,7 +27,7 @@ const passwordOfTheTest = "pa55word-of-the-test"
 // lets it through.
 const breakTheLedger = `
 	INSERT INTO wallet.accounts (brand_id, owner_id, kind, currency, balance)
-	VALUES (gen_random_uuid(), gen_random_uuid(), 'cash', 'EUR', 5)`
+	VALUES (uuidv7(), uuidv7(), 'cash', 'EUR', 5)`
 
 const mendTheLedger = `UPDATE wallet.accounts SET balance = 0`
 

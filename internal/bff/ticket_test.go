@@ -26,7 +26,7 @@ func TestATicketIsForTheBrandOfItsToken(t *testing.T) {
 	ofBrandB.brands = map[string]string{"brand-b": brandB}
 	ofTwoBrands := player(b.now)
 	ofTwoBrands.brands = map[string]string{"brand-a": brandA, "brand-b": brandB}
-	someoneElse := uuid.NewString()
+	someoneElse := uuid.Must(uuid.NewV7()).String()
 
 	tests := []struct {
 		name       string

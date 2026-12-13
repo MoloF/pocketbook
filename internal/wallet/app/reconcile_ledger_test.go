@@ -97,8 +97,8 @@ func commitCall(ctx context.Context, pool *pgxpool.Pool, call ledgerCall) error 
 // currencies, and returns the player they were made for.
 func soundLedger(ctx context.Context, t *testing.T, pool *pgxpool.Pool) bettor {
 	t.Helper()
-	b := bettor{t: t, brandID: uuid.New(), playerID: uuid.New()}
-	lost, won, released := uuid.New(), uuid.New(), uuid.New()
+	b := bettor{t: t, brandID: uuid.Must(uuid.NewV7()), playerID: uuid.Must(uuid.NewV7())}
+	lost, won, released := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	calls := []ledgerCall{
 		b.deposit("EUR", "100", "top-up in EUR"),
 		b.deposit("USD", "100", "top-up in USD"),
@@ -110,7 +110,7 @@ func soundLedger(ctx context.Context, t *testing.T, pool *pgxpool.Pool) bettor {
 		b.hold("EUR", released, "5"),
 		b.release("EUR", released, "5"),
 		// Stays on hold: the player has a hold account with money on it.
-		b.hold("EUR", uuid.New(), "20"),
+		b.hold("EUR", uuid.Must(uuid.NewV7()), "20"),
 	}
 	for i, call := range calls {
 		if err := commitCall(ctx, pool, call); err != nil {
@@ -162,7 +162,7 @@ func TestEveryWayOfBreakingTheLedgerReachesTheMetric(t *testing.T) {
 		{
 			name: "an account with a balance and no entries",
 			statements: []string{`INSERT INTO wallet.accounts (brand_id, owner_id, kind, currency, balance)
-				VALUES (gen_random_uuid(), gen_random_uuid(), 'cash', 'EUR', 5)`},
+				VALUES (uuidv7(), uuidv7(), 'cash', 'EUR', 5)`},
 			balances: 1,
 		},
 		{
@@ -233,7 +233,7 @@ func TestEveryWayOfBreakingTheLedgerReachesTheMetric(t *testing.T) {
 			statements: []string{
 				forgedOperation,
 				`INSERT INTO wallet.accounts (brand_id, owner_id, kind, currency, balance)
-				 VALUES ('0b000000-0000-4000-8000-0000000000bb', gen_random_uuid(), 'cash', 'EUR', 10)`,
+				 VALUES ('0b000000-0000-4000-8000-0000000000bb', uuidv7(), 'cash', 'EUR', 10)`,
 				`INSERT INTO wallet.ledger_entries (tx_id, account_id, amount)
 				 SELECT @forged, id, CASE owner_id WHEN @player THEN -10 ELSE 10 END
 				 FROM wallet.accounts
@@ -269,7 +269,7 @@ func TestEveryWayOfBreakingTheLedgerReachesTheMetric(t *testing.T) {
 			}
 			sound := gaugeValue(t, checks.lastSuccess)
 
-			args := pgx.NamedArgs{"player": player.playerID, "forged": uuid.New()}
+			args := pgx.NamedArgs{"player": player.playerID, "forged": uuid.Must(uuid.NewV7())}
 			for _, statement := range tt.statements {
 				tag, err := pool.Exec(ctx, statement, args)
 				if err != nil {
@@ -329,7 +329,7 @@ func TestServiceFindsNothingWhileTheLedgerIsWritten(t *testing.T) {
 	service.waitForGauge(t, lastSuccess, func(value float64) bool { return value > 0 })
 
 	currencies := []string{"USD", "EUR", "USDT"}
-	brandID := uuid.New()
+	brandID := uuid.Must(uuid.NewV7())
 	var mu sync.Mutex
 	var failures []error
 	fail := func(err error) {
@@ -340,12 +340,12 @@ func TestServiceFindsNothingWhileTheLedgerIsWritten(t *testing.T) {
 
 	var writers sync.WaitGroup
 	for i := range players {
-		b := bettor{t: t, brandID: brandID, playerID: uuid.New()}
+		b := bettor{t: t, brandID: brandID, playerID: uuid.Must(uuid.NewV7())}
 		currency := currencies[i%len(currencies)]
 		writers.Go(func() {
 			for cycle := range cycles {
-				bet := uuid.New()
-				calls := []ledgerCall{b.deposit(currency, "10", uuid.NewString()), b.hold(currency, bet, "10")}
+				bet := uuid.Must(uuid.NewV7())
+				calls := []ledgerCall{b.deposit(currency, "10", uuid.Must(uuid.NewV7()).String()), b.hold(currency, bet, "10")}
 				switch cycle % 4 {
 				case 0:
 					calls = append(calls, b.release(currency, bet, "10"))
@@ -369,14 +369,14 @@ func TestServiceFindsNothingWhileTheLedgerIsWritten(t *testing.T) {
 				// the player has.
 				tx, err := pool.Begin(ctx)
 				if err == nil {
-					err = b.deposit(currency, "1000", uuid.NewString())(ctx, tx)
+					err = b.deposit(currency, "1000", uuid.Must(uuid.NewV7()).String())(ctx, tx)
 					err = errors.Join(err, tx.Rollback(ctx))
 				}
 				if err != nil {
 					fail(fmt.Errorf("a deposit that is rolled back: %w", err))
 					return
 				}
-				err = commitCall(ctx, pool, b.hold(currency, uuid.New(), "1000000"))
+				err = commitCall(ctx, pool, b.hold(currency, uuid.Must(uuid.NewV7()), "1000000"))
 				if err == nil {
 					fail(errors.New("a hold of more than the cash was accepted"))
 					return

@@ -30,7 +30,7 @@ const inFailedTransaction = "25P02"
 // no digit is lost at either end of the column.
 func TestOperationsAtTheEndsOfTheColumn(t *testing.T) {
 	p := newPlayer(t, 2)
-	small, large, again := uuid.New(), uuid.New(), uuid.New()
+	small, large, again := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 
 	// The steps run in this order, each on what the one before it left.
 	steps := []struct {
@@ -68,7 +68,7 @@ func TestOperationsAtTheEndsOfTheColumn(t *testing.T) {
 // left.
 func TestBalanceBeyondTheColumnFailsTheCall(t *testing.T) {
 	p := newPlayer(t, 2)
-	bet := uuid.New()
+	bet := uuid.Must(uuid.NewV7())
 	p.do(p.deposit(largestAmount, "the largest"))
 	p.do(p.hold(bet, "1"))
 
@@ -137,9 +137,9 @@ func TestCurrencyCodesAreTakenAsWritten(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			in := p.in(tt.currency).with(t)
 			// Nothing in this currency yet: the 100 in EUR do not count.
-			in.refused(in.hold(uuid.New(), "50"), ErrInsufficientFunds)
+			in.refused(in.hold(uuid.Must(uuid.NewV7()), "50"), ErrInsufficientFunds)
 			in.do(in.deposit("7", "top-up in "+tt.currency))
-			in.do(in.hold(uuid.New(), "2"))
+			in.do(in.hold(uuid.Must(uuid.NewV7()), "2"))
 			in.wantBalances("5", "2", "0")
 			in.wantHouse(accountHouseDeposits, "-7")
 		})
@@ -227,7 +227,7 @@ func TestKeyTheIndexCannotHoldIsRefusedFirst(t *testing.T) {
 // pins what happens when it does not, so that a change of it is seen.
 func TestResettlementByAnOlderVersionIsMade(t *testing.T) {
 	p := newPlayer(t, 2)
-	bet := uuid.New()
+	bet := uuid.Must(uuid.NewV7())
 	p.do(p.deposit("100", "hundred"))
 	p.do(p.hold(bet, "10"))
 

@@ -92,7 +92,7 @@ func TestABetIsOneTraceFromRESTToTheLedger(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	brand, player, selection := uuid.New(), uuid.New(), uuid.New()
+	brand, player, selection := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 
 	walletAddr, _ := startWallet(ctx, t, provider, logger, brand, player, selection)
 	key := realmKey(t)
@@ -110,7 +110,7 @@ func TestABetIsOneTraceFromRESTToTheLedger(t *testing.T) {
 			t.Fatal(err)
 		}
 		request.Header.Set("Authorization", "Bearer "+token)
-		request.Header.Set("Idempotency-Key", uuid.NewString())
+		request.Header.Set("Idempotency-Key", uuid.Must(uuid.NewV7()).String())
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
 			t.Fatal(err)
@@ -203,7 +203,7 @@ func startWallet(ctx context.Context, t *testing.T, provider trace.TracerProvide
 	line := betting.NewLine(5*time.Second, time.Now)
 	line.StartFrom(map[int32]int64{})
 	err = line.Apply(&linev1.LineUpdated{
-		Envelope:     &commonv1.Envelope{EventId: uuid.NewString(), EntityVersion: 1},
+		Envelope:     &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: 1},
 		SelectionId:  selection.String(),
 		Odds:         "1.85",
 		MarketStatus: linev1.MarketStatus_MARKET_STATUS_OPEN,
@@ -212,7 +212,7 @@ func startWallet(ctx context.Context, t *testing.T, provider trace.TracerProvide
 		t.Fatal(err)
 	}
 	_, err = betting.ApplyPlayer(ctx, pool, &playerv1.PlayerUpdated{
-		Envelope: &commonv1.Envelope{EventId: uuid.NewString(), EntityVersion: 1, BrandId: brand.String(), OccurredAt: timestamppb.Now()},
+		Envelope: &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: 1, BrandId: brand.String(), OccurredAt: timestamppb.Now()},
 		PlayerId: player.String(),
 		Status:   playerv1.PlayerStatus_PLAYER_STATUS_ACTIVE,
 		Currency: "USD",

@@ -162,8 +162,8 @@ func TestBetsAreSettledAcrossAKilledSettlementService(t *testing.T) {
 	defer cancel()
 	provider := sdktrace.NewTracerProvider()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	brand, player, selection := uuid.New(), uuid.New(), uuid.New()
-	match, market := uuid.New(), uuid.New()
+	brand, player, selection := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	match, market := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 
 	topicsCreated.Do(func() {
 		for _, topic := range []string{"line.odds", "bet.events", "wallet.events"} {
@@ -196,7 +196,7 @@ func TestBetsAreSettledAcrossAKilledSettlementService(t *testing.T) {
 			t.Fatal(err)
 		}
 		request.Header.Set("Authorization", "Bearer "+token)
-		request.Header.Set("Idempotency-Key", uuid.NewString())
+		request.Header.Set("Idempotency-Key", uuid.Must(uuid.NewV7()).String())
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
 			t.Fatal(err)
@@ -243,7 +243,7 @@ func TestBetsAreSettledAcrossAKilledSettlementService(t *testing.T) {
 	publishResult := func(version int64, outcome commonv1.Outcome) {
 		t.Helper()
 		result := &feedv1.ResultReported{
-			Envelope: &commonv1.Envelope{EventId: uuid.NewString(), EntityVersion: version},
+			Envelope: &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: version},
 			EventId:  match.String(), MarketId: market.String(),
 			Results: []*feedv1.ResultReported_SelectionResult{{SelectionId: selection.String(), Outcome: outcome}},
 		}

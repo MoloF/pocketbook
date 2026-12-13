@@ -22,7 +22,7 @@ func TestEveryOperationIsASpanOfItsCaller(t *testing.T) {
 	ctx, parent := provider.Tracer("test").Start(p.ctx, "caller")
 	p.ctx = ctx
 
-	held, lost, released := uuid.New(), uuid.New(), uuid.New()
+	held, lost, released := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	p.do(p.deposit("100", "deposit-1"))
 	p.do(p.hold(held, "10"))
 	p.do(p.lose(held, 1, "10"))
@@ -31,7 +31,7 @@ func TestEveryOperationIsASpanOfItsCaller(t *testing.T) {
 	p.do(p.win(lost, 1, "10", "20"))
 	p.do(p.hold(released, "10"))
 	p.do(p.release(released, "10"))
-	p.refused(p.hold(uuid.New(), "1000"), ErrInsufficientFunds)
+	p.refused(p.hold(uuid.Must(uuid.NewV7()), "1000"), ErrInsufficientFunds)
 	parent.End()
 
 	tests := []struct{ name string }{

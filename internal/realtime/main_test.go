@@ -91,7 +91,7 @@ type player struct {
 }
 
 func newPlayer() player {
-	return player{id: uuid.NewString(), brand: uuid.NewString()}
+	return player{id: uuid.Must(uuid.NewV7()).String(), brand: uuid.Must(uuid.NewV7()).String()}
 }
 
 // ticketOf signs a ticket of the player at now, whose session ends after

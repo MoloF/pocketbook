@@ -62,7 +62,7 @@ func TestServiceAppliesSettlementsFromKafka(t *testing.T) {
 		}
 	}
 	// One key, the player: the three are taken in this order.
-	publish(t, topics.settlements, m.player.String(), settled(uuid.NewString(), 1, commonv1.Outcome_OUTCOME_WIN, "18.5"))
+	publish(t, topics.settlements, m.player.String(), settled(uuid.Must(uuid.NewV7()).String(), 1, commonv1.Outcome_OUTCOME_WIN, "18.5"))
 	publish(t, topics.settlements, m.player.String(), settled(bet, 1, commonv1.Outcome_OUTCOME_WIN, "18.5"))
 	publish(t, topics.settlements, m.player.String(), settled(bet, 2, commonv1.Outcome_OUTCOME_LOSE, "0"))
 
