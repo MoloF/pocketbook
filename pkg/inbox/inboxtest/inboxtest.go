@@ -65,7 +65,7 @@ func repeatedDeliveryChangesNothing(t *testing.T, pool *pgxpool.Pool) {
 	ctx := testContext(t)
 	prepareState(ctx, t, pool)
 	in := newInbox(t, "settlement")
-	eventID := uuid.New()
+	eventID := uuid.Must(uuid.NewV7())
 
 	first, err := handle(ctx, pool, in, eventID, nil)
 	if err != nil || !first {
@@ -94,7 +94,7 @@ func deliveriesAtOnceHaveOneEffect(t *testing.T, pool *pgxpool.Pool) {
 	ctx := testContext(t)
 	prepareState(ctx, t, pool)
 	in := newInbox(t, "settlement")
-	eventID := uuid.New()
+	eventID := uuid.Must(uuid.NewV7())
 	const deliveries = 50
 
 	var (
@@ -137,7 +137,7 @@ func rollbackLeavesNoMark(t *testing.T, pool *pgxpool.Pool) {
 	ctx := testContext(t)
 	prepareState(ctx, t, pool)
 	in := newInbox(t, "settlement")
-	eventID := uuid.New()
+	eventID := uuid.Must(uuid.NewV7())
 
 	errBody := errors.New("the body of the handler failed")
 	first, err := handle(ctx, pool, in, eventID, errBody)
@@ -166,7 +166,7 @@ func rollbackLeavesNoMark(t *testing.T, pool *pgxpool.Pool) {
 func consumersKeepApart(t *testing.T, pool *pgxpool.Pool) {
 	ctx := testContext(t)
 	prepareState(ctx, t, pool)
-	eventID := uuid.New()
+	eventID := uuid.Must(uuid.NewV7())
 
 	for _, consumer := range []string{"settlement", "realtime"} {
 		in := newInbox(t, consumer)

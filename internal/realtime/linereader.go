@@ -91,7 +91,7 @@ type lineReader struct {
 func (r *lineReader) run(ctx context.Context) {
 	client, err := kgo.NewClient(
 		kgo.SeedBrokers(r.brokers...),
-		kgo.ConsumerGroup(lineGroupPrefix+uuid.NewString()),
+		kgo.ConsumerGroup(lineGroupPrefix+uuid.Must(uuid.NewV7()).String()),
 		kgo.ConsumeTopics(r.topic),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
 		kgo.DisableAutoCommit(),

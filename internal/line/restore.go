@@ -111,7 +111,7 @@ func restore(ctx context.Context, brokers []string, topic string, line *Line, no
 func restoreOptions(brokers []string, topic string) []kgo.Opt {
 	return []kgo.Opt{
 		kgo.SeedBrokers(brokers...),
-		kgo.ConsumerGroup(restoreGroupPrefix + uuid.NewString()),
+		kgo.ConsumerGroup(restoreGroupPrefix + uuid.Must(uuid.NewV7()).String()),
 		kgo.ConsumeTopics(topic),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
 		kgo.DisableAutoCommit(),

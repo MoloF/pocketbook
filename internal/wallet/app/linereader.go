@@ -153,7 +153,7 @@ func (r *lineReader) run(ctx context.Context) {
 func lineReaderOptions(brokers []string, topic string) []kgo.Opt {
 	return []kgo.Opt{
 		kgo.SeedBrokers(brokers...),
-		kgo.ConsumerGroup(lineGroupPrefix + uuid.NewString()),
+		kgo.ConsumerGroup(lineGroupPrefix + uuid.Must(uuid.NewV7()).String()),
 		kgo.ConsumeTopics(topic),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
 		kgo.DisableAutoCommit(),

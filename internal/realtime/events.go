@@ -101,7 +101,7 @@ func (r *eventReader) isReady() bool {
 func (r *eventReader) run(ctx context.Context) {
 	client, err := kgo.NewClient(append([]kgo.Opt{
 		kgo.SeedBrokers(r.brokers...),
-		kgo.ConsumerGroup(eventsGroupPrefix + uuid.NewString()),
+		kgo.ConsumerGroup(eventsGroupPrefix + uuid.Must(uuid.NewV7()).String()),
 		kgo.ConsumeTopics(r.bets, r.wallet),
 		kgo.AdjustFetchOffsetsFn(r.startAtTheEnds),
 		kgo.DisableAutoCommit(),

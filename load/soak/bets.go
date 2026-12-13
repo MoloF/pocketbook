@@ -292,7 +292,7 @@ func (l *betLoad) nextBet() (*walletv1.PlaceBetRequest, *playerState) {
 		// A line with nothing in it: the bet goes out on a selection nobody
 		// knows and is answered MARKET_SUSPENDED, as a bet on one the line
 		// has forgotten is.
-		selection = lineState{Selection: uuid.NewString(), Odds: oddsOfTheUnknown, Version: 1}
+		selection = lineState{Selection: uuid.Must(uuid.NewV7()).String(), Odds: oddsOfTheUnknown, Version: 1}
 	}
 	l.mu.Lock()
 	player := l.players[rand.IntN(len(l.players))]
@@ -301,7 +301,7 @@ func (l *betLoad) nextBet() (*walletv1.PlaceBetRequest, *playerState) {
 	req := &walletv1.PlaceBetRequest{
 		BrandId:        l.brand.String(),
 		PlayerId:       player.id.String(),
-		IdempotencyKey: uuid.NewString(),
+		IdempotencyKey: uuid.Must(uuid.NewV7()).String(),
 		Selections: []*betv1.BetSelection{{
 			SelectionId: selection.Selection,
 			Odds:        selection.Odds,
@@ -317,7 +317,7 @@ func (l *betLoad) nextBet() (*walletv1.PlaceBetRequest, *playerState) {
 	case roll < oddsAbovePercent+outOfBoundsPercent:
 		req.Stake = pick([]string{"0.5", "1500"})
 	case roll < oddsAbovePercent+outOfBoundsPercent+unknownPercent:
-		req.Selections[0].SelectionId = uuid.NewString()
+		req.Selections[0].SelectionId = uuid.Must(uuid.NewV7()).String()
 	case roll < oddsAbovePercent+outOfBoundsPercent+2*unknownPercent:
 		req.PlayerId, known = l.stranger(), nil
 	}
@@ -328,7 +328,7 @@ func (l *betLoad) nextBet() (*walletv1.PlaceBetRequest, *playerState) {
 // was never published, whose token BFF takes; without BFF any new id.
 func (l *betLoad) stranger() string {
 	if len(l.strangers) == 0 {
-		return uuid.NewString()
+		return uuid.Must(uuid.NewV7()).String()
 	}
 	return pick(l.strangers).String()
 }
@@ -382,7 +382,7 @@ func (l *betLoad) deposit(ctx context.Context, player playerState, amount string
 	defer cancel()
 	_, err := l.api.Deposit(callCtx, &walletv1.DepositRequest{
 		BrandId: l.brand.String(), PlayerId: player.id.String(),
-		IdempotencyKey: uuid.NewString(), Amount: amount, Currency: player.currency,
+		IdempotencyKey: uuid.Must(uuid.NewV7()).String(), Amount: amount, Currency: player.currency,
 	})
 	if err != nil {
 		return fmt.Errorf("deposit of the harness: %w", err)
