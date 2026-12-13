@@ -239,6 +239,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100167](records/DEC/DEC-100167.md) Поле `refuse_higher_odds` (bool) в `PlaceBetRequest` и в теле `POST /bets`, по умолчанию false — се… · docs · accepted
 - [DEC-100168](records/DEC/DEC-100168.md) Строится в этом этапе, в wallet-service. `POST /admin/bets/{id}/settle` {outcome: win, lose или void}… · docs · accepted
 - [DEC-100169](records/DEC/DEC-100169.md) Сотрудник видит только свой бренд: фильтр бренда — один пункт; «Все… · docs · accepted
+- [DEC-100170](records/DEC/DEC-100170.md) Пять PR в `main` под одной задачей, каждый с зелёным CI и своим ревью, след… · docs · accepted
 
 ## Specs
 
