@@ -223,7 +223,7 @@ func NewRelay(cfg RelayConfig, pool *pgxpool.Pool, producer Producer, logger *sl
 		logger:   logger,
 		watchdog: watchdog,
 		queries:  outboxdb.New(),
-		holder:   uuid.New(),
+		holder:   uuid.Must(uuid.NewV7()),
 		queue:    newQueueCollector(pool, logger),
 	}, nil
 }

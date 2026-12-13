@@ -2,6 +2,7 @@ package standtest
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -16,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	_ "github.com/jackc/pgx/v5/stdlib" // the database/sql driver goose connects through
 	"github.com/pressly/goose/v3"
@@ -143,7 +143,9 @@ type postgresStand struct {
 
 	// The passwords exist for these containers only: they are made up when
 	// they start and are gone with them. rolePasswords has one for every
-	// role of standRoles; servicePassword is the one of the service.
+	// role of standRoles; servicePassword is the one of the service. A
+	// password is a secret and not an identifier, so it is random text from
+	// crypto/rand: the 48 first bits of a UUID v7 are the clock.
 	adminPassword   string
 	rolePasswords   map[string]string
 	servicePassword string
@@ -171,12 +173,12 @@ func startPostgres(repoRoot string, cfg Postgres) (s *postgresStand, err error) 
 	s = &postgresStand{
 		service:       cfg.Service,
 		repoRoot:      repoRoot,
-		adminPassword: uuid.NewString(),
+		adminPassword: rand.Text(),
 		rolePasswords: map[string]string{},
-		statsPassword: uuid.NewString(),
+		statsPassword: rand.Text(),
 	}
 	for _, role := range standRoles {
-		s.rolePasswords[role] = uuid.NewString()
+		s.rolePasswords[role] = rand.Text()
 	}
 	s.servicePassword = s.rolePasswords[cfg.Service]
 	// Whatever has started is removed when a later step fails.

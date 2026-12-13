@@ -2,6 +2,7 @@ package standtest
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
@@ -11,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"github.com/redis/go-redis/v9/maintnotifications"
 	"github.com/testcontainers/testcontainers-go"
@@ -84,7 +84,8 @@ func startRedis(repoRoot string) (s *redisStand, err error) {
 		if user.Password == "" {
 			continue
 		}
-		password := uuid.NewString()
+		// A secret, not an identifier: random text, not a UUID v7.
+		password := rand.Text()
 		s.passwords[user.Name] = password
 		environment[user.Password] = password
 	}
