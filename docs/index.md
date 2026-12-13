@@ -248,6 +248,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100174](records/DEC/DEC-100174.md) Компактные ключи и срок 6 часов на стенде · docs · accepted
 - [DEC-100175](records/DEC/DEC-100175.md) Создание правкой с версией 0, сид стенда · docs · accepted
 - [DEC-100176](records/DEC/DEC-100176.md) Инспектор из потока сторожа · docs · accepted
+- [DEC-100177](records/DEC/DEC-100177.md) 1. Маршрут с токеном: предел одновременных → маршрут → токен 401 → CSRF 4… · docs · accepted
 
 ## Specs
 
