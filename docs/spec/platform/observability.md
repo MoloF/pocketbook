@@ -1,6 +1,6 @@
 ---
 id: MEC-OBSERVABILITY
-rev: 11
+rev: 12
 class: canon
 tier: 2
 title: "Observability"
@@ -29,7 +29,7 @@ reviewed: 2026-12-09
 
 Каждый вызов gRPC получает серверный спан. Если в метаданных вызова пришёл `traceparent`, спан становится дочерним к трейсу вызывающего; строки лога вызова и события, которые он пишет в outbox, несут этот спан дальше. Имя спана — метод, атрибут один — код ответа `rpc.status_code`. Ошибкой спан помечается только на кодах, которыми не справился сервер: `UNKNOWN`, `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`, `INTERNAL`, `UNAVAILABLE`, `DATA_LOSS` — как 5xx у HTTP, и такой трейс Collector сохраняет. Остальные коды значат, что запрос клиента неверен или пришёл не ко времени (ключ занят или переиспользован): по соглашениям OpenTelemetry для gRPC-сервера это не ошибка сервера. Отказ по правилу — вовсе не код, а ответ. Каждый вызов оставляет строку лога: метод, код, длительность. Обработчик, который запаниковал, отвечает `INTERNAL` и пишет строку уровня error со стеком; сервер работает дальше (DEC-100113).
 
-BFF начинает трейс на входе: `traceparent` и `tracestate` запроса клиента он удаляет до middleware `pkg/obs`, и каждый запрос к API — новый трейс. Иначе клиент выбирал бы `trace_id` BFF и сервисов за ним, а с ним и трейсы, которые сохраняет Collector. Middleware `pkg/obs` входящий `traceparent` по-прежнему продолжает: так должен поступать сервис внутри стенда. Каждый вызов wallet-service и player-service из BFF — клиентский спан трейса запроса. Имя спана — метод, атрибут один — `rpc.status_code`, ошибкой спан помечается на тех же кодах, что и серверный. Контекст спана едет в метаданных вызова как `traceparent`, где его читает перехватчик сервиса. Ошибку кошелька и player-service BFF пишет в лог строкой с методом и кодом: на ответы 4xx уровнем info, на 5xx — warn и ещё с текстом статуса. Текст 4xx в лог не идёт: в `INVALID_ARGUMENT` кошелёк цитирует ввод клиента. Токена, заголовка `Authorization` и тел запросов в логах и трейсах BFF нет.
+BFF начинает трейс на входе: `traceparent` и `tracestate` запроса клиента он удаляет до middleware `pkg/obs`, и каждый запрос к API — новый трейс. Иначе клиент выбирал бы `trace_id` BFF и сервисов за ним, а с ним и трейсы, которые сохраняет Collector. Middleware `pkg/obs` входящий `traceparent` по-прежнему продолжает: так должен поступать сервис внутри стенда. Каждый вызов wallet-service и player-service из BFF — клиентский спан трейса запроса. Имя спана — метод, атрибут один — `rpc.status_code`, ошибкой спан помечается на тех же кодах, что и серверный. Контекст спана едет в метаданных вызова как `traceparent`, где его читает перехватчик сервиса. Ошибку кошелька и player-service BFF пишет в лог строкой с методом и кодом: на ответы 4xx уровнем info, на 5xx — warn и ещё с текстом статуса. Текст 4xx в лог не идёт: в `INVALID_ARGUMENT` кошелёк цитирует ввод клиента. Токена, заголовков `Authorization`, `Cookie` и `Set-Cookie` и тел запросов в логах и трейсах BFF нет (MEC-BFF).
 
 Каждая операция ledger — свой спан `ledger.<вид>` (`ledger.hold`, `ledger.deposit` и так далее), дочерний к спану вызова или обработчика, который её делает. Атрибут у спана один — `ledger.operation`, вид операции; игрока и сумм в нём нет. Отказ ledger — один из пяти его отказов, например «недостаточно средств» (MEC-LEDGER), — это ответ, а не сбой: спан им ошибкой не помечается. Ошибкой спан помечает любая другая ошибка операции. Своей телеметрии у ledger нет: спан создаёт провайдер трейсов родителя, и вызов без спана — так ledger зовут его тесты — спана не оставляет.
 
@@ -57,7 +57,7 @@ realtime-service в трейс ставки не входит: Kafka он чит
 | Расчёт | `settlement_bets_settled_total`, `settlement_bets_left_out_total{reason}` у settlement-service; `settlement_skipped_total{reason}` у wallet-service |
 | Фид и линия в памяти | `feed_published_total{topic}`, `line_selections`, `line_stale_updates_total`, `line_late_updates_total`, `catalog_synced_timestamp_seconds` |
 | BFF | `bff_rate_limited_total`, `bff_rate_limit_failures_total`, `bff_requests_overloaded_total`, `bff_open_requests_overloaded_total`, `bff_requests_in_flight`, `bff_ip_rate_limited_total`, `bff_ip_rate_limit_failures_total`, `bff_signin_locked_total`, `bff_signin_lockout_failures_total`, `bff_redis_pool_in_use_connections`, `bff_redis_pool_max_connections`, `bff_redis_pool_timeouts_total`, `bff_jwks_loaded_timestamp_seconds`, `bff_jwks_refresh_failures_total` |
-| realtime-service | `realtime_connections`, `realtime_closes_total{code}`, `realtime_handshakes_refused_total{status}`, `realtime_messages_skipped_total{topic,reason}`; копия линии — `line_selections`, `projection_lag_seconds{projection="line"}` |
+| realtime-service | `realtime_connections{kind}`, `realtime_closes_total{code}`, `realtime_handshakes_refused_total{status}`, `realtime_messages_skipped_total{topic,reason}`; копия линии — `line_selections`, `projection_lag_seconds{projection="line"}` |
 | Рантайм и база | Горутины, паузы GC, heap; пул pgx: `db_pool_acquired_connections{pool}`, `db_pool_max_connections{pool}`, `db_pool_acquire_waits_total{pool}`, `db_pool_acquire_wait_seconds_total{pool}`; длительность запросов |
 
 В метках метрик нет `player_id` и `bet_id`: высокая кардинальность положит Prometheus. Идентификаторы живут в трейсах и логах.
@@ -93,9 +93,9 @@ realtime-service в трейс ставки не входит: Kafka он чит
 
 Метрики realtime-service (RM-0008, MEC-REALTIME):
 
-- `realtime_connections` — открытые соединения экземпляра. Когда клиенты прогона ушли, выдержка ждёт его нуля.
+- `realtime_connections{kind}` — открытые соединения экземпляра: гостей, `guest`, и игроков, `player` (RM-100001, DEC-100172). Когда клиенты прогона ушли, выдержка ждёт нуля их суммы.
 - `realtime_closes_total{code}` — закончившиеся соединения: по коду, которым их закрыл сервис (`1000`, `1001`, `1008`, `1013`), `client` — закрыл клиент, `lost` — соединение порвалось или не успело записать сообщение или ping.
-- `realtime_handshakes_refused_total{status}` — рукопожатия, отвергнутые до апгрейда: `401` — билет, `403` — источник, `503` — экземпляр ещё не готов (линия не прочитана или концы личных топиков не взяты, MEC-REALTIME), полон или останавливается.
+- `realtime_handshakes_refused_total{status}` — рукопожатия, отвергнутые до апгрейда: `401` — билет, `403` — источник, `503` — экземпляр ещё не готов (линия не прочитана или концы личных топиков не взяты, MEC-REALTIME), полон, места гостей заняты или экземпляр останавливается.
 - `realtime_messages_skipped_total{topic,reason}` — сообщения Kafka, пропущенные как негодные, с причиной `no_event_type`, `undecodable` или `invalid`. DLQ у realtime-service нет (MEC-KAFKA), и этот счётчик стоит у него вместо `dlq_messages_total`; выдержка судит его бюджетом 0.
 - `line_selections` и `projection_lag_seconds{projection="line"}` — размер и отставание его копии линии, как у wallet-service; `watchdog_stalls_total{loop}` — его циклы `realtime-restore`, `realtime-hub` и `realtime-events` (PRA-STAB-WATCHDOG).
 
