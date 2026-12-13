@@ -21,7 +21,7 @@ import (
 // beyond the connections of the instance 503. Without Origin, or with an
 // allowed one, the connection is taken.
 func TestTheHandshakeRefusesWhatItMust(t *testing.T) {
-	b := newBench(t, func(c *Config) { c.MaxConnections = 2 })
+	b := newBench(t, func(c *Config) { c.MaxConnections, c.MaxGuestConnections = 2, 1 })
 	p := newPlayer()
 	now := b.clock.now()
 	valid := ticketOf(t, p, now, time.Minute)

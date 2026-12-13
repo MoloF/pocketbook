@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -23,7 +24,11 @@ import (
 type hub struct {
 	line           *Line
 	maxConnections int
-	maxTopics      int
+	// maxGuests is the most connections of guests among maxConnections: a
+	// guest needs no sign-in, so the rest is kept for the players
+	// (DEC-100172).
+	maxGuests int
+	maxTopics int
 
 	mu      sync.Mutex
 	topics  map[string]*topicState
@@ -31,8 +36,12 @@ type hub struct {
 	clients map[*client]struct{}
 	// slots counts the connections the instance holds or is opening: a
 	// handshake takes one before the upgrade, so that the limit holds while
-	// it runs.
-	slots int
+	// it runs. guestSlots counts those of guests among them.
+	slots, guestSlots int
+	// guestConnections and playerConnections count the open connections
+	// of each kind, which every scrape of /metrics reads without the lock;
+	// they change under it, in register and unregister.
+	guestConnections, playerConnections atomic.Int64
 	// closing is set at the stop: no connection is let in from then on.
 	closing bool
 	// running has one for every slot taken, until it is given back; the
@@ -48,15 +57,22 @@ type topicState struct {
 }
 
 // playerKey is whom a personal event is for: the player and the brand of
-// the ticket of a connection.
+// the ticket of a connection. A guest has no player.
 type playerKey struct {
 	player, brand string
 }
 
-func newHub(line *Line, maxConnections, maxTopics int) *hub {
+// guest reports whether the key is that of a guest, who gets no personal
+// event.
+func (k playerKey) guest() bool {
+	return k.player == ""
+}
+
+func newHub(line *Line, maxConnections, maxGuests, maxTopics int) *hub {
 	return &hub{
 		line:           line,
 		maxConnections: maxConnections,
+		maxGuests:      maxGuests,
 		maxTopics:      maxTopics,
 		topics:         map[string]*topicState{},
 		players:        map[playerKey]map[*client]struct{}{},
@@ -64,40 +80,51 @@ func newHub(line *Line, maxConnections, maxTopics int) *hub {
 	}
 }
 
-// reserve takes a slot for a connection; false when the instance holds
-// maxConnections already or is stopping.
-func (h *hub) reserve() bool {
+// reserve takes a slot for a connection of a guest or of a player; false
+// when the instance holds maxConnections already, a guest finds maxGuests
+// slots of guests taken, or the instance is stopping.
+func (h *hub) reserve(guest bool) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.closing || h.slots >= h.maxConnections {
+	if h.closing || h.slots >= h.maxConnections || (guest && h.guestSlots >= h.maxGuests) {
 		return false
 	}
 	h.slots++
+	if guest {
+		h.guestSlots++
+	}
 	h.running.Add(1)
 	return true
 }
 
-// release gives a slot back.
-func (h *hub) release() {
+// release gives back a slot reserve took for a guest or a player.
+func (h *hub) release(guest bool) {
 	h.mu.Lock()
 	h.slots--
+	if guest {
+		h.guestSlots--
+	}
 	h.mu.Unlock()
 	h.running.Done()
 }
 
-// register lets the client of an open connection in: its personal events
-// reach it from now on. A client that comes in once the stop has begun is
-// closed with 1001 at once.
+// register lets the client of an open connection in: the personal events
+// of its player reach it from now on. A guest has no player and is not
+// among the players: no personal event ever reaches it. A client that comes
+// in once the stop has begun is closed with 1001 at once.
 func (h *hub) register(c *client) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.clients[c] = struct{}{}
-	clients := h.players[c.player]
-	if clients == nil {
-		clients = map[*client]struct{}{}
-		h.players[c.player] = clients
+	h.counterOf(c).Add(1)
+	if !c.player.guest() {
+		clients := h.players[c.player]
+		if clients == nil {
+			clients = map[*client]struct{}{}
+			h.players[c.player] = clients
+		}
+		clients[c] = struct{}{}
 	}
-	clients[c] = struct{}{}
 	if h.closing {
 		c.end(websocket.StatusGoingAway, goingAwayReason)
 	}
@@ -108,6 +135,7 @@ func (h *hub) unregister(c *client) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.clients, c)
+	h.counterOf(c).Add(-1)
 	if clients := h.players[c.player]; clients != nil {
 		delete(clients, c)
 		if len(clients) == 0 {
@@ -124,6 +152,23 @@ func (h *hub) connections() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return len(h.clients)
+}
+
+// connectionsOf is how many connections of guests, or of players, are
+// open, read without the lock of the hub.
+func (h *hub) connectionsOf(guest bool) int {
+	if guest {
+		return int(h.guestConnections.Load())
+	}
+	return int(h.playerConnections.Load())
+}
+
+// counterOf is the counter of the open connections of the kind of c.
+func (h *hub) counterOf(c *client) *atomic.Int64 {
+	if c.player.guest() {
+		return &h.guestConnections
+	}
+	return &h.playerConnections
 }
 
 // subscribe adds the topics to the subscription of the client: ack, then a

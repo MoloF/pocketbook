@@ -33,7 +33,7 @@ func testHub(t *testing.T, maxTopics int) *hub {
 	t.Helper()
 	line := NewLine(time.Now)
 	line.StartFrom(map[int32]int64{})
-	return newHub(line, 100, maxTopics)
+	return newHub(line, 100, 50, maxTopics)
 }
 
 func connected(h *hub, p player, limit int) *client {

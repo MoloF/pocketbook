@@ -45,6 +45,10 @@ type Config struct {
 	// MaxConnections is the most connections the instance holds; a
 	// handshake above it is refused with 503.
 	MaxConnections int `env:"REALTIME_MAX_CONNECTIONS" envDefault:"1000"`
+	// MaxGuestConnections is the most of them guests hold, with a ticket of
+	// no player: a handshake of a guest above it is refused with 503, and
+	// the rest stays for the players (DEC-100172).
+	MaxGuestConnections int `env:"REALTIME_MAX_GUEST_CONNECTIONS" envDefault:"500"`
 	// MaxTopics is the most topics one connection is subscribed to.
 	MaxTopics int `env:"REALTIME_MAX_TOPICS" envDefault:"200"`
 	// MaxFrameBytes is the largest message a client may send.
@@ -112,6 +116,7 @@ func (c Config) Validate() error {
 	}{
 		{"REALTIME_SHUTDOWN_TIMEOUT", int64(c.ShutdownTimeout)},
 		{"REALTIME_MAX_CONNECTIONS", int64(c.MaxConnections)},
+		{"REALTIME_MAX_GUEST_CONNECTIONS", int64(c.MaxGuestConnections)},
 		{"REALTIME_MAX_TOPICS", int64(c.MaxTopics)},
 		{"REALTIME_MAX_FRAME_BYTES", int64(c.MaxFrameBytes)},
 		{"REALTIME_COMMANDS_PER_SECOND", int64(c.CommandsPerSecond)},
@@ -126,6 +131,11 @@ func (c Config) Validate() error {
 		if p.value <= 0 {
 			return fmt.Errorf("%s: must be positive", p.name)
 		}
+	}
+	// The guests share the connections with the players, and never all of
+	// them.
+	if c.MaxGuestConnections >= c.MaxConnections {
+		return errors.New("REALTIME_MAX_GUEST_CONNECTIONS: must be below REALTIME_MAX_CONNECTIONS")
 	}
 	// The readers leave their groups within the stop, and the client of
 	// Kafka pauses about a second twice on its way out when the brokers are

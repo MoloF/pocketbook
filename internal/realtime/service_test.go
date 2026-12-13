@@ -235,7 +235,7 @@ func TestAnEventWrittenAsTheReaderStartsIsRead(t *testing.T) {
 
 	line := NewLine(time.Now)
 	line.StartFrom(map[int32]int64{})
-	h := newHub(line, 10, 10)
+	h := newHub(line, 10, 5, 10)
 	mine := connected(h, owner, 256)
 	watchdog, err := obs.NewWatchdog(discardLogger, obs.DefaultWatchdogConfig())
 	if err != nil {
@@ -288,7 +288,7 @@ func TestAReaderThatLostItsGroupGoesOnWhereItStopped(t *testing.T) {
 	owner := newPlayer()
 	line := NewLine(time.Now)
 	line.StartFrom(map[int32]int64{})
-	h := newHub(line, 10, 10)
+	h := newHub(line, 10, 5, 10)
 	mine := connected(h, owner, 256)
 	watchdog, err := obs.NewWatchdog(discardLogger, obs.DefaultWatchdogConfig())
 	if err != nil {
@@ -571,7 +571,7 @@ func TestTheStopCutsAClientThatDoesNotAnswerItsClose(t *testing.T) {
 	s := startService(t, cfg)
 	s.waitReady(t)
 	conn, reader := dialRaw(t, s.apiAddr, ticketOf(t, newPlayer(), time.Now(), time.Hour))
-	eventually(t, 10*time.Second, "the connection is open", func() bool { return strings.Contains(s.metrics(t), "realtime_connections 1") })
+	eventually(t, 10*time.Second, "the connection is open", func() bool { return strings.Contains(s.metrics(t), `realtime_connections{kind="player"} 1`) })
 
 	if _, err := s.stop(); err != nil {
 		t.Fatalf("the stop returned %v, want nil", err)

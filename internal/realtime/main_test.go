@@ -54,7 +54,7 @@ func baseConfig(now func() time.Time) Config {
 		HTTPAddr: "127.0.0.1:0", AdminAddr: "127.0.0.1:0",
 		ShutdownTimeout: 10 * time.Second,
 		TicketKey:       testKey, AllowedOrigins: []string{testOrigin},
-		MaxConnections: 1000, MaxTopics: 200, MaxFrameBytes: 4096,
+		MaxConnections: 1000, MaxGuestConnections: 500, MaxTopics: 200, MaxFrameBytes: 4096,
 		CommandsPerSecond: 10, CommandBurst: 20, QueueFrames: 256,
 		WriteTimeout: 5 * time.Second, PingInterval: 30 * time.Second,
 		ReadHeaderTimeout: 2 * time.Second, MaxHeaderBytes: 8192,
@@ -147,7 +147,7 @@ func newBenchOf(t *testing.T, change func(*Config), readBack, tookEnds bool) *be
 	if readBack {
 		line.StartFrom(map[int32]int64{})
 	}
-	h := newHub(line, cfg.MaxConnections, cfg.MaxTopics)
+	h := newHub(line, cfg.MaxConnections, cfg.MaxGuestConnections, cfg.MaxTopics)
 	events := newEventReader(nil, "bet.events", "wallet.events", h, telemetry.Logger, nil, newSkippedCounter(), leaveTimeout)
 	if tookEnds {
 		events.ends = map[string]map[int32]int64{}
