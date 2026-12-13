@@ -46,7 +46,8 @@ go_memstats_heap_inuse_bytes 8.388608e+06
 # TYPE go_goroutines gauge
 go_goroutines 230
 # TYPE realtime_connections gauge
-realtime_connections 101
+realtime_connections{kind="guest"} 20
+realtime_connections{kind="player"} 81
 # TYPE line_selections gauge
 line_selections 512
 # TYPE projection_lag_seconds gauge
@@ -65,8 +66,10 @@ watchdog_stalls_total{loop="realtime-hub"} 1
 	if got != want {
 		t.Errorf("parseRealtimeMetrics = %+v, want %+v", got, want)
 	}
-	if _, err := parseRealtimeMetrics(strings.NewReader(strings.Replace(body, "realtime_connections 101", "", 1))); err == nil {
-		t.Error("a /metrics without realtime_connections was taken")
+	for _, series := range []string{`realtime_connections{kind="guest"} 20`, `realtime_connections{kind="player"} 81`} {
+		if _, err := parseRealtimeMetrics(strings.NewReader(strings.Replace(body, series, "", 1))); err == nil {
+			t.Errorf("a /metrics without %s was taken", series)
+		}
 	}
 }
 

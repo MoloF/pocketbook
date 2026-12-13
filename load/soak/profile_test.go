@@ -42,7 +42,7 @@ const allBudgets = `{
 	"realtime_goroutines_slope_per_min": 1, "realtime_goroutines_peak": 400,
 	"realtime_goroutines_end_excess": 10, "realtime_connections_end": 0,
 	"realtime_delta_latency_p50_ms": 20, "realtime_delta_latency_p99_ms": 100, "realtime_event_latency_p99_ms": 500,
-	"realtime_events_missed": 0, "realtime_seq_violations": 0, "realtime_unexpected_closes": 0,
+	"realtime_events_missed": 0, "realtime_seq_violations": 0, "realtime_unexpected_closes": 0, "realtime_guest_personal_events": 0,
 	"realtime_messages_skipped": 0, "realtime_projection_lag_worst_s": 5, "realtime_shutdown_worst_s": 10,
 	"settlement_memory_slope_mib_per_min": 1, "settlement_heap_slope_mib_per_min": 1, "settlement_memory_peak_mib": 100,
 	"settlement_goroutines_slope_per_min": 1, "settlement_goroutines_peak": 300,
@@ -504,6 +504,7 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "realtime_events_missed"},
 		{missing: "realtime_seq_violations"},
 		{missing: "realtime_unexpected_closes"},
+		{missing: "realtime_guest_personal_events"},
 		{missing: "realtime_messages_skipped"},
 		{missing: "realtime_projection_lag_worst_s"},
 		{missing: "realtime_shutdown_worst_s"},
@@ -534,7 +535,7 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "player_erase_retries"},
 		{missing: "pii_canary_hits"},
 	}
-	if len(tests) != len(limits) || len(tests) != 105 || len(tests) != len(budgets{}.named()) {
+	if len(tests) != len(limits) || len(tests) != 106 || len(tests) != len(budgets{}.named()) {
 		t.Fatalf("%d budgets are left out in turn, want each of the %d", len(tests), len(limits))
 	}
 
@@ -567,7 +568,7 @@ func TestTheBudgetsOfTheBetsAndOfTheChain(t *testing.T) {
 	}{
 		{name: "the bets", of: (budgets{}).ofBets(), count: 19},
 		{name: "the chain", of: (budgets{}).ofChain(), count: 21},
-		{name: "realtime-service", of: (budgets{}).ofRealtime(), count: 16},
+		{name: "realtime-service", of: (budgets{}).ofRealtime(), count: 17},
 		{name: "the settlement", of: (budgets{}).ofSettlement(), count: 12},
 		{name: "player-service and the canary", of: (budgets{}).ofPlayer(), count: 14},
 	}

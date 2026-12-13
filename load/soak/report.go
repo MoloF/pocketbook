@@ -469,6 +469,7 @@ func (r report) markdown() string {
 			if r.FirstUnexpectedClose != "" {
 				fmt.Fprintf(&b, "| First unexpected close | %s |\n", r.FirstUnexpectedClose)
 			}
+			fmt.Fprintf(&b, "| Personal events the guests got | %d |\n", r.GuestPersonalEvents)
 			fmt.Fprintf(&b, "| Probes closed: slow client 1013, unknown command 1008 | %d, %d |\n", r.SlowClientsClosed, r.UnknownCommandsClosed)
 			fmt.Fprintf(&b, "| Messages of Kafka skipped | %s |\n", number(r.MessagesSkipped))
 			fmt.Fprintf(&b, "| Lag of the copy of the line, highest in a sample | %s s |\n", number(r.ProjectionLagWorstS))

@@ -264,6 +264,8 @@ type realtimeOutcome struct {
 	FirstSeqViolation    string `json:"first_seq_violation,omitempty"`
 	UnexpectedCloses     int    `json:"unexpected_closes"`
 	FirstUnexpectedClose string `json:"first_unexpected_close,omitempty"`
+	// GuestPersonalEvents is how many personal events the guests got.
+	GuestPersonalEvents int `json:"guest_personal_events"`
 	// The probes that got their close: 1013 and 1008.
 	SlowClientsClosed     int `json:"slow_clients_closed"`
 	UnknownCommandsClosed int `json:"unknown_commands_closed"`
@@ -299,6 +301,7 @@ func (rt *realtimeRun) measured(lineRecords []lineRecord, answered map[string]ti
 		SeqViolations:         t.violations,
 		FirstSeqViolation:     t.firstViolation,
 		UnexpectedCloses:      t.unexpected,
+		GuestPersonalEvents:   t.guestEvents,
 		FirstUnexpectedClose:  t.firstUnexpected,
 		SlowClientsClosed:     t.slowClients,
 		UnknownCommandsClosed: t.badCommands,
@@ -785,6 +788,7 @@ func judge(b budgets, o outcome) []check {
 		atMost("realtime events missed", "events", float64(r.EventsMissed), b.RealtimeEventsMissed)
 		atMost("realtime seq violations", "messages", float64(r.SeqViolations), b.RealtimeSeqViolations)
 		atMost("realtime unexpected closes", "connections", float64(r.UnexpectedCloses), b.RealtimeUnexpectedCloses)
+		atMost("realtime guest personal events", "events", float64(r.GuestPersonalEvents), b.RealtimeGuestPersonalEvents)
 		atMost("realtime messages skipped", "messages", r.MessagesSkipped, b.RealtimeMessagesSkipped)
 		atMost("realtime projection lag worst", "s", r.ProjectionLagWorstS, b.RealtimeProjectionLagWorstS)
 		atMost("realtime shutdown", "s", r.ShutdownS, b.RealtimeShutdownWorstS)

@@ -79,6 +79,7 @@ const (
 	playerIndexKeyVariable    = "PLAYER_BLIND_INDEX_KEY"
 	realmAdminSecretVariable  = "KEYCLOAK_BFF_ADMIN_CLIENT_SECRET"
 	realmSigninSecretVariable = "KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET"
+	realmStaffSecretVariable  = "KEYCLOAK_BFF_STAFF_CLIENT_SECRET"
 )
 
 // playerPool is the name the pool of player-service is reported under.

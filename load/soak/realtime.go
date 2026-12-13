@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -29,10 +30,12 @@ import (
 // another, and every reconnectEvery it connects again with a new ticket and
 // closes its old connection once the new one is subscribed. Two probes run
 // beside them: a client that stops reading must be closed with 1013, and
-// one that sends an unknown command with 1008. At the end the clients go,
-// the service must come back to no connection and to the goroutines it had
-// before them, and then twenty clients connect again and the service is
-// stopped under them: each must get 1001.
+// one that sends an unknown command with 1008. Twenty guests of the brand of
+// the run read live with tickets of no player all along (DEC-100172) and
+// must never get a personal event, though the players of their brand bet.
+// At the end the clients go, the service must come back to no connection and
+// to the goroutines it had before them, and then twenty clients connect
+// again and the service is stopped under them: each must get 1001.
 const (
 	realtimeProcess = "realtime-service"
 	// realtimeStartTimeout is how long the service may take to read its
@@ -49,6 +52,8 @@ const (
 	reconnectOverlap = time.Second
 	slowProbeEvery   = 30 * time.Second
 	badProbeEvery    = 5 * time.Second
+	// guestClients is how many guests read the line beside the players.
+	guestClients = 20
 	// eventGrace is how long a personal event may take to reach the
 	// player: a player without a connection within that time after its bet
 	// was sent does not have to get the event of the bet.
@@ -120,6 +125,8 @@ type realtimeRun struct {
 	line    *lineWatch
 	tally   *realtimeTally
 	players map[string]*rtPlayer
+	// guests are the connections of the guests of the brand of the run.
+	guests []*rtGuest
 	// probe is the user the probes take their tickets as.
 	probe string
 
@@ -174,6 +181,40 @@ func (d *ticketDesk) ticket(ctx context.Context, user string) (string, time.Time
 		return "", time.Time{}, err
 	}
 	return answer.Ticket, end, nil
+}
+
+// guestTicket returns a ticket of a guest of the brand: POST
+// /realtime/guest-ticket of BFF, which takes no token.
+func (d *ticketDesk) guestTicket(ctx context.Context, brand string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, hangAfter)
+	defer cancel()
+	body, err := json.Marshal(map[string]string{"brand_id": brand})
+	if err != nil {
+		return "", err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, d.url+"/realtime/guest-ticket", bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	response, err := d.client.Do(request)
+	if err != nil {
+		return "", withoutURL(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	answer, err := io.ReadAll(io.LimitReader(response.Body, maxAnswerBytes))
+	if err != nil {
+		return "", err
+	}
+	if response.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("POST /realtime/guest-ticket: status %d", response.StatusCode)
+	}
+	var issued struct {
+		Ticket string `json:"ticket"`
+	}
+	if err := json.Unmarshal(answer, &issued); err != nil {
+		return "", fmt.Errorf("the answer of POST /realtime/guest-ticket: %w", err)
+	}
+	return issued.Ticket, nil
 }
 
 // sessionEnd reads session_exp out of the payload of a ticket of BFF: v1, the
@@ -286,9 +327,55 @@ func startRealtime(ctx context.Context, cfg config, client *http.Client, base st
 	if first != nil {
 		return nil, fmt.Errorf("connect the players to realtime-service: %w; its log is %s", first, rt.log)
 	}
+	for range guestClients {
+		g, err := connectGuest(ctx, rt, bets.realm.brand)
+		if err != nil {
+			return nil, fmt.Errorf("connect a guest to realtime-service: %w; its log is %s", err, rt.log)
+		}
+		rt.guests = append(rt.guests, g)
+	}
 	chain.realtimeMetricsURL = rt.metricsURL
-	logger.Printf("%d players are connected to realtime-service", len(rt.players))
+	logger.Printf("%d players and %d guests are connected to realtime-service", len(rt.players), len(rt.guests))
 	return rt, nil
+}
+
+// rtGuest is the connection of a guest: subscribed to live, it counts
+// every personal event it gets, which must be none.
+type rtGuest struct {
+	conn *websocket.Conn
+	done chan struct{}
+}
+
+// connectGuest takes a ticket of a guest of the brand, connects, subscribes
+// to live and reads until the connection ends.
+func connectGuest(ctx context.Context, rt *realtimeRun, brand string) (*rtGuest, error) {
+	signed, err := rt.tickets.guestTicket(ctx, brand)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := dialRealtime(ctx, rt.wsURL, signed, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := write(ctx, conn, `{"id":1,"op":"subscribe","topics":["live"]}`); err != nil {
+		_ = conn.CloseNow()
+		return nil, err
+	}
+	g := &rtGuest{conn: conn, done: make(chan struct{})}
+	go func() {
+		defer close(g.done)
+		for {
+			_, data, err := conn.Read(context.Background())
+			if err != nil {
+				return
+			}
+			var m serverMessage
+			if json.Unmarshal(data, &m) == nil && m.Type == "event" {
+				rt.tally.guestEvent()
+			}
+		}
+	}()
+	return g, nil
 }
 
 // run plays the scenario of the players and the probes until stop.
@@ -340,6 +427,12 @@ func (rt *realtimeRun) finish(ctx context.Context, client *http.Client, logger *
 	var group sync.WaitGroup
 	for _, p := range rt.players {
 		group.Go(p.closeAll)
+	}
+	for _, g := range rt.guests {
+		group.Go(func() {
+			_ = g.conn.Close(websocket.StatusNormalClosure, "")
+			<-g.done
+		})
 	}
 	group.Wait()
 
@@ -404,6 +497,9 @@ func (rt *realtimeRun) halt() {
 	rt.stop()
 	for _, p := range rt.players {
 		p.cut()
+	}
+	for _, g := range rt.guests {
+		_ = g.conn.CloseNow()
 	}
 	if rt.child != nil {
 		rt.child.halt()
@@ -1077,13 +1173,15 @@ type realtimeTally struct {
 	deltas []deltaSeen
 	// events has, by bet, the moment the first event of its acceptance
 	// came to a connection of its player.
-	events           map[string]time.Time
-	violations       int
-	firstViolation   string
-	unexpected       int
-	firstUnexpected  string
-	slowClients      int
-	badCommands      int
+	events          map[string]time.Time
+	violations      int
+	firstViolation  string
+	unexpected      int
+	firstUnexpected string
+	slowClients     int
+	badCommands     int
+	// guestEvents counts the personal events a guest got.
+	guestEvents      int
 	probeProblems    int
 	firstProbeReport string
 }
@@ -1110,6 +1208,12 @@ func (t *realtimeTally) event(betID string, at time.Time) {
 	if _, seen := t.events[betID]; !seen {
 		t.events[betID] = at
 	}
+}
+
+func (t *realtimeTally) guestEvent() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.guestEvents++
 }
 
 func (t *realtimeTally) violation(what string) {
@@ -1222,12 +1326,20 @@ func parseRealtimeMetrics(body io.Reader) (realtimeScraped, error) {
 		{"process_resident_memory_bytes", &state.RSSBytes},
 		{"go_memstats_heap_inuse_bytes", &state.HeapInuseBytes},
 		{"go_goroutines", &state.Goroutines},
-		{"realtime_connections", &state.Connections},
 		{"line_selections", &state.LineSelections},
 	} {
 		if *read.into, err = gauge(families, read.name); err != nil {
 			return realtimeScraped{}, err
 		}
+	}
+	// The connections of the guests and of the players, one series each
+	// (DEC-100172).
+	for _, kind := range []string{"guest", "player"} {
+		connections, err := labeledGauge(families, "realtime_connections", "kind", kind)
+		if err != nil {
+			return realtimeScraped{}, err
+		}
+		state.Connections += connections
 	}
 	if state.ProjectionLag, err = labeledGauge(families, "projection_lag_seconds", "projection", "line"); err != nil {
 		return realtimeScraped{}, err
