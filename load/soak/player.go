@@ -599,6 +599,12 @@ func (m *meRun) erase(ctx context.Context, s *meState, bets *betLoad, pool *pgxp
 	}
 	bets.place(ctx, m.eraserBet(bets, s), firstCall)
 
+	// The token of the player leaves the renewals before DELETE /me is
+	// sent, and a renewal of it in flight is waited for: BFF removes its
+	// login from the realm, so a renewal beside the erasure would be
+	// refused 401 (realm.beginErasure).
+	m.realm.beginErasure(s.id.String())
+
 	status, answer, err := m.sendRetried(ctx, http.MethodDelete, "/me", s.id, nil, nil)
 	if m.noteErasure(s, status, answer); err != nil || status != http.StatusNoContent {
 		fail("DELETE /me: status %d, %v; want 204", status, err)

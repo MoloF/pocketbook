@@ -31,10 +31,17 @@ type fakeStand struct {
 	// grant: "pocketbook-dev password", for one.
 	grants []string
 	// refreshes are the refresh tokens POST /token/refresh renewed;
-	// refuseRefresh makes it answer 401.
+	// refuseRefresh makes it answer 401. refreshTries counts every call of
+	// the route, refused or not: a renewal that must not be sent at all is
+	// seen there.
 	refreshes     []string
 	refuseRefresh bool
-	signIns       int
+	refreshTries  int
+	// erased are the refresh tokens of players whose login BFF has removed
+	// from the realm: POST /token/refresh answers them 401, as the realm
+	// refuses a token of a login that is gone.
+	erased  map[string]bool
+	signIns int
 }
 
 const fakeSigninSecret = "the secret of the client of BFF"
@@ -47,7 +54,7 @@ func fakeJWT(sub string) string {
 
 func newFakeStand(t *testing.T) *fakeStand {
 	t.Helper()
-	f := &fakeStand{passwords: map[string]string{}, players: map[string]string{}}
+	f := &fakeStand{passwords: map[string]string{}, players: map[string]string{}, erased: map[string]bool{}}
 	tokens := func(sub string) map[string]any {
 		return map[string]any{"access_token": fakeJWT(sub), "refresh_token": "refresh-of-" + sub, "expires_in": 300, "refresh_expires_in": 604800}
 	}
@@ -83,7 +90,8 @@ func newFakeStand(t *testing.T) *fakeStand {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if f.refuseRefresh {
+		f.refreshTries++
+		if f.refuseRefresh || f.erased[body["refresh_token"]] {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}

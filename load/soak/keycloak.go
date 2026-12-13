@@ -67,6 +67,9 @@ type realm struct {
 	// brand is the id of the organization of the run.
 	brand string
 	mu    sync.Mutex
+	// renewals is signalled on r.mu whenever a renewal in flight ends: an
+	// erasure waits on it for the renewal of its own player.
+	renewals *sync.Cond
 	// users are the ids of the users of the run in the realm, to be
 	// removed; ids are the same by user name.
 	users []string
@@ -88,6 +91,13 @@ type session struct {
 	// (renewalPeriod).
 	renewAt    time.Time
 	throughBFF bool
+	// renewing says that a renewal of this token is in flight, erasing that
+	// the erasure of the player has begun. The two order the renewals
+	// against DELETE /me: BFF removes the login of an erased player from
+	// the realm, so a renewal beside the erasure is refused 401
+	// (beginErasure, beginRenewal).
+	renewing bool
+	erasing  bool
 }
 
 // renewalStream tells the generator of the first renewals apart from the
@@ -101,11 +111,13 @@ func renewalPeriod(lifetime time.Duration) time.Duration {
 }
 
 func newRealm(baseURL, secret, signinSecret string, client *http.Client) *realm {
-	return &realm{
+	r := &realm{
 		baseURL: strings.TrimSuffix(baseURL, "/"), secret: secret, signinSecret: signinSecret, client: client,
 		tokens: map[string]*session{}, ids: map[string]string{},
 		phases: mathrand.New(mathrand.NewPCG(0, renewalStream)),
 	}
+	r.renewals = sync.NewCond(&r.mu)
+	return r
 }
 
 // seedRenewals draws the first renewals of the tokens of the run from its
@@ -404,7 +416,8 @@ func (r *realm) accessToken(id string) string {
 // once BFF runs, a member of the staff's through pocketbook-dev. A token
 // that cannot be renewed is kept: its requests get 401, which the run counts
 // as errors. A renewal through BFF that fails is an error of the run of its
-// own, POST /token/refresh; one of the staff fails the run through failed.
+// own, POST /token/refresh; one of the staff fails the run through failed. A
+// player that is erasing itself is renewed no more (beginErasure).
 func (r *realm) renew(ctx context.Context, failed func(error)) {
 	ticker := time.NewTicker(renewEvery)
 	defer ticker.Stop()
@@ -419,19 +432,23 @@ func (r *realm) renew(ctx context.Context, failed func(error)) {
 }
 
 // renewDue renews, once, the tokens whose time of renewal has come, and
-// those that expire within renewBefore whatever their time.
+// those that expire within renewBefore whatever their time. A player whose
+// erasure has begun is left alone: its login is leaving the realm.
 func (r *realm) renewDue(ctx context.Context, failed func(error)) {
 	r.mu.Lock()
 	bffURL, now := r.bffURL, time.Now()
 	due := map[string]session{}
 	for id, s := range r.tokens {
 		come := !s.renewAt.IsZero() && !now.Before(s.renewAt)
-		if (come || s.expires.Sub(now) < renewBefore) && (!s.throughBFF || bffURL != "") {
+		if (come || s.expires.Sub(now) < renewBefore) && (!s.throughBFF || bffURL != "") && !s.erasing {
 			due[id] = *s
 		}
 	}
 	r.mu.Unlock()
 	for id, s := range due {
+		if !r.beginRenewal(id) {
+			continue
+		}
 		var answer tokenAnswer
 		var err error
 		if s.throughBFF {
@@ -439,23 +456,75 @@ func (r *realm) renewDue(ctx context.Context, failed func(error)) {
 		} else {
 			answer, err = r.token(ctx, url.Values{"grant_type": {"refresh_token"}, "client_id": {staffClient}, "refresh_token": {s.refresh}})
 		}
+		overtaken := r.endRenewal(id, answer, err == nil)
 		switch {
-		case err != nil && ctx.Err() != nil:
-			continue
-		case err != nil && s.throughBFF:
+		case err == nil:
+		case ctx.Err() != nil || overtaken:
+			// The run is ending, or the erasure of the player overtook the
+			// renewal in flight: its login was being removed, and the
+			// refusal is no error of the run.
+		case s.throughBFF:
 			r.failRefresh(err)
-			continue
-		case err != nil:
+		default:
 			failed(fmt.Errorf("renew a token of the staff of the run: %w", err))
-			continue
 		}
-		r.mu.Lock()
-		if kept := r.tokens[id]; kept != nil {
-			renewed, lifetime := time.Now(), time.Duration(answer.ExpiresIn)*time.Second
-			kept.access, kept.refresh = answer.AccessToken, answer.RefreshToken
-			kept.expires, kept.renewAt = renewed.Add(lifetime), renewed.Add(renewalPeriod(lifetime))
+	}
+}
+
+// beginRenewal takes the renewal of a token in hand and reports whether it
+// may be sent: it may not for a user the run no longer knows, nor for a
+// player whose erasure has begun.
+func (r *realm) beginRenewal(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := r.tokens[id]
+	if s == nil || s.erasing {
+		return false
+	}
+	s.renewing = true
+	return true
+}
+
+// endRenewal gives back what beginRenewal took and keeps the tokens of a
+// renewal that went through. It reports whether the erasure of the player
+// began while the renewal was in flight, in which case a refusal is no
+// error of the run.
+func (r *realm) endRenewal(id string, answer tokenAnswer, renewed bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	defer r.renewals.Broadcast()
+	s := r.tokens[id]
+	if s == nil {
+		return true
+	}
+	s.renewing = false
+	if renewed {
+		now, lifetime := time.Now(), time.Duration(answer.ExpiresIn)*time.Second
+		s.access, s.refresh = answer.AccessToken, answer.RefreshToken
+		s.expires, s.renewAt = now.Add(lifetime), now.Add(renewalPeriod(lifetime))
+	}
+	return s.erasing
+}
+
+// beginErasure marks the player whose erasure is about to be sent and waits
+// for a renewal of its token in flight. From here on BFF removes its login
+// from the realm, so no renewal of it may start: in the smoke of CI a wave
+// of renewals and the erasures of the load met on one tick, and the renewal
+// of the erased player was refused 401 and counted as an error of the run.
+// It reports whether the run knew the player.
+func (r *realm) beginErasure(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for {
+		s := r.tokens[id]
+		if s == nil {
+			return false
 		}
-		r.mu.Unlock()
+		s.erasing = true
+		if !s.renewing {
+			return true
+		}
+		r.renewals.Wait()
 	}
 }
 

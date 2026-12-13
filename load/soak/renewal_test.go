@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -103,5 +106,107 @@ func TestATokenIsRenewedWhenItsTimeComes(t *testing.T) {
 	next := time.Until(r.tokens["the-player"].renewAt)
 	if lifetime := time.Until(r.tokens["the-player"].expires); next < lifetime-renewBefore-5*time.Second || next > lifetime-renewBefore+5*time.Second {
 		t.Fatalf("the next renewal is in %s, want a period later, %s before the expiry in %s", next, renewBefore, lifetime)
+	}
+}
+
+// The smoke of the run 49098322227 of CI: the erasures of the load start
+// halfway through, which in a run of 30 s falls on a tick of the renewals,
+// and the token of a player that had just erased itself was renewed — POST
+// /token/refresh: status 401, want 200, one error over the budget of the
+// smoke. The token of a player whose erasure has begun is renewed no more,
+// and the tokens of the others are.
+func TestTheTokenOfAPlayerThatIsErasingItselfIsNotRenewed(t *testing.T) {
+	stand := newFakeStand(t)
+	tally := newBetTally()
+	r := newRealm(stand.URL, "", fakeSigninSecret, stand.Client())
+	r.renewThrough(stand.URL, newBFFClient(), tally)
+	r.keepPlayer("the-eraser", "ann@run.test", "a password", tokenAnswer{AccessToken: "old", RefreshToken: "refresh-of-the-eraser", ExpiresIn: 300})
+	r.keepPlayer("the-player", "bob@run.test", "a password", tokenAnswer{AccessToken: "old", RefreshToken: "refresh-of-the-player", ExpiresIn: 300})
+	r.mu.Lock()
+	for _, s := range r.tokens {
+		s.renewAt = time.Now().Add(-time.Second)
+	}
+	r.mu.Unlock()
+
+	// DELETE /me of the eraser, as the load sends it: BFF removes its login
+	// from the realm, which refuses its refresh token from then on.
+	if !r.beginErasure("the-eraser") {
+		t.Fatal("the erasure did not find the player of the run")
+	}
+	stand.mu.Lock()
+	stand.erased["refresh-of-the-eraser"] = true
+	stand.mu.Unlock()
+
+	r.renewDue(context.Background(), func(err error) { t.Fatalf("a renewal of the staff failed: %v", err) })
+
+	stand.mu.Lock()
+	tries, renewed := stand.refreshTries, slices.Clone(stand.refreshes)
+	stand.mu.Unlock()
+	if tries != 1 || !slices.Equal(renewed, []string{"refresh-of-the-player"}) {
+		t.Fatalf("%d renewals were sent and %v went through; want the one of the player that is not erasing itself and no other", tries, renewed)
+	}
+	if got := r.accessToken("the-eraser"); got != "old" {
+		t.Fatalf("the access token of the player that is erasing itself is %q, want the one it signed in with", got)
+	}
+	tally.mu.Lock()
+	defer tally.mu.Unlock()
+	if tally.errors != 0 {
+		t.Fatalf("the renewals beside an erasure: %d errors, the first %q; want none, for the login of the player is being removed", tally.errors, tally.firstError)
+	}
+}
+
+// A renewal of the token of a player is in flight when its erasure begins:
+// the erasure waits for it, so that POST /token/refresh and DELETE /me of
+// one player never overlap, and a renewal the erasure overtook is no error
+// of the run.
+func TestAnErasureWaitsForARenewalOfItsPlayerInFlight(t *testing.T) {
+	inFlight, release := make(chan struct{}), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
+	stand := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		inFlight <- struct{}{}
+		<-release
+		// The login of the player is gone by the time the answer comes.
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(stand.Close)
+	t.Cleanup(letGo)
+	tally := newBetTally()
+	r := newRealm(stand.URL, "", "", stand.Client())
+	r.renewThrough(stand.URL, stand.Client(), tally)
+	r.keepPlayer("the-eraser", "ann@run.test", "a password", tokenAnswer{AccessToken: "old", RefreshToken: "refresh-of-the-eraser", ExpiresIn: 300})
+	r.mu.Lock()
+	r.tokens["the-eraser"].renewAt = time.Now().Add(-time.Second)
+	r.mu.Unlock()
+
+	staffFailed := make(chan error, 1)
+	renewalsDone := make(chan struct{})
+	go func() {
+		defer close(renewalsDone)
+		r.renewDue(context.Background(), func(err error) { staffFailed <- err })
+	}()
+	<-inFlight
+
+	began := make(chan bool, 1)
+	go func() { began <- r.beginErasure("the-eraser") }()
+	select {
+	case <-began:
+		t.Fatal("the erasure of a player began while a renewal of its token was in flight: DELETE /me and POST /token/refresh race, and the renewal is refused 401")
+	case <-time.After(100 * time.Millisecond):
+	}
+	letGo()
+	if !<-began {
+		t.Fatal("the erasure did not find the player of the run")
+	}
+	<-renewalsDone
+
+	select {
+	case err := <-staffFailed:
+		t.Fatalf("a renewal of the staff failed: %v", err)
+	default:
+	}
+	tally.mu.Lock()
+	defer tally.mu.Unlock()
+	if tally.errors != 0 {
+		t.Fatalf("the renewal the erasure overtook: %d errors, the first %q; want none", tally.errors, tally.firstError)
 	}
 }
