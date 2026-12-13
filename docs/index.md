@@ -226,6 +226,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100154](records/DEC/DEC-100154.md) Четыре PR в main, по одному на критерий · docs · accepted
 - [DEC-100155](records/DEC/DEC-100155.md) Полный kind в CI параллельным заданием · docs · accepted
 - [DEC-100156](records/DEC/DEC-100156.md) Те же файлы, что compose · docs · accepted
+- [DEC-100157](records/DEC/DEC-100157.md) Полный набор, Kafka с SCRAM · docs · accepted
 
 ## Specs
 
