@@ -27,7 +27,7 @@ answer. What works:
 - a local stand in one command: PostgreSQL with the schemas, the roles and the tables of
   `wallet-service`, `settlement-service` and `player-service`, PgBouncer in transaction
   mode, Kafka with
-  the seven topics of the services and the dead-letter topics of their consumers, Redis
+  the eight topics of the services and the dead-letter topics of their consumers, Redis
   with a user and a pool of its own for every program, Keycloak with the realm
   `pocketbook` and the observability stack;
 - player-service, `internal/player`: registration, the profile, the daily limit, the stub
@@ -153,8 +153,8 @@ something already answers there, so a service started by hand has to be stopped 
 | `make lint` | Generates the same code; then golangci-lint with the import boundaries, a proof that every fixture breaking a boundary is rejected, a proof that every call that builds money from a float or turns it into one is rejected, a proof that every generator of `github.com/google/uuid` but `uuid.NewV7` and `uuid.NewV7FromReader` is rejected (`testdata/uuidv7`, tests included in the rule), and a check that no `*.sql` or `*.go` file of the repository outside `testdata/` (tracked or new, as `git grep --untracked` reads them) makes a UUID with `gen_random_uuid`, `uuidv4`, `uuid_generate_v*` or the `uuid-ossp` extension, with its proof in `testdata/uuidsql` (identifiers are UUID v7: `uuidv7()` in SQL); then `terraform fmt -check`, `terraform validate` and tflint for `infra/`; then the linters of `web/`, so far the type check of its end-to-end tests. |
 | `make proto` | Generates the same code, then `buf lint` and `buf breaking` against the local branch `main`. See [Contracts](#contracts). |
 | `make migrate` | For every `internal/<service>/migrations/`: applies with goose the migrations of the shared packages the service uses, then those of the service, each as a history of its own in the schema of the service, by the connection string of the migrations, to PostgreSQL directly. With nothing new to apply it says so, once a history, and returns 0. Needs `make up`, which also calls it. See [Migrations](#migrations). |
-| `make load` | Smoke profile: starts line-service, feed-simulator at 20 updates/s with 5 % of its results corrected by a second version, wallet-service, player-service, settlement-service and BFF, and makes the brand and the users of the run in Keycloak, whose players register through BFF; 30 s of `GET /catalog/events` through BFF at 20 requests/s and 10 bets a second as `POST /bets` through BFF against the line the harness reads from `line.odds`, five players erasing themselves halfway; then 6 s until the last sample, the end of the feed, the comparison of the catalog, the wait for an empty line and the canary of the personal data, about two minutes in all. Twenty-six budgets: no version of a player lost in `player.events`, no player the projection holds otherwise, no hit of the canary, zero errors of the requests and of the calls of the API, no key with two answers, no event lost or with a second effect, zero violations of the ledger invariants, a last successful check of them no older than 15 s, no stall of a watchdog, no message sent to a dead-letter topic by any consumer group, no client waiting over 100 ms for a server connection in any pool of PgBouncer, no update of the feed lost, no version of the line that goes back, no difference between the catalog and the line, no 429 to a player of the scenario, no request the limit of BFF let through uncounted because Redis did not answer or no connection of its pool was free in time, no bet of a closed market left without its latest result or a void, no bet whose money differs from its target, no settlement applied over a newer one; and every rule of `PlaceBet` but `LINE_STALE` has to answer once, a bet has to be settled again by a correction and voided before and after its settlement, and BFF has to answer 401, 403 and 429 where the scenario asks for them. Generates the code first. Needs `make up`. |
-| `make load PROFILE=soak` | Soak run: the same chain, 5 minutes of 100 requests/s, 50 bets and 100 updates of the feed a second; a report in `load/reports/`, a non-zero exit code when one of the 106 budgets is exceeded. Needs `make up`. See [Soak numbers](#soak-numbers). |
+| `make load` | Smoke profile: starts line-service, feed-simulator at 20 updates/s with 5 % of its results corrected by a second version, wallet-service, player-service, settlement-service and BFF, and makes the brand and the users of the run in Keycloak, whose players register through BFF; 30 s of `GET /catalog/events` through BFF at 20 requests/s and 10 bets a second as `POST /bets` through BFF against the line the harness reads from `line.odds`, five players erasing themselves halfway; then 6 s until the last sample, the end of the feed, the comparison of the catalog, the wait for an empty line and the canary of the personal data, about two minutes in all. Thirty-one budgets: no version of a player lost in `player.events`, no player the projection holds otherwise, no hit of the canary, zero errors of the requests and of the calls of the API, no key with two answers, no event lost or with a second effect, zero violations of the ledger invariants, a last successful check of them no older than 15 s, no stall of a watchdog, no message sent to a dead-letter topic by any consumer group, no client waiting over 100 ms for a server connection in any pool of PgBouncer, no update of the feed lost, no version of the line that goes back, no difference between the catalog and the line, the memory of Redis grown by at most 0.5 MiB over the run, at most 30 keys left in it at the end beyond the names of the history of the run, one a selection and one a match, and every one of those names readable through `GET /catalog/selections` of BFF, no 429 to a player of the scenario, no request the limit of BFF let through uncounted because Redis did not answer or no connection of its pool was free in time, no bet of a closed market left without its latest result or a void, no bet whose money differs from its target, no settlement applied over a newer one; and every rule of `PlaceBet` but `LINE_STALE` has to answer once, a bet has to be settled again by a correction and voided before and after its settlement, and BFF has to answer 401, 403 and 429 where the scenario asks for them. Generates the code first. Needs `make up`. |
+| `make load PROFILE=soak` | Soak run: the same chain, 5 minutes of 100 requests/s, 50 bets and 100 updates of the feed a second; a report in `load/reports/`, a non-zero exit code when one of the 108 budgets is exceeded. Needs `make up`. See [Soak numbers](#soak-numbers). |
 | `make e2e` | The end-to-end tests of the web layer in Chromium through `web-proxy` of the stand (`web/e2e`): Playwright starts wallet-service, player-service and BFF on the host, BFF on every interface for the proxy, and stops them at the end. A player signs in with cookies a script cannot read, renews and ends its session, and a request by the cookie that no page of the site sends is refused with no bet; a member of the staff signs in with a code and PKCE; the proxy replaces `X-Forwarded-For` and logs no ticket, query string, cookie or `Authorization`. Needs `make up`. |
 | `make dlq` | Builds `bin/dlq`, which lists a dead-letter topic and sends its messages back to their topic (see [Settlement](#settlement)). |
 | `make infra-up` | Creates the kind cluster `pocketbook` through Terraform and returns 0 only when its node is Ready. |
@@ -319,15 +319,15 @@ asks the running server once more.
 
 ### Topics
 
-`make up` declares the seven topics of the services (the table in
+`make up` declares the eight topics of the services (the table in
 [Contracts](#contracts)) and the dead-letter topics of the consumers that run:
 `player.events.dlq`, `line.odds.dlq` and `settlement.events.dlq` of `wallet-service`,
-`feed.odds.dlq` and `feed.results.dlq` of `line-service`, `feed.results.dlq` and
-`bet.events.dlq` of `settlement-service`: thirteen in all. Once the broker is ready, it runs
+`feed.odds.dlq`, `feed.results.dlq` and `feed.events.dlq` of `line-service`,
+`feed.results.dlq` and `bet.events.dlq` of `settlement-service`: fifteen in all. Once the broker is ready, it runs
 `deploy/compose/kafka/topics.sh` inside the Kafka container.
 
-- Every topic has 12 partitions and one replica. `line.odds` and `player.events` are
-  compacted (`cleanup.policy=compact`): a new consumer reads them from the start and
+- Every topic has 12 partitions and one replica. `line.odds`, `feed.events` and
+  `player.events` are compacted (`cleanup.policy=compact`): a new consumer reads them from the start and
   needs only the last value of a key. The others are not (`delete`): a dead-letter
   topic neither, whatever its source, because every message in it is an alert of its
   own.
@@ -335,7 +335,10 @@ asks the running server once more.
   segment written last, which is never compacted, is closed every ten minutes and the
   reading at a start does not grow with the uptime; `min.cleanable.dirty.ratio` 0.1;
   `delete.retention.ms` 3600000, so a tombstone stays an hour, longer than any reading
-  from the start, and no reader misses the removal of a selection.
+  from the start, and no reader misses the removal of a selection. `feed.events`, the
+  descriptions of the matches, carries the same three settings: line-service reads it
+  from the start too, and feed-simulator takes a match that is over out of it with a
+  tombstone.
 - The list is in the script. It creates what is missing and then checks every topic of
   the list: a topic that exists with other partitions, another policy or other settings
   fails `make up` with a line that names it. The stand keeps no data, so `make down` and
@@ -536,6 +539,7 @@ broken rule. Neither reads `.env` itself:
 | `LINE_REMOVE_AFTER` | `30s` | How long a market with its result stays in the line before its tombstones; more than 6 s, the commit interval and the commit timeout of the consumer of the feed. |
 | `LINE_FORGET_AFTER` | `10m` | How long the feed may be silent about a match before it is forgotten with its tombstones; longer than the two above, and than `FEED_SILENCE`, which a test of `cmd/line` checks in `.env.example`. |
 | `LINE_CATALOG_SYNC_INTERVAL` | `1s` | How often the changes of the line are written to the catalog. |
+| `LINE_NAMES_TTL` | `6h` | How long the names of a match and of its selections stay in Redis for the history of bets; at least 1 s. Thirty days in the code; six hours on the stand, whose Redis has 64 MiB (DEC-100174): a test of `internal/line` measures what a match costs and checks that the feed of `.env.example` named for this long fits half of it. |
 | `LINE_REDIS_ADDR`, `LINE_REDIS_USER`, `LINE_REDIS_TIMEOUT` | `localhost:6379`, `line`, `2s` | The Redis of the stand, the ACL user of the service, the time a connection, read or write has. |
 | `LINE_REDIS_PASSWORD` | `line` | **Required, no default in the code.** Password of the user `line`; the stand gives it to Redis too. |
 | `LINE_REDIS_POOL_SIZE` | `4` | Most connections the service opens to Redis: its share of `maxclients`. |
@@ -697,7 +701,7 @@ yet.
 | `player/v1/player_service.proto` | `PlayerService`: `Register`, `GetProfile`, `SetLimits`, `SubmitKyc`, `Erase`. |
 | `events.proto` in `feed/v1/`, `line/v1/`, `player/v1/`, `bet/v1/`, `wallet/v1/` and `settlement/v1/` | The events of the table below: every top-level message of these files is an event. In `line/v1/` and `wallet/v1/` the file also declares the enum its event uses. |
 | `common/v1/envelope.proto` | `Envelope`, the first field of every event. |
-| `common/v1/outcome.proto`, `bet/v1/bet.proto`, `player/v1/player.proto` | What methods and events share: the outcome, the bet, the profile and the limits of a player. |
+| `common/v1/outcome.proto`, `common/v1/event_state.proto`, `bet/v1/bet.proto`, `player/v1/player.proto` | What methods and events share: the outcome, the state of a match, the bet, the profile and the limits of a player. |
 
 A proto package is `pocketbook.<domain>.v1` and lives in `proto/pocketbook/<domain>/v1/`.
 Its Go package is `github.com/MoloF/pocketbook/gen/pocketbook/<domain>/v1`.
@@ -706,13 +710,14 @@ Its Go package is `github.com/MoloF/pocketbook/gen/pocketbook/<domain>/v1`.
 | --- | --- | --- |
 | `feed.odds` | `OddsReceived` | `event_id` |
 | `feed.results` | `ResultReported` | `event_id` |
+| `feed.events` | `EventDescribed` | `event_id` |
 | `line.odds` | `LineUpdated` | `selection_id` |
 | `player.events` | `PlayerUpdated` | `player_id` |
 | `bet.events` | `BetAccepted`, `BetSettlementApplied`, `BetVoided` | `player_id` |
 | `wallet.events` | `BalanceChanged` | `player_id` |
 | `settlement.events` | `BetSettled` | `player_id` |
 
-The stand declares these seven topics: see [Topics](#topics).
+The stand declares these eight topics: see [Topics](#topics).
 
 What every contract follows:
 
@@ -1037,8 +1042,24 @@ Only the `event_id` of the envelope and `occurred_at` come from the clock: a sec
 the same scenario on the same stand must not be taken for a repeat by an inbox. On a stop
 it publishes the results of every match still live, so the line it leaves behind empties.
 
-**line-service** (`cmd/line`, `internal/line`) reads `feed.odds` and `feed.results` with
-the consumer group `line` and decides the status of a market itself (DEC-100114):
+It also describes every match on `feed.events` (DEC-100165): `EventDescribed` with the
+sport, the league, the two teams, the start, the state (`PREMATCH`, `LIVE`, `FINISHED`),
+the period, the minute, the score, and the kind and parameter of every market and
+selection (`total` over and under, `handicap` home and away with their sides of the
+line; `match_result` and three-way handicaps for markets of three selections). A match is
+described when it comes into the feed, at its kick-off a quarter of its life later, at
+the start of every later period, at every goal, and as `FINISHED` with its results, after
+which a tombstone takes it out of the compacted topic; the minute is the one of the last
+change. The sports, leagues and teams come from `internal/feedsim/names.json`, every
+name made up, and the story of a match, its names and goals, is drawn from a second
+stream of the same seed, so the odds and the results of a seed are what they were before
+the descriptions. The start is the time of the kick-off step at the rate, which the
+clock gives like `occurred_at`. The silent window of a match silences its odds, not its
+descriptions.
+
+**line-service** (`cmd/line`, `internal/line`) reads `feed.odds`, `feed.results` and
+`feed.events` with the consumer group `line` and decides the status of a market itself
+(DEC-100114):
 
 | What happens | What the line does |
 | --- | --- |
@@ -1050,6 +1071,8 @@ the consumer group `line` and decides the status of a market itself (DEC-100114)
 | The feed silent about a match for `LINE_FORGET_AFTER` | The match is forgotten the same way, whatever its markets: a match the feed dropped or never got the result of would stay suspended for ever (DEC-100118). Fresh odds bring it back. |
 | Odds of a selection the line does not know, sent more than `LINE_REMOVE_AFTER` ago | Nothing: the feed sends no odds of a market after its result, so they belong to a market the line has forgotten (`line_late_updates_total`). |
 | Odds that can never be applied: an identifier that is no UUID, a version below 1, raw odds that are no number above 1 | `feed.odds.dlq`, as every consumer of `kafkax` does. |
+| `EventDescribed` of a version greater than the one the line has | Kept beside the line, for the catalog; nothing goes to `line.odds`. One not newer is counted (`line_stale_descriptions_total`). One that can never be kept, an identifier that is no UUID, a version below 1, no `occurred_at`, no state, or a value of no bytes, goes to `feed.events.dlq`; a tombstone, a message with no value at all, is no error and changes nothing. |
+| The match leaves the line, by its markets or by its silence | Its description goes with it (ADR-100015); the description of a match the line does not have is forgotten `LINE_FORGET_AFTER` after the feed wrote it, by its `occurred_at`, so the descriptions of a backlog of matches long over do not stay. |
 
 Every state goes to `line.odds` with the key of the selection, and the version of the
 line, one more than the last one, in the envelope; `feed_version` carries the version of
@@ -1070,7 +1093,10 @@ position of its reader with the control records of transactions, a tombstone tak
 selection out; a market read back closed waits `LINE_REMOVE_AFTER` from then. A match
 read back counts as heard of when its last state was written, so a service that
 restarts more often than `LINE_FORGET_AFTER` still forgets a match the feed dropped. A fetch of the reading brings 256 KiB at the most, so its memory does
-not grow with what the topic holds. Only then does it read the feed, and only then does
+not grow with what the topic holds. Then it reads `feed.events` back the same way: the
+last description of every match the line has, and of any other one the feed wrote less
+than `LINE_FORGET_AFTER` ago; a tombstone forgets the description of a match the line
+does not have. Only then does it read the feed, and only then does
 `/healthz` answer 200, 503 before. When the reading back or the consumer of the feed
 cannot start, the service stops with the error and a code that is not zero: it does not
 stand unready for ever, or ready without its feed. `line.odds`
@@ -1081,17 +1107,29 @@ read the feed of the partitions it is given with no line of them.
 **The catalog** is in the Redis of the stand, under the ACL user `line`: the key
 `catalog:events` lists the matches, `catalog:event:<id>` holds a match with its markets,
 the status of each and its selections, as `CatalogIndex` and `CatalogEvent` of
-`proto/pocketbook/line/v1/catalog.proto`; no odds, no names. Every
+`proto/pocketbook/line/v1/catalog.proto`, with the last description of the match, the
+kind of every market and of every selection; no odds. Every
 `LINE_CATALOG_SYNC_INTERVAL` the matches that changed are written, and the index with
 them, in one `MULTI`. The first sync after a start writes the whole catalog and takes out
-of it what the line does not have. The BFF will read it (stage 7); until then nothing
-does but the load harness.
+of it what the line does not have. BFF reads it.
+
+**The names of the history** outlive the line, so that a bet still names its match after
+the match has left the catalog (DEC-100165, DEC-100174): `catalog:event-name:<event_id>`
+holds `CatalogEventName`, the sport, the league, the teams and the start, once for a
+match; `catalog:selection:<selection_id>` holds `CatalogSelectionName`, the match by its
+id and the kinds and parameters of the market and of the selection. They are written in
+the same `MULTI` as the catalog, once a selection of the line is described, with the
+time to live `LINE_NAMES_TTL`; the first sync after a start writes them all again.
+Nothing else deletes them. A match with its ten selections costs about 2.5 KB of Redis,
+228 bytes a name; the feed of `.env.example` names 1500 matches an hour, 21.6 MiB in six
+hours of the 64 MiB of the stand.
 
 | Metric | What it says |
 | --- | --- |
 | `line_selections` | Selections the line holds in memory. |
 | `line_stale_updates_total` | Updates of the feed that changed nothing: not newer than the line, or of a closed market. |
 | `line_late_updates_total` | Updates refused by their age: a run of them shows that the service was away, or behind the feed, for longer than `LINE_REMOVE_AFTER`. |
+| `line_stale_descriptions_total` | Descriptions of matches that changed nothing: not newer than the one the line has. |
 | `catalog_synced_timestamp_seconds` | When the catalog was last found or made up to date. |
 | `feed_published_total{topic}` | Messages feed-simulator has published, by topic. |
 
@@ -1110,6 +1148,7 @@ holds the last two (`bff-no-kafka`, `bff-no-postgres` in `.golangci.yml`).
 | Route | Who | What |
 | --- | --- | --- |
 | `GET /catalog/events`, `GET /catalog/events/{id}` | any valid token, or none | The catalog line-service keeps in Redis; without a token under the limits of the routes without one (DEC-100172) |
+| `GET /catalog/selections?ids=` | any valid token, or none | The names of up to 100 selections, UUIDs separated by commas, for the history of bets: `{"selections": {id: name}, "events": {id: name}}` from two `MGET`, a selection or a match whose name is gone left out; 400 with more ids, none, or one that is no UUID. Like the catalog, under the limits of the routes without a token when it has none, and `no-store` |
 | `POST /bets` | player | `PlaceBet`; the header `Idempotency-Key` is required |
 | `GET /bets`, `GET /bets/{id}` | player its own; support, finance and admin any of its brand (DEC-100173) | `ListBets`, `GetBet` |
 | `GET /balance` | player | `GetBalance` |
@@ -1845,7 +1884,7 @@ variables, `WALLET_IDEMPOTENCY_WAIT` and `WALLET_IDEMPOTENCY_TTL`.
 | `kafkax.MaxMessageBytes` | 512 KiB. |
 | `idem.DefaultConfig()` | A key lives 24 h; a request waits 100 ms for another one with the same key. |
 | `obs.DefaultWatchdogConfig()` | A grace of 5 s past the deadline of the work. A constant next to it: one goroutine dump a minute at the most. |
-| `deploy/compose/kafka/topics.sh` | 12 partitions for each of the seven topics and the six dead-letter topics; `line.odds` and `player.events` compacted, `line.odds` with its own settings of compaction. |
+| `deploy/compose/kafka/topics.sh` | 12 partitions for each of the eight topics and the seven dead-letter topics; `line.odds`, `feed.events` and `player.events` compacted, `line.odds` and `feed.events` with their own settings of compaction. |
 | `load/healthz.budgets.json`, `load/soak/bets.go` | The bets of the load: 50 a second in the soak and 10 in the smoke, on 500 selections, by 100 players in USD, EUR and USDT. |
 | `deploy/compose/compose.yaml`, `pkg/standtest` | PostgreSQL with `fsync=off`, on the stand and in the tests. |
 
@@ -2239,9 +2278,42 @@ a stall. The SSD of the laptop took 1.1 GB and 0.8 GB during the two runs.
   over a run of four minutes, and the scenario keeps a fixed number of matches.
 
 The budgets are in `load/healthz.budgets.json`; a soak profile without any one of the
-106 is refused before it starts. Stage 11 added the last,
-`realtime_guest_personal_events`: the twenty guests of a run, with tickets of no player,
-get no personal event, at zero in both profiles. RM-0010 added ten before it, those of
+108 is refused before it starts. Stage 11b added the last two and judged the memory of
+Redis anew. `redis_used_memory_growth_mib` replaces the peak: the highest `used_memory`
+of a sample minus the one at the start of the chain, 0.5 MiB in the smoke and 1.5 MiB in
+the soak, because the names of earlier runs live six hours on top of the 1.5 MiB of an
+empty server and would fail repeated runs; whether the names of the stand fit its Redis
+is the test of `internal/line`. `line_names_keys_end` is the keys a run leaves in Redis
+beside the catalog once its line is empty, beyond one for every selection and every match
+of the run: 30 in the smoke, 40 in the soak, where two keys a selection would leave
+hundreds. `INFO keyspace` counts an expired counter of BFF until the server reclaims
+it, so the number moves by about a dozen either way and may be below zero. And
+`line_names_missing`, 0 in both, is the selections and matches of the run whose names
+`GET /catalog/selections` of BFF does not give at the end, asked a hundred at a time
+without a token: line-service and BFF each keep the prefixes of the keys, and a slip in
+either fails the run. `make load` and the harness both refuse to start without
+`LINE_NAMES_TTL`, which an `.env` older than it lacks: line-service would keep the names
+thirty days.
+
+Stage 11b set its budgets from four soaks on the laptop, the branch and `main` twice
+each, all of them passing, the worst run times two to three (PRA-ENG-SOAK-BUDGETS):
+
+- `line_names_keys_end`: the smokes and soaks of the branch came to −13 to +1, the noise
+  of the counters of BFF above, so 30 in the smoke and 40 in the soak;
+- `line_goroutines_peak`, 300 to 400: line-service peaked at 171 and 175 goroutines,
+  48 more than on `main`, the four handlers of each of the 12 partitions of
+  `feed.events`;
+- `line_consumer_lag_worst`, 10 to 15: the worst was 6 messages, in one sample;
+- `redis_used_memory_growth_mib` stays at 1.5 MiB: the worst growth was 0.636 MiB,
+  1.5 is 2.36 times it.
+
+The descriptions cost the catalog: `GET /catalog/events` through BFF answered at a p50 of
+1.51 to 1.63 ms, against 1.07 ms on `main`, and an answer carries about 2 KiB a match
+against about 0.9, the teams, the league, the state and score, and the kind of every
+market and selection.
+
+Stage 11a added `realtime_guest_personal_events` before it: the twenty guests of a
+run, with tickets of no player, get no personal event, at zero in both profiles. RM-0010 added ten before it, those of
 player-service and the canary (see below). RM-0007 added seven: the slope and the peak of
 the memory and of the goroutines of BFF, 1 MiB/min, 150 MiB, 1 a minute and 300
 goroutines, `rate_limited_unexpected` 0, and two counters of BFF at zero,
