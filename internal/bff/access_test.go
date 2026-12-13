@@ -213,6 +213,7 @@ func TestEveryRoleGetsTheRightsOfItsRow(t *testing.T) {
 	}{
 		{req: request{method: http.MethodGet, path: "/catalog/events"}, allowed: []string{"player", "support", "finance", "admin"}},
 		{req: request{method: http.MethodGet, path: "/catalog/events/" + eventID}, allowed: []string{"player", "support", "finance", "admin"}},
+		{req: request{method: http.MethodGet, path: "/catalog/selections?ids=" + eventID}, allowed: []string{"player", "support", "finance", "admin"}},
 		{req: request{method: http.MethodPost, path: "/bets", body: betBody}, allowed: []string{"player"}},
 		{req: request{method: http.MethodGet, path: "/bets"}, allowed: []string{"player", "support", "finance", "admin"}},
 		{req: request{method: http.MethodGet, path: "/bets/" + uuid.Must(uuid.NewV7()).String()}, allowed: []string{"player", "support", "finance", "admin"}},
