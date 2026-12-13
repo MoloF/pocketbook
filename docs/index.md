@@ -225,6 +225,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100153](records/DEC/DEC-100153.md) 1) Связь с пользователем внешнего провайдера входа — данные нашей си… · docs · accepted
 - [DEC-100154](records/DEC/DEC-100154.md) Четыре PR в main, по одному на критерий · docs · accepted
 - [DEC-100155](records/DEC/DEC-100155.md) Полный kind в CI параллельным заданием · docs · accepted
+- [DEC-100156](records/DEC/DEC-100156.md) Те же файлы, что compose · docs · accepted
 
 ## Specs
 
