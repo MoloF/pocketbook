@@ -84,9 +84,91 @@ jobs:
           restore-keys: |
             checks-go-${{ runner.os }}-${{ runner.arch }}-
 
+      # The web layer (web/): the pnpm of web/package.json, the Node of
+      # web/.nvmrc, and the store of pnpm kept by the lockfile. `make lint`
+      # and `make test` install its packages and run their checks.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.nvmrc
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
       - run: make lint
       - run: make test
       - run: make proto
+
+  # The end-to-end tests of the web layer (MEC-WEB): Chromium through
+  # web-proxy of the stand, as a player and a member of the staff, with
+  # wallet-service, player-service and BFF on the host, which Playwright
+  # starts and stops (web/e2e). It runs beside the job stand, on a stand of
+  # its own. The traces of the failed tests, the logs of the services and the
+  # log of the proxy go with the run.
+  web-e2e:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            bin
+            ~/.cache/go-build
+          key: web-e2e-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile') }}
+
+      # The web layer (web/): the pnpm of web/package.json, the Node of
+      # web/.nvmrc, and the store of pnpm kept by the lockfile. `make e2e`
+      # installs its packages.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.nvmrc
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      # The browser of Playwright, kept by the version the lockfile pins.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/pnpm-lock.yaml') }}
+
+      - run: make up
+
+      - name: The browser of Playwright and the libraries it needs
+        run: |
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web/e2e exec playwright install --with-deps chromium
+
+      - run: make e2e
+
+      - name: The log of web-proxy
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p web/e2e/logs
+          docker compose --env-file .env --file deploy/compose/compose.yaml logs --no-color web-proxy > web/e2e/logs/web-proxy.log
+
+      - name: Upload the traces and the logs of the end-to-end tests
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-e2e
+          path: |
+            web/e2e/test-results
+            web/e2e/logs
+
+      - run: make down
 
   # The local stand with its topics and its migrations, the two load profiles,
   # the kind cluster through Terraform.
@@ -110,7 +192,7 @@ jobs:
   # schema are searched for the markers of the run, as they are, in hex and
   # in base64, and one hit or a source with nothing in it fails the run
   # (MEC-PII). The soak run does so for five minutes and fails on any of its
-  # ninety-five budgets: a key with
+  # 106 budgets: a key with
   # two answers, an event lost or with a second effect, an update of the
   # feed lost or a version of the line that goes back among them, a stall
   # of a watchdog, a dead letter of any consumer group, a client that waited

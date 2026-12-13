@@ -193,6 +193,7 @@ services:
       KEYCLOAK_LOAD_CLIENT_SECRET: ${KEYCLOAK_LOAD_CLIENT_SECRET:?}
       KEYCLOAK_BFF_ADMIN_CLIENT_SECRET: ${KEYCLOAK_BFF_ADMIN_CLIENT_SECRET:?}
       KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET: ${KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET:?}
+      KEYCLOAK_BFF_STAFF_CLIENT_SECRET: ${KEYCLOAK_BFF_STAFF_CLIENT_SECRET:?}
       # The lifetimes of the tokens of a player, in seconds (PR-100308).
       KEYCLOAK_PLAYER_ACCESS_TOKEN_LIFESPAN: ${KEYCLOAK_PLAYER_ACCESS_TOKEN_LIFESPAN:?}
       KEYCLOAK_PLAYER_REFRESH_IDLE: ${KEYCLOAK_PLAYER_REFRESH_IDLE:?}
@@ -310,3 +311,42 @@ services:
       retries: 5
       start_period: 60s
       start_interval: 1s
+
+  # One origin for every brand and for the back-office (MEC-WEB, DEC-100162):
+  # brand-a.localhost, brand-b.localhost and bo.localhost at WEB_PROXY_PORT,
+  # which the browser takes as a secure context. /api/ goes to BFF without
+  # the prefix, /ws to realtime-service, the rest to the server of the site
+  # or to the back-office (web-proxy/nginx.conf). The services run on the
+  # host, as for Prometheus (DEC-100171): the proxy reaches them at
+  # host.docker.internal, where they listen on every interface.
+  #
+  # The proxy is alone on its network, at the fixed address WEB_PROXY_ADDR.
+  # On Linux the services see its connections come from that address, which
+  # BFF trusts with X-Forwarded-For (Makefile), and nothing else of the
+  # network: its gateway is the host, which the browsers come through.
+  # OrbStack hands host.docker.internal to the loopback of the Mac, and there
+  # the address is 127.0.0.1.
+  web-proxy:
+    image: nginx:1.30.9-alpine
+    volumes:
+      - ./web-proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    networks:
+      web:
+        ipv4_address: ${WEB_PROXY_ADDR:?}
+    ports:
+      - "127.0.0.1:${WEB_PROXY_PORT:?}:8000"
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1:8000/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+      start_interval: 1s
+
+networks:
+  web:
+    ipam:
+      config:
+        - subnet: ${WEB_PROXY_SUBNET:?}

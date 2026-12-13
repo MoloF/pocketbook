@@ -1,0 +1,15 @@
+{
+  "name": "@pocketbook/e2e",
+  "private": true,
+  "description": "End-to-end tests of the web layer in a browser, through web-proxy of the stand: `make e2e`.",
+  "type": "module",
+  "scripts": {
+    "lint": "tsc --noEmit",
+    "e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "@types/node": "26.6.12",
+    "typescript": "7.0.2"
+  }
+}
