@@ -1,6 +1,6 @@
 ---
 id: MEC-REPOSITORY
-rev: 9
+rev: 10
 class: canon
 tier: 2
 title: "Репозиторий"
@@ -30,6 +30,7 @@ pocketbook/
   deploy/{compose,helm}/
   infra/                 # Terraform
   load/                  # k6 scenarios
+  web/                   # web layer: a pnpm workspace (MEC-WEB); e2e/ now, ui/, site/ and backoffice/ from stage 11d
   .github/workflows/     # CI: the workflow ci.yml
   docs/{spec,features,adr,records,runbooks}/   # the spec is Russian, ADRs and runbooks English
 ```
@@ -58,22 +59,31 @@ pocketbook/
 
 ## Команды
 
-`make up`, `down`, `test`, `lint`, `proto`, `migrate`, `load`, `infra-up`, `infra-down` работают с первого этапа и не ломаются позже (PRA-ENG-MAKE).
+`make up`, `down`, `test`, `lint`, `proto`, `migrate`, `load`, `infra-up`, `infra-down` работают с первого этапа и не ломаются позже (PRA-ENG-MAKE); `make e2e` — с этапа 11 (RM-100001).
 
 - `make up` после готовности стенда объявляет топики (MEC-INFRA) и применяет миграции тем же `make migrate`; повторный `make migrate` ничего не применяет (DEC-100076).
 - `make migrate` подключается так же, как сервис: под ролью сервиса, по его строке подключения (`WALLET_POSTGRES_DSN` у wallet-service). В строке пароль, поэтому она приходит через окружение и не попадает в командную строку (DEC-100063). Для каждого сервиса сначала применяются истории его общих пакетов, затем его собственная (MEC-PACKAGES). Переменная `MIGRATIONS_ROOT` называет дерево, из которого берутся миграции; по умолчанию это сам репозиторий.
 - `make test` требует Docker: тесты поднимают PostgreSQL, Kafka и Redis в контейнерах (PRA-ENG-TESTS-WITH-CODE).
+- `make lint` и `make test` идут и по `web/` (раздел «Веб-слой»), поэтому им нужны pnpm и Node из `web/.nvmrc`.
+- `make e2e` гоняет тесты `web/e2e` против стенда `make up` (MEC-WEB, раздел «e2e»). Браузер ставится один раз: `pnpm --dir web/e2e exec playwright install chromium`.
+
+## Веб-слой
+
+`web/` — рабочее пространство pnpm (DEC-100161, MEC-WEB). Версии закреплены: pnpm — `packageManager` в `web/package.json`, 12.29.0; Node — `web/.nvmrc`, 26.15.0, и `engines` того же файла, `>=26.15.0 <27`; пакеты — `web/pnpm-lock.yaml`, и `make` ставит их с `--frozen-lockfile`. Сейчас в нём один пакет, `web/e2e` — тесты Playwright 1.66.0 в Chromium через прокси стенда; `web/ui`, `web/site` и `web/backoffice` приходят с 11d и 11e. `node_modules`, логи и следы прогонов e2e в git не попадают.
+
+`make lint`, `make test` и `make e2e` начинаются с шага `web-ready`: Node другой старшей версии, чем в `web/.nvmrc`, останавливает команду с сообщением, как переключиться, — pnpm о чужом `engines` только предупреждает, а CI берёт Node из `web/.nvmrc`; без pnpm команда говорит, что поставить, и тоже падает. Затем шаг ставит пакеты, а `make lint` и `make test` зовут `lint` и `test` каждого пакета, у которого они есть; у `web/e2e` линт — проверка типов `tsc --noEmit`.
 
 ## Порядок работ
 
-Одиннадцать этапов плана — документы `docs/features/stage-NN-*.md` с ID `RM-0001`…`RM-0011`; критерии готовности этапа — его разделы `AC-NN`. Этапы 1–7 доводят ставку от REST-запроса до проводки в ledger, этапы 8–11 добавляют realtime, расчёт, PII и доказательства.
+Двенадцать этапов плана — документы `docs/features/stage-NN-*.md`: `RM-0001`…`RM-0010`, этап 11 `RM-100001` и этап 12 `RM-0011`; критерии готовности этапа — его разделы `AC-NN`. Этапы 1–7 доводят ставку от REST-запроса до проводки в ledger, этапы 8–12 добавляют realtime, расчёт, PII, сайт и back-office и доказательства.
 
 ## CI
 
-Workflow один — `ci`, файл `.github/workflows/ci.yml`. В нём два задания:
+Workflow один — `ci`, файл `.github/workflows/ci.yml`. В нём три задания:
 
-- `checks` — линтер с границами импортов и проверками Terraform, тесты с `-race`, контракты buf. Тестам нужен Docker раннера: они сами поднимают и убирают контейнеры PostgreSQL, Kafka и Redis;
-- `stand` — стенд с миграциями, нагрузка и выдержка, кластер kind.
+- `checks` — линтер с границами импортов и проверками Terraform, тесты с `-race`, контракты buf, линт и тесты `web/`. Тестам нужен Docker раннера: они сами поднимают и убирают контейнеры PostgreSQL, Kafka и Redis. pnpm — из `packageManager` в `web/package.json`, Node — из `web/.nvmrc`, хранилище pnpm кэшируется по `web/pnpm-lock.yaml`;
+- `stand` — стенд с миграциями, нагрузка и выдержка, кластер kind;
+- `web-e2e` — с RM-100001, рядом со `stand` на своём стенде: `make up`, браузер Playwright с его системными библиотеками, кэш браузера по `web/pnpm-lock.yaml`, `make e2e`. Трассы упавших тестов, логи сервисов и журнал прокси уходят артефактом `web-e2e`.
 
 Миграции в `stand` применяются дважды (DEC-100076). Первый проход — с нуля: `make up` поднимает стенд и применяет миграции ветки, а шаг «A second make migrate applies nothing» падает, если повторный `make migrate` что-то применил в любой из историй. Второй проход идёт только на pull request — поверх `main`: новый стенд получает миграции `main` из копии её дерева (`MIGRATIONS_ROOT`), затем обычный `make migrate` применяет то, что добавила ветка. Миграция ветки, которая работает только на пустой базе, падает здесь.
 
@@ -81,7 +91,7 @@ Workflow один — `ci`, файл `.github/workflows/ci.yml`. В нём дв�
 
 Ключ кэша сборки Go в `checks` следует и за файлами `**/*.sql`, и за `internal/*/sqlc.yaml` и `pkg/*/sqlc.yaml`: код запросов генерируется из них во время прогона.
 
-На каждом pull request оба задания идут целиком, что бы он ни менял (DEC-100006). Push в `main` запускает те же задания, кроме push, который меняет только спеку — `docs/**` и `CLAUDE.md`: подтверждения хаба приходят отдельными коммитами и прогон не запускают (DEC-100039). Список называет то, что пропускается, поэтому любой другой путь, в том числе неизвестный, запускает оба задания.
+На каждом pull request все задания идут целиком, что бы он ни менял (DEC-100006). Push в `main` запускает те же задания, кроме push, который меняет только спеку — `docs/**` и `CLAUDE.md`: подтверждения хаба приходят отдельными коммитами и прогон не запускают (DEC-100039). Список называет то, что пропускается, поэтому любой другой путь, в том числе неизвестный, запускает все задания.
 
 Свидетельство того, что критерии этапа проходят в CI (PRA-ENG-STAGE-GATE), — прогон pull request этапа; отсутствие прогона на коммите спеки свидетельством не является.
 
