@@ -444,8 +444,9 @@ jobs:
           want = {"brand-a": {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}}
           if claims.get("organization") != want:
               problems.append(f"the organization is {claims.get('organization')}, want {want}")
-          if answer.get("expires_in") != 300 or answer.get("refresh_expires_in") != 604800:
-              problems.append(f"the tokens live {answer.get('expires_in')} s and {answer.get('refresh_expires_in')} s, want 300 and 604800")
+          # Keycloak answers exp minus now: a second that turns between the two gives one less.
+          if answer.get("expires_in") not in (299, 300) or answer.get("refresh_expires_in") not in (604799, 604800):
+              problems.append(f"the tokens live {answer.get('expires_in')} s and {answer.get('refresh_expires_in')} s, want 300 and 604800, or a second less")
           print({name: claims.get(name) for name in ("sub", "iss", "aud", "realm_access", "organization")})
           for problem in problems:
               print("keycloak:", problem)
