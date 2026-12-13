@@ -43,8 +43,9 @@ prefix   = "DEC"
 dir      = "docs/records/DEC"
 template = "docs/records/DEC/_template.md"
 
-# The plan: eleven stages in two releases. Stages 1-7 take a bet from the REST
-# request to the ledger entry; stages 8-11 add realtime, settlement, PII and proof.
+# The plan: twelve stages in two releases. Stages 1-7 take a bet from the REST
+# request to the ledger entry; stages 8-12 add realtime, settlement, PII, the site
+# and back-office, and proof.
 [roadmap]
 prefix     = "RM"
 dir        = "docs/features"
@@ -132,7 +133,7 @@ kinds = ["decision"]
 code  = ["cmd/**", "internal/**", "pkg/**", "proto/**", "gen/**", "migrations/**", "deploy/**",
          "infra/**", "load/**", "tools/**", ".github/**", "Makefile", "go.mod", "go.sum",
          "buf.yaml", "buf.gen.yaml", ".golangci.yml", "README.md", ".env.example",
-         "testdata/**", ".gitignore"]
+         "testdata/**", ".gitignore", "web/**"]
 canon = ["docs/spec/**", "docs/records/**", "docs/adr/**", "docs/features/**", "CLAUDE.md"]
 # Department practices are a zone of their own, so that a rule can leave them out.
 practices = ["docs/spec/practices/**"]
