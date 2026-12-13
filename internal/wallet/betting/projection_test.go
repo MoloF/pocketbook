@@ -21,7 +21,7 @@ import (
 // older state from bringing the player back.
 func TestPlayerStatesInAnyOrderGiveOneProjection(t *testing.T) {
 	f := newFixture(t)
-	player := uuid.New()
+	player := uuid.Must(uuid.NewV7())
 	states := []*playerv1.PlayerUpdated{
 		playerUpdated(f.brand, player, 1, active, "", false),
 		playerUpdated(f.brand, player, 2, playerv1.PlayerStatus_PLAYER_STATUS_BLOCKED, "50", false),
@@ -63,7 +63,7 @@ func TestPlayerStatesInAnyOrderGiveOneProjection(t *testing.T) {
 
 func TestPlayerStatesThatCannotBeKeptAreRefused(t *testing.T) {
 	f := newFixture(t)
-	brand, player := uuid.New(), uuid.New()
+	brand, player := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	tests := []struct {
 		name  string
 		event *playerv1.PlayerUpdated
@@ -100,7 +100,7 @@ func TestPlayerStatesThatCannotBeKeptAreRefused(t *testing.T) {
 // version, whatever order its states come in.
 func TestLineStatesInAnyOrderGiveOneState(t *testing.T) {
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
-	selection := uuid.New()
+	selection := uuid.Must(uuid.NewV7())
 	states := []*linev1.LineUpdated{
 		lineUpdated(selection, "1.5", open, 1),
 		lineUpdated(selection, "1.7", linev1.MarketStatus_MARKET_STATUS_SUSPENDED, 2),
@@ -157,7 +157,7 @@ func TestTombstoneRemovesTheSelection(t *testing.T) {
 	}
 	// A tombstone of a selection the copy does not have changes nothing and
 	// is no error: the copy may have started after the market closed.
-	if err := f.line.Remove(uuid.NewString(), Position{Offset: at.Offset + 1, End: at.Offset + 2}); err != nil {
+	if err := f.line.Remove(uuid.Must(uuid.NewV7()).String(), Position{Offset: at.Offset + 1, End: at.Offset + 2}); err != nil {
 		t.Errorf("Remove of an unknown selection = %v, want nil", err)
 	}
 	// A tombstone whose key is no selection cannot be read.
@@ -173,12 +173,12 @@ func TestLineStatesThatCannotBeKeptAreRefused(t *testing.T) {
 		state *linev1.LineUpdated
 	}{
 		{"a selection that is no UUID", func() *linev1.LineUpdated {
-			s := lineUpdated(uuid.New(), "2", open, 1)
+			s := lineUpdated(uuid.Must(uuid.NewV7()), "2", open, 1)
 			s.SelectionId = "home"
 			return s
 		}()},
-		{"version zero", lineUpdated(uuid.New(), "2", open, 0)},
-		{"odds that are no number", lineUpdated(uuid.New(), "evens", open, 1)},
+		{"version zero", lineUpdated(uuid.Must(uuid.NewV7()), "2", open, 0)},
+		{"odds that are no number", lineUpdated(uuid.Must(uuid.NewV7()), "evens", open, 1)},
 	}
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

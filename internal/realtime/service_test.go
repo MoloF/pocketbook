@@ -105,7 +105,7 @@ func (p *producer) lineState(topic, selection, event, market, odds string, versi
 }
 
 func envelope(brand string) *commonv1.Envelope {
-	return &commonv1.Envelope{EventId: uuid.NewString(), EntityVersion: 1, BrandId: brand}
+	return &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: 1, BrandId: brand}
 }
 
 // RM-0008 AC-01 through Kafka: the line is read back from line.odds from its
@@ -114,7 +114,7 @@ func envelope(brand string) *commonv1.Envelope {
 func TestASubscriberGetsTheLineOfKafka(t *testing.T) {
 	cfg := kafkaConfig(t)
 	kafka := newProducer(t)
-	event, market := uuid.NewString(), uuid.NewString()
+	event, market := uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String()
 	kafka.lineState(cfg.topics.line, "s1", event, market, "1.85", 1)
 	kafka.lineState(cfg.topics.line, "s2", event, market, "2.10", 1)
 	kafka.publish(cfg.topics.line, "s2", lineEventType, nil)
@@ -173,8 +173,8 @@ func TestPersonalEventsFromTheEndToTheirPlayerOnly(t *testing.T) {
 	s.waitReady(t)
 	mine := dial(t, s.url(ticketOf(t, owner, time.Now(), time.Hour)), nil)
 	strangers := []*testClient{
-		dial(t, s.url(ticketOf(t, player{id: owner.id, brand: uuid.NewString()}, time.Now(), time.Hour)), nil),
-		dial(t, s.url(ticketOf(t, player{id: uuid.NewString(), brand: owner.brand}, time.Now(), time.Hour)), nil),
+		dial(t, s.url(ticketOf(t, player{id: owner.id, brand: uuid.Must(uuid.NewV7()).String()}, time.Now(), time.Hour)), nil),
+		dial(t, s.url(ticketOf(t, player{id: uuid.Must(uuid.NewV7()).String(), brand: owner.brand}, time.Now(), time.Hour)), nil),
 	}
 	// The service is ready once its reader of the personal events has taken
 	// the ends of its topics, after the event before the start: what is
@@ -720,7 +720,7 @@ func dialRaw(t *testing.T, addr, signed string) (net.Conn, *bufio.Reader) {
 func TestEveryInstanceReadsTheWholeLineAndEveryEvent(t *testing.T) {
 	cfg := kafkaConfig(t)
 	kafka := newProducer(t)
-	event, market := uuid.NewString(), uuid.NewString()
+	event, market := uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String()
 	kafka.lineState(cfg.topics.line, "s1", event, market, "1.85", 1)
 	instances := []*service{startService(t, cfg), startService(t, cfg)}
 

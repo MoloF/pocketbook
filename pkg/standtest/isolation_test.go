@@ -2,6 +2,7 @@ package standtest
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
@@ -10,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -156,8 +156,10 @@ type isolationStand struct {
 
 func startIsolationStand(ctx context.Context, t *testing.T) *isolationStand {
 	t.Helper()
-	s := &isolationStand{passwords: map[string]string{"a": uuid.NewString(), "b": uuid.NewString(), statsUser: uuid.NewString()}}
-	adminPassword := uuid.NewString()
+	// Passwords are secrets and not identifiers: random text from crypto/rand,
+	// as in postgres.go, not a UUID v7 whose first 48 bits are the clock.
+	s := &isolationStand{passwords: map[string]string{"a": rand.Text(), "b": rand.Text(), statsUser: rand.Text()}}
+	adminPassword := rand.Text()
 
 	var err error
 	s.network, err = network.New(ctx)

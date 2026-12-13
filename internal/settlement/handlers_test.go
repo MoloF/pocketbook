@@ -35,18 +35,30 @@ const (
 // the void selection; a bet that was voided before the result is not
 // settled. Each other bet gets one BetSettled with its payout: the stake
 // times the odds for a win, nothing for a loss, the stake for a void.
+//
+// The bets on the loser and the void selection are accepted first. Their
+// ids are older than every bet on the winner and their selections come
+// after the winner's, so a job whose cursor compared the bet without its
+// selection would leave them out after its first page.
 func TestResultSettlesEveryAcceptedBet(t *testing.T) {
 	f := newFixture(t)
 	m := newMarket(3)
+	loser := f.accept(m.selections[1], "10", "1.85")
+	voidOne := f.accept(m.selections[2], "12.34", "3.1")
 	var winners []*betv1.BetAccepted
 	for range pageSize*2 + pageSize/2 {
 		winners = append(winners, f.accept(m.selections[0], "10", "2.5"))
 	}
-	loser := f.accept(m.selections[1], "10", "1.85")
-	voidOne := f.accept(m.selections[2], "12.34", "3.1")
 	voided := f.accept(m.selections[0], "10", "2.5")
+	// The ids are UUID v7 and grow in the order they are made; without
+	// that the bets above would not lie where the cursor can miss them.
+	for _, bet := range []*betv1.BetAccepted{loser, voidOne} {
+		if bet.GetSelections()[0].GetSelectionId() <= m.selections[0].String() || bet.GetBetId() >= winners[0].GetBetId() {
+			t.Fatalf("the bet %s does not come after the winner by its selection and before it by its id", bet.GetBetId())
+		}
+	}
 	err := f.bets.Voided(f.ctx, &betv1.BetVoided{
-		Envelope: &commonv1.Envelope{EventId: uuid.NewString(), EntityVersion: 2, BrandId: f.brand.String(), OccurredAt: timestamppb.Now()},
+		Envelope: &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: 2, BrandId: f.brand.String(), OccurredAt: timestamppb.Now()},
 		BetId:    voided.GetBetId(),
 		PlayerId: voided.GetPlayerId(),
 	})
@@ -426,7 +438,7 @@ func TestMessagesThatCannotBeProcessed(t *testing.T) {
 			return f.bets.Accepted(f.ctx, event)
 		}},
 		{name: "a void without a time", apply: func() error {
-			return f.bets.Voided(f.ctx, &betv1.BetVoided{Envelope: &commonv1.Envelope{EventId: uuid.NewString()}, BetId: uuid.NewString()})
+			return f.bets.Voided(f.ctx, &betv1.BetVoided{Envelope: &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String()}, BetId: uuid.Must(uuid.NewV7()).String()})
 		}},
 	}
 	for _, tt := range tests {

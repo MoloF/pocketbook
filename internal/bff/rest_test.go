@@ -32,7 +32,7 @@ func TestEveryAnswerOfTheWalletHasItsRESTAnswer(t *testing.T) {
 	b := newBFF(t, options{})
 	b.throughGRPC(t)
 	accepted := &walletv1.PlaceBetResponse{Result: &walletv1.PlaceBetResponse_Accepted{Accepted: &walletv1.PlaceBetAccepted{
-		Bet:     &betv1.Bet{BetId: uuid.NewString(), Stake: "10", Currency: "USD", Status: betv1.BetStatus_BET_STATUS_ACCEPTED},
+		Bet:     &betv1.Bet{BetId: uuid.Must(uuid.NewV7()).String(), Stake: "10", Currency: "USD", Status: betv1.BetStatus_BET_STATUS_ACCEPTED},
 		Balance: &walletv1.Balance{Currency: "USD", Available: "290", Held: "10"},
 	}}}
 	rejected := func(code walletv1.PlaceBetRejectionCode, odds string) *walletv1.PlaceBetResponse {
@@ -63,7 +63,7 @@ func TestEveryAnswerOfTheWalletHasItsRESTAnswer(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			b.wallet.answer("PlaceBet", tt.response, tt.err)
-			got, body := b.do(t, request{method: http.MethodPost, path: "/bets", token: player(b.now).sign(t), body: betBody, headers: map[string]string{idempotencyKeyHeader: uuid.NewString()}})
+			got, body := b.do(t, request{method: http.MethodPost, path: "/bets", token: player(b.now).sign(t), body: betBody, headers: map[string]string{idempotencyKeyHeader: uuid.Must(uuid.NewV7()).String()}})
 			if got != tt.wantStatus {
 				t.Errorf("status %d, want %d; body %s", got, tt.wantStatus, body)
 			}
@@ -86,7 +86,7 @@ func TestEveryAnswerOfTheWalletHasItsRESTAnswer(t *testing.T) {
 	// The request BFF made of the body: the player and the brand of the
 	// token, the key of the header, the numbers as the client wrote them.
 	who := player(b.now)
-	key := uuid.NewString()
+	key := uuid.Must(uuid.NewV7()).String()
 	b.wallet.answer("PlaceBet", accepted, nil)
 	if got, body := b.do(t, request{method: http.MethodPost, path: "/bets", token: who.sign(t), body: betBody, headers: map[string]string{idempotencyKeyHeader: key}}); got != http.StatusCreated {
 		t.Fatalf("status %d, want 201; body %s", got, body)
@@ -122,7 +122,7 @@ func TestTheTextOfAStatusStaysInTheLog(t *testing.T) {
 		wantCode   string
 		wantLogged string // the text the log must hold; "" for a 4xx
 	}{
-		{name: "a bet that is not there", method: "GetBet", path: "/bets/" + uuid.NewString(), err: status.Errorf(codes.NotFound, "no such bet %q", marker), wantStatus: http.StatusNotFound, wantCode: codeNotFound},
+		{name: "a bet that is not there", method: "GetBet", path: "/bets/" + uuid.Must(uuid.NewV7()).String(), err: status.Errorf(codes.NotFound, "no such bet %q", marker), wantStatus: http.StatusNotFound, wantCode: codeNotFound},
 		{name: "a request the service cannot read", method: "GetBalance", path: "/balance", err: status.Errorf(codes.InvalidArgument, "stake %q is not a decimal number", marker), wantStatus: http.StatusBadRequest, wantCode: codeBadRequest},
 		{name: "the service away", method: "GetBalance", path: "/balance", err: status.Error(codes.Unavailable, transport), wantStatus: http.StatusServiceUnavailable, wantCode: codeUnavailable, wantLogged: transport},
 		{name: "the service late", method: "GetBalance", path: "/balance", err: status.Error(codes.DeadlineExceeded, transport+" late"), wantStatus: http.StatusGatewayTimeout, wantCode: codeDeadlineExceeded, wantLogged: transport + " late"},
@@ -177,7 +177,7 @@ func TestABadRequestIsRefusedBeforeTheService(t *testing.T) {
 			before := len(b.wallet.calls())
 			req := request{method: http.MethodPost, path: tt.path, token: player(b.now).sign(t), body: tt.body}
 			if tt.withKey {
-				req.headers = map[string]string{idempotencyKeyHeader: uuid.NewString()}
+				req.headers = map[string]string{idempotencyKeyHeader: uuid.Must(uuid.NewV7()).String()}
 			}
 			if got, body := b.do(t, req); got != tt.want {
 				t.Errorf("status %d, want %d; body %s", got, tt.want, body)

@@ -33,10 +33,10 @@ func TestOneBetManyOutcomesAtOnce(t *testing.T) {
 	p.do(p.deposit("1000", "thousand"))
 	// The money of this bet stays on hold through every round: an empty
 	// hold account is never what stops a second closing operation.
-	p.do(p.hold(uuid.New(), "10"))
+	p.do(p.hold(uuid.Must(uuid.NewV7()), "10"))
 
 	for round := 1; round <= rounds; round++ {
-		bet := uuid.New()
+		bet := uuid.Must(uuid.NewV7())
 		p.do(p.hold(bet, "10"))
 		cashBefore := p.balance(p.account(accountCash))
 
@@ -132,12 +132,12 @@ func TestOneBetManyOutcomesAtOnce(t *testing.T) {
 func TestResettlementsIntoDebtAtOnce(t *testing.T) {
 	const versions = 30
 	p := newPlayer(t, parallelConns)
-	bet := uuid.New()
+	bet := uuid.Must(uuid.NewV7())
 	p.do(p.deposit("100", "hundred"))
 	p.do(p.hold(bet, "10"))
 	p.do(p.win(bet, 1, "10", "500"))
 	// 590 in cash now, all of it held for another bet: nothing to take back.
-	p.do(p.hold(uuid.New(), "590"))
+	p.do(p.hold(uuid.Must(uuid.NewV7()), "590"))
 	p.wantBalances("0", "590", "0")
 
 	// Version v asks for the payout 10*v, from 20 to 310: all below the 500
@@ -219,9 +219,9 @@ func TestDepositsAndHoldsAtOnceKeepTheBooks(t *testing.T) {
 				// One call in three is a deposit: the holds ask for more
 				// than comes in, so some of them are refused.
 				isDeposit := i%3 == 0
-				c := in.hold(uuid.New(), fmt.Sprint(heldByOne))
+				c := in.hold(uuid.Must(uuid.NewV7()), fmt.Sprint(heldByOne))
 				if isDeposit {
-					c = in.deposit(fmt.Sprint(deposited), uuid.NewString())
+					c = in.deposit(fmt.Sprint(deposited), uuid.Must(uuid.NewV7()).String())
 				}
 				op, err := commit(p.ctx, p.pool, c)
 
@@ -275,13 +275,13 @@ func TestHoldOfAllTheCashAtOnce(t *testing.T) {
 	eur := newPlayer(t, parallelConns)
 	usd := eur.in("USD")
 	eur.do(eur.deposit("101", "in EUR"))
-	eur.do(eur.hold(uuid.New(), "1"))
+	eur.do(eur.hold(uuid.Must(uuid.NewV7()), "1"))
 	usd.do(usd.deposit("251.5", "in USD"))
-	usd.do(usd.hold(uuid.New(), "1"))
+	usd.do(usd.hold(uuid.Must(uuid.NewV7()), "1"))
 
 	var calls []call
 	for range holds {
-		calls = append(calls, eur.hold(uuid.New(), "100"), usd.hold(uuid.New(), "250.5"))
+		calls = append(calls, eur.hold(uuid.Must(uuid.NewV7()), "100"), usd.hold(uuid.Must(uuid.NewV7()), "250.5"))
 	}
 	answers := count(atOnce(eur.ctx, eur.pool, calls))
 
@@ -366,10 +366,10 @@ func TestFirstDepositsAtOnceOpenTheAccountsOnce(t *testing.T) {
 				for _, currency := range tt.currencies {
 					wallet := p.in(currency)
 					wallets = append(wallets, wallet)
-					key := uuid.NewString()
+					key := uuid.Must(uuid.NewV7()).String()
 					for range tt.perPlayer {
 						if !tt.sameKey {
-							key = uuid.NewString()
+							key = uuid.Must(uuid.NewV7()).String()
 						}
 						calls = append(calls, wallet.deposit("3", key))
 					}
@@ -422,11 +422,11 @@ func TestLossAndResettlementsAtOnce(t *testing.T) {
 	p := newPlayer(t, parallelConns)
 	p.do(p.deposit("1000", "thousand"))
 	// The money of another bet stays on hold through every round.
-	p.do(p.hold(uuid.New(), "10"))
+	p.do(p.hold(uuid.Must(uuid.NewV7()), "10"))
 
 	cameBack := 0
 	for round := 1; round <= rounds; round++ {
-		bet := uuid.New()
+		bet := uuid.Must(uuid.NewV7())
 		p.do(p.hold(bet, "10"))
 		cashBefore := p.balance(p.account(accountCash))
 
@@ -520,12 +520,12 @@ func TestDepositsAndResettlementsIntoDebtAtOnce(t *testing.T) {
 		versions = 20
 	)
 	p := newPlayer(t, parallelConns)
-	bet := uuid.New()
+	bet := uuid.Must(uuid.NewV7())
 	p.do(p.deposit("100", "hundred"))
 	p.do(p.hold(bet, "10"))
 	p.do(p.win(bet, 1, "10", "500"))
 	// 590 in cash, all of it held for another bet: the winnings are spent.
-	p.do(p.hold(uuid.New(), "590"))
+	p.do(p.hold(uuid.Must(uuid.NewV7()), "590"))
 	p.wantBalances("0", "590", "0")
 
 	// Version v asks for the payout 10*v, from 20 to 210: every one is
@@ -540,7 +540,7 @@ func TestDepositsAndResettlementsIntoDebtAtOnce(t *testing.T) {
 		payouts[payout] = true
 	}
 	for range deposits {
-		calls = append(calls, p.deposit("7", uuid.NewString()))
+		calls = append(calls, p.deposit("7", uuid.Must(uuid.NewV7()).String()))
 	}
 	answers := count(atOnce(p.ctx, p.pool, calls))
 

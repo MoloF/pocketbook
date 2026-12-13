@@ -129,7 +129,7 @@ type tokenOf struct {
 
 // player returns a token of a new player of brand-a, valid at now.
 func player(now time.Time) tokenOf {
-	return tokenOf{subject: uuid.NewString(), roles: []string{"player"}, brands: map[string]string{"brand-a": brandA}, expires: now.Add(5 * time.Minute)}
+	return tokenOf{subject: uuid.Must(uuid.NewV7()).String(), roles: []string{"player"}, brands: map[string]string{"brand-a": brandA}, expires: now.Add(5 * time.Minute)}
 }
 
 func (o tokenOf) as(roles ...string) tokenOf { o.roles = roles; return o }

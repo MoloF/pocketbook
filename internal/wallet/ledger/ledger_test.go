@@ -59,8 +59,8 @@ func newPlayer(t *testing.T, conns int32) *player {
 		t:        t,
 		ctx:      ctx,
 		pool:     newDatabase(ctx, t, conns),
-		brandID:  uuid.New(),
-		playerID: uuid.New(),
+		brandID:  uuid.Must(uuid.NewV7()),
+		playerID: uuid.Must(uuid.NewV7()),
 		currency: "EUR",
 	}
 }
@@ -68,7 +68,7 @@ func newPlayer(t *testing.T, conns int32) *player {
 // another returns a second player of the same brand, in the same database.
 func (p *player) another() *player {
 	other := *p
-	other.playerID = uuid.New()
+	other.playerID = uuid.Must(uuid.NewV7())
 	return &other
 }
 
@@ -289,8 +289,8 @@ func (p *player) wantInvariants() {
 // The arguments are checked before the first query, so these calls need no
 // transaction at all.
 func TestOperationsRejectBadArguments(t *testing.T) {
-	good := &player{t: t, ctx: context.Background(), brandID: uuid.New(), playerID: uuid.New(), currency: "EUR"}
-	betID := uuid.New()
+	good := &player{t: t, ctx: context.Background(), brandID: uuid.Must(uuid.NewV7()), playerID: uuid.Must(uuid.NewV7()), currency: "EUR"}
+	betID := uuid.Must(uuid.NewV7())
 
 	noBrand, noPlayer, house := *good, *good, *good
 	noBrand.brandID = uuid.Nil
@@ -372,7 +372,7 @@ func TestOperationsRejectBadArguments(t *testing.T) {
 // says. The three operations of a settlement are in settlement_test.go.
 func TestDepositHoldAndReleaseMoveMoney(t *testing.T) {
 	p := newPlayer(t, 2)
-	betID := uuid.New()
+	betID := uuid.Must(uuid.NewV7())
 
 	deposit := p.do(p.deposit("100.5", "first"))
 	p.wantBalances("100.5", "0", "0")
@@ -409,9 +409,9 @@ func TestInsufficientFunds(t *testing.T) {
 		name string
 		call call
 	}{
-		{name: "hold of more than the cash", call: p.hold(uuid.New(), "10.000000000000000001")},
-		{name: "hold for a player without a cash account", call: stranger.hold(uuid.New(), "1")},
-		{name: "hold in a currency the player has no money in", call: p.in("USDT").hold(uuid.New(), "1")},
+		{name: "hold of more than the cash", call: p.hold(uuid.Must(uuid.NewV7()), "10.000000000000000001")},
+		{name: "hold for a player without a cash account", call: stranger.hold(uuid.Must(uuid.NewV7()), "1")},
+		{name: "hold in a currency the player has no money in", call: p.in("USDT").hold(uuid.Must(uuid.NewV7()), "1")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -427,7 +427,7 @@ func TestInsufficientFunds(t *testing.T) {
 // succeeds once the money is there.
 func TestRefusalLeavesTransactionUsable(t *testing.T) {
 	p := newPlayer(t, 2)
-	betID, settledBet := uuid.New(), uuid.New()
+	betID, settledBet := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	p.do(p.deposit("3", "three"))
 	p.do(p.hold(settledBet, "1"))
 	p.do(p.lose(settledBet, 1, "1"))
@@ -576,7 +576,7 @@ func TestDepositKeyAtItsLimit(t *testing.T) {
 // concurrent half of the criterion is in concurrency_test.go.
 func TestRepeatWithSameKey(t *testing.T) {
 	p := newPlayer(t, 2)
-	released, lost, won := uuid.New(), uuid.New(), uuid.New()
+	released, lost, won := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 
 	// The steps run in this order, each on what the one before it left.
 	steps := []struct {
@@ -615,7 +615,7 @@ func TestKeysOfHoldAndReleaseDoNotCollide(t *testing.T) {
 	p := newPlayer(t, 2)
 	other := p.another()
 	usdt := p.in("USDT")
-	betID := uuid.New()
+	betID := uuid.Must(uuid.NewV7())
 
 	p.do(p.deposit("100", "top-up"))
 	other.do(other.deposit("100", "top-up of the other player"))
@@ -668,12 +668,12 @@ func TestKeysOfHoldAndReleaseDoNotCollide(t *testing.T) {
 func TestOnlyWhatWasHeldIsReleasedOrSettled(t *testing.T) {
 	p := newPlayer(t, 2)
 	other, usd := p.another(), p.in("USD")
-	betID, neverHeld := uuid.New(), uuid.New()
+	betID, neverHeld := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 
 	// Three hold accounts with money on them, and one bet of 10 in EUR.
 	for _, somebody := range []*player{p, other, usd} {
 		somebody.do(somebody.deposit("100", "top-up of "+somebody.playerID.String()+" in "+somebody.currency))
-		somebody.do(somebody.hold(uuid.New(), "50"))
+		somebody.do(somebody.hold(uuid.Must(uuid.NewV7()), "50"))
 	}
 	p.do(p.hold(betID, "10"))
 
@@ -720,15 +720,15 @@ func TestOnlyWhatWasHeldIsReleasedOrSettled(t *testing.T) {
 func TestCurrenciesAreIndependent(t *testing.T) {
 	eur := newPlayer(t, 2)
 	usd, usdt := eur.in("USD"), eur.in("USDT")
-	usdBet := uuid.New()
+	usdBet := uuid.Must(uuid.NewV7())
 
 	// 90 in cash and 10 on hold in USD, with a debt of 5 from a
 	// resettlement; 100 in cash in USDT.
-	settledUSD := uuid.New()
+	settledUSD := uuid.Must(uuid.NewV7())
 	usd.do(usd.deposit("115", "top-up in USD"))
 	usd.do(usd.hold(settledUSD, "5"))
 	usd.do(usd.win(settledUSD, 1, "5", "20"))
-	usd.do(usd.hold(uuid.New(), "130"))
+	usd.do(usd.hold(uuid.Must(uuid.NewV7()), "130"))
 	usd.do(usd.resettle(settledUSD, 2, "15"))
 	usd.do(usd.deposit("100", "second top-up in USD"))
 	usd.do(usd.hold(usdBet, "10"))
@@ -744,7 +744,7 @@ func TestCurrenciesAreIndependent(t *testing.T) {
 	}
 	others(t)
 
-	lost, won, released := uuid.New(), uuid.New(), uuid.New()
+	lost, won, released := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	// The steps run in this order, each on what the one before it left.
 	steps := []struct {
 		name             string
@@ -759,7 +759,7 @@ func TestCurrenciesAreIndependent(t *testing.T) {
 		{name: "hold for a bet that wins", call: eur.hold(won, "10"), cash: "80", hold: "10", debt: "0"},
 		{name: "win", call: eur.win(won, 1, "10", "30"), cash: "110", hold: "0", debt: "0"},
 		{name: "resettlement up", call: eur.resettle(won, 2, "50"), cash: "130", hold: "0", debt: "0"},
-		{name: "hold of all the cash", call: eur.hold(uuid.New(), "130"), cash: "0", hold: "130", debt: "0"},
+		{name: "hold of all the cash", call: eur.hold(uuid.Must(uuid.NewV7()), "130"), cash: "0", hold: "130", debt: "0"},
 		// Nothing in cash in EUR, 90 in cash in USD: the debt is in EUR.
 		{name: "resettlement down, into debt", call: eur.resettle(won, 3, "0"), cash: "0", hold: "130", debt: "-50"},
 	}
@@ -787,7 +787,7 @@ func TestCurrenciesAreIndependent(t *testing.T) {
 func TestBalanceInANewCurrencyAppearsWithMoney(t *testing.T) {
 	eur := newPlayer(t, 2)
 	usdt := eur.in("USDT")
-	betID := uuid.New()
+	betID := uuid.Must(uuid.NewV7())
 	eur.do(eur.deposit("100", "top-up in EUR"))
 	eur.do(eur.hold(betID, "10"))
 
@@ -809,7 +809,7 @@ func TestBalanceInANewCurrencyAppearsWithMoney(t *testing.T) {
 		call call
 		want error
 	}{
-		{name: "hold", call: usdt.hold(uuid.New(), "1"), want: ErrInsufficientFunds},
+		{name: "hold", call: usdt.hold(uuid.Must(uuid.NewV7()), "1"), want: ErrInsufficientFunds},
 		{name: "release", call: usdt.release(betID, "10"), want: ErrNotHeld},
 		{name: "loss", call: usdt.lose(betID, 1, "10"), want: ErrNotHeld},
 		{name: "win", call: usdt.win(betID, 1, "10", "25"), want: ErrNotHeld},

@@ -147,7 +147,7 @@ func TestServiceSettlesBetsFromKafka(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
 	tops := serviceTopics(ctx, t)
-	f := &fixture{t: t, ctx: ctx, brand: uuid.New()}
+	f := &fixture{t: t, ctx: ctx, brand: uuid.Must(uuid.NewV7())}
 	f.pool = startService(ctx, t, tops)
 	m := newMarket(2)
 	winner := f.acceptedEvent(m.selections[0], "10", "2.5")
@@ -247,7 +247,7 @@ func TestServiceTriesATemporaryFailureAgain(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
 	tops := serviceTopics(ctx, t)
-	f := &fixture{t: t, ctx: ctx, brand: uuid.New()}
+	f := &fixture{t: t, ctx: ctx, brand: uuid.Must(uuid.NewV7())}
 	f.pool = startService(ctx, t, tops)
 	m := newMarket(1)
 	bet := f.acceptedEvent(m.selections[0], "10", "2.5")

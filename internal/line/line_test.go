@@ -34,11 +34,11 @@ type match struct {
 }
 
 func newMatch() match {
-	m := match{event: uuid.New()}
+	m := match{event: uuid.Must(uuid.NewV7())}
 	for i := range m.markets {
-		m.markets[i] = uuid.New()
+		m.markets[i] = uuid.Must(uuid.NewV7())
 		for j := range m.selections[i] {
-			m.selections[i][j] = uuid.New()
+			m.selections[i][j] = uuid.Must(uuid.NewV7())
 		}
 	}
 	return m
@@ -47,7 +47,7 @@ func newMatch() match {
 // odds is an update of the feed for selection j of market i, sent at sent.
 func (m match) odds(i, j int, raw string, version int64, sent time.Time) *feedv1.OddsReceived {
 	return &feedv1.OddsReceived{
-		Envelope:    &commonv1.Envelope{EventId: uuid.NewString(), EntityVersion: version, OccurredAt: timestamppb.New(sent)},
+		Envelope:    &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: version, OccurredAt: timestamppb.New(sent)},
 		EventId:     m.event.String(),
 		MarketId:    m.markets[i].String(),
 		SelectionId: m.selections[i][j].String(),
@@ -57,7 +57,7 @@ func (m match) odds(i, j int, raw string, version int64, sent time.Time) *feedv1
 
 func (m match) result(i int) *feedv1.ResultReported {
 	return &feedv1.ResultReported{
-		Envelope: &commonv1.Envelope{EventId: uuid.NewString(), EntityVersion: 1, OccurredAt: timestamppb.New(start)},
+		Envelope: &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: 1, OccurredAt: timestamppb.New(start)},
 		EventId:  m.event.String(),
 		MarketId: m.markets[i].String(),
 	}

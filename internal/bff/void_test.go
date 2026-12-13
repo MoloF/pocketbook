@@ -22,7 +22,7 @@ import (
 func TestStaffVoidsABetOfItsBrand(t *testing.T) {
 	b := newBFF(t, options{})
 	b.throughGRPC(t)
-	betID := uuid.NewString()
+	betID := uuid.Must(uuid.NewV7()).String()
 	voided := &walletv1.VoidBetResponse{Bet: &betv1.Bet{BetId: betID, Stake: "10", Currency: "USD", Status: betv1.BetStatus_BET_STATUS_VOIDED}}
 	ofBrandB := player(b.now).as("finance")
 	ofBrandB.brands = map[string]string{"brand-b": brandB}

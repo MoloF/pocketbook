@@ -215,8 +215,16 @@ func TestOrderWithinKey(t *testing.T) {
 
 // writeEvents writes the events of the keys of one writer: number 1 of
 // every key in one transaction, then number 2 of every key in the next, and
-// so on.
+// so on. The events are made from the last number to the first, so that the
+// ids of a key fall as its numbers grow: a relay that sent by id would send
+// every key backwards.
 func writeEvents(ctx context.Context, pool *pgxpool.Pool, topic string, writer, keys, perKey int) error {
+	made := make([][]outbox.Message, perKey+1)
+	for n := perKey; n >= 1; n-- {
+		for range keys {
+			made[n] = append(made[n], outboxtest.NewEvent(int64(n)))
+		}
+	}
 	for n := 1; n <= perKey; n++ {
 		tx, err := pool.Begin(ctx)
 		if err != nil {
@@ -226,7 +234,7 @@ func writeEvents(ctx context.Context, pool *pgxpool.Pool, topic string, writer, 
 			event := outbox.Event{
 				Topic:   topic,
 				Key:     fmt.Sprintf("player-%d-%d", writer, k),
-				Message: outboxtest.NewEvent(int64(n)),
+				Message: made[n][k],
 			}
 			if err := outbox.Add(ctx, tx, event); err != nil {
 				_ = tx.Rollback(ctx)

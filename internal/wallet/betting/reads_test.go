@@ -28,8 +28,8 @@ func TestGetBet(t *testing.T) {
 	}{
 		{"of the player", &walletv1.GetBetRequest{BrandId: f.brand.String(), PlayerId: f.player.String(), BetId: bet.GetBetId()}, codes.OK},
 		{"for a member of staff of the brand", &walletv1.GetBetRequest{BrandId: f.brand.String(), BetId: bet.GetBetId()}, codes.OK},
-		{"of another player", &walletv1.GetBetRequest{BrandId: f.brand.String(), PlayerId: uuid.NewString(), BetId: bet.GetBetId()}, codes.NotFound},
-		{"of another brand", &walletv1.GetBetRequest{BrandId: uuid.NewString(), BetId: bet.GetBetId()}, codes.NotFound},
+		{"of another player", &walletv1.GetBetRequest{BrandId: f.brand.String(), PlayerId: uuid.Must(uuid.NewV7()).String(), BetId: bet.GetBetId()}, codes.NotFound},
+		{"of another brand", &walletv1.GetBetRequest{BrandId: uuid.Must(uuid.NewV7()).String(), BetId: bet.GetBetId()}, codes.NotFound},
 		{"a bet that is no UUID", &walletv1.GetBetRequest{BrandId: f.brand.String(), BetId: "7"}, codes.InvalidArgument},
 	}
 	for _, tt := range tests {
@@ -56,7 +56,7 @@ func TestListBetsPageByPage(t *testing.T) {
 		placed = append(placed, response.GetAccepted().GetBet().GetBetId())
 	}
 	// A bet of another player of the brand: only staff sees it.
-	other := uuid.New()
+	other := uuid.Must(uuid.NewV7())
 	f.setPlayer(other, 1, active, "", false)
 	f.deposit(other, "USD", "10")
 	req := f.request()
@@ -190,7 +190,7 @@ func TestBalancesAndDeposits(t *testing.T) {
 	}
 	for _, amount := range []string{"0", "-5", "five", ""} {
 		bad := proto.Clone(deposit).(*walletv1.DepositRequest)
-		bad.Amount, bad.IdempotencyKey = amount, uuid.NewString()
+		bad.Amount, bad.IdempotencyKey = amount, uuid.Must(uuid.NewV7()).String()
 		if _, err := f.client.Deposit(f.ctx, bad); status.Code(err) != codes.InvalidArgument {
 			t.Errorf("Deposit of %q = %v, want INVALID_ARGUMENT", amount, err)
 		}

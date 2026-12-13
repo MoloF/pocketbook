@@ -158,7 +158,7 @@ func (c *pendingCall) end(t *testing.T) (Operation, error) {
 // a committed one must answer as a repeat or with the refusal the committed
 // operation calls for.
 func TestCallBehindOneThatHasNotCommitted(t *testing.T) {
-	bet, other, spare := uuid.New(), uuid.New(), uuid.New()
+	bet, other, spare := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 
 	// 100 in cash, and a hold account that exists: a call that has to wait
 	// then waits for the rows of the accounts, not for an account another

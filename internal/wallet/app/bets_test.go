@@ -40,7 +40,7 @@ type market struct {
 }
 
 func newMarket() market {
-	return market{brand: uuid.New(), player: uuid.New(), selection: uuid.New()}
+	return market{brand: uuid.Must(uuid.NewV7()), player: uuid.Must(uuid.NewV7()), selection: uuid.Must(uuid.NewV7())}
 }
 
 // open publishes the selection open at 1.85 and the player active.
@@ -65,7 +65,7 @@ func (m market) bet(stake string) *walletv1.PlaceBetRequest {
 	return &walletv1.PlaceBetRequest{
 		BrandId:        m.brand.String(),
 		PlayerId:       m.player.String(),
-		IdempotencyKey: uuid.NewString(),
+		IdempotencyKey: uuid.Must(uuid.NewV7()).String(),
 		Selections:     []*betv1.BetSelection{{SelectionId: m.selection.String(), Odds: "1.85", OddsVersion: 1}},
 		Stake:          stake,
 		Currency:       "USD",
@@ -73,7 +73,7 @@ func (m market) bet(stake string) *walletv1.PlaceBetRequest {
 }
 
 func envelopeOf(version int64, brand string) *commonv1.Envelope {
-	return &commonv1.Envelope{EventId: uuid.NewString(), EntityVersion: version, BrandId: brand, OccurredAt: timestamppb.Now()}
+	return &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: version, BrandId: brand, OccurredAt: timestamppb.Now()}
 }
 
 // publish writes one event to a topic, as the owner of the topic does.
@@ -171,8 +171,8 @@ func TestServiceTakesABetAndPublishesItsEvents(t *testing.T) {
 	m := newMarket()
 	m.open(t, topics)
 	// One state of each topic that can never be kept.
-	publish(t, topics.line, "odd", &linev1.LineUpdated{Envelope: envelopeOf(1, ""), SelectionId: uuid.NewString(), Odds: "evens"})
-	publish(t, topics.players, "odd", &playerv1.PlayerUpdated{Envelope: envelopeOf(0, m.brand.String()), PlayerId: uuid.NewString()})
+	publish(t, topics.line, "odd", &linev1.LineUpdated{Envelope: envelopeOf(1, ""), SelectionId: uuid.Must(uuid.NewV7()).String(), Odds: "evens"})
+	publish(t, topics.players, "odd", &playerv1.PlayerUpdated{Envelope: envelopeOf(0, m.brand.String()), PlayerId: uuid.Must(uuid.NewV7()).String()})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -239,7 +239,7 @@ func TestServiceTakesABetAndPublishesItsEvents(t *testing.T) {
 func TestServiceTakesNoBetsBeforeItHasReadTheLine(t *testing.T) {
 	topics := newTopics(t)
 	// A topic the broker does not have: the reader never learns its ends.
-	topics.line = "no-such-topic-" + uuid.NewString()
+	topics.line = "no-such-topic-" + uuid.Must(uuid.NewV7()).String()
 	m := newMarket()
 	service := startService(t, Config{
 		TracesEndpoint:  "http://" + closedAddr(t) + "/v1/traces",

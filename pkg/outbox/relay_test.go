@@ -221,9 +221,16 @@ func TestConfirmedEventsAreMarkedAfterASendThatUsedUpItsTime(t *testing.T) {
 	t.Run("the send ran into the deadline of the iteration", func(t *testing.T) {
 		ctx := testContext(t)
 		pool := newPool(t)
+		// The events are made from the last to the first, so that their
+		// ids fall as they are written: a relay that sent by id would have
+		// the wrong ones confirmed.
+		made := make([]outbox.Message, events+1)
+		for n := events; n >= 1; n-- {
+			made[n] = outboxtest.NewEvent(int64(n))
+		}
 		var written []string
 		for n := 1; n <= events; n++ {
-			message := outboxtest.NewEvent(int64(n))
+			message := made[n]
 			written = append(written, message.GetEnvelope().GetEventId())
 			add(ctx, t, pool, "outbox.test", "player-1", message)
 		}
@@ -326,12 +333,17 @@ func TestFailedHeadIsTriedAgainAlone(t *testing.T) {
 		attempts = 6
 	)
 
+	// The head is made after the events behind it: its id is the newest,
+	// and a relay that sent by id would come to it last.
+	var behind []outbox.Message
+	for n := 1; n <= tail; n++ {
+		behind = append(behind, outboxtest.NewEvent(int64(n)))
+	}
 	head := outboxtest.NewEvent(1)
 	headID := head.GetEnvelope().GetEventId()
 	add(ctx, t, pool, away, "player-1", head)
 	var tailIDs []string
-	for n := 1; n <= tail; n++ {
-		message := outboxtest.NewEvent(int64(n))
+	for _, message := range behind {
 		tailIDs = append(tailIDs, message.GetEnvelope().GetEventId())
 		add(ctx, t, pool, "outbox.test", "player-2", message)
 	}

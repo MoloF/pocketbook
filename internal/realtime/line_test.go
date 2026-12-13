@@ -20,7 +20,7 @@ const (
 
 func state(selection, event, market, odds string, status linev1.MarketStatus, version int64) *linev1.LineUpdated {
 	return &linev1.LineUpdated{
-		Envelope:    &commonv1.Envelope{EventId: uuid.NewString(), EntityVersion: version},
+		Envelope:    &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: version},
 		SelectionId: selection, EventId: event, MarketId: market, Odds: odds, MarketStatus: status,
 	}
 }

@@ -221,7 +221,7 @@ func TestInvariantsCatchAnOperationAcrossCurrencies(t *testing.T) {
 	usd.do(usd.deposit("100", "top-up in USD"))
 	eur.wantInvariants()
 
-	forged := uuid.New()
+	forged := uuid.Must(uuid.NewV7())
 	statements := []struct {
 		sql  string
 		args []any
@@ -289,7 +289,7 @@ func TestAmountRoundTripsThroughNumeric(t *testing.T) {
 				`INSERT INTO wallet.accounts (brand_id, owner_id, kind, currency, balance, allow_negative)
 				 VALUES ($1, $2, 'round_trip', 'EUR', $3, true)
 				 RETURNING id`,
-				uuid.New(), uuid.New(), sent,
+				uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), sent,
 			).Scan(&id)
 			if err != nil {
 				t.Fatalf("store %s: %v", value, err)
@@ -324,7 +324,7 @@ func TestAmountRoundTripsThroughNumeric(t *testing.T) {
 		_, err := pool.Exec(ctx,
 			`INSERT INTO wallet.accounts (brand_id, owner_id, kind, currency, balance, allow_negative)
 			 VALUES ($1, $2, 'round_trip', 'EUR', $3, true)`,
-			uuid.New(), uuid.New(), tooLarge,
+			uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), tooLarge,
 		)
 		if sqlState(err) != numericValueOutOfRange {
 			t.Errorf("store %s: error = %v, want SQLSTATE %s, numeric field overflow", tooLarge, err, numericValueOutOfRange)

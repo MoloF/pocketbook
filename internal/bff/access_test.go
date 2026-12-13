@@ -46,7 +46,7 @@ func TestRefusalsOfAccessDiffer(t *testing.T) {
 	noSubject.subject = ""
 
 	bet := func(token string) request {
-		return request{method: http.MethodPost, path: "/bets", token: token, body: betBody, headers: map[string]string{idempotencyKeyHeader: uuid.NewString()}}
+		return request{method: http.MethodPost, path: "/bets", token: token, body: betBody, headers: map[string]string{idempotencyKeyHeader: uuid.Must(uuid.NewV7()).String()}}
 	}
 	tests := []struct {
 		name string
@@ -106,7 +106,7 @@ func TestTheBrandIsTheOneOfTheToken(t *testing.T) {
 	b := newBFF(t, options{})
 	ofBrandB := player(b.now)
 	ofBrandB.brands = map[string]string{"brand-b": brandB}
-	status, body := b.do(t, request{method: http.MethodGet, path: "/bets?brand_id=" + brandA + "&player_id=" + uuid.NewString(), token: ofBrandB.sign(t)})
+	status, body := b.do(t, request{method: http.MethodGet, path: "/bets?brand_id=" + brandA + "&player_id=" + uuid.Must(uuid.NewV7()).String(), token: ofBrandB.sign(t)})
 	if status != http.StatusOK {
 		t.Fatalf("status %d, want 200; body %s", status, body)
 	}
@@ -161,7 +161,7 @@ func TestTheChecksRunInTheirOrder(t *testing.T) {
 // allowed or 403.
 func TestEveryRoleGetsTheRightsOfItsRow(t *testing.T) {
 	b := newBFF(t, options{})
-	eventID := uuid.NewString()
+	eventID := uuid.Must(uuid.NewV7()).String()
 	routes := []struct {
 		req     request
 		allowed []string
@@ -170,11 +170,11 @@ func TestEveryRoleGetsTheRightsOfItsRow(t *testing.T) {
 		{req: request{method: http.MethodGet, path: "/catalog/events/" + eventID}, allowed: []string{"player", "support", "finance", "admin"}},
 		{req: request{method: http.MethodPost, path: "/bets", body: betBody}, allowed: []string{"player"}},
 		{req: request{method: http.MethodGet, path: "/bets"}, allowed: []string{"player", "support"}},
-		{req: request{method: http.MethodGet, path: "/bets/" + uuid.NewString()}, allowed: []string{"player", "support"}},
+		{req: request{method: http.MethodGet, path: "/bets/" + uuid.Must(uuid.NewV7()).String()}, allowed: []string{"player", "support"}},
 		{req: request{method: http.MethodGet, path: "/balance"}, allowed: []string{"player"}},
 		{req: request{method: http.MethodPost, path: "/deposits", body: `{"amount":"300","currency":"USD"}`}, allowed: []string{"player"}},
 		{req: request{method: http.MethodPost, path: "/realtime/ticket"}, allowed: []string{"player"}},
-		{req: request{method: http.MethodPost, path: "/admin/bets/" + uuid.NewString() + "/void"}, allowed: []string{"finance", "admin"}},
+		{req: request{method: http.MethodPost, path: "/admin/bets/" + uuid.Must(uuid.NewV7()).String() + "/void"}, allowed: []string{"finance", "admin"}},
 		// RM-0010: a player and its own profile; staff, support included,
 		// gets 403 on every route of /me.
 		{req: request{method: http.MethodGet, path: "/me"}, allowed: []string{"player"}},
@@ -188,7 +188,7 @@ func TestEveryRoleGetsTheRightsOfItsRow(t *testing.T) {
 			t.Run(fmt.Sprintf("%s %s as %s", route.req.method, route.req.path, role), func(t *testing.T) {
 				req := route.req
 				req.token = player(b.now).as(role).sign(t)
-				req.headers = map[string]string{idempotencyKeyHeader: uuid.NewString()}
+				req.headers = map[string]string{idempotencyKeyHeader: uuid.Must(uuid.NewV7()).String()}
 				got, body := b.do(t, req)
 				mayDo := false
 				for _, allowed := range route.allowed {

@@ -15,12 +15,12 @@ import (
 // the schema of the service, in internal/wallet/app.
 func TestTheDatabaseRefusesAWrongRow(t *testing.T) {
 	f := newFixture(t)
-	bet, player := uuid.New(), uuid.New()
+	bet, player := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	right := []string{
 		`INSERT INTO bet.bets (id, brand_id, player_id, idempotency_key, currency, stake, status, accepted_at)
 		 VALUES ('` + bet.String() + `', '` + f.brand.String() + `', '` + player.String() + `', 'k', 'USD', 10, 'accepted', now())`,
 		`INSERT INTO bet.bet_selections (bet_id, selection_id, odds, odds_version)
-		 VALUES ('` + bet.String() + `', gen_random_uuid(), 1.85, 1)`,
+		 VALUES ('` + bet.String() + `', uuidv7(), 1.85, 1)`,
 		`INSERT INTO bet.player_daily_stakes (brand_id, player_id, currency, day, staked)
 		 VALUES ('` + f.brand.String() + `', '` + player.String() + `', 'USD', current_date, 10)`,
 	}
@@ -37,7 +37,7 @@ func TestTheDatabaseRefusesAWrongRow(t *testing.T) {
 	)
 	newBet := func(key, stake, status, settledAt, voidedAt string) string {
 		return `INSERT INTO bet.bets (id, brand_id, player_id, idempotency_key, currency, stake, status, accepted_at, settled_at, voided_at)
-		 VALUES (gen_random_uuid(), '` + f.brand.String() + `', '` + player.String() + `', '` + key + `', 'USD', ` + stake + `, '` + status + `', now(), ` + settledAt + `, ` + voidedAt + `)`
+		 VALUES (uuidv7(), '` + f.brand.String() + `', '` + player.String() + `', '` + key + `', 'USD', ` + stake + `, '` + status + `', now(), ` + settledAt + `, ` + voidedAt + `)`
 	}
 	tests := []struct {
 		name      string
@@ -55,28 +55,28 @@ func TestTheDatabaseRefusesAWrongRow(t *testing.T) {
 		{"a negative stake", newBet("k9", "-1", "accepted", "NULL", "NULL"), check},
 		{"an empty key", newBet("", "10", "accepted", "NULL", "NULL"), check},
 		{"a second selection of a bet", `INSERT INTO bet.bet_selections (bet_id, selection_id, odds, odds_version)
-		 VALUES ('` + bet.String() + `', gen_random_uuid(), 2, 1)`, unique},
+		 VALUES ('` + bet.String() + `', uuidv7(), 2, 1)`, unique},
 		{"odds of one", `INSERT INTO bet.bet_selections (bet_id, selection_id, odds, odds_version)
-		 VALUES ('` + uuid.NewString() + `', gen_random_uuid(), 1, 1)`, check},
+		 VALUES ('` + uuid.Must(uuid.NewV7()).String() + `', uuidv7(), 1, 1)`, check},
 		{"odds version zero", `INSERT INTO bet.bet_selections (bet_id, selection_id, odds, odds_version)
-		 VALUES ('` + uuid.NewString() + `', gen_random_uuid(), 2, 0)`, check},
+		 VALUES ('` + uuid.Must(uuid.NewV7()).String() + `', uuidv7(), 2, 0)`, check},
 		{"a selection of no bet", `INSERT INTO bet.bet_selections (bet_id, selection_id, odds, odds_version)
-		 VALUES ('` + uuid.NewString() + `', gen_random_uuid(), 2, 1)`, "23503"},
+		 VALUES ('` + uuid.Must(uuid.NewV7()).String() + `', uuidv7(), 2, 1)`, "23503"},
 		{"a projection of version zero", `INSERT INTO bet.player_projection (player_id, brand_id, status, version)
-		 VALUES (gen_random_uuid(), gen_random_uuid(), 'active', 0)`, check},
+		 VALUES (uuidv7(), uuidv7(), 'active', 0)`, check},
 		{"a negative daily limit", `INSERT INTO bet.player_projection (player_id, brand_id, status, daily_stake, version)
-		 VALUES (gen_random_uuid(), gen_random_uuid(), 'active', -1, 1)`, check},
+		 VALUES (uuidv7(), uuidv7(), 'active', -1, 1)`, check},
 		{"a second row of a day", `INSERT INTO bet.player_daily_stakes (brand_id, player_id, currency, day, staked)
 		 VALUES ('` + f.brand.String() + `', '` + player.String() + `', 'USD', current_date, 5)`, unique},
 		{"a day staked below zero", `UPDATE bet.player_daily_stakes SET staked = staked - 11 WHERE player_id = '` + player.String() + `'`, check},
 		{"a bet in no currency", `INSERT INTO bet.bets (id, brand_id, player_id, idempotency_key, currency, stake, status, accepted_at)
-		 VALUES (gen_random_uuid(), '` + f.brand.String() + `', '` + player.String() + `', 'k10', '', 10, 'accepted', now())`, check},
+		 VALUES (uuidv7(), '` + f.brand.String() + `', '` + player.String() + `', 'k10', '', 10, 'accepted', now())`, check},
 		{"a bet of the zero brand", `INSERT INTO bet.bets (id, brand_id, player_id, idempotency_key, currency, stake, status, accepted_at)
-		 VALUES (gen_random_uuid(), '` + zero + `', '` + player.String() + `', 'k11', 'USD', 10, 'accepted', now())`, check},
+		 VALUES (uuidv7(), '` + zero + `', '` + player.String() + `', 'k11', 'USD', 10, 'accepted', now())`, check},
 		{"a bet of the zero player", `INSERT INTO bet.bets (id, brand_id, player_id, idempotency_key, currency, stake, status, accepted_at)
-		 VALUES (gen_random_uuid(), '` + f.brand.String() + `', '` + zero + `', 'k12', 'USD', 10, 'accepted', now())`, check},
+		 VALUES (uuidv7(), '` + f.brand.String() + `', '` + zero + `', 'k12', 'USD', 10, 'accepted', now())`, check},
 		{"a bet on the zero selection", `INSERT INTO bet.bet_selections (bet_id, selection_id, odds, odds_version)
-		 VALUES ('` + uuid.NewString() + `', '` + zero + `', 2, 1)`, check},
+		 VALUES ('` + uuid.Must(uuid.NewV7()).String() + `', '` + zero + `', 2, 1)`, check},
 		{"a day in no currency", `INSERT INTO bet.player_daily_stakes (brand_id, player_id, currency, day, staked)
 		 VALUES ('` + f.brand.String() + `', '` + player.String() + `', '', current_date, 1)`, check},
 		{"a day of the zero player", `INSERT INTO bet.player_daily_stakes (brand_id, player_id, currency, day, staked)
@@ -84,13 +84,13 @@ func TestTheDatabaseRefusesAWrongRow(t *testing.T) {
 		{"a day of the zero brand", `INSERT INTO bet.player_daily_stakes (brand_id, player_id, currency, day, staked)
 		 VALUES ('` + zero + `', '` + player.String() + `', 'USD', current_date, 1)`, check},
 		{"a projection in an empty currency", `INSERT INTO bet.player_projection (player_id, brand_id, status, currency, version)
-		 VALUES (gen_random_uuid(), gen_random_uuid(), 'active', '', 1)`, check},
+		 VALUES (uuidv7(), uuidv7(), 'active', '', 1)`, check},
 		{"a projection without a status", `INSERT INTO bet.player_projection (player_id, brand_id, status, version)
-		 VALUES (gen_random_uuid(), gen_random_uuid(), '', 1)`, check},
+		 VALUES (uuidv7(), uuidv7(), '', 1)`, check},
 		{"a projection of the zero player", `INSERT INTO bet.player_projection (player_id, brand_id, status, version)
-		 VALUES ('` + zero + `', gen_random_uuid(), 'active', 1)`, check},
+		 VALUES ('` + zero + `', uuidv7(), 'active', 1)`, check},
 		{"a projection of the zero brand", `INSERT INTO bet.player_projection (player_id, brand_id, status, version)
-		 VALUES (gen_random_uuid(), '` + zero + `', 'active', 1)`, check},
+		 VALUES (uuidv7(), '` + zero + `', 'active', 1)`, check},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

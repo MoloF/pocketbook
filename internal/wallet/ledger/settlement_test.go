@@ -104,7 +104,7 @@ func TestSettlementMovesMoney(t *testing.T) {
 			name: "the winnings are spent: the cash gives what it has, the rest is debt",
 			settle: func(p *player, betID uuid.UUID) {
 				p.do(p.win(betID, 1, "10", "25"))
-				p.do(p.hold(uuid.New(), "110"))
+				p.do(p.hold(uuid.Must(uuid.NewV7()), "110"))
 				p.do(p.resettle(betID, 2, "0"))
 			},
 			cash: "0", hold: "110", debt: "-20", house: "10",
@@ -114,7 +114,7 @@ func TestSettlementMovesMoney(t *testing.T) {
 			name: "the cash is empty: all of it is debt",
 			settle: func(p *player, betID uuid.UUID) {
 				p.do(p.win(betID, 1, "10", "25"))
-				p.do(p.hold(uuid.New(), "115"))
+				p.do(p.hold(uuid.Must(uuid.NewV7()), "115"))
 				p.do(p.resettle(betID, 2, "0"))
 			},
 			cash: "0", hold: "115", debt: "-25", house: "10",
@@ -126,7 +126,7 @@ func TestSettlementMovesMoney(t *testing.T) {
 			name: "a payout after a debt goes to the cash, the debt stays",
 			settle: func(p *player, betID uuid.UUID) {
 				p.do(p.win(betID, 1, "10", "25"))
-				p.do(p.hold(uuid.New(), "115"))
+				p.do(p.hold(uuid.Must(uuid.NewV7()), "115"))
 				p.do(p.resettle(betID, 2, "0"))
 				p.do(p.resettle(betID, 3, "25"))
 			},
@@ -139,7 +139,7 @@ func TestSettlementMovesMoney(t *testing.T) {
 			name: "a second resettlement down adds to the debt",
 			settle: func(p *player, betID uuid.UUID) {
 				p.do(p.win(betID, 1, "10", "25"))
-				p.do(p.hold(uuid.New(), "115"))
+				p.do(p.hold(uuid.Must(uuid.NewV7()), "115"))
 				p.do(p.resettle(betID, 2, "20"))
 				p.do(p.resettle(betID, 3, "0"))
 			},
@@ -190,7 +190,7 @@ func TestSettlementMovesMoney(t *testing.T) {
 			name: "void after spent winnings: the cash gives what it has, the rest is debt",
 			settle: func(p *player, betID uuid.UUID) {
 				p.do(p.win(betID, 1, "10", "25"))
-				p.do(p.hold(uuid.New(), "110"))
+				p.do(p.hold(uuid.Must(uuid.NewV7()), "110"))
 				p.do(p.void(betID))
 			},
 			cash: "0", hold: "110", debt: "-10", house: "0",
@@ -213,7 +213,7 @@ func TestSettlementMovesMoney(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p := newPlayer(t, 2)
-			betID := uuid.New()
+			betID := uuid.Must(uuid.NewV7())
 			p.do(p.deposit("100", "hundred"))
 			p.do(p.hold(betID, "10"))
 
@@ -408,7 +408,7 @@ func TestWrongStatesAreRefused(t *testing.T) {
 			wrong: func(p *player, betID uuid.UUID) call {
 				other := p.another()
 				other.do(other.deposit("50", "top-up of the other player"))
-				other.do(other.hold(uuid.New(), "5"))
+				other.do(other.hold(uuid.Must(uuid.NewV7()), "5"))
 				return other.resettle(betID, 2, "40")
 			},
 			want: ErrNotSettled,
@@ -417,10 +417,10 @@ func TestWrongStatesAreRefused(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p := newPlayer(t, 2)
-			betID := uuid.New()
+			betID := uuid.Must(uuid.NewV7())
 			p.do(p.deposit("100", "hundred"))
 			p.do(p.hold(betID, "10"))
-			p.do(p.hold(uuid.New(), "10"))
+			p.do(p.hold(uuid.Must(uuid.NewV7()), "10"))
 			tt.before(p, betID)
 			wrong := tt.wrong(p, betID)
 			cash, hold := p.balance(p.account(accountCash)), p.balance(p.account(accountHold))
@@ -444,7 +444,7 @@ func TestWrongStatesAreRefused(t *testing.T) {
 func inUSD(p *player) *player {
 	usd := p.in("USD")
 	usd.do(usd.deposit("100", "top-up in USD"))
-	usd.do(usd.hold(uuid.New(), "50"))
+	usd.do(usd.hold(uuid.Must(uuid.NewV7()), "50"))
 	return usd
 }
 
@@ -454,7 +454,7 @@ func inUSD(p *player) *player {
 // nothing.
 func TestResettlementByTheSameVersionMovesNothing(t *testing.T) {
 	p := newPlayer(t, 2)
-	betID := uuid.New()
+	betID := uuid.Must(uuid.NewV7())
 	p.do(p.deposit("100", "hundred"))
 	p.do(p.hold(betID, "10"))
 	p.do(p.win(betID, 1, "10", "25"))
@@ -473,7 +473,7 @@ func TestResettlementByTheSameVersionMovesNothing(t *testing.T) {
 // rows whoever inserts them.
 func TestDatabaseRefusesWrongRows(t *testing.T) {
 	p := newPlayer(t, 2)
-	released, lost, won := uuid.New(), uuid.New(), uuid.New()
+	released, lost, won := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	p.do(p.deposit("100", "hundred"))
 	for _, betID := range []uuid.UUID{released, lost, won} {
 		p.do(p.hold(betID, "10"))
@@ -507,7 +507,7 @@ func TestDatabaseRefusesWrongRows(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := p.pool.Exec(p.ctx,
 				`INSERT INTO wallet.ledger_tx (id, idempotency_key, kind, bet_id) VALUES ($1, $2, $3, $4)`,
-				uuid.New(), tt.key, tt.kind, tt.betID,
+				uuid.Must(uuid.NewV7()), tt.key, tt.kind, tt.betID,
 			)
 			if sqlState(err) != uniqueViolation {
 				t.Errorf("error = %v, want SQLSTATE %s: a unique index refuses the row", err, uniqueViolation)
@@ -527,13 +527,13 @@ func TestDatabaseRefusesWrongRows(t *testing.T) {
 	}{
 		{name: "a resettlement by a new version", key: "settle:" + won.String() + ":3", kind: "resettlement", betID: won},
 		{name: "a resettlement of a lost bet", key: "settle:" + lost.String() + ":2", kind: "resettlement", betID: lost},
-		{name: "a hold of another bet", key: "hold:" + uuid.NewString(), kind: "hold", betID: uuid.New()},
+		{name: "a hold of another bet", key: "hold:" + uuid.Must(uuid.NewV7()).String(), kind: "hold", betID: uuid.Must(uuid.NewV7())},
 	}
 	for _, tt := range allowed {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := p.pool.Exec(p.ctx,
 				`INSERT INTO wallet.ledger_tx (id, idempotency_key, kind, bet_id) VALUES ($1, $2, $3, $4)`,
-				uuid.New(), tt.key, tt.kind, tt.betID,
+				uuid.Must(uuid.NewV7()), tt.key, tt.kind, tt.betID,
 			)
 			if err != nil {
 				t.Errorf("the row was refused: %v", err)

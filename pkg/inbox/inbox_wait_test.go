@@ -52,7 +52,7 @@ func TestCopyWaitsForTheDeliveryInFlight(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			eventID := uuid.New()
+			eventID := uuid.Must(uuid.NewV7())
 
 			// The first delivery: the event recorded, its change made, the
 			// transaction still open.

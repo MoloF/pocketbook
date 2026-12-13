@@ -27,7 +27,7 @@ import (
 func TestTheCatalogIsReadFromRedis(t *testing.T) {
 	b := newBFF(t, options{})
 	ctx := context.Background()
-	first, second, gone := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	first, second, gone := uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String()
 	writeCatalog(ctx, t, []string{first, gone, second}, map[string]*linev1.CatalogEvent{
 		first:  {EventId: first, Markets: []*linev1.CatalogEvent_Market{{MarketId: "m-1", Status: linev1.MarketStatus_MARKET_STATUS_OPEN, SelectionIds: []string{"s-1", "s-2"}}}},
 		second: {EventId: second},
@@ -112,7 +112,7 @@ func TestWithoutRedisBetsPassAndTheCatalogIs503(t *testing.T) {
 
 	// More than the limit: none of them is counted, so none is refused.
 	for i := range 25 {
-		if status, body := b.do(t, request{method: http.MethodPost, path: "/bets", token: token, body: betBody, headers: map[string]string{idempotencyKeyHeader: uuid.NewString()}}); status != http.StatusCreated {
+		if status, body := b.do(t, request{method: http.MethodPost, path: "/bets", token: token, body: betBody, headers: map[string]string{idempotencyKeyHeader: uuid.Must(uuid.NewV7()).String()}}); status != http.StatusCreated {
 			t.Fatalf("bet %d: status %d, want 201; body %s", i+1, status, body)
 		}
 	}
@@ -125,7 +125,7 @@ func TestWithoutRedisBetsPassAndTheCatalogIs503(t *testing.T) {
 	if status, body := b.do(t, request{method: http.MethodGet, path: "/catalog/events", token: token}); status != http.StatusServiceUnavailable {
 		t.Errorf("GET /catalog/events: status %d, want 503; body %s", status, body)
 	}
-	if status, body := b.do(t, request{method: http.MethodGet, path: "/catalog/events/" + uuid.NewString(), token: token}); status != http.StatusServiceUnavailable {
+	if status, body := b.do(t, request{method: http.MethodGet, path: "/catalog/events/" + uuid.Must(uuid.NewV7()).String(), token: token}); status != http.StatusServiceUnavailable {
 		t.Errorf("GET /catalog/events/{id}: status %d, want 503; body %s", status, body)
 	}
 }

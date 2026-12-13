@@ -254,7 +254,7 @@ func TestReadBetRowsReadsTheMoneyOfTheLedger(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			brand, player := uuid.New(), uuid.New()
+			brand, player := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 			house := uuid.MustParse("00000000-0000-0000-0000-000000000001")
 			accounts := map[string]int64{}
 			for _, kind := range []string{"cash", "hold", "debt", "house_bets"} {
@@ -272,7 +272,7 @@ func TestReadBetRowsReadsTheMoneyOfTheLedger(t *testing.T) {
 			}
 			operation := func(kind string, bet uuid.UUID, entries ...ledgerEntry) {
 				t.Helper()
-				tx := uuid.New()
+				tx := uuid.Must(uuid.NewV7())
 				exec(`INSERT INTO wallet.ledger_tx (id, idempotency_key, kind, bet_id) VALUES ($1, $2, $3, $4)`, tx, tx.String(), kind, bet)
 				for _, e := range entries {
 					exec(`INSERT INTO wallet.ledger_entries (tx_id, account_id, amount) VALUES ($1, $2, $3::numeric)`, tx, accounts[e.account], e.amount)
@@ -280,7 +280,7 @@ func TestReadBetRowsReadsTheMoneyOfTheLedger(t *testing.T) {
 			}
 			bet := func(status string, settled bool, resultVersion int64, payout string) uuid.UUID {
 				t.Helper()
-				id := uuid.New()
+				id := uuid.Must(uuid.NewV7())
 				exec(`
 					INSERT INTO bet.bets (id, brand_id, player_id, idempotency_key, currency, stake, status, accepted_at,
 					                      settled_at, voided_at, outcome, result_version, payout)
