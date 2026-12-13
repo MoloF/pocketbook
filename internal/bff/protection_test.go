@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -230,4 +231,41 @@ func (h holdingPlayer) FindPlayer(ctx context.Context, in *playerv1.FindPlayerRe
 		return nil, status.FromContextError(ctx.Err()).Err()
 	}
 	return h.fakePlayer.FindPlayer(ctx, in, opts...)
+}
+
+// Round 4 of T-0015 (the owner's measure of the goroutines): BFF counts the
+// requests it is serving, with a token or without, in bff_requests_in_flight,
+// which the soak takes from its goroutines before it judges their slope. The
+// gauge falls back to zero once they are answered.
+func TestTheRequestsInFlightAreCounted(t *testing.T) {
+	b := newBFF(t, options{cfg: func(c *Config) { c.MaxInFlight, c.OpenMaxInFlight = 4, 4 }})
+	b.wallet.answer("GetBalance", &walletv1.GetBalanceResponse{}, nil)
+	hold := make(chan struct{})
+	walletEntered, playerEntered := make(chan struct{}, 1), make(chan struct{}, 1)
+	b.api.wallet = holdingWallet{fakeWallet: b.wallet, entered: walletEntered, hold: hold}
+	b.api.players = holdingPlayer{fakePlayer: b.player, entered: playerEntered, hold: hold}
+	if got := testutil.ToFloat64(b.api.requestsInFlight); got != 0 {
+		t.Fatalf("bff_requests_in_flight before any request = %v, want 0", got)
+	}
+
+	var group sync.WaitGroup
+	release := sync.OnceFunc(func() { close(hold) })
+	defer group.Wait()
+	defer release()
+	group.Go(func() {
+		b.do(t, request{method: http.MethodGet, path: "/balance", token: player(b.now).sign(t), within: 10 * time.Second})
+	})
+	group.Go(func() {
+		b.do(t, request{method: http.MethodPost, path: "/signin", body: signInBodyOf("held@example.test", "a password"), within: 10 * time.Second})
+	})
+	<-walletEntered
+	<-playerEntered
+	if got := testutil.ToFloat64(b.api.requestsInFlight); got != 2 {
+		t.Fatalf("bff_requests_in_flight while two requests are served = %v, want 2", got)
+	}
+	release()
+	group.Wait()
+	if got := testutil.ToFloat64(b.api.requestsInFlight); got != 0 {
+		t.Fatalf("bff_requests_in_flight after the answers = %v, want 0", got)
+	}
 }
