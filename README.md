@@ -605,10 +605,16 @@ endpoint through `BFF_KEYCLOAK_SIGNIN_CLIENT_ID` (`pocketbook-bff-signin`) and
 connections at the most. BFF refuses to start when the calls of its longest request do
 not fit, one after another, each to its own deadline, into the deadline of a request.
 `POST /signup` makes one call of Redis, the limit of its address (`BFF_REDIS_TIMEOUT`,
-1 s); two of player-service, `Register` and `FinishRegistration`; and seven of Keycloak:
-a token and the organization of the brand, then a token, the user, its search and its
-password when a repeat finds it made, and the membership of the brand: 1 + 2 × 1 +
-7 × 0.75 = 8.25 of 9.5 s. `POST /signin` makes three of
+1 s); three of player-service, `Register`, `RecordLogin` and `FinishRegistration`; and
+seven of Keycloak: a token and the organization of the brand, then a token, the user, its
+search and its password when a repeat finds it made with no id recorded, and the
+membership of the brand: 1 + 3 × 1 + 7 × 0.75 = 9.25 of 9.5 s. That is at most 7 calls
+of Keycloak, and 8 in a rare recovery: a recorded user the realm no longer has (404 to its
+new password), made anew, 409 because the realm has another user of its name, then its
+search, its password and the membership. The budget stays 7: when every call takes its whole timeout, the deadline of
+the request cuts that last call, the client gets 503 `SIGNUP_NOT_FINISHED`, and the repeat
+with the same `Idempotency-Key` finishes, since the id the search found is recorded
+before the membership. `POST /signin` makes three of
 Redis, one of player-service and one of Keycloak. The 2 s of `BFF_PLAYER_TIMEOUT` and
 `BFF_KEYCLOAK_TIMEOUT` before round 3 of the stage no longer fit: a `.env` made before
 it takes the values of `.env.example`.
@@ -1103,13 +1109,13 @@ holds the last two (`bff-no-kafka`, `bff-no-postgres` in `.golangci.yml`).
 | `POST /deposits` | player, `BFF_PROFILE=dev` only | `Deposit`, the test top-up of the stand |
 | `POST /realtime/ticket` | player | A ticket of realtime-service for 30 s |
 
-| `POST /signup` | anybody, no token, `Idempotency-Key` | `{"brand_id", "full_name", "email", "currency", "password"}`: the brand in the realm, a new `player_id`, a UUID v7, `Register` in player-service, the login in Keycloak, `FinishRegistration`; 201 with the profile |
+| `POST /signup` | anybody, no token, `Idempotency-Key` | `{"brand_id", "full_name", "email", "currency", "password"}`: the brand in the realm, a new `player_id`, a UUID v7, `Register` in player-service, the login in Keycloak, `RecordLogin` with the link to its user, `FinishRegistration`; 201 with the profile |
 | `POST /signin` | anybody, no token | `{"brand_id", "email", "password"}`: `FindPlayer` by the blind index, then the realm signs the `player_id` in; 200 with `access_token` and `refresh_token` |
 | `POST /token/refresh` | anybody, no token | `{"refresh_token"}`: the realm renews both tokens; 200 as `POST /signin` |
 | `GET /me` | player | `GetProfile`, written to the journal of player-service |
 | `PUT /me/limits` | player | `SetLimits`: `{"daily_stake": "150"}`, an empty string for no limit |
 | `POST /me/kyc` | player | `SubmitKyc`, the stub: `{"document_number"}` |
-| `DELETE /me` | player | `Erase`, then the user is removed from Keycloak; 204 |
+| `DELETE /me` | player | `Erase`, then the user is removed from Keycloak by the link `Erase` answers; 204 |
 
 The void of a bet came with settlement, `/me`, `/signup`, `/signin` and
 `/token/refresh` with player-service. **Keycloak keeps no personal data of a player**
@@ -1135,6 +1141,29 @@ player-service finds a player by its email only once its registration is finishe
 the repeat makes it a member and finishes it. BFF never removes a login it made: two
 repeats of one sign-up may run at once, and a removal by one of them would take the login
 the other has just finished the registration with.
+
+**BFF reaches a login by its id, not by a search.** As soon as Keycloak answers the
+`Location` of a new user, before its membership, BFF records the link of the player to
+that user in player-service (`RecordLogin`): the table `player.player_logins`, the
+`player_id`, the `issuer` (the realm, `BFF_OIDC_ISSUER`) and the `user_id`, unique by
+issuer and user, and no personal data. The link is player-service's, not the realm's,
+because Keycloak is infrastructure that may be replaced. A repeat of the sign-up gets
+the link with its registration and sets the password of that user; `Erase` answers it,
+an erased player keeps it, and `DELETE /me` deletes that user. A link to another realm
+than the one of BFF is not used. Keycloak cannot be given the id: 26.8.2 answers 201 to
+a `POST /users` with an `id` and makes the user with an id of its own, and the partial
+import that keeps a given id needs rights the account of BFF does not have (403). The search of
+users by their name is the one call of the admin API the fine-grained permissions make
+slow: about 70 ms on a laptop whatever the number of players (120, 600 and 1200 alike),
+against 4–5 ms with `view-users`, and it timed out at 750 ms on a runner of CI. A thread
+dump during a burst of searches shows why: each search evaluates the permissions anew
+(`AdminPermissionsSchema.applyAuthorizationFilters`, then `findDependentPolicies` of the
+user and role policies, each a query of the store), whatever the user searched for; a
+`GET` or a `DELETE` of a user by its id takes 6–11 ms. The search stays only for a login
+whose link a failure between its making and `RecordLogin` left unrecorded; BFF logs it at
+WARN with the `player_id`. A linked user the realm no longer has is a login to make
+anew. The account keeps its narrow rights: `view-users` would make the search fast and
+let it read the staff.
 
 **The sign-in gives a token pair.** `POST /signin` asks player-service for the player of
 the email in the brand, among the finished registrations, and signs that `player_id` in
@@ -1176,9 +1205,9 @@ none.
 A refusal of player-service keeps its reason as the code: 409 `EMAIL_TAKEN`, 404
 `NOT_FOUND` for a player with no profile. `POST /signup` tells whether an email has a
 player in the brand by its 409, as any sign-up without a confirmation of the email does.
-`DELETE /me` erases the player first and removes its login after, found by its user
-name: a failure leaves a login that can still sign in and repeat the request, never an
-account that cannot. A realm that fails answers 503 `ACCOUNT_NOT_REMOVED`, the repeat
+`DELETE /me` erases the player first and removes its login after, by the link `Erase`
+answers, or by a search of its user name when none was recorded: a failure leaves a
+login that can still sign in and repeat the request, never an account that cannot. A realm that fails answers 503 `ACCOUNT_NOT_REMOVED`, the repeat
 erases again without an event and takes a user that is not there for success, while a
 realm that is not there, a wrong `BFF_KEYCLOAK_ADMIN_URL`, is a failure. The answers of
 `/me`, `/signup`, `/signin` and `/token/refresh`, the refusals of the guard and of the
@@ -1301,7 +1330,8 @@ the player signs up: the player of the realm file never did, and its bets are re
   permission of the client `admin-permissions` lets it `view`, `view-members`,
   `manage-members` and `manage-membership` of the group `/players`, whose id the realm
   file fixes, and the role `query-users` lets it search — the search finds only what it
-  may view. It makes a user only straight into `/players`, finds, gives a password to and
+  may view, and is slow for it (about 70 ms), so BFF reaches a login by the link
+  player-service recorded and searches only when none was. It makes a user only straight into `/players`, finds, gives a password to and
   removes only members of `/players`, and cannot map a role, impersonate, move a user to
   another group or touch the staff: a probe of the stand answered 403 to each of those
   and 2xx to the calls of BFF. `GET` of the realm itself answers its name and three
@@ -1572,6 +1602,7 @@ part of another service (`player-own-internal-only` and `player-no-redis` in
 | `player.players` | A player: status, KYC status, currency, daily limit, version, and its name, email and document as ciphertexts; an erased player keeps its row as a tombstone without a ciphertext |
 | `player.player_keys` | The data key of a live player, wrapped by the master key: 61 bytes |
 | `player.player_index` | The blind index of the email, `UNIQUE (brand_id, email_hmac)`: one address a brand |
+| `player.player_logins` | The link of a player to its user in the identity provider: `issuer`, the realm, and `user_id`, `UNIQUE (issuer, user_id)`; no personal data, kept after the erasure |
 | `player.access_audit` | Every read of personal data: whose, who, the role, the purpose, the trace and when |
 
 **The keys** (`pkg/pii`, DEC-100141). Two secrets of the environment, `PLAYER_MASTER_KEY`
@@ -1597,6 +1628,13 @@ other services know.
   `PLAYER_SIGNUP_TTL`, that one is erased as `Erase` does and the email registered anew;
   held otherwise, `ALREADY_EXISTS` `EMAIL_TAKEN`. A `player_id` that is registered gets
   `ALREADY_EXISTS` `PLAYER_EXISTS`, an erased one `FAILED_PRECONDITION` `PLAYER_ERASED`.
+- `RecordLogin` (`POST /signup`, as soon as BFF has made the user, before its
+  membership): the `Login` of the player, `issuer` and `user_id`, a row of
+  `player_logins` and no personal data; another link of the player replaces it. A repeat
+  of an unfinished registration answers it with its profile (`login` of
+  `RegisterResponse`). An erased player, or one that is not there, `NOT_FOUND`; a user
+  linked to another player, `ALREADY_EXISTS`; an issuer that is not a URL or an empty
+  user, `INVALID_ARGUMENT`.
 - `FinishRegistration` (`POST /signup`, once BFF has made the login): `login_made_at` set
   and the hash of the key cleared; from then on the player is found by its email. A
   finished registration gets the same empty answer; an erased player, or one that is not
@@ -1613,7 +1651,8 @@ other services know.
   no event: other services do not know the status.
 - `Erase` (`DELETE /me`): the key and the index deleted, the ciphertexts cleared, the row
   kept as a tombstone, the next version and `PlayerUpdated` with `deleted`
-  (DEC-100142). Again: the same empty answer, no event. A player that never registered
+  (DEC-100142). It answers the `login` of the player, kept after the erasure, whose user
+  BFF removes from the realm; none when none was recorded. Again: the same answer, no event. A player that never registered
   gets a tombstone of version 1 and its event, so that a later `Register` is refused.
   `BLOCKED` is never set: no method of the contract sets it.
 
@@ -1992,7 +2031,14 @@ player-service, and the harness writes nothing to `player.events` (DEC-100143):
   realtime-service and the users of k6 sign up through BFF, `POST /signup` with an
   `Idempotency-Key`, with a name, an email and a document that hold the marker of the run,
   a random token the harness never prints, and a password of 32 characters, and sign in
-  by their emails through `POST /signin`. Each must then have in the realm a login of
+  by their emails through `POST /signin`. A sign-up or an erasure BFF answers 503 is
+  repeated as a client repeats it: five tries at the most, 250 ms after the first and
+  twice as long each time up to 4 s, the sign-up with its Idempotency-Key; the report
+  counts the repeats apart, and only a last answer that fails is an error of the run.
+  The repeats have a budget of their own in the soak, `player_signup_retries` and
+  `player_erase_retries`, 3 each a run: the worst run measured repeated none, a floor of
+  3 lets a rare transient of a slow runner of CI pass, and a stand that answers 503 to
+  many sign-ups or erasures still fails, though every one of them ends in a success. Each must then have in the realm a login of
   its `player_id` with no email, no name and no attribute (the admin API), sign in by its
   email through `POST /signin` to a token of its `player_id`, and submit its document
   (`POST /me/kyc`). A wrong password and an email of nobody must get the same refusal.
@@ -2402,7 +2448,9 @@ every 30 s of the last two thirds of the run, with the budget of 1 a minute, as 
 decided: a request in flight lifts a sample, never the minimum of 30 s, while a goroutine
 left behind lifts every minimum after it. BFF counts its requests in flight in
 `bff_requests_in_flight`, which the soak takes from its goroutines before the minimum; the
-peaks stay judged on the samples themselves.
+peaks stay judged on the samples themselves. Only whole windows of 30 s count, six in a soak
+of five minutes, from 100 to 280 s: a shorter last one holds fewer samples, so a higher
+minimum, and lifted a flat count of CI run 49045721503 to 1.043 a minute.
 
 **`/metrics` is never compressed** (`pkg/obs`, `DisableCompression`): its scrapes are local,
 Prometheus of the stand and the soak, and the gzip writer of a scrape, about 1.5 MiB, was
