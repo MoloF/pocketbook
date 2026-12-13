@@ -43,6 +43,11 @@ type api struct {
 	overloaded     prometheus.Counter
 	openInFlight   chan struct{}
 	openOverloaded prometheus.Counter
+	// requestsInFlight is the gauge of the requests being served, the slots
+	// of both limits taken: the soak takes them from the goroutines of BFF
+	// before it judges their slope, since every request holds goroutines
+	// for as long as it is served.
+	requestsInFlight prometheus.GaugeFunc
 }
 
 // newAPI returns the API over its dependencies: the clients of
@@ -51,7 +56,7 @@ type api struct {
 // of the tickets. now is the clock of the tokens, of the counters and of the
 // tickets.
 func newAPI(cfg Config, w wallet, p players, users accounts, client *redis.Client, keys oidc.KeySet, tickets *ticket.Signer, now func() time.Time, logger *slog.Logger, watchdog *obs.Watchdog) *api {
-	return &api{
+	a := &api{
 		cfg:       cfg,
 		auth:      newAuthenticator(cfg.Issuer, cfg.Audience, keys, now),
 		limiter:   newRateLimiter(client, cfg.RedisTimeout, cfg.RateLimitPerSecond, now, logger),
@@ -76,12 +81,17 @@ func newAPI(cfg Config, w wallet, p players, users accounts, client *redis.Clien
 			Help: "Requests of the routes without a token answered 503 at once: BFF was serving BFF_OPEN_MAX_IN_FLIGHT of them already.",
 		}),
 	}
+	a.requestsInFlight = prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "bff_requests_in_flight",
+		Help: "Requests being served: the places of BFF_MAX_IN_FLIGHT and of BFF_OPEN_MAX_IN_FLIGHT taken.",
+	}, func() float64 { return float64(len(a.inFlight) + len(a.openInFlight)) })
+	return a
 }
 
 func (a *api) collectors() []prometheus.Collector {
 	collectors := append(a.limiter.collectors(), a.ipLimiter.collectors()...)
 	collectors = append(collectors, a.lockout.collectors()...)
-	return append(collectors, a.overloaded, a.openOverloaded)
+	return append(collectors, a.overloaded, a.openOverloaded, a.requestsInFlight)
 }
 
 // handler serves a request of a caller that may do its operation.
