@@ -98,6 +98,11 @@ answer. What works:
 - Go 1.27.5. Any Go from 1.21 on works too: it downloads the toolchain `go.mod` names.
 - Docker Engine 25 or newer with the Compose plugin (Docker Desktop or OrbStack on macOS).
 - `make`, `curl`, `unzip` and `git`.
+- For the web layer (`web/`, stage 11): Node 26.15.0, the version of `web/.nvmrc` (`nvm use`
+  in `web/`), and pnpm; pnpm runs the version `web/package.json` names. `make lint` and
+  `make test` install its packages from `web/pnpm-lock.yaml`, and stop with the command
+  to switch when Node is of another major version than `web/.nvmrc`. `make e2e` needs the browser
+  of Playwright once: `pnpm --dir web/e2e exec playwright install chromium`.
 
 Nothing else is installed by hand. The linters, buf with its two Go plugins, sqlc, goose,
 k6, kind, tflint and Terraform are pinned in the `Makefile`; `make` puts them into `./bin`
@@ -142,14 +147,15 @@ something already answers there, so a service started by hand has to be stopped 
 
 | Command | What it does |
 | --- | --- |
-| `make up` | Starts the local stand, declares its Kafka topics, then applies the migrations with `make migrate`. Returns 0 only when all ten containers are ready, the thirteen topics are as declared and the migrations of both services are applied. See [Topics](#topics) and [PgBouncer](#pgbouncer-and-the-limits-of-the-connections). |
+| `make up` | Starts the local stand, declares its Kafka topics, then applies the migrations with `make migrate`. Returns 0 only when all eleven containers are ready, web-proxy among them, the thirteen topics are as declared and the migrations of both services are applied. See [Topics](#topics) and [PgBouncer](#pgbouncer-and-the-limits-of-the-connections). |
 | `make down` | Removes the containers of the stand, their data and its network. |
-| `make test` | Generates the Go code of the contracts into `gen/` and the code of the SQL queries, then `go test -race ./...`. Needs Docker. See [Tests](#tests). |
-| `make lint` | Generates the same code; then golangci-lint with the import boundaries, a proof that every fixture breaking a boundary is rejected, a proof that every call that builds money from a float or turns it into one is rejected, a proof that every generator of `github.com/google/uuid` but `uuid.NewV7` and `uuid.NewV7FromReader` is rejected (`testdata/uuidv7`, tests included in the rule), and a check that no `*.sql` or `*.go` file of the repository outside `testdata/` (tracked or new, as `git grep --untracked` reads them) makes a UUID with `gen_random_uuid`, `uuidv4`, `uuid_generate_v*` or the `uuid-ossp` extension, with its proof in `testdata/uuidsql` (identifiers are UUID v7: `uuidv7()` in SQL); then `terraform fmt -check`, `terraform validate` and tflint for `infra/`. |
+| `make test` | Generates the Go code of the contracts into `gen/` and the code of the SQL queries, then `go test -race ./...`, then the tests of the packages of `web/` (none needs the stand). Needs Docker, Node and pnpm. See [Tests](#tests). |
+| `make lint` | Generates the same code; then golangci-lint with the import boundaries, a proof that every fixture breaking a boundary is rejected, a proof that every call that builds money from a float or turns it into one is rejected, a proof that every generator of `github.com/google/uuid` but `uuid.NewV7` and `uuid.NewV7FromReader` is rejected (`testdata/uuidv7`, tests included in the rule), and a check that no `*.sql` or `*.go` file of the repository outside `testdata/` (tracked or new, as `git grep --untracked` reads them) makes a UUID with `gen_random_uuid`, `uuidv4`, `uuid_generate_v*` or the `uuid-ossp` extension, with its proof in `testdata/uuidsql` (identifiers are UUID v7: `uuidv7()` in SQL); then `terraform fmt -check`, `terraform validate` and tflint for `infra/`; then the linters of `web/`, so far the type check of its end-to-end tests. |
 | `make proto` | Generates the same code, then `buf lint` and `buf breaking` against the local branch `main`. See [Contracts](#contracts). |
 | `make migrate` | For every `internal/<service>/migrations/`: applies with goose the migrations of the shared packages the service uses, then those of the service, each as a history of its own in the schema of the service, by the connection string of the migrations, to PostgreSQL directly. With nothing new to apply it says so, once a history, and returns 0. Needs `make up`, which also calls it. See [Migrations](#migrations). |
 | `make load` | Smoke profile: starts line-service, feed-simulator at 20 updates/s with 5 % of its results corrected by a second version, wallet-service, player-service, settlement-service and BFF, and makes the brand and the users of the run in Keycloak, whose players register through BFF; 30 s of `GET /catalog/events` through BFF at 20 requests/s and 10 bets a second as `POST /bets` through BFF against the line the harness reads from `line.odds`, five players erasing themselves halfway; then 6 s until the last sample, the end of the feed, the comparison of the catalog, the wait for an empty line and the canary of the personal data, about two minutes in all. Twenty-six budgets: no version of a player lost in `player.events`, no player the projection holds otherwise, no hit of the canary, zero errors of the requests and of the calls of the API, no key with two answers, no event lost or with a second effect, zero violations of the ledger invariants, a last successful check of them no older than 15 s, no stall of a watchdog, no message sent to a dead-letter topic by any consumer group, no client waiting over 100 ms for a server connection in any pool of PgBouncer, no update of the feed lost, no version of the line that goes back, no difference between the catalog and the line, no 429 to a player of the scenario, no request the limit of BFF let through uncounted because Redis did not answer or no connection of its pool was free in time, no bet of a closed market left without its latest result or a void, no bet whose money differs from its target, no settlement applied over a newer one; and every rule of `PlaceBet` but `LINE_STALE` has to answer once, a bet has to be settled again by a correction and voided before and after its settlement, and BFF has to answer 401, 403 and 429 where the scenario asks for them. Generates the code first. Needs `make up`. |
-| `make load PROFILE=soak` | Soak run: the same chain, 5 minutes of 100 requests/s, 50 bets and 100 updates of the feed a second; a report in `load/reports/`, a non-zero exit code when one of the ninety-five budgets is exceeded. Needs `make up`. See [Soak numbers](#soak-numbers). |
+| `make load PROFILE=soak` | Soak run: the same chain, 5 minutes of 100 requests/s, 50 bets and 100 updates of the feed a second; a report in `load/reports/`, a non-zero exit code when one of the 106 budgets is exceeded. Needs `make up`. See [Soak numbers](#soak-numbers). |
+| `make e2e` | The end-to-end tests of the web layer in Chromium through `web-proxy` of the stand (`web/e2e`): Playwright starts wallet-service, player-service and BFF on the host, BFF on every interface for the proxy, and stops them at the end. A player signs in with cookies a script cannot read, renews and ends its session, and a request by the cookie that no page of the site sends is refused with no bet; a member of the staff signs in with a code and PKCE; the proxy replaces `X-Forwarded-For` and logs no ticket, query string, cookie or `Authorization`. Needs `make up`. |
 | `make dlq` | Builds `bin/dlq`, which lists a dead-letter topic and sends its messages back to their topic (see [Settlement](#settlement)). |
 | `make infra-up` | Creates the kind cluster `pocketbook` through Terraform and returns 0 only when its node is Ready. |
 | `make infra-down` | Removes the cluster. |
@@ -473,9 +479,9 @@ service has taken its port, and the database after the endpoint: the service wai
 | 8082 | `line` service, on the host | `LINE_HTTP_ADDR` |
 | 8083 | `feed-simulator`, on the host | `FEED_HTTP_ADDR` |
 | 9081 | `wallet` service, gRPC, on the host | `WALLET_GRPC_ADDR`; `make load` gives it to the harness and the service |
-| 8084 | `bff`, the REST API, on the host | `BFF_HTTP_ADDR` |
+| 8084 | `bff`, the REST API, on the host | `BFF_HTTP_ADDR`; `0.0.0.0:8084` under `make load` and `make e2e`, for `web-proxy` |
 | 8085 | `bff`, `/healthz` and `/metrics`, on the host | `BFF_ADMIN_ADDR`; `0.0.0.0:8085` under `make load`, for Prometheus |
-| 8086 | `realtime`, the WebSocket `GET /ws`, on the host | `REALTIME_HTTP_ADDR` |
+| 8086 | `realtime`, the WebSocket `GET /ws`, on the host | `REALTIME_HTTP_ADDR`; `0.0.0.0:8086` under `make load`, for `web-proxy` |
 | 8087 | `realtime`, `/healthz` and `/metrics`, on the host | `REALTIME_ADMIN_ADDR`; `0.0.0.0:8087` under `make load`, for Prometheus |
 | 8088 | `settlement`, `/healthz` and `/metrics`, on the host | `SETTLEMENT_ADMIN_ADDR`; `0.0.0.0:8088` under `make load`, for Prometheus |
 | 5432 | PostgreSQL | `POSTGRES_PORT`, and the port inside `WALLET_POSTGRES_MIGRATE_DSN` and `SETTLEMENT_POSTGRES_MIGRATE_DSN` |
@@ -489,6 +495,7 @@ service has taken its port, and the database after the endpoint: the service wai
 | 3000 | Grafana | `GRAFANA_PORT` |
 | 3100 | Loki | `LOKI_PORT` |
 | 3200 | Tempo | `TEMPO_PORT` |
+| 8000 | `web-proxy`: `brand-a.localhost`, `brand-b.localhost` and `bo.localhost`, one origin each for the site, BFF under `/api/` and realtime-service under `/ws` | `WEB_PROXY_PORT`, fixed at 8000: an origin is its scheme, host and port, and `BFF_WEB_ORIGINS`, `REALTIME_ALLOWED_ORIGINS`, `BFF_STAFF_REDIRECT_URL` and the address of the callback of the staff in the realm all name 8000; another port takes all of them changed with it |
 
 When another program already holds a port of the stand, change it in `.env`. The port of
 PostgreSQL is written there five times: in `POSTGRES_PORT`, which the stand publishes,
@@ -1102,12 +1109,16 @@ holds the last two (`bff-no-kafka`, `bff-no-postgres` in `.golangci.yml`).
 
 | Route | Who | What |
 | --- | --- | --- |
-| `GET /catalog/events`, `GET /catalog/events/{id}` | any valid token | The catalog line-service keeps in Redis |
+| `GET /catalog/events`, `GET /catalog/events/{id}` | any valid token, or none | The catalog line-service keeps in Redis; without a token under the limits of the routes without one (DEC-100172) |
 | `POST /bets` | player | `PlaceBet`; the header `Idempotency-Key` is required |
-| `GET /bets`, `GET /bets/{id}` | player its own, support any of its brand | `ListBets`, `GetBet` |
+| `GET /bets`, `GET /bets/{id}` | player its own; support, finance and admin any of its brand (DEC-100173) | `ListBets`, `GetBet` |
 | `GET /balance` | player | `GetBalance` |
 | `POST /deposits` | player, `BFF_PROFILE=dev` only | `Deposit`, the test top-up of the stand |
 | `POST /realtime/ticket` | player | A ticket of realtime-service for 30 s |
+| `POST /realtime/guest-ticket` | anybody, no token | `{"brand_id"}`: a ticket of a guest of the brand, no player, its session `BFF_GUEST_SESSION` (30 min); realtime-service shows it the line and no personal event |
+| `POST /session`, `POST /session/refresh`, `DELETE /session` | the browser, from a page of the site | The sign-in of `POST /signin`, the renewal and the end of the session, with the tokens in cookies; the end closes the session in the realm |
+| `GET /session` | any valid token | `{"brand_id", "roles", "expires_at"}`, for a page that cannot read its token |
+| `GET /staff/login`, `GET /staff/callback` | the staff, in the browser | A code of `pocketbook-bff-staff` with PKCE S256, then the cookies on the host of the back-office; 403 without a role of the staff |
 
 | `POST /signup` | anybody, no token, `Idempotency-Key` | `{"brand_id", "full_name", "email", "currency", "password"}`: the brand in the realm, a new `player_id`, a UUID v7, `Register` in player-service, the login in Keycloak, `RecordLogin` with the link to its user, `FinishRegistration`; 201 with the profile |
 | `POST /signin` | anybody, no token | `{"brand_id", "email", "password"}`: `FindPlayer` by the blind index, then the realm signs the `player_id` in; 200 with `access_token` and `refresh_token` |
@@ -1118,7 +1129,19 @@ holds the last two (`bff-no-kafka`, `bff-no-postgres` in `.golangci.yml`).
 | `DELETE /me` | player | `Erase`, then the user is removed from Keycloak by the link `Erase` answers; 204 |
 
 The void of a bet came with settlement, `/me`, `/signup`, `/signin` and
-`/token/refresh` with player-service. **Keycloak keeps no personal data of a player**
+`/token/refresh` with player-service, the routes of the browser with the site (stage 11).
+
+**The browser keeps its tokens in cookies only BFF sets** (MEC-WEB): `__Host-pb_access`
+for every path, `__Secure-pb_refresh` for `/api/session` alone, both HttpOnly, Secure and
+SameSite=Strict, each for the lifetime of its token; no body of these routes carries a
+token. BFF takes the token from `Authorization`, else from the cookie. A request by the
+cookie, but GET and HEAD, and every request of `/session`, passes only with an `Origin` of
+`BFF_WEB_ORIGINS` and the header `X-Pocketbook-Request: 1`: else 403 `CSRF`, before any
+service. `Authorization`, as k6 and the tests send it, needs neither. The staff signs in
+through the realm's own page: `GET /staff/login` keeps the state, the nonce and the
+verifier in `__Host-pb_pkce` (SameSite=Lax, 5 minutes) and BFF trades the code with the
+secret `KEYCLOAK_BFF_STAFF_CLIENT_SECRET`. No cookie and no `Set-Cookie` reaches a log or a
+span. **Keycloak keeps no personal data of a player**
 (PR-100303): its login is the `player_id` as the user name, with the password, the role
 and the brand, and no email, no name and no attribute; the email lives in player-service,
 encrypted.
@@ -1180,13 +1203,17 @@ the password by email is not in this stage.
 
 **Every protection of these routes is BFF's** (PR-100308): Keycloak is internal and gets
 none.
-- The three routes without a token have `BFF_OPEN_MAX_IN_FLIGHT` (32) places of their own
-  apart from `BFF_MAX_IN_FLIGHT`: a flood of them is answered 503 at once and never takes
-  the place of a bet.
+- The routes without a token, and the catalog read without one, have
+  `BFF_OPEN_MAX_IN_FLIGHT` (32) places of their own apart from `BFF_MAX_IN_FLIGHT`: a flood
+  of them is answered 503 at once and never takes the place of a bet.
 - One address makes `BFF_IP_RATE_LIMIT_PER_SECOND` (10) of them a second, counted in the
   shared Redis under `ratelimit:ip:<address>:<second>`; the next ones get 429. The address
-  is the one the connection comes from: BFF trusts no header for it, and a proxy in front
-  of it would need a rule of its own.
+  is the one the connection comes from, unless that is a proxy of `BFF_TRUSTED_PROXIES`:
+  then the right-most address of `X-Forwarded-For` that is no trusted proxy. `web-proxy`
+  of the stand replaces the header with the address it sees, so a browser cannot name
+  another one. The stand trusts 127.0.0.1 on macOS, where OrbStack hands
+  `host.docker.internal` to the loopback, and the fixed address of the proxy,
+  `WEB_PROXY_ADDR`, on Linux.
 - `BFF_SIGNIN_FAILURES_MAX` (5) wrong passwords of a player lock its sign-in for
   `BFF_SIGNIN_LOCKOUT` (15 min) from the first of them, counted under
   `ratelimit:signin:<player_id>` once the email has resolved to a player. Redis holds no
@@ -1438,7 +1465,7 @@ An event of a type it does not know is passed by uncounted.
 
 | Layer | Limit |
 | --- | --- |
-| WebSocket, per instance | `REALTIME_MAX_CONNECTIONS` 1000; one more gets 503 |
+| WebSocket, per instance | `REALTIME_MAX_CONNECTIONS` 1000, of them guests `REALTIME_MAX_GUEST_CONNECTIONS` 500; one more gets 503 |
 | A connection | 200 topics, a message of 4 KB, 10 commands a second and 20 at once, a queue of 256 messages, 5 s to write one, a ping every 30 s; two goroutines, one that reads and one that writes |
 | Kafka | two clients, 256 KiB a fetch of a request and of a partition, 500 ms of wait, no producer and no commit |
 | Redis, PostgreSQL | none: no user, no role, no pool; the pools of the shared Redis still add up to 15 of its 28 clients |
@@ -1456,7 +1483,7 @@ when the brokers are gone.
 **Logs, metrics and traces.** The ticket and the address that carries it never reach a log
 line or a span: the span of a handshake has its route and its status only. Amounts and
 balances go to the client and nowhere else. A connection closed with 1008 or 1013 leaves
-a line with the code. The metrics are `realtime_connections`, `realtime_closes_total{code}`,
+a line with the code. The metrics are `realtime_connections{kind}`, of the guests and of the players, `realtime_closes_total{code}`,
 `realtime_handshakes_refused_total{status}`, `realtime_messages_skipped_total{topic,reason}`,
 `line_selections` and `projection_lag_seconds{projection="line"}` of its copy of the line,
 and `watchdog_stalls_total` of its three loops: `realtime-restore` while it reads the line
@@ -1470,8 +1497,9 @@ one fetch of the personal events.
 | `REALTIME_SHUTDOWN_TIMEOUT` | `10s` | Time the service has to close every connection with 1001 and exit; 3 s at least. |
 | `REALTIME_KAFKA_BROKERS` | `localhost:9092` | The brokers of Kafka, separated by commas. |
 | `REALTIME_TICKET_KEY` | `pocketbook-realtime-ticket-key-of-the-stand` | **Required, no default in the code.** The key BFF signs the tickets with, 32 bytes at least. |
-| `REALTIME_ALLOWED_ORIGINS` | `http://localhost:5173` | **Required, no default in the code.** The origins a browser page may connect from, separated by commas. The stand has no web client; the harness and the tests send no `Origin`. |
+| `REALTIME_ALLOWED_ORIGINS` | `http://brand-a.localhost:8000,http://brand-b.localhost:8000,http://bo.localhost:8000` | **Required, no default in the code.** The origins a browser page may connect from, separated by commas: the pages behind `web-proxy`. The harness and the tests send no `Origin`. |
 | `REALTIME_MAX_CONNECTIONS` | `1000` | Connections of the instance. |
+| `REALTIME_MAX_GUEST_CONNECTIONS` | `500` | Connections of guests among them, with a ticket of no player (DEC-100172); a guest has no personal event. One more guest gets 503. |
 | `REALTIME_MAX_TOPICS` | `200` | Topics of a connection. |
 | `REALTIME_MAX_FRAME_BYTES` | `4096` | The largest message of a client. |
 | `REALTIME_COMMANDS_PER_SECOND`, `REALTIME_COMMAND_BURST` | `10`, `20` | Commands of a client a second, and at once. |
@@ -2211,7 +2239,9 @@ a stall. The SSD of the laptop took 1.1 GB and 0.8 GB during the two runs.
   over a run of four minutes, and the scenario keeps a fixed number of matches.
 
 The budgets are in `load/healthz.budgets.json`; a soak profile without any one of the
-ninety-five is refused before it starts; RM-0010 added the last ten, those of
+106 is refused before it starts. Stage 11 added the last,
+`realtime_guest_personal_events`: the twenty guests of a run, with tickets of no player,
+get no personal event, at zero in both profiles. RM-0010 added ten before it, those of
 player-service and the canary (see below). RM-0007 added seven: the slope and the peak of
 the memory and of the goroutines of BFF, 1 MiB/min, 150 MiB, 1 a minute and 300
 goroutines, `rate_limited_unexpected` 0, and two counters of BFF at zero,
