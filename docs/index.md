@@ -230,6 +230,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100158](records/DEC/DEC-100158.md) Prometheus и Alertmanager, таблица дополнена · docs · accepted
 - [DEC-100159](records/DEC/DEC-100159.md) Сделать на этапе 11 по DEC-100099 · docs · accepted
 - [DEC-100160](records/DEC/DEC-100160.md) Не переводить: id сценария фида остаются UUID v4 из seed, код не меняется. Э… · docs · accepted
+- [DEC-100161](records/DEC/DEC-100161.md) React 19 и TypeScript в режиме strict, сборка Vite. Сайт — React Router 8 в режиме фреймво… · docs · accepted
 
 ## Specs
 
