@@ -65,6 +65,11 @@ func (t *Telemetry) Register(collectors ...prometheus.Collector) error {
 //
 // Mount it without Middleware: a scrape every few seconds would otherwise
 // add a trace and a log line each time and bury the requests that matter.
+//
+// The answer is never compressed, whatever the scrape accepts: the scrapes
+// are local, Prometheus of the stand and the soak, and a gzip writer of
+// about 1.5 MiB a scrape was the largest spike of the heap of a small
+// service, which the soak judges (round 4 of T-0015).
 func (t *Telemetry) MetricsHandler() http.Handler {
-	return promhttp.HandlerFor(t.metrics.registry, promhttp.HandlerOpts{})
+	return promhttp.HandlerFor(t.metrics.registry, promhttp.HandlerOpts{DisableCompression: true})
 }

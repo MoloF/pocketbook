@@ -183,3 +183,27 @@ func findMetric(family *dto.MetricFamily, want map[string]string) *dto.Metric {
 	}
 	return nil
 }
+
+// Round 4 of T-0015: /metrics answers uncompressed even to a scrape that
+// accepts gzip, so that no scrape allocates a gzip writer in the heap of the
+// service.
+func TestMetricsAreNotCompressed(t *testing.T) {
+	telemetry := newTelemetry(newLogger(io.Discard), newMetrics(), noop.NewTracerProvider())
+	for _, accept := range []string{"gzip", "gzip, deflate, br", "zstd, gzip", ""} {
+		response := httptest.NewRecorder()
+		scrape := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/metrics", nil)
+		if accept != "" {
+			scrape.Header.Set("Accept-Encoding", accept)
+		}
+		telemetry.MetricsHandler().ServeHTTP(response, scrape)
+		if response.Code != http.StatusOK {
+			t.Fatalf("a scrape accepting %q: status %d, want 200", accept, response.Code)
+		}
+		if encoding := response.Header().Get("Content-Encoding"); encoding != "" {
+			t.Fatalf("a scrape accepting %q: Content-Encoding %q, want none", accept, encoding)
+		}
+		if !strings.Contains(response.Body.String(), "go_goroutines") {
+			t.Fatalf("a scrape accepting %q: the body is not the plain text of the metrics", accept)
+		}
+	}
+}
