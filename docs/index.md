@@ -243,6 +243,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100170](records/DEC/DEC-100170.md) Пять PR в `main` под одной задачей, каждый с зелёным CI и своим ревью, след… · docs · accepted
 - [DEC-100171](records/DEC/DEC-100171.md) Как у Prometheus: host-gateway и 0.0.0.0 · docs · accepted
 - [DEC-100172](records/DEC/DEC-100172.md) Свои пределы гостям, токен каталога необязателен · docs · accepted
+- [DEC-100173](records/DEC/DEC-100173.md) Читают все сотрудники, маршрут «кто я» · docs · accepted
 
 ## Specs
 
