@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -155,18 +157,46 @@ func TestTheTokenOfAPlayerThatIsErasingItselfIsNotRenewed(t *testing.T) {
 	}
 }
 
+// waitForStep is how long a step of a test of the renewals may take before
+// the test calls it a hang: generous, so that a loaded runner does not fail
+// a test that only waits for a goroutine.
+const waitForStep = 30 * time.Second
+
+// erasingMarked waits until the erasure of the player has marked its
+// session, which beginErasure does before it waits for a renewal in flight.
+func erasingMarked(t *testing.T, r *realm, id string) {
+	t.Helper()
+	deadline := time.Now().Add(waitForStep)
+	for {
+		r.mu.Lock()
+		s := r.tokens[id]
+		marked := s != nil && s.erasing
+		r.mu.Unlock()
+		if marked {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the erasure of the player %s did not mark its session within %s", id, waitForStep)
+		}
+		runtime.Gosched()
+	}
+}
+
 // A renewal of the token of a player is in flight when its erasure begins:
 // the erasure waits for it, so that POST /token/refresh and DELETE /me of
-// one player never overlap, and a renewal the erasure overtook is no error
-// of the run.
+// one player never overlap. The login is still there while the renewal is in
+// flight, so the realm answers it, and the run counts no error.
 func TestAnErasureWaitsForARenewalOfItsPlayerInFlight(t *testing.T) {
 	inFlight, release := make(chan struct{}), make(chan struct{})
 	letGo := sync.OnceFunc(func() { close(release) })
+	// answered is set before the answer of the renewal goes out: the
+	// erasure may begin only after it.
+	var answered atomic.Bool
 	stand := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		inFlight <- struct{}{}
 		<-release
-		// The login of the player is gone by the time the answer comes.
-		w.WriteHeader(http.StatusUnauthorized)
+		answered.Store(true)
+		_, _ = w.Write([]byte(`{"access_token":"new","refresh_token":"refresh-of-the-eraser","expires_in":300,"refresh_expires_in":604800}`))
 	}))
 	t.Cleanup(stand.Close)
 	t.Cleanup(letGo)
@@ -184,29 +214,43 @@ func TestAnErasureWaitsForARenewalOfItsPlayerInFlight(t *testing.T) {
 		defer close(renewalsDone)
 		r.renewDue(context.Background(), func(err error) { staffFailed <- err })
 	}()
-	<-inFlight
-
-	began := make(chan bool, 1)
-	go func() { began <- r.beginErasure("the-eraser") }()
 	select {
-	case <-began:
-		t.Fatal("the erasure of a player began while a renewal of its token was in flight: DELETE /me and POST /token/refresh race, and the renewal is refused 401")
-	case <-time.After(100 * time.Millisecond):
+	case <-inFlight:
+	case <-renewalsDone:
+		t.Fatal("the renewals ended without a renewal of the player whose time had come")
 	}
+
+	// The erasure marks the session and waits for the renewal in flight: it
+	// says what the answer of the renewal was when it went on.
+	began := make(chan bool, 1)
+	go func() { r.beginErasure("the-eraser"); began <- answered.Load() }()
+	erasingMarked(t, r, "the-eraser")
 	letGo()
-	if !<-began {
-		t.Fatal("the erasure did not find the player of the run")
+	select {
+	case afterTheAnswer := <-began:
+		if !afterTheAnswer {
+			t.Fatal("the erasure of a player went on before the renewal of its token was answered: DELETE /me and POST /token/refresh race, and the renewal is refused 401")
+		}
+	case <-time.After(waitForStep):
+		t.Fatalf("the erasure of the player did not go on within %s of the answer of the renewal", waitForStep)
 	}
-	<-renewalsDone
+	select {
+	case <-renewalsDone:
+	case <-time.After(waitForStep):
+		t.Fatalf("the renewals did not end within %s of the answer", waitForStep)
+	}
 
 	select {
 	case err := <-staffFailed:
 		t.Fatalf("a renewal of the staff failed: %v", err)
 	default:
 	}
+	if got := r.accessToken("the-eraser"); got != "new" {
+		t.Fatalf("the access token after the renewal is %q, want the new one: the renewal went through before the erasure", got)
+	}
 	tally.mu.Lock()
 	defer tally.mu.Unlock()
 	if tally.errors != 0 {
-		t.Fatalf("the renewal the erasure overtook: %d errors, the first %q; want none", tally.errors, tally.firstError)
+		t.Fatalf("a renewal beside an erasure: %d errors, the first %q; want none", tally.errors, tally.firstError)
 	}
 }
