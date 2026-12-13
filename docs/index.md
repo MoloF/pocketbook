@@ -235,6 +235,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100163](records/DEC/DEC-100163.md) Cookie ставит и стирает сам BFF; в теле ответа токенов нет. Игрок: `POST /session`… · docs · accepted
 - [DEC-100164](records/DEC/DEC-100164.md) Без токена, под пределами открытых маршрутов MEC-BFF (свой предел однов… · docs · accepted
 - [DEC-100165](records/DEC/DEC-100165.md) Описание события даёт фид. feed-simulator пишет в новый сжимаемый топик `feed.… · docs · accepted
+- [DEC-100166](records/DEC/DEC-100166.md) Владелец — wallet-service: он и проверяет валюту и границы ставки, поэтому… · docs · accepted
 
 ## Specs
 
