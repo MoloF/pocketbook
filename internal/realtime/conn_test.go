@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -252,8 +253,17 @@ func clientOf(h *hub, p player) *client {
 // RM-0008 AC-03: a client that does not read is closed with 1013 once its
 // queue is full, and the client next to it on the same topic gets every
 // delta in time: the hub never waits for a client.
+//
+// The next batch of deltas goes out once the fast client has read the last
+// one: on a loaded machine a client that reads all the time can still fall
+// a whole queue behind a hub that sends without a pause, and the service
+// then rightly closes it with 1013 too (C-0015). Nor is the fast client
+// closed before it has read every delta: its close handshake would drop the
+// ones still on their way. The writer of the slow client waits on its full
+// socket for a minute, so a hub that waited for that client would hold a
+// batch far beyond its deadline.
 func TestASlowClientIsClosedAndHoldsNobodyUp(t *testing.T) {
-	b := newBench(t, nil)
+	b := newBench(t, func(c *Config) { c.WriteTimeout = time.Minute })
 	slowPlayer := newPlayer()
 	slow := dialSlow(t, b.url(ticketOf(t, slowPlayer, b.clock.now(), time.Hour)))
 	fast := b.connect(t, newPlayer())
@@ -263,50 +273,90 @@ func TestASlowClientIsClosedAndHoldsNobodyUp(t *testing.T) {
 	for range 2 {
 		fast.next(5 * time.Second)
 	}
+	// The handshake is answered before the hub has the connection, and the
+	// slow client reads no ack: its subscription is waited for in the hub.
+	eventually(t, 10*time.Second, "the slow client to be subscribed in the hub", func() bool {
+		return topicsOf(b.hub, slowPlayer) == 1
+	})
 	server := clientOf(b.hub, slowPlayer)
-	if server == nil {
-		t.Fatal("the slow client is not in the hub")
-	}
 
-	// The fast client reads all the time; the slow one not at all. Updates
-	// of new selections, which no later one replaces, go out in small
-	// batches until the slow client is told to close: how many it takes
-	// depends on the buffers of the sockets.
-	received := make(chan int, 1)
-	sent := 0
+	// The fast client reads all the time and counts its deltas; the slow
+	// one does not read at all.
+	var received atomic.Int64
+	more := make(chan struct{}, 1)
+	stopped := make(chan error, 1)
 	go func() {
-		count := 0
 		for {
-			m, err := fast.read(30 * time.Second)
+			m, err := fast.read(time.Minute)
 			if err != nil {
-				received <- count
+				stopped <- err
 				return
 			}
 			if m.Type == "delta" {
-				count++
+				received.Add(1)
+				select {
+				case more <- struct{}{}:
+				default:
+				}
 			}
 		}
 	}()
+	// fastHas waits until the fast client has read want deltas.
+	fastHas := func(want int) {
+		t.Helper()
+		deadline := time.NewTimer(10 * time.Second)
+		defer deadline.Stop()
+		for received.Load() < int64(want) {
+			select {
+			case <-more:
+			case err := <-stopped:
+				t.Fatalf("the fast client stopped after %d of the %d deltas: %v", received.Load(), want, err)
+			case <-deadline.C:
+				t.Fatalf("the fast client got %d of the %d deltas within 10s", received.Load(), want)
+			}
+		}
+	}
+
+	// Updates of new selections, which no later one replaces, go out in
+	// batches until the slow client is told to close: how many it takes
+	// depends on the buffers of the sockets. A goroutine applies each
+	// batch, so that a hub that waits fails the test instead of hanging it.
+	const batch = 32
+	sent := 0
 	started := time.Now()
 	for server.endingOf() == nil {
 		if sent >= 200_000 {
 			t.Fatalf("the slow client is not closed after %d deltas", sent)
 		}
-		for range 32 {
-			if err := b.hub.applyState(state(fmt.Sprintf("s%d", sent), "e1", "m1", "1.85", statusOpen, 1), at(int64(sent))); err != nil {
+		applied := make(chan error, 1)
+		go func(from int) {
+			for i := from; i < from+batch; i++ {
+				if err := b.hub.applyState(state(fmt.Sprintf("s%d", i), "e1", "m1", "1.85", statusOpen, 1), at(int64(i))); err != nil {
+					applied <- err
+					return
+				}
+			}
+			applied <- nil
+		}(sent)
+		sent += batch
+		select {
+		case err := <-applied:
+			if err != nil {
 				t.Fatal(err)
 			}
-			sent++
+		case <-time.After(10 * time.Second):
+			t.Fatalf("a batch of %d deltas is not applied within 10s: the hub waits for a client", batch)
 		}
-		time.Sleep(time.Millisecond)
+		fastHas(sent)
+		if n := server.pending(); n > b.cfg.QueueFrames {
+			t.Fatalf("the queue of the slow client holds %d messages, above its limit of %d", n, b.cfg.QueueFrames)
+		}
 	}
 	t.Logf("the slow client was told to close after %d deltas, %s", sent, time.Since(started).Round(time.Millisecond))
 	if code := slow.closedWith(30 * time.Second); code != websocket.StatusTryAgainLater {
 		t.Errorf("the slow client was closed with %d, want 1013", code)
 	}
-
-	_ = fast.conn.Close(websocket.StatusNormalClosure, "")
-	if got := <-received; got != sent {
+	if got := received.Load(); got != int64(sent) {
 		t.Errorf("the fast client got %d of the %d deltas", got, sent)
 	}
 }
