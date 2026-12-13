@@ -31,8 +31,12 @@ const (
 )
 
 // lineUpdatedType is the event-type of every message of line.odds, the
-// tombstones included.
-var lineUpdatedType = string((&linev1.LineUpdated{}).ProtoReflect().Descriptor().FullName())
+// tombstones included; eventDescribedType that of every message of
+// feed.events.
+var (
+	lineUpdatedType    = string((&linev1.LineUpdated{}).ProtoReflect().Descriptor().FullName())
+	eventDescribedType = string((&feedv1.EventDescribed{}).ProtoReflect().Descriptor().FullName())
+)
 
 // sender is what the writer needs of Kafka; *kafkax.Producer is one. Send
 // writes the messages in the order given and returns how many of the first
@@ -59,6 +63,7 @@ type writer struct {
 	turn chan struct{}
 
 	staleUpdates, lateUpdates prometheus.Counter
+	staleDescriptions         prometheus.Counter
 }
 
 func newWriter(line *Line, producer sender, topic string, logger *slog.Logger, watchdog *obs.Watchdog) *writer {
@@ -80,11 +85,15 @@ func newWriter(line *Line, producer sender, topic string, logger *slog.Logger, w
 			Name: "line_late_updates_total",
 			Help: "Updates of the feed refused by their age: for a selection the line does not know, sent more than LINE_REMOVE_AFTER ago.",
 		}),
+		staleDescriptions: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "line_stale_descriptions_total",
+			Help: "Descriptions of matches from the feed that changed nothing: not newer than the one the line has.",
+		}),
 	}
 }
 
 func (w *writer) collectors() []prometheus.Collector {
-	return []prometheus.Collector{w.staleUpdates, w.lateUpdates}
+	return []prometheus.Collector{w.staleUpdates, w.lateUpdates, w.staleDescriptions}
 }
 
 // change decides a change of the line, writes it to line.odds and keeps
@@ -167,9 +176,27 @@ func (w *writer) handlers(consumer *kafkax.Consumer) error {
 	if err != nil {
 		return err
 	}
-	return kafkax.Handle(consumer, func(ctx context.Context, result *feedv1.ResultReported) error {
+	err = kafkax.Handle(consumer, func(ctx context.Context, result *feedv1.ResultReported) error {
 		return permanentIfInvalid(w.change(ctx, func(time.Time) (change, error) { return w.line.onResult(result) }))
 	})
+	if err != nil {
+		return err
+	}
+	// A description writes nothing to line.odds, so it takes no turn. A
+	// tombstone of feed.events says the feed is done with the match: the
+	// line forgets its description with the match, so the tombstone changes
+	// nothing. A value of no bytes is no tombstone, and no description
+	// either: it goes to the dead-letter topic.
+	return kafkax.HandleWithTombstones(consumer, func(_ context.Context, described *feedv1.EventDescribed) error {
+		stale, err := w.line.onDescription(described, w.now())
+		if err != nil {
+			return permanentIfInvalid(err)
+		}
+		if stale {
+			w.staleDescriptions.Inc()
+		}
+		return nil
+	}, func(context.Context) error { return nil })
 }
 
 func permanentIfInvalid(err error) error {

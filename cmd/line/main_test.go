@@ -26,6 +26,7 @@ var defaultConfig = line.Config{
 	RemoveAfter:         30 * time.Second,
 	ForgetAfter:         10 * time.Minute,
 	CatalogSyncInterval: time.Second,
+	NamesTTL:            30 * 24 * time.Hour,
 	RedisAddr:           "localhost:6379",
 	RedisUser:           "line",
 	RedisPassword:       "secret",
@@ -47,6 +48,7 @@ func TestConfigFromEnv(t *testing.T) {
 		{name: "a silent match forgotten before its markets", environ: append([]string{"LINE_FORGET_AFTER=30s"}, thePassword...), wantInErr: "LINE_FORGET_AFTER"},
 		{name: "a silent match forgotten before it is suspended", environ: append([]string{"LINE_SUSPEND_AFTER=20m"}, thePassword...), wantInErr: "LINE_FORGET_AFTER"},
 		{name: "a pool that is no number", environ: append([]string{"LINE_REDIS_POOL_SIZE=four"}, thePassword...), wantInErr: "RedisPoolSize"},
+		{name: "names that live less than a second", environ: append([]string{"LINE_NAMES_TTL=500ms"}, thePassword...), wantInErr: "LINE_NAMES_TTL"},
 		{
 			name:    "every value set",
 			environ: append([]string{"LINE_MARGIN=0.1", "LINE_REDIS_POOL_SIZE=2", "LINE_KAFKA_BROKERS=a:1,b:2", "LINE_SUSPEND_AFTER=3s"}, thePassword...),
@@ -91,8 +93,10 @@ func TestConfigFromEnvReadsOnlyItsArgument(t *testing.T) {
 }
 
 // The defaults of the service are the values of .env.example, and the file
-// sets every variable of the service; the password is the exception, it has
-// no default in the code.
+// sets every variable of the service. Two are the exceptions: the password
+// has no default in the code, and the names of the history live thirty days
+// in the code and six hours on the stand, whose shared Redis is small
+// (DEC-100174).
 func TestDefaultsMatchEnvExample(t *testing.T) {
 	data, err := os.ReadFile("../../.env.example")
 	if err != nil {
@@ -116,7 +120,7 @@ func TestDefaultsMatchEnvExample(t *testing.T) {
 	}
 	for _, variable := range []string{
 		"LINE_HTTP_ADDR", "LINE_SHUTDOWN_TIMEOUT", "LINE_KAFKA_BROKERS", "LINE_MARGIN",
-		"LINE_SUSPEND_AFTER", "LINE_REMOVE_AFTER", "LINE_FORGET_AFTER", "LINE_CATALOG_SYNC_INTERVAL",
+		"LINE_SUSPEND_AFTER", "LINE_REMOVE_AFTER", "LINE_FORGET_AFTER", "LINE_CATALOG_SYNC_INTERVAL", "LINE_NAMES_TTL",
 		"LINE_REDIS_ADDR", "LINE_REDIS_USER", "LINE_REDIS_PASSWORD", "LINE_REDIS_POOL_SIZE", "LINE_REDIS_TIMEOUT",
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
 	} {
@@ -124,6 +128,10 @@ func TestDefaultsMatchEnvExample(t *testing.T) {
 			t.Errorf(".env.example does not set %s", variable)
 		}
 	}
+	if defaults.NamesTTL != 30*24*time.Hour || fromExample.NamesTTL != 6*time.Hour {
+		t.Errorf("LINE_NAMES_TTL is %s in the code and %s in .env.example, want 30 days and 6 hours", defaults.NamesTTL, fromExample.NamesTTL)
+	}
+	defaults.NamesTTL, fromExample.NamesTTL = 0, 0
 	if !reflect.DeepEqual(defaults, fromExample) {
 		t.Errorf("defaults in the code = %+v, .env.example gives %+v", defaults, fromExample)
 	}

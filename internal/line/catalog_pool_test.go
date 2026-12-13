@@ -54,9 +54,9 @@ func TestTheCatalogIsWrittenInsideThePoolOfTheService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := newCatalog(newTestLine(), client, time.Second, cfg.RedisTimeout, logger, watchdog)
+	c := newCatalog(newTestLine(), client, time.Second, time.Hour, cfg.RedisTimeout, logger, watchdog)
 	id := uuid.Must(uuid.NewV7())
-	err = c.write(ctx, map[uuid.UUID]*linev1.CatalogEvent{id: {EventId: id.String()}}, &linev1.CatalogIndex{EventIds: []string{id.String()}}, false)
+	err = c.write(ctx, map[uuid.UUID]*linev1.CatalogEvent{id: {EventId: id.String()}}, &linev1.CatalogIndex{EventIds: []string{id.String()}}, names{}, false)
 	if err == nil {
 		t.Error("the catalog was written while the one connection of the pool was held: its pipeline took a connection outside the pool")
 	}

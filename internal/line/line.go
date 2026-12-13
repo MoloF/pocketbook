@@ -13,7 +13,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
+	commonv1 "github.com/MoloF/pocketbook/gen/pocketbook/common/v1"
 	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
 )
@@ -73,6 +75,13 @@ var ErrInvalid = errors.New("line: not an update the line can apply")
 // The methods that decide take nothing from the line and give back the
 // writes a change makes; commit applies them once Kafka has them. One
 // change is decided, sent and committed at a time (service.change).
+//
+// Beside the line the service keeps the last description the feed gave of
+// every match (EventDescribed, DEC-100165), for the catalog. A description
+// writes nothing to line.odds and is forgotten with its match (ADR-100015);
+// the description of a match the line does not have is forgotten when the
+// feed has not described the match for forgetAfter, so a description whose
+// odds never came, or that came after its match had left, does not stay.
 type Line struct {
 	margin       decimal.Decimal
 	suspendAfter time.Duration
@@ -86,8 +95,40 @@ type Line struct {
 	// forgets them from the front.
 	closing []marketKey
 	// changed are the events whose entry in the catalog is not up to date:
-	// a selection came or went, or a status changed.
+	// a selection came or went, a status changed, or the description did.
 	changed map[uuid.UUID]bool
+	// descriptions are the last descriptions of the matches, by match.
+	descriptions map[uuid.UUID]*description
+}
+
+// description is the last description of a match the feed gave.
+type description struct {
+	// version is the entity_version of the EventDescribed it came from.
+	version int64
+	// heardAt is when the feed wrote it, by occurred_at, and not later than
+	// when the service applied it.
+	heardAt time.Time
+
+	sport, league        string
+	homeTeam, awayTeam   string
+	startsAt             *timestamppb.Timestamp
+	state                commonv1.EventState
+	period, minute       int32
+	homeScore, awayScore int32
+	// markets are the kinds of the markets, selections those of the
+	// selections, each with the market it is in.
+	markets    map[uuid.UUID]kindOf
+	selections map[uuid.UUID]selectionKindOf
+}
+
+// kindOf is the kind of a market or of a selection and its parameter.
+type kindOf struct {
+	kind, parameter string
+}
+
+type selectionKindOf struct {
+	kindOf
+	market uuid.UUID
 }
 
 // state is a state of a selection, the content of one LineUpdated.
@@ -103,6 +144,9 @@ type state struct {
 type selection struct {
 	// state is the last state Kafka confirmed.
 	state state
+	// named is set once the name of the selection is written to Redis for
+	// the history of bets, in a sync of the catalog.
+	named bool
 	// version is the last version handed to Kafka for the selection: that
 	// of state, or of a later state whose write failed. A failed write may
 	// still have reached the topic, so its version is never used again: the
@@ -114,6 +158,9 @@ type event struct {
 	// heardAt is when the service last had odds of the match from the feed.
 	heardAt time.Time
 	markets map[uuid.UUID]*market
+	// named is set once the name of the match is written to Redis, as for a
+	// selection.
+	named bool
 }
 
 type market struct {
@@ -147,6 +194,9 @@ type change struct {
 	// silent about them for forgetAfter, with the tombstones of all their
 	// selections.
 	drops []uuid.UUID
+	// orphans are the descriptions of matches the line does not have that
+	// the feed has not renewed for forgetAfter: the pass forgets them.
+	orphans []uuid.UUID
 	// stale: an update of the feed that changes nothing; late: one of those,
 	// refused by its age for a selection the line does not know.
 	stale, late bool
@@ -164,6 +214,7 @@ func NewLine(margin decimal.Decimal, suspendAfter, removeAfter, forgetAfter time
 		selections:   map[uuid.UUID]*selection{},
 		events:       map[uuid.UUID]*event{},
 		changed:      map[uuid.UUID]bool{},
+		descriptions: map[uuid.UUID]*description{},
 	}
 }
 
@@ -310,6 +361,11 @@ func (l *Line) due(now time.Time) change {
 			}
 		}
 	}
+	for _, eventID := range sortedIDs(l.descriptions) {
+		if l.isOrphan(eventID, now) {
+			c.orphans = append(c.orphans, eventID)
+		}
+	}
 	for _, eventID := range sortedIDs(l.events) {
 		ev := l.events[eventID]
 		if dropped[eventID] || now.Sub(ev.heardAt) <= l.suspendAfter {
@@ -390,8 +446,23 @@ func (l *Line) commit(c change, confirmed int, now time.Time) {
 	l.closing = l.closing[len(c.forgets):]
 	for _, id := range c.drops {
 		delete(l.events, id)
+		delete(l.descriptions, id)
 		l.changed[id] = true
 	}
+	// A description renewed since the decision is no orphan any more.
+	for _, id := range c.orphans {
+		if l.isOrphan(id, now) {
+			delete(l.descriptions, id)
+		}
+	}
+}
+
+// isOrphan tells whether the description of the match is one of a match the
+// line does not have, and the feed has not renewed it for forgetAfter. The
+// caller holds mu.
+func (l *Line) isOrphan(id uuid.UUID, now time.Time) bool {
+	d := l.descriptions[id]
+	return d != nil && l.events[id] == nil && now.Sub(d.heardAt) > l.forgetAfter
 }
 
 // close marks the market closed at the time now and puts it at the end of
@@ -455,6 +526,8 @@ func (l *Line) forget(key marketKey) {
 	}
 	if len(ev.markets) == 0 {
 		delete(l.events, key.event)
+		// The description goes with its match (ADR-100015).
+		delete(l.descriptions, key.event)
 	}
 	l.changed[key.event] = true
 }
@@ -513,6 +586,138 @@ func (l *Line) restoreState(update *linev1.LineUpdated, now time.Time) error {
 		}
 	}
 	return nil
+}
+
+// onDescription keeps a description of the feed, at the time now: the last
+// one of a match, by its version. It writes nothing to line.odds. A match
+// the line has gets its entry in the catalog written again. It reports a
+// description not newer than the one kept as stale.
+//
+// The match is heard of when the feed wrote the description, as when it is
+// read back, and not later than now: descriptions of matches long over that
+// come out of a backlog are not kept forgetAfter more, and a clock of the
+// feed ahead of the line does not keep one longer.
+func (l *Line) onDescription(update *feedv1.EventDescribed, now time.Time) (stale bool, err error) {
+	eventID, d, err := readDescription(update)
+	if err != nil {
+		return false, err
+	}
+	d.heardAt = update.GetEnvelope().GetOccurredAt().AsTime()
+	if d.heardAt.After(now) {
+		d.heardAt = now
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return !l.keepDescription(eventID, d), nil
+}
+
+// keepDescription keeps a description newer than the one the line has, and
+// marks the entry of its match out of date. The caller holds mu.
+func (l *Line) keepDescription(eventID uuid.UUID, d *description) bool {
+	if current := l.descriptions[eventID]; current != nil && d.version <= current.version {
+		return false
+	}
+	l.descriptions[eventID] = d
+	if l.events[eventID] != nil {
+		l.changed[eventID] = true
+	}
+	return true
+}
+
+// restoreDescription keeps a description read back from feed.events at the
+// time now, as heard of when the feed wrote it. One of a match the line
+// read back from line.odds does not have, written longer than forgetAfter
+// ago, is skipped: the first pass would forget it.
+func (l *Line) restoreDescription(update *feedv1.EventDescribed, now time.Time) error {
+	eventID, d, err := readDescription(update)
+	if err != nil {
+		return err
+	}
+	written := update.GetEnvelope().GetOccurredAt()
+	if written == nil {
+		return fmt.Errorf("%w: the description of the match %s does not say when the feed wrote it", ErrInvalid, eventID)
+	}
+	// As in normal work: never later than now.
+	d.heardAt = written.AsTime()
+	if d.heardAt.After(now) {
+		d.heardAt = now
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.events[eventID] == nil && now.Sub(d.heardAt) > l.forgetAfter {
+		return nil
+	}
+	l.keepDescription(eventID, d)
+	return nil
+}
+
+// restoreDescriptionRemoval applies a tombstone read back from feed.events:
+// the feed is done with the match of its key. A match the line has keeps
+// its description until it leaves the line with it; the description of any
+// other is forgotten.
+func (l *Line) restoreDescriptionRemoval(key string) error {
+	id, err := uuid.Parse(key)
+	if err != nil {
+		return fmt.Errorf("%w: the tombstone of the description %q, which is no UUID", ErrInvalid, key)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.events[id] == nil {
+		delete(l.descriptions, id)
+	}
+	return nil
+}
+
+// readDescription reads a description of the feed: the ids are UUIDs, the
+// version is 1 or more, the state is one of the three, and the feed says
+// when it sent it.
+func readDescription(update *feedv1.EventDescribed) (uuid.UUID, *description, error) {
+	eventID, err := parseID("event_id", update.GetEventId())
+	if err != nil {
+		return uuid.Nil, nil, err
+	}
+	version := update.GetEnvelope().GetEntityVersion()
+	if version < 1 {
+		return uuid.Nil, nil, fmt.Errorf("%w: the description of the match %s has the version %d, versions start at 1", ErrInvalid, eventID, version)
+	}
+	if update.GetEnvelope().GetOccurredAt() == nil {
+		return uuid.Nil, nil, fmt.Errorf("%w: the description of the match %s does not say when the feed sent it", ErrInvalid, eventID)
+	}
+	switch update.GetState() {
+	case commonv1.EventState_EVENT_STATE_PREMATCH, commonv1.EventState_EVENT_STATE_LIVE, commonv1.EventState_EVENT_STATE_FINISHED:
+	default:
+		return uuid.Nil, nil, fmt.Errorf("%w: the match %s is described in the state %s", ErrInvalid, eventID, update.GetState())
+	}
+	d := &description{
+		version:    version,
+		sport:      update.GetSport(),
+		league:     update.GetLeague(),
+		homeTeam:   update.GetHomeTeam(),
+		awayTeam:   update.GetAwayTeam(),
+		startsAt:   update.GetStartsAt(),
+		state:      update.GetState(),
+		period:     update.GetPeriod(),
+		minute:     update.GetMinute(),
+		homeScore:  update.GetHomeScore(),
+		awayScore:  update.GetAwayScore(),
+		markets:    make(map[uuid.UUID]kindOf, len(update.GetMarkets())),
+		selections: map[uuid.UUID]selectionKindOf{},
+	}
+	for _, market := range update.GetMarkets() {
+		marketID, err := parseID("market_id", market.GetMarketId())
+		if err != nil {
+			return uuid.Nil, nil, err
+		}
+		d.markets[marketID] = kindOf{kind: market.GetKind(), parameter: market.GetParameter()}
+		for _, selection := range market.GetSelections() {
+			selectionID, err := parseID("selection_id", selection.GetSelectionId())
+			if err != nil {
+				return uuid.Nil, nil, err
+			}
+			d.selections[selectionID] = selectionKindOf{kindOf: kindOf{kind: selection.GetKind(), parameter: selection.GetParameter()}, market: marketID}
+		}
+	}
+	return eventID, d, nil
 }
 
 // restoreRemoval applies a tombstone read back from line.odds: its key is
