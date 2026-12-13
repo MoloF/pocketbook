@@ -2,7 +2,9 @@ syntax = "proto3";
 
 package pocketbook.feed.v1;
 
+import "google/protobuf/timestamp.proto";
 import "pocketbook/common/v1/envelope.proto";
+import "pocketbook/common/v1/event_state.proto";
 import "pocketbook/common/v1/outcome.proto";
 
 // OddsReceived is the raw odds of one selection as the feed gives them.
@@ -42,4 +44,67 @@ message ResultReported {
   string event_id = 2;
   string market_id = 3;
   repeated SelectionResult results = 4;
+}
+
+// EventDescribed is what the feed says about a match besides its odds: the
+// sport, the league and the teams, when it starts, how it stands, and the
+// kind of every market and selection. The feed publishes it when the match
+// comes into the feed, whenever its state, period or score changes, and
+// once more when the match is over; each time whole, so a consumer keeps
+// the last one.
+//
+// Topic feed.events, key event_id. The topic is compacted: it holds the
+// last description of every match. Once a match is over the feed writes a
+// tombstone under its key, a message with the event-type of this message
+// and no value, so that the topic holds the matches of the feed and not
+// every match it ever had. Written by feed-simulator, read by line-service.
+message EventDescribed {
+  // A market of the match.
+  message Market {
+    string market_id = 1;
+    // What the market is about, such as match_result, total or handicap.
+    string kind = 2;
+    // The line of the kind, a decimal string such as "2.5" of a total or
+    // "-1.5" of a handicap; empty when the kind has none.
+    string parameter = 3;
+    repeated Selection selections = 4;
+  }
+
+  // A selection of a market.
+  message Selection {
+    string selection_id = 1;
+    // Which outcome of the market it is, such as home, draw, away, over or
+    // under.
+    string kind = 2;
+    // The line of the selection itself where it has one, such as "-1.5" of
+    // the home side and "+1.5" of the away side of a handicap; empty when
+    // the line of its market is all there is, as for over and under.
+    string parameter = 3;
+  }
+
+  // entity_version is the version of the description: the feed counts it
+  // up with every description of the match it publishes, from 1.
+  // line-service keeps a description only when its version is greater than
+  // the one it has.
+  pocketbook.common.v1.Envelope envelope = 1;
+  // The match. NOT the identifier of the message, which is
+  // envelope.event_id.
+  string event_id = 2;
+  // The sport, such as football, and the league and the teams by their
+  // names. The names of the simulator are made up.
+  string sport = 3;
+  string league = 4;
+  string home_team = 5;
+  string away_team = 6;
+  // When the match starts, or started.
+  google.protobuf.Timestamp starts_at = 7;
+  pocketbook.common.v1.EventState state = 8;
+  // The period being played, from 1; 0 before the kick-off.
+  int32 period = 9;
+  // The minute of the match when the description was made, from 0.
+  int32 minute = 10;
+  // The goals of each team so far.
+  int32 home_score = 11;
+  int32 away_score = 12;
+  repeated Market markets = 13;
 }

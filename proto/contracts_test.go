@@ -63,13 +63,15 @@ var wantServices = []struct {
 	},
 }
 
-// wantEvents is the Kafka table of the same mechanism: the nine events, each
+// wantEvents is the Kafka table of the same mechanism: the ten events, each
 // after the topic it travels in.
 var wantEvents = []string{
 	// feed.odds
 	"pocketbook.feed.v1.OddsReceived",
 	// feed.results
 	"pocketbook.feed.v1.ResultReported",
+	// feed.events
+	"pocketbook.feed.v1.EventDescribed",
 	// line.odds
 	"pocketbook.line.v1.LineUpdated",
 	// player.events

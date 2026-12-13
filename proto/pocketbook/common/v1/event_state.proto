@@ -1,0 +1,15 @@
+syntax = "proto3";
+
+package pocketbook.common.v1;
+
+// EventState is the stage of a match as the feed describes it: the feed
+// gives it in EventDescribed, and line-service passes it on in the catalog.
+enum EventState {
+  EVENT_STATE_UNSPECIFIED = 0;
+  // Before the kick-off.
+  EVENT_STATE_PREMATCH = 1;
+  // Being played.
+  EVENT_STATE_LIVE = 2;
+  // Over: the feed has reported the results of its markets.
+  EVENT_STATE_FINISHED = 3;
+}
