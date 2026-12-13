@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"sort"
 	"time"
 )
@@ -34,21 +35,47 @@ const goroutineWindow = 30 * time.Second
 // Theil-Sen slope of those minima. A request in flight holds goroutines for
 // the moment it is served and lifts a sample, never the minimum of 30 s; a
 // goroutine left behind lifts every minimum after it, and the slope with
-// them. The windows start where the judged part does and end with the run: a
-// sample taken after the load, with its clients gone, is no minimum of it.
-// The peaks of the goroutines stay judged on the samples themselves.
-func goroutineSlope(points []point, run time.Duration) float64 {
-	slope, _ := theilSen(goroutineMinima(points, run))
-	return slope
+// them. The windows start where the judged part does and are whole windows
+// of 30 s within the run, as the owner chose: a shorter one at the end holds
+// fewer samples, and so a higher minimum, which lifted the slope of a soak
+// of CI to 1.043 with no growth; a sample after the load, its clients gone,
+// is no minimum either. The peaks of the goroutines stay judged on the
+// samples themselves.
+//
+// Fewer than three minima tell no slope, and the error says so, as the
+// memory does: a window without a sample has no minimum, so a run whose
+// samples stopped would otherwise pass with a slope of 0. A run too short
+// to hold three windows, the smoke of 30 s, has no slope and no error: no
+// budget of such a profile judges the goroutines.
+func goroutineSlope(points []point, run time.Duration) (float64, error) {
+	minima := goroutineMinima(points, run)
+	if len(minima) < minGoroutineMinima {
+		if goroutineWindows(run) < minGoroutineMinima {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("%d minima of the goroutines in a run of %s: too few in its last two thirds to tell a slope", len(minima), run)
+	}
+	slope, _ := theilSen(minima)
+	return slope, nil
+}
+
+// minGoroutineMinima is the fewest minima of the goroutines a slope is told
+// from.
+const minGoroutineMinima = 3
+
+// goroutineWindows is the count of whole windows of goroutineWindow in the
+// last two thirds of a run of the length given.
+func goroutineWindows(run time.Duration) int {
+	return int((run - run/3) / goroutineWindow)
 }
 
 // goroutineMinima are the minima goroutineSlope takes the slope of: one for
-// every 30 s from the end of the first third to the end of the run, at the
-// middle of its window.
+// every whole 30 s from the end of the first third to the end of the run, at
+// the middle of its window.
 func goroutineMinima(points []point, run time.Duration) []point {
 	var minima []point
-	for from := run / 3; from < run; from += goroutineWindow {
-		to := min(from+goroutineWindow, run)
+	for from := run / 3; from+goroutineWindow <= run; from += goroutineWindow {
+		to := from + goroutineWindow
 		lowest, found := 0.0, false
 		for _, p := range points {
 			if p.at >= from && p.at < to && (!found || p.value < lowest) {

@@ -429,6 +429,11 @@ func (r report) markdown() string {
 			}
 			memoryRows(&b, "BFF", bff.memoryOutcome)
 			fmt.Fprintf(&b, "| Goroutines slope / peak | %s per min / %s |\n", number(bff.GoroutinesSlopePerMin), number(bff.GoroutinesPeak))
+			minima := make([]string, 0, len(bff.GoroutineMinima))
+			for _, minimum := range bff.GoroutineMinima {
+				minima = append(minima, number(minimum))
+			}
+			fmt.Fprintf(&b, "| Goroutines less the requests in flight, minimum of every 30 s of the last two thirds | %s |\n", strings.Join(minima, ", "))
 			fmt.Fprintf(&b, "| Watchdog stalls | %s |\n", number(bff.WatchdogStalls))
 			fmt.Fprintf(&b, "| Pool of Redis in use, highest share | %s%% |\n", number(bff.RedisPoolPeakShare*100))
 			fmt.Fprintf(&b, "| Requests let through uncounted: Redis did not answer, no connection in time | %s, %s |\n",
@@ -518,6 +523,7 @@ func (r report) markdown() string {
 			b.WriteString("\n## Players\n\n")
 			b.WriteString("| What | Value |\n| --- | --- |\n")
 			fmt.Fprintf(&b, "| Players registered, erased | %d, %d |\n", pl.Registered, pl.Erased)
+			fmt.Fprintf(&b, "| Repeats after a 503: POST /signup, DELETE /me | %d, %d |\n", pl.SignUpRetries, pl.EraseRetries)
 			fmt.Fprintf(&b, "| Limits set, of them changed; profiles read | %d, %d; %d |\n", pl.LimitsSet, pl.LimitChanges, pl.Reads)
 			fmt.Fprintf(&b, "| /me latency p50 / p95 / p99 / worst, ms | %s / %s / %s / %s |\n",
 				number(pl.LatencyMs.P50), number(pl.LatencyMs.P95), number(pl.LatencyMs.P99), number(pl.LatencyMs.Worst))

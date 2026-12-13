@@ -188,6 +188,24 @@ func TestPlayerAndCanaryAreJudged(t *testing.T) {
 	if judged != len(b.ofPlayer()) {
 		t.Errorf("%d checks of player-service and the canary, want one for each of its %d budgets", judged, len(b.ofPlayer()))
 	}
+	// Three repeats of each are the floor of a run; a fourth of one fails
+	// its budget and not the other.
+	for _, tt := range []struct {
+		signUps, erasures int
+		failing           string
+	}{
+		{signUps: 3, erasures: 3},
+		{signUps: 4, erasures: 0, failing: "player signup retries"},
+		{signUps: 0, erasures: 4, failing: "player erase retries"},
+	} {
+		o.Player.SignUpRetries, o.Player.EraseRetries = tt.signUps, tt.erasures
+		for _, c := range judge(b, o) {
+			if strings.HasSuffix(c.Name, " retries") && c.Pass == (c.Name == tt.failing) {
+				t.Errorf("%d repeats of the sign-up and %d of the erasure: %s passes %v", tt.signUps, tt.erasures, c.Name, c.Pass)
+			}
+		}
+	}
+	o.Player.SignUpRetries, o.Player.EraseRetries = 0, 0
 	o.Canary.Hits = 1
 	o.Player.EventsLost = 1
 	o.Player.WatchdogStalls = 1

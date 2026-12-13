@@ -221,7 +221,10 @@ func (o *settlementOutcome) fromSamples(samples []chainSample, ofService []sampl
 	if o.memoryOutcome, ok = memory.result(run); !ok {
 		return fmt.Errorf("%d samples of the memory of settlement-service in a run of %s: too few in its last two thirds to tell a slope", memory.samplesWith(), run)
 	}
-	o.GoroutinesSlopePerMin = goroutineSlope(goroutines, run)
+	var err error
+	if o.GoroutinesSlopePerMin, err = goroutineSlope(goroutines, run); err != nil {
+		return fmt.Errorf("settlement-service: %w", err)
+	}
 	return nil
 }
 
@@ -371,7 +374,10 @@ func (o *realtimeOutcome) fromSamples(samples []chainSample, run time.Duration) 
 	if o.memoryOutcome, ok = memory.result(run); !ok {
 		return fmt.Errorf("%d samples of the memory of realtime-service in a run of %s: too few in its last two thirds to tell a slope", memory.samplesWith(), run)
 	}
-	o.GoroutinesSlopePerMin = goroutineSlope(goroutines, run)
+	var err error
+	if o.GoroutinesSlopePerMin, err = goroutineSlope(goroutines, run); err != nil {
+		return fmt.Errorf("realtime-service: %w", err)
+	}
 	return nil
 }
 
@@ -382,9 +388,12 @@ func (o *realtimeOutcome) fromSamples(samples []chainSample, run time.Duration) 
 type bffOutcome struct {
 	memoryOutcome
 	GoroutinesSlopePerMin float64 `json:"goroutines_slope_per_min"`
-	GoroutinesPeak        float64 `json:"goroutines_peak"`
-	WatchdogStalls        float64 `json:"watchdog_stalls"`
-	RedisPoolPeakShare    float64 `json:"redis_pool_peak_share"`
+	// GoroutineMinima are the minima of every 30 s of the goroutines less
+	// the requests in flight, which GoroutinesSlopePerMin is the slope of.
+	GoroutineMinima    []float64 `json:"goroutine_minima"`
+	GoroutinesPeak     float64   `json:"goroutines_peak"`
+	WatchdogStalls     float64   `json:"watchdog_stalls"`
+	RedisPoolPeakShare float64   `json:"redis_pool_peak_share"`
 	// RateLimitFailures and RedisPoolTimeouts are the counters of BFF at
 	// their highest: BFF starts with the run, so they count the run. Each
 	// is a request the limit let through uncounted.
@@ -422,7 +431,13 @@ func measureBFF(samples []chainSample, run time.Duration) (*bffOutcome, error) {
 	if b.memoryOutcome, ok = memory.result(run); !ok {
 		return nil, fmt.Errorf("%d samples of the memory of BFF in a run of %s: too few in its last two thirds to tell a slope", memory.samplesWith(), run)
 	}
-	b.GoroutinesSlopePerMin = goroutineSlope(goroutines, run)
+	var err error
+	if b.GoroutinesSlopePerMin, err = goroutineSlope(goroutines, run); err != nil {
+		return nil, fmt.Errorf("BFF: %w", err)
+	}
+	for _, minimum := range goroutineMinima(goroutines, run) {
+		b.GoroutineMinima = append(b.GoroutineMinima, minimum.value)
+	}
 	return &b, nil
 }
 
@@ -558,9 +573,10 @@ func measure(p profile, summary k6Summary, samples []sample, bets *betsOutcome, 
 		return outcome{}, fmt.Errorf("%d samples of the memory of the service in a run of %s: too few in its last two thirds to tell a slope",
 			memory.samplesWith(), run)
 	}
-	// The goroutines come from the same samples: if the memory has a slope,
-	// so have they.
-	measured.GoroutinesSlopePerMin = goroutineSlope(goroutines, run)
+	var err error
+	if measured.GoroutinesSlopePerMin, err = goroutineSlope(goroutines, run); err != nil {
+		return outcome{}, fmt.Errorf("the service: %w", err)
+	}
 
 	measured.RatePerSecond = float64(summary.Requests) / run.Seconds()
 	measured.RateShare = measured.RatePerSecond / float64(p.Rate)
@@ -643,10 +659,13 @@ func (c *chainOutcome) fromSamples(samples []chainSample, selectionsOfTheService
 		return fmt.Errorf("%d and %d samples of the memory of line-service and feed-simulator in a run of %s: too few in their last two thirds to tell a slope",
 			lineMemory.samplesWith(), feedMemory.samplesWith(), run)
 	}
-	// The goroutines come from the same samples: if the memory has a slope,
-	// so have they.
-	c.LineGoroutinesSlopePerMin = goroutineSlope(lineGoroutines, run)
-	c.FeedGoroutinesSlopePerMin = goroutineSlope(feedGoroutines, run)
+	var err error
+	if c.LineGoroutinesSlopePerMin, err = goroutineSlope(lineGoroutines, run); err != nil {
+		return fmt.Errorf("line-service: %w", err)
+	}
+	if c.FeedGoroutinesSlopePerMin, err = goroutineSlope(feedGoroutines, run); err != nil {
+		return fmt.Errorf("feed-simulator: %w", err)
+	}
 	return nil
 }
 
@@ -799,6 +818,8 @@ func judge(b budgets, o outcome) []check {
 		atMost("player pool acquire wait", "s", pl.PoolAcquireWaitS, b.PlayerPoolAcquireWaitS)
 		atMost("player events lost", "events", float64(pl.EventsLost), b.PlayerEventsLost)
 		atMost("player projection mismatches", "players", float64(pl.ProjectionMismatches), b.PlayerProjectionMismatches)
+		atMost("player signup retries", "repeats", float64(pl.SignUpRetries), b.PlayerSignupRetries)
+		atMost("player erase retries", "repeats", float64(pl.EraseRetries), b.PlayerEraseRetries)
 	}
 	// The canary judges every run that places bets: a run that did not get
 	// to it has failed already.
