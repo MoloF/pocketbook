@@ -228,6 +228,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100156](records/DEC/DEC-100156.md) Те же файлы, что compose · docs · accepted
 - [DEC-100157](records/DEC/DEC-100157.md) Полный набор, Kafka с SCRAM · docs · accepted
 - [DEC-100158](records/DEC/DEC-100158.md) Prometheus и Alertmanager, таблица дополнена · docs · accepted
+- [DEC-100159](records/DEC/DEC-100159.md) Сделать на этапе 11 по DEC-100099 · docs · accepted
 
 ## Specs
 
