@@ -259,6 +259,26 @@ func (c *Consumer) Collectors() []prometheus.Collector {
 //
 // Handle is called before Run.
 func Handle[E proto.Message](c *Consumer, handle func(ctx context.Context, event E) error) error {
+	return register(c, handle, nil)
+}
+
+// HandleWithTombstones is Handle for a compacted topic whose writer takes a
+// key out with a tombstone: a message with the event-type of E and no value
+// at all. tombstone is called for such a message instead of handle, and its
+// error counts as one of handle. A value of no bytes is no tombstone: it is
+// decoded as an event of E and handed to handle, which may refuse it.
+//
+// HandleWithTombstones is called before Run.
+func HandleWithTombstones[E proto.Message](c *Consumer, handle func(ctx context.Context, event E) error, tombstone func(ctx context.Context) error) error {
+	if tombstone == nil {
+		return errors.New("kafka handler: no function for the tombstones")
+	}
+	return register(c, handle, tombstone)
+}
+
+// register registers the handler of the events of type E; with tombstone,
+// a message without a value goes to it.
+func register[E proto.Message](c *Consumer, handle func(ctx context.Context, event E) error, tombstone func(ctx context.Context) error) error {
 	var zero E
 	if proto.Message(zero) == nil {
 		return errors.New("kafka handler: the event type must be a generated protobuf message, not an interface")
@@ -273,6 +293,11 @@ func Handle[E proto.Message](c *Consumer, handle func(ctx context.Context, event
 		return fmt.Errorf("kafka handler of %s: registered twice", eventType)
 	}
 	c.handlers[eventType] = func(ctx context.Context, value []byte) error {
+		// The client gives the value of a tombstone as nil, and a value of
+		// no bytes as an empty slice that is not nil.
+		if value == nil && tombstone != nil {
+			return tombstone(ctx)
+		}
 		event := zero.ProtoReflect().New().Interface().(E)
 		if err := proto.Unmarshal(value, event); err != nil {
 			// The same bytes will not decode next time either.

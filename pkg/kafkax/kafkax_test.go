@@ -261,4 +261,54 @@ func TestHandleRejectsWhatCannotWork(t *testing.T) {
 			t.Error("Handle accepted a handler after Run, want an error")
 		}
 	})
+	t.Run("tombstones without a function for them", func(t *testing.T) {
+		if err := HandleWithTombstones(newConsumer(t), handle, nil); err == nil {
+			t.Error("HandleWithTombstones accepted no function for the tombstones, want an error")
+		}
+	})
+}
+
+// A message without a value is a tombstone: HandleWithTombstones gives it to
+// the function of the tombstones. A value of no bytes is not one: it goes to
+// the handler as an empty event, and so does every message of Handle, a
+// tombstone included.
+func TestATombstoneIsAMessageWithoutAValue(t *testing.T) {
+	cfg := DefaultConsumerConfig()
+	cfg.Brokers, cfg.Group, cfg.Topics = []string{"localhost:9092"}, "line", []string{"feed.events"}
+	tests := []struct {
+		name           string
+		withTombstones bool
+		value          []byte
+		wantHandled    int
+		wantTombstones int
+	}{
+		{name: "no value, with tombstones", withTombstones: true, value: nil, wantTombstones: 1},
+		{name: "a value of no bytes, with tombstones", withTombstones: true, value: []byte{}, wantHandled: 1},
+		{name: "a value, with tombstones", withTombstones: true, value: []byte{0x0a, 0x01, 'a'}, wantHandled: 1},
+		{name: "no value, without", value: nil, wantHandled: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			consumer, err := NewConsumer(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), newTestWatchdog(t, io.Discard))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var handled, tombstones int
+			handle := func(context.Context, *wrapperspb.StringValue) error { handled++; return nil }
+			if tt.withTombstones {
+				err = HandleWithTombstones(consumer, handle, func(context.Context) error { tombstones++; return nil })
+			} else {
+				err = Handle(consumer, handle)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := consumer.handlers["google.protobuf.StringValue"](context.Background(), tt.value); err != nil {
+				t.Fatal(err)
+			}
+			if handled != tt.wantHandled || tombstones != tt.wantTombstones {
+				t.Errorf("handled %d, tombstones %d; want %d and %d", handled, tombstones, tt.wantHandled, tt.wantTombstones)
+			}
+		})
+	}
 }
