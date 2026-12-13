@@ -406,7 +406,7 @@ jobs:
             settlement.inbox settlement.outbox_events settlement.outbox_relay_lease \
             settlement.results settlement.selections settlement.bets settlement.settlements \
             player.goose_db_version player.goose_db_version_outbox player.outbox_events player.outbox_relay_lease \
-            player.players player.player_keys player.player_index player.access_audit; do
+            player.players player.player_keys player.player_index player.player_logins player.access_audit; do
             if ! echo "$tables" | grep -qxF "$table"; then
               echo "the stand has no table $table"
               exit 1
