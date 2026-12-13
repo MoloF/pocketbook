@@ -201,9 +201,11 @@ func (s *Service) Register(ctx context.Context, req *playerv1.RegisterRequest) (
 	}
 	defer done()
 	// repeated is the player of the unfinished registration this call
-	// repeats, and stored its sealed profile.
+	// repeats, stored its sealed profile and login the link to its user, if
+	// one was recorded.
 	var repeated uuid.UUID
 	var stored playerdb.GetProfileRow
+	var login *playerv1.Login
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := playerdb.New()
 		holder, err := q.LockEmailHolder(ctx, tx, playerdb.LockEmailHolderParams{
@@ -215,6 +217,9 @@ func (s *Service) Register(ctx context.Context, req *playerv1.RegisterRequest) (
 			return err
 		case !holder.Finished && subtle.ConstantTimeCompare(holder.SignupKeyHash, keyHash[:]) == 1:
 			repeated = holder.PlayerID
+			if login, err = loginOf(ctx, q, tx, repeated, brandID); err != nil {
+				return err
+			}
 			if stored, err = q.GetProfile(ctx, tx, playerdb.GetProfileParams{PlayerID: repeated, BrandID: brandID}); err != nil {
 				return err
 			}
@@ -264,7 +269,7 @@ func (s *Service) Register(ctx context.Context, req *playerv1.RegisterRequest) (
 		if err != nil {
 			return nil, err
 		}
-		return &playerv1.RegisterResponse{Profile: profile}, nil
+		return &playerv1.RegisterResponse{Profile: profile, Login: login}, nil
 	}
 	return &playerv1.RegisterResponse{Profile: &playerv1.Profile{
 		PlayerId:  player,
@@ -275,6 +280,61 @@ func (s *Service) Register(ctx context.Context, req *playerv1.RegisterRequest) (
 		Limits:    &playerv1.Limits{},
 		KycStatus: playerv1.KycStatus_KYC_STATUS_NOT_SUBMITTED,
 	}}, nil
+}
+
+// maxLoginBytes is the longest issuer and id of a user the table of links
+// takes.
+const maxLoginBytes = 255
+
+// RecordLogin links a live player of the brand to its user in the identity
+// provider, which BFF has just made: a repeat of the sign-up and DELETE /me
+// reach the user by it, without a search of the realm. Another link of the
+// player replaces it. An erased player, or one that is not there, NOT_FOUND;
+// a user linked to another player, ALREADY_EXISTS.
+func (s *Service) RecordLogin(ctx context.Context, req *playerv1.RecordLoginRequest) (*playerv1.RecordLoginResponse, error) {
+	brandID, playerID, err := ids(req.GetBrandId(), req.GetPlayerId())
+	if err != nil {
+		return nil, err
+	}
+	issuer, user := req.GetLogin().GetIssuer(), req.GetLogin().GetUserId()
+	if !strings.HasPrefix(issuer, "https://") && !strings.HasPrefix(issuer, "http://") || len(issuer) > maxLoginBytes {
+		return nil, status.Error(codes.InvalidArgument, "login.issuer: not the URL of a realm")
+	}
+	if user == "" || len(user) > maxLoginBytes {
+		return nil, status.Error(codes.InvalidArgument, "login.user_id: empty or too long")
+	}
+	done, err := s.turn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	recorded, err := playerdb.New().RecordLogin(ctx, s.pool, playerdb.RecordLoginParams{Issuer: issuer, UserID: user, PlayerID: playerID, BrandID: brandID})
+	var pgErr *pgconn.PgError
+	switch {
+	case errors.As(err, &pgErr) && pgErr.ConstraintName == loginConstraint:
+		return nil, status.Error(codes.AlreadyExists, "the user is the login of another player")
+	case err != nil:
+		return nil, answer(err)
+	case recorded == 0:
+		return nil, status.Error(codes.NotFound, "no such player")
+	}
+	return &playerv1.RecordLoginResponse{}, nil
+}
+
+// loginConstraint is the unique index of the users of the links.
+const loginConstraint = "player_logins_user_unique"
+
+// loginOf is the link of a player of the brand to its user, nil when none
+// is recorded.
+func loginOf(ctx context.Context, q *playerdb.Queries, db playerdb.DBTX, playerID, brandID uuid.UUID) (*playerv1.Login, error) {
+	row, err := q.GetLogin(ctx, db, playerdb.GetLoginParams{PlayerID: playerID, BrandID: brandID})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	return &playerv1.Login{Issuer: row.Issuer, UserId: row.UserID}, nil
 }
 
 // FinishRegistration finishes the registration of a live player of the
@@ -497,8 +557,11 @@ const eraseAttempts = 3
 // PlayerUpdated deleted in the outbox (crypto-shredding, DEC-100142). Bets
 // and the ledger keep the player by its id, and nothing of them changes.
 //
-// It may be called again: an erased player gets the same empty answer and
-// no event. A player that never registered gets a tombstone of version 1
+// It answers the link of the player to its user RecordLogin recorded, whose
+// user BFF removes from the realm next; none when none was recorded.
+//
+// It may be called again: an erased player gets the same answer and no
+// event. A player that never registered gets a tombstone of version 1
 // and its event, so that a later Register is refused. A player of another
 // brand gets NOT_FOUND.
 func (s *Service) Erase(ctx context.Context, req *playerv1.EraseRequest) (*playerv1.EraseResponse, error) {
@@ -552,7 +615,13 @@ func (s *Service) Erase(ctx context.Context, req *playerv1.EraseRequest) (*playe
 	case again:
 		return nil, status.Error(codes.Unavailable, "the player is being registered, try again")
 	}
-	return &playerv1.EraseResponse{}, nil
+	// The link outlives the erasure: BFF removes its user next, and a repeat
+	// gets it again.
+	login, err := loginOf(ctx, playerdb.New(), s.pool, playerID, brandID)
+	if err != nil {
+		return nil, answer(err)
+	}
+	return &playerv1.EraseResponse{Login: login}, nil
 }
 
 // eraseLive erases a live player of the brand in tx: its ciphertexts, its

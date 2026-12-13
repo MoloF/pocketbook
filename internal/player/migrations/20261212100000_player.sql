@@ -71,6 +71,23 @@ CREATE TABLE player.player_index (
   CONSTRAINT player_index_brand_email_unique UNIQUE (brand_id, email_hmac)
 );
 
+-- The link of a player to its user in the identity provider: issuer, the
+-- URL of the realm that signs its tokens, and user_id, the id of the user
+-- there. The identity provider is infrastructure that may be replaced, so
+-- the link is kept here and not in the realm. BFF records it as soon as the
+-- realm has made the user, before its membership of the brand (RecordLogin):
+-- a repeat of the sign-up and DELETE /me reach the user by it, without a
+-- search. One user a player, and a user is the login of one player. It is no
+-- personal data, and an erased player keeps it, so that a repeated DELETE /me
+-- still removes the user.
+CREATE TABLE player.player_logins (
+  player_id   uuid PRIMARY KEY REFERENCES player.players (player_id),
+  issuer      text NOT NULL CHECK (issuer ~ '^https?://' AND octet_length(issuer) <= 255),
+  user_id     text NOT NULL CHECK (octet_length(user_id) BETWEEN 1 AND 255),
+  recorded_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT player_logins_user_unique UNIQUE (issuer, user_id)
+);
+
 -- Every read of personal data: whose data, who read it with which role, why,
 -- in which trace and when. A row is written in the transaction of the read,
 -- so a read without its row does not answer. The rows are only added.

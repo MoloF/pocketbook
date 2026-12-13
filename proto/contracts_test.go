@@ -59,7 +59,7 @@ var wantServices = []struct {
 	},
 	{
 		service: "pocketbook.player.v1.PlayerService",
-		methods: []string{"Register", "FinishRegistration", "FindPlayer", "GetProfile", "SetLimits", "SubmitKyc", "Erase"},
+		methods: []string{"Register", "RecordLogin", "FinishRegistration", "FindPlayer", "GetProfile", "SetLimits", "SubmitKyc", "Erase"},
 	},
 }
 
