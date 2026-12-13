@@ -1984,7 +1984,10 @@ player-service, and the harness writes nothing to `player.events` (DEC-100143):
   sign in and renew their tokens through `pocketbook-dev`, which denies a player, and the
   two players who never register through `pocketbook-bff-signin` with its secret, the one
   client that grants a player by password; their refresh tokens, as every player's, are
-  renewed through `POST /token/refresh` of BFF before the access token expires;
+  renewed through `POST /token/refresh` of BFF before the access token expires: each the
+  first time at a point of its period, 300 s less 90, drawn from the seed of the run, then
+  every period, so that the renewals come at a steady rate over the run rather than all
+  together 210 s after the sign-ins;
 - 100 players, five more who erase themselves, the noisy player, the probe of
   realtime-service and the users of k6 sign up through BFF, `POST /signup` with an
   `Idempotency-Key`, with a name, an email and a document that hold the marker of the run,
@@ -2374,6 +2377,36 @@ settlement-service had no footprint yet when it was taken, which the report coun
 in through BFF, as above, and at the rate of the players one signs in again by its email;
 its latency is judged at its 99th percentile, 1000 ms at the most until runs of CI set
 it, and a failure of a sign-in or of a renewal is an error of the run.
+
+**The goroutines of BFF are the connections open to it.** BFF runs about 25 goroutines of
+its own — the gRPC clients, the transports to Keycloak, the listeners — and one for every
+connection a client keeps open, `net/http.(*conn).serve` waiting for its next request. In a
+soak that is 50 connections of k6, one a virtual user, and those of the harness. The soak
+of CI of the pull request failed once on the slope of the goroutines of BFF, 1.091 a minute
+against 1, peak 176; goroutine profiles of BFF on the laptop, taken every 30 s through a
+build with `net/http/pprof` added by `go build -overlay`, showed no stack of BFF growing:
+only the idle server connections moved, 103 at the start of the load, 145 at 30 s, 59 to
+61 later, and with them the total, 81 to 85. The harness held them: its one client for BFF
+kept every connection a burst had opened — the sign-ups just before the load, 94 — until
+BFF closed it after `BFF_IDLE_TIMEOUT`, a minute, and opened more for the renewals of the
+tokens late in the run, 7 to 10, so the goroutines of BFF followed the busiest minute of
+the harness. Since round 4 the harness closes a connection to BFF that no request has used
+for 2 s (`bffIdleConnTimeout`, `load/soak/bff.go`), and the renewals go through the same
+client: in the same profile the harness holds 6 to 7 connections from 30 s on, and BFF 80
+to 85 goroutines, with no step. The renewals of the tokens of the players, who all sign in
+just before the load, came in one wave at 210 to 300 s, inside the window of the slopes;
+they are spread over the run since (`firstRenewal`, `load/soak/keycloak.go`). The slope of
+the goroutines of every process is the Theil–Sen slope of the minimum of its samples of
+every 30 s of the last two thirds of the run, with the budget of 1 a minute, as the owner
+decided: a request in flight lifts a sample, never the minimum of 30 s, while a goroutine
+left behind lifts every minimum after it. BFF counts its requests in flight in
+`bff_requests_in_flight`, which the soak takes from its goroutines before the minimum; the
+peaks stay judged on the samples themselves.
+
+**`/metrics` is never compressed** (`pkg/obs`, `DisableCompression`): its scrapes are local,
+Prometheus of the stand and the soak, and the gzip writer of a scrape, about 1.5 MiB, was
+the largest spike of the heap of a small service, whose footprint the soak judges on
+macOS.
 
 **An email of nobody takes as long as a wrong password.** On the stand, one BFF and one
 player-service against the Keycloak of the stand, 50 sign-ins with an email of nobody and
