@@ -27,6 +27,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [docs/spec/edge/README.md](spec/edge/README.md) Вход и доставка ·  · tier 1
 - [docs/spec/edge/bff.md](spec/edge/bff.md) BFF и доступ ·  · tier 2
 - [docs/spec/edge/realtime.md](spec/edge/realtime.md) realtime-service ·  · tier 2
+- [docs/spec/edge/web.md](spec/edge/web.md) Сайт и back-office ·  · tier 2
 - [docs/spec/events/README.md](spec/events/README.md) События ·  · tier 1
 - [docs/spec/events/contracts.md](spec/events/contracts.md) Контракты ·  · tier 2
 - [docs/spec/events/kafka.md](spec/events/kafka.md) Kafka ·  · tier 2
