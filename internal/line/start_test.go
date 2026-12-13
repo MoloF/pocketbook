@@ -123,7 +123,7 @@ func TestServiceStopsWhenAPartCannotStart(t *testing.T) {
 			name:    "the reading back",
 			restore: func(context.Context) error { return broken },
 			consume: func(ctx context.Context) error { fedWithoutTheLine.Store(true); <-ctx.Done(); return nil },
-			want:    "read the line back from line.odds: the client cannot be made",
+			want:    "read the line back: the client cannot be made",
 		},
 		{
 			name:    "the consumer of the feed",

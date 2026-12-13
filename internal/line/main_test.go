@@ -59,11 +59,13 @@ func newTopics(ctx context.Context, t *testing.T) topics {
 	made := topics{
 		odds:    theStand.NewTopic(ctx, t, partitions),
 		results: theStand.NewTopic(ctx, t, partitions),
+		events:  theStand.NewTopicWith(ctx, t, partitions, map[string]string{"cleanup.policy": "compact"}),
 		line:    theStand.NewTopicWith(ctx, t, partitions, map[string]string{"cleanup.policy": "compact"}),
 	}
 	made.group = "line-" + made.odds
 	theStand.CreateTopic(ctx, t, made.odds+kafkax.DLQSuffix, partitions)
 	theStand.CreateTopic(ctx, t, made.results+kafkax.DLQSuffix, partitions)
+	theStand.CreateTopic(ctx, t, made.events+kafkax.DLQSuffix, partitions)
 	return made
 }
 
@@ -83,6 +85,7 @@ func testConfig(t *testing.T, made topics) Config {
 		RemoveAfter:         7 * time.Second,
 		ForgetAfter:         2 * time.Hour,
 		CatalogSyncInterval: 100 * time.Millisecond,
+		NamesTTL:            time.Hour,
 		RedisAddr:           theStand.RedisAddr(t),
 		RedisUser:           "line",
 		RedisPassword:       theStand.RedisPassword(t, "line"),

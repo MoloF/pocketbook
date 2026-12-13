@@ -11,6 +11,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/protobuf/proto"
 
+	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/obs"
@@ -51,16 +52,39 @@ const (
 // cancelled first; Kafka away is asked again.
 //
 // The service writes nothing to line.odds before the line is read back, so
-// what is in the topic at the start is all there is. The reading has a
-// consumer group of its own, made up at every start and never reused, and
-// commits nothing: a group without an offset starts at the beginning of the
-// topic. It goes by its position in a partition: the offset after the last
-// record it was given, a control record of a transaction included, so a
-// partition ends where the broker says it does, whatever wrote it.
+// what is in the topic at the start is all there is.
 func restore(ctx context.Context, brokers []string, topic string, line *Line, now func() time.Time, logger *slog.Logger, watchdog *obs.Watchdog) error {
+	return readBack(ctx, brokers, topic, now, logger, watchdog, func(record *kgo.Record, at time.Time) {
+		restoreRecord(line, record, at, logger)
+	})
+}
+
+// restoreDescriptions reads the descriptions of the matches back from
+// feed.events, the same way and once the line is read back: the last
+// description of every match by its version, a tombstone forgetting the
+// description of a match the line does not have (DEC-100165). Without it a
+// restarted service would have no description of a match until the feed
+// described it again, which for a match being played may be never.
+func restoreDescriptions(ctx context.Context, brokers []string, topic string, line *Line, now func() time.Time, logger *slog.Logger, watchdog *obs.Watchdog) error {
+	return readBack(ctx, brokers, topic, now, logger, watchdog, func(record *kgo.Record, at time.Time) {
+		restoreDescriptionRecord(line, record, at, logger)
+	})
+}
+
+// readBack reads a compacted topic from the start of every partition to the
+// end it has when the reading begins, and hands every record but the
+// control records to apply with the time of its fetch.
+//
+// The reading has a consumer group of its own, made up at every start and
+// never reused, and commits nothing: a group without an offset starts at
+// the beginning of the topic. It goes by its position in a partition: the
+// offset after the last record it was given, a control record of a
+// transaction included, so a partition ends where the broker says it does,
+// whatever wrote it.
+func readBack(ctx context.Context, brokers []string, topic string, now func() time.Time, logger *slog.Logger, watchdog *obs.Watchdog, apply func(record *kgo.Record, at time.Time)) error {
 	client, err := kgo.NewClient(restoreOptions(brokers, topic)...)
 	if err != nil {
-		return fmt.Errorf("the reader of line.odds: %w", err)
+		return fmt.Errorf("the reader of %s: %w", topic, err)
 	}
 	defer func() {
 		// The request to leave has a time of its own: with Kafka away the
@@ -92,7 +116,7 @@ func restore(ctx context.Context, brokers []string, topic string, line *Line, no
 		fetches.EachRecord(func(record *kgo.Record) {
 			read[record.Partition] = record.Offset + 1
 			if !record.Attrs.IsControl() {
-				restoreRecord(line, record, at, logger)
+				apply(record, at)
 			}
 		})
 		end()
@@ -144,6 +168,29 @@ func restoreRecord(line *Line, record *kgo.Record, now time.Time, logger *slog.L
 	}
 }
 
+// restoreDescriptionRecord keeps one record of feed.events. A record that is
+// no description is skipped with a line of the level error: it will never
+// be one, and the consumer of the feed has sent it to the dead-letter topic
+// already.
+func restoreDescriptionRecord(line *Line, record *kgo.Record, now time.Time, logger *slog.Logger) {
+	var err error
+	switch {
+	case headerOf(record, kafkax.HeaderEventType) != eventDescribedType:
+		err = fmt.Errorf("the event type is %q", headerOf(record, kafkax.HeaderEventType))
+	case record.Value == nil:
+		err = line.restoreDescriptionRemoval(string(record.Key))
+	default:
+		described := &feedv1.EventDescribed{}
+		if err = proto.Unmarshal(record.Value, described); err == nil {
+			err = line.restoreDescription(described, now)
+		}
+	}
+	if err != nil {
+		logger.Error("a record of feed.events is no description of a match, it is skipped",
+			"partition", record.Partition, "offset", record.Offset, "error", err.Error())
+	}
+}
+
 // partitionsToRead returns the end of every partition of the topic that
 // has records: one whose start is its end holds nothing to read. It asks
 // until Kafka answers, and returns the error of ctx when ctx is cancelled
@@ -155,7 +202,7 @@ func partitionsToRead(ctx context.Context, admin *kadm.Client, topic string, log
 		if err == nil {
 			return ends, nil
 		}
-		logger.Warn("the ends of the partitions of line.odds are not known yet, the line is not read back", "topic", topic, "error", err.Error())
+		logger.Warn("the ends of the partitions are not known yet, the topic is not read back", "topic", topic, "error", err.Error())
 		select {
 		case <-time.After(pause):
 		case <-ctx.Done():

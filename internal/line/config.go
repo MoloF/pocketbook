@@ -49,6 +49,11 @@ type Config struct {
 	// CatalogSyncInterval is how often the changes of the line are written
 	// to the catalog in Redis.
 	CatalogSyncInterval time.Duration `env:"LINE_CATALOG_SYNC_INTERVAL" envDefault:"1s"`
+	// NamesTTL is how long the names of a match and of its selections stay
+	// in Redis for the history of bets once they are written (DEC-100165).
+	// Thirty days in the code; the stand, whose Redis is small and shared,
+	// keeps them six hours (DEC-100174).
+	NamesTTL time.Duration `env:"LINE_NAMES_TTL" envDefault:"720h"`
 	// RedisAddr is the address of the shared Redis of the stand.
 	RedisAddr string `env:"LINE_REDIS_ADDR" envDefault:"localhost:6379"`
 	// RedisUser is the ACL user of the service: it may touch the keys of the
@@ -72,12 +77,12 @@ type Config struct {
 // topics are the Kafka topics the service reads and writes, and the
 // consumer group it reads the feed with.
 type topics struct {
-	odds, results, line, group string
+	odds, results, events, line, group string
 }
 
 // standTopics are the topics of MEC-KAFKA.
 func standTopics() topics {
-	return topics{odds: "feed.odds", results: "feed.results", line: "line.odds", group: "line"}
+	return topics{odds: "feed.odds", results: "feed.results", events: "feed.events", line: "line.odds", group: "line"}
 }
 
 func (c Config) topicsOrStand() topics {
@@ -120,6 +125,11 @@ func (c Config) Validate() error {
 	}
 	if c.CatalogSyncInterval <= 0 {
 		return errors.New("LINE_CATALOG_SYNC_INTERVAL: must be positive")
+	}
+	// Redis keeps a time to live in whole milliseconds; a name that lived
+	// less than a second would be gone before a page asked for it.
+	if c.NamesTTL < time.Second {
+		return errors.New("LINE_NAMES_TTL: must be at least 1s")
 	}
 	if c.RedisAddr == "" {
 		return errors.New("LINE_REDIS_ADDR: must not be empty")

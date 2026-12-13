@@ -373,7 +373,7 @@ func TestResultClosesTheMarketAndItIsForgottenAfterAPause(t *testing.T) {
 	if got := l.Selections(); got != 2 {
 		t.Errorf("the line holds %d selections, want the 2 of the open market", got)
 	}
-	entries, _ := l.catalogEntries(false)
+	entries, _, _ := l.catalogEntries(false)
 	if entry := entries[m.event]; entry == nil || len(entry.GetMarkets()) != 1 || entry.GetMarkets()[0].GetMarketId() != m.markets[0].String() {
 		t.Errorf("the catalog entry of the match is %v, want the open market only", entry)
 	}
@@ -473,7 +473,7 @@ func TestSilentMatchIsForgotten(t *testing.T) {
 			if got := l.Selections(); got != 0 {
 				t.Errorf("the line holds %d selections, want none", got)
 			}
-			entries, index := l.catalogEntries(false)
+			entries, index, _ := l.catalogEntries(false)
 			if entry, listed := entries[m.event]; !listed || entry != nil || len(index.GetEventIds()) != 0 {
 				t.Errorf("the catalog has %v under the match and the index %v, want both empty", entry, index.GetEventIds())
 			}
@@ -635,7 +635,7 @@ func TestMatchLeavesTheLineWithItsLastMarket(t *testing.T) {
 	if events != 0 {
 		t.Errorf("the line holds %d matches, want none", events)
 	}
-	entries, index := l.catalogEntries(false)
+	entries, index, _ := l.catalogEntries(false)
 	if entry, listed := entries[m.event]; !listed || entry != nil {
 		t.Errorf("the catalog entry of the match is %v, want it removed", entry)
 	}
@@ -658,7 +658,7 @@ func TestStatusOfAMarketInTheCatalog(t *testing.T) {
 	applied(t, l, l.due(silent), nil, silent)
 	applyOdds(t, l, m.odds(0, 1, "2.00", 2, silent), silent)
 
-	entries, index := l.catalogEntries(true)
+	entries, index, _ := l.catalogEntries(true)
 	if len(index.GetEventIds()) != 1 || index.GetEventIds()[0] != m.event.String() {
 		t.Fatalf("the index is %v, want the one match", index.GetEventIds())
 	}
@@ -675,7 +675,7 @@ func TestStatusOfAMarketInTheCatalog(t *testing.T) {
 
 	c, err := l.onResult(m.result(1))
 	applied(t, l, c, err, silent)
-	entries, _ = l.catalogEntries(false)
+	entries, _, _ = l.catalogEntries(false)
 	if got := entries[m.event].GetMarkets()[marketIndex(entries[m.event], m.markets[1])].GetStatus(); got != closed {
 		t.Errorf("the market with its result is %s, want closed", got)
 	}
@@ -694,7 +694,7 @@ func TestCatalogListsMarketsWithSelectionsOnly(t *testing.T) {
 	c, err = l.onResult(m.result(1))
 	applied(t, l, c, err, later)
 
-	entries, index := l.catalogEntries(true)
+	entries, index, _ := l.catalogEntries(true)
 	if entry := entries[m.event]; len(entry.GetMarkets()) != 1 || entry.GetMarkets()[0].GetMarketId() != m.markets[0].String() {
 		t.Errorf("the entry of the match is %v, want the market with a selection only", entry)
 	}
@@ -706,7 +706,7 @@ func TestCatalogListsMarketsWithSelectionsOnly(t *testing.T) {
 	// its own pause, and keeps the match in the line until then.
 	due := start.Add(testRemoveAfter)
 	applied(t, l, l.due(due), nil, due)
-	entries, index = l.catalogEntries(false)
+	entries, index, _ = l.catalogEntries(false)
 	if entry, listed := entries[m.event]; !listed || entry != nil {
 		t.Errorf("the entry of a match with no selection left is %v, want it removed", entry)
 	}
@@ -779,6 +779,7 @@ func TestConfigValidate(t *testing.T) {
 		RemoveAfter:         30 * time.Second,
 		ForgetAfter:         10 * time.Minute,
 		CatalogSyncInterval: time.Second,
+		NamesTTL:            30 * 24 * time.Hour,
 		RedisAddr:           "localhost:6379",
 		RedisUser:           "line",
 		RedisPassword:       "line",
@@ -804,6 +805,8 @@ func TestConfigValidate(t *testing.T) {
 		{"forgetting a silent match before its pause", func(c *Config) { c.ForgetAfter = 30 * time.Second }, "LINE_FORGET_AFTER"},
 		{"forgetting a silent match before suspending it", func(c *Config) { c.SuspendAfter, c.ForgetAfter = time.Hour, 50*time.Minute }, "LINE_FORGET_AFTER"},
 		{"no sync interval", func(c *Config) { c.CatalogSyncInterval = 0 }, "LINE_CATALOG_SYNC_INTERVAL"},
+		{"names that live no time", func(c *Config) { c.NamesTTL = 0 }, "LINE_NAMES_TTL"},
+		{"names that live less than a second", func(c *Config) { c.NamesTTL = 999 * time.Millisecond }, "LINE_NAMES_TTL"},
 		{"no Redis", func(c *Config) { c.RedisAddr = "" }, "LINE_REDIS_ADDR"},
 		{"no user of Redis", func(c *Config) { c.RedisUser = "" }, "LINE_REDIS_USER"},
 		{"a pool of none", func(c *Config) { c.RedisPoolSize = 0 }, "LINE_REDIS_POOL_SIZE"},

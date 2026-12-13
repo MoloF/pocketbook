@@ -178,20 +178,26 @@ func openParts(cfg Config, telemetry *obs.Telemetry) (p *parts, err error) {
 
 	consumerConfig := kafkax.DefaultConsumerConfig()
 	consumerConfig.Brokers, consumerConfig.Group = cfg.KafkaBrokers, topics.group
-	consumerConfig.Topics = []string{topics.odds, topics.results}
+	consumerConfig.Topics = []string{topics.odds, topics.results, topics.events}
 	if p.consumer, err = kafkax.NewConsumer(consumerConfig, logger, p.watchdog); err != nil {
 		return p, err
 	}
 	if err := p.writer.handlers(p.consumer); err != nil {
 		return p, err
 	}
+	// The line first, then the descriptions: a description of a match the
+	// line has is kept, one of a match it does not have only while the feed
+	// may still bring its odds.
 	p.restore = func(ctx context.Context) error {
-		return restore(ctx, cfg.KafkaBrokers, topics.line, p.line, time.Now, logger, p.watchdog)
+		if err := restore(ctx, cfg.KafkaBrokers, topics.line, p.line, time.Now, logger, p.watchdog); err != nil {
+			return err
+		}
+		return restoreDescriptions(ctx, cfg.KafkaBrokers, topics.events, p.line, time.Now, logger, p.watchdog)
 	}
 	p.consume = p.consumer.Run
 
 	p.redis = newRedisClient(cfg)
-	p.catalog = newCatalog(p.line, p.redis, cfg.CatalogSyncInterval, cfg.RedisTimeout, logger, p.watchdog)
+	p.catalog = newCatalog(p.line, p.redis, cfg.CatalogSyncInterval, cfg.NamesTTL, cfg.RedisTimeout, logger, p.watchdog)
 
 	metrics := slices.Concat(
 		[]prometheus.Collector{prometheus.NewGaugeFunc(prometheus.GaugeOpts{
@@ -239,8 +245,9 @@ func newRedisClient(cfg Config) *redis.Client {
 	})
 }
 
-// startBackground reads the line back from line.odds, writes the whole
-// catalog, and then starts the consumer of the feed, the passes over the
+// startBackground reads the line back from line.odds and the descriptions
+// from feed.events, writes the whole catalog, and then starts the consumer
+// of the feed, the passes over the
 // line and the syncs of the catalog, each in a goroutine of its own
 // (MEC-LINE). The first channel is closed when all of them have returned
 // after ctx is cancelled. The second one gets the error of a part the
@@ -259,12 +266,12 @@ func (p *parts) startBackground(ctx context.Context) (<-chan struct{}, <-chan er
 		started := time.Now()
 		if err := p.restore(ctx); err != nil {
 			if ctx.Err() == nil {
-				failed <- fmt.Errorf("read the line back from line.odds: %w", err)
+				failed <- fmt.Errorf("read the line back: %w", err)
 			}
 			return
 		}
 		p.restored.Store(true)
-		p.logger.Info("the line is read back from line.odds", "selections", p.line.Selections(), "took", time.Since(started).String())
+		p.logger.Info("the line is read back from line.odds and feed.events", "selections", p.line.Selections(), "took", time.Since(started).String())
 		whole := p.catalog.first(ctx)
 
 		var group sync.WaitGroup
