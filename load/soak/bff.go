@@ -395,6 +395,28 @@ func catalogUsers(r *realm, ids []string) string {
 	return strings.Join(pairs, ",")
 }
 
+// bffIdleConnTimeout is how long the harness keeps a connection to BFF that
+// no request uses. BFF holds a goroutine for every connection open to it,
+// and the slope of its goroutines is judged: a connection a burst of the
+// harness opened and then left idle would stay until BFF closes it after
+// BFF_IDLE_TIMEOUT, a minute, and the goroutines of BFF would follow the
+// busiest minute of the harness instead of BFF. Closed after two seconds,
+// the connections follow the requests in flight (round 4 of T-0015, the
+// soak of CI: 1.091 goroutines a minute against a budget of 1).
+const bffIdleConnTimeout = 2 * time.Second
+
+// newBFFClient is the one client of the harness for the API of BFF: the
+// bets, the reads, the probes, the players and the renewals of their
+// tokens. It keeps a connection for every request that may run at once, so
+// that the requests do not open a connection each, and closes the ones left
+// idle for bffIdleConnTimeout.
+func newBFFClient() *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{MaxIdleConnsPerHost: 2*betWorkers + noisyBurst, IdleConnTimeout: bffIdleConnTimeout},
+		Timeout:   hangAfter,
+	}
+}
+
 // catalogUserCount is how many users k6 spreads its requests over: each of
 // them stays at catalogRequestsPerUserSec, half the limit of BFF.
 func catalogUserCount(rate int) int {
@@ -412,8 +434,11 @@ type bffScraped struct {
 	FootprintBytes float64
 	// HeapInuseBytes is go_memstats_heap_inuse_bytes: the spans of the heap
 	// of the Go runtime in use.
-	HeapInuseBytes    float64
-	Goroutines        float64
+	HeapInuseBytes float64
+	Goroutines     float64
+	// RequestsInFlight is bff_requests_in_flight: the requests BFF is
+	// serving, which the slope of its goroutines leaves out.
+	RequestsInFlight  float64
 	WatchdogStalls    float64
 	RedisInUse        float64
 	RedisMax          float64
@@ -447,6 +472,7 @@ func parseBFFMetrics(body io.Reader) (bffScraped, error) {
 		{"process_resident_memory_bytes", &state.RSSBytes},
 		{"go_memstats_heap_inuse_bytes", &state.HeapInuseBytes},
 		{"go_goroutines", &state.Goroutines},
+		{"bff_requests_in_flight", &state.RequestsInFlight},
 		{"bff_redis_pool_in_use_connections", &state.RedisInUse},
 		{"bff_redis_pool_max_connections", &state.RedisMax},
 	} {

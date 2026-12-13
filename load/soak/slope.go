@@ -24,6 +24,44 @@ func lastTwoThirds(points []point, run time.Duration) []point {
 	return kept
 }
 
+// goroutineWindow is the length of the windows whose minimum makes the
+// series of the goroutines of a process.
+const goroutineWindow = 30 * time.Second
+
+// goroutineSlope returns the growth of the goroutines of a process per
+// minute, as the owner decided after the soaks of T-0015: the minimum of the
+// samples of every 30 s of the last two thirds of the run, then the
+// Theil-Sen slope of those minima. A request in flight holds goroutines for
+// the moment it is served and lifts a sample, never the minimum of 30 s; a
+// goroutine left behind lifts every minimum after it, and the slope with
+// them. The windows start where the judged part does and end with the run: a
+// sample taken after the load, with its clients gone, is no minimum of it.
+// The peaks of the goroutines stay judged on the samples themselves.
+func goroutineSlope(points []point, run time.Duration) float64 {
+	slope, _ := theilSen(goroutineMinima(points, run))
+	return slope
+}
+
+// goroutineMinima are the minima goroutineSlope takes the slope of: one for
+// every 30 s from the end of the first third to the end of the run, at the
+// middle of its window.
+func goroutineMinima(points []point, run time.Duration) []point {
+	var minima []point
+	for from := run / 3; from < run; from += goroutineWindow {
+		to := min(from+goroutineWindow, run)
+		lowest, found := 0.0, false
+		for _, p := range points {
+			if p.at >= from && p.at < to && (!found || p.value < lowest) {
+				lowest, found = p.value, true
+			}
+		}
+		if found {
+			minima = append(minima, point{at: from + (to-from)/2, value: lowest})
+		}
+	}
+	return minima
+}
+
 // theilSen returns the growth of a series per minute: the median of the
 // slopes between all pairs of its points (the Theil-Sen estimator).
 //

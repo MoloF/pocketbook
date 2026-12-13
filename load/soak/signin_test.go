@@ -194,7 +194,7 @@ func TestTokensAreRenewedThroughTheirOwnRoute(t *testing.T) {
 	}
 	stand.mu.Unlock()
 
-	r.renewThrough(stand.URL, tally)
+	r.renewThrough(stand.URL, newBFFClient(), tally)
 	r.mu.Lock()
 	r.tokens["the-player"].expires = time.Now()
 	r.mu.Unlock()
