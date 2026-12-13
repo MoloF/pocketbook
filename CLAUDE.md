@@ -70,17 +70,21 @@ PostgreSQL, Kafka, Redis, Keycloak; стенд — docker-compose и kind чер
 ## Работа с кодом
 
 ```bash
-make up          # локальный стенд: PostgreSQL, Kafka, Redis, Keycloak, наблюдаемость
+make up          # локальный стенд: PostgreSQL, Kafka, Redis, Keycloak, наблюдаемость, web-proxy
 make down
-make test        # go test -race ./...
-make lint        # линтер и границы импортов
+make test        # go test -race ./... и тесты web/ (pnpm)
+make lint        # линтер и границы импортов, линт web/
 make proto       # генерация в gen/ (не в git), затем buf lint и buf breaking
 make migrate     # goose по сервисам
 make load        # сценарии k6; профиль soak пишет отчёт выдержки
+make e2e         # Playwright в Chromium через web-proxy стенда (нужен make up)
 make infra-up    # полный стенд в kind через Terraform
 make infra-down
 spec check       # формат спеки
 ```
+
+`make lint`, `make test` и `make e2e` требуют pnpm и Node той же старшей версии, что в
+`web/.nvmrc`: с другой команда останавливается и говорит, как переключиться.
 
 Тесты пишутся вместе с кодом: table-driven, интеграционные на testcontainers, `-race`
 всегда включён. Параметры из таблиц «Значения по умолчанию» выносятся в конфигурацию.
