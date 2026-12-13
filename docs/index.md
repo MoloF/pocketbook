@@ -245,7 +245,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 ## Specs
 
 - [docs/features/stage-11-site-and-backoffice.md](features/stage-11-site-and-backoffice.md) Этап 11. Сайт и back-office · edge · draft
-- [docs/features/stage-11-stand-and-proof.md](features/stage-11-stand-and-proof.md) Этап 11. Стенд и доказательства · platform · draft
+- [docs/features/stage-11-stand-and-proof.md](features/stage-11-stand-and-proof.md) Этап 12. Стенд и доказательства · platform · draft
 
 ## Archive — Tier 3, by id only
 

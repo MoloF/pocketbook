@@ -1,8 +1,9 @@
 ---
 id: RM-0011
+rev: 2
 class: spec
 status: draft
-title: "Этап 11. Стенд и доказательства"
+title: "Этап 12. Стенд и доказательства"
 parent: MEC-INFRA
 scope: [platform]
 release: proof
@@ -10,18 +11,21 @@ priority: must
 estimate: 20-30
 date: "2026-12-09"
 links:
-  depends_on: [RM-0010]
+  depends_on: [RM-100001]
 ---
 
-# Этап 11. Стенд и доказательства
+# Этап 12. Стенд и доказательства
 
 ## Зачем
 
 Правило проекта доказывается числами и сценариями отказа, а не утверждением. Самый ненадёжный по оценке этап: Terraform с операторами отлаживается только на живом кластере.
 
+До 2026-12-13 этап был одиннадцатым: владелец поставил перед ним этап сайта и back-office (RM-100001), и этот стал двенадцатым. Файл сохранил прежний путь: SpecEngine файлов не переименовывает, а ссылки на этап идут по ID.
+
 ## Что входит
 
 - Terraform в три слоя: kind, операторы Kafka и PostgreSQL, Redis, Keycloak, стек наблюдаемости, сервисы (MEC-INFRA).
+- Веб-слой в kind: сервер сайта, статика back-office и маршруты входа кластера по правилам прокси стенда — хосты брендов и back-office, `/api` в BFF, `/ws` в realtime-service (MEC-WEB).
 - Пять дашбордов и алерты из MEC-OBSERVABILITY, уведомления через Alertmanager.
 - Нагрузка k6: цели, найденный предел, узкое место; эксперимент с 1, 2 и 4 репликами wallet-service (MEC-SCALING).
 - Сценарии отказа: убить consumer между обработкой и коммитом offset, остановить relay, остановить Kafka, остановить wallet-service, остановить realtime-service.
@@ -32,7 +36,7 @@ links:
 
 ## Опирается на
 
-MEC-INFRA, MEC-OBSERVABILITY, MEC-SCALING, PRA-ENG-STABILITY.
+MEC-INFRA, MEC-OBSERVABILITY, MEC-SCALING, MEC-WEB, PRA-ENG-STABILITY.
 
 ## Решения этапа
 
