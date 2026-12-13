@@ -1,6 +1,6 @@
 ---
 id: MEC-OBSERVABILITY
-rev: 10
+rev: 11
 class: canon
 tier: 2
 title: "Observability"
@@ -56,11 +56,13 @@ realtime-service в трейс ставки не входит: Kafka он чит
 | Outbox и Kafka | `outbox_pending_rows`, `outbox_oldest_age_seconds`, lag по consumer group, `inbox_duplicates_total`, `dlq_messages_total{group,topic}`, `projection_lag_seconds{projection}` |
 | Расчёт | `settlement_bets_settled_total`, `settlement_bets_left_out_total{reason}` у settlement-service; `settlement_skipped_total{reason}` у wallet-service |
 | Фид и линия в памяти | `feed_published_total{topic}`, `line_selections`, `line_stale_updates_total`, `line_late_updates_total`, `catalog_synced_timestamp_seconds` |
-| BFF | `bff_rate_limited_total`, `bff_rate_limit_failures_total`, `bff_requests_overloaded_total`, `bff_open_requests_overloaded_total`, `bff_ip_rate_limited_total`, `bff_ip_rate_limit_failures_total`, `bff_signin_locked_total`, `bff_signin_lockout_failures_total`, `bff_redis_pool_in_use_connections`, `bff_redis_pool_max_connections`, `bff_redis_pool_timeouts_total`, `bff_jwks_loaded_timestamp_seconds`, `bff_jwks_refresh_failures_total` |
+| BFF | `bff_rate_limited_total`, `bff_rate_limit_failures_total`, `bff_requests_overloaded_total`, `bff_open_requests_overloaded_total`, `bff_requests_in_flight`, `bff_ip_rate_limited_total`, `bff_ip_rate_limit_failures_total`, `bff_signin_locked_total`, `bff_signin_lockout_failures_total`, `bff_redis_pool_in_use_connections`, `bff_redis_pool_max_connections`, `bff_redis_pool_timeouts_total`, `bff_jwks_loaded_timestamp_seconds`, `bff_jwks_refresh_failures_total` |
 | realtime-service | `realtime_connections`, `realtime_closes_total{code}`, `realtime_handshakes_refused_total{status}`, `realtime_messages_skipped_total{topic,reason}`; копия линии — `line_selections`, `projection_lag_seconds{projection="line"}` |
 | Рантайм и база | Горутины, паузы GC, heap; пул pgx: `db_pool_acquired_connections{pool}`, `db_pool_max_connections{pool}`, `db_pool_acquire_waits_total{pool}`, `db_pool_acquire_wait_seconds_total{pool}`; длительность запросов |
 
 В метках метрик нет `player_id` и `bet_id`: высокая кардинальность положит Prometheus. Идентификаторы живут в трейсах и логах.
+
+`/metrics` каждый сервис отдаёт без сжатия, что бы ни принимал опрос (`pkg/obs`, RM-0010): опросы локальные — Prometheus стенда и выдержка, — а gzip одного опроса, около 1,5 МиБ, был самым большим всплеском кучи маленького сервиса, которую судит выдержка.
 
 `bets_total{result}`: `result` — `accepted` или код отказа, как его называет контракт (`PLACE_BET_REJECTION_CODE_…`); повтор запроса по ключу второй раз не считается. Из метрик приёма RM-0005 построил только её, и отказы считает она же, меткой. `bet_rejections_total{reason}`, `bet_placement_duration_seconds` и `idempotency_replays_total` пока не построены.
 
@@ -83,6 +85,7 @@ realtime-service в трейс ставки не входит: Kafka он чит
 - `bff_rate_limited_total` — запросы с ответом 429: игрок превысил свой лимит в секунду.
 - `bff_rate_limit_failures_total` — запросы, которые лимит пропустил несосчитанными, потому что Redis не ответил; запрос, брошенный самим клиентом, сюда не входит. `bff_redis_pool_timeouts_total` — сколько раз запрос ждал соединения пула Redis весь срок ожидания, половину `BFF_REDIS_TIMEOUT`, и не получил его; счётчик берётся из статистики пула клиента. В обоих случаях лимит открыт, а больше этого ничто не показывает. Выдержка судит оба счётчика бюджетом 0 (PRA-STAB-SOAK).
 - `bff_requests_overloaded_total` — запросы с ответом 503 сверх `BFF_MAX_IN_FLIGHT`; `bff_open_requests_overloaded_total` — то же у маршрутов без токена сверх `BFF_OPEN_MAX_IN_FLIGHT` (RM-0010).
+- `bff_requests_in_flight` — запросы в обработке: занятые места обоих пределов, `BFF_MAX_IN_FLIGHT` и `BFF_OPEN_MAX_IN_FLIGHT`. Выдержка вычитает его из горутин BFF, прежде чем судить их наклон (DEC-100152, PRA-STAB-SOAK).
 - `bff_ip_rate_limited_total` — запросы маршрутов без токена с ответом 429: адрес превысил свой лимит в секунду; `bff_ip_rate_limit_failures_total` — такие запросы, пропущенные несосчитанными, потому что Redis не ответил.
 - `bff_signin_locked_total` — входы, отвергнутые блокировкой без обращения к realm; `bff_signin_lockout_failures_total` — неверные пароли, не прочитанные или не записанные из-за Redis: тогда никто не заблокирован.
 - Занятость пула Redis — отношение `bff_redis_pool_in_use_connections` к `bff_redis_pool_max_connections`, как у пулов pgx.
