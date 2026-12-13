@@ -6,7 +6,7 @@ linters:
   default: standard
   enable:
     - depguard # the import boundaries below
-    - forbidigo # no float in money, see below
+    - forbidigo # no float in money, UUID v7 only, see below
     - bodyclose # an unclosed response body leaks a connection
     - errorlint # an error compared with == stops matching once it is wrapped
     - misspell
@@ -48,6 +48,17 @@ linters:
         - pattern: ^playerv1\.NewPlayerServiceClient$
           pkg: ^github\.com/MoloF/pocketbook/gen/pocketbook/player/v1$
           msg: only BFF calls player-service; a domain service never calls another (MEC-BFF)
+        # Every identifier is a UUID v7 (RULE-UUID-V7, DEC-100146): the rule
+        # forbids every generator of the library but uuid.NewV7 and
+        # uuid.NewV7FromReader, v4 and the rest, in the whole module, the
+        # tests included. A password or another secret is not an identifier
+        # and comes from crypto/rand. The fixture in testdata/uuidv7 calls
+        # each of these functions once, and NewV7 and NewV7FromReader once
+        # each more, which is how `make lint` proves the rule rejects the
+        # twelve and lets v7 through.
+        - pattern: ^uuid\.(New|NewString|NewRandom|NewRandomFromReader|NewUUID|NewV6|NewDCEGroup|NewDCEPerson|NewDCESecurity|NewMD5|NewSHA1|NewHash)$
+          pkg: ^github\.com/google/uuid$
+          msg: an identifier is a UUID v7, made with uuid.NewV7 (RULE-UUID-V7)
 
     # Import boundaries (PRA-ENG-BOUNDARIES). The file globs are matched
     # against absolute paths and are not anchored to the repository root on
