@@ -281,6 +281,10 @@ func startBFF(ctx context.Context, t *testing.T, provider trace.TracerProvider, 
 		KeycloakAdminURL: "http://127.0.0.1:1/admin/realms/pocketbook", KeycloakTokenURL: "http://127.0.0.1:1/token",
 		KeycloakAdminClient: "pocketbook-bff-admin", KeycloakTimeout: 750 * time.Millisecond, KeycloakAdminSecret: "realm-secret",
 		KeycloakSigninClient: "pocketbook-bff-signin", KeycloakSigninSecret: "signin-secret",
+		KeycloakAuthURL: "http://127.0.0.1:1/auth", KeycloakLogoutURL: "http://127.0.0.1:1/logout",
+		KeycloakStaffClient: "pocketbook-bff-staff", KeycloakStaffSecret: "staff-secret",
+		StaffRedirectURL: "http://bo.localhost:8000/api/staff/callback",
+		TrustedProxies:   []string{"127.0.0.1/32"}, WebOrigins: []string{"http://brand-a.localhost:8000"}, GuestSession: 30 * time.Minute,
 	}
 	for _, change := range changes {
 		change(&cfg)

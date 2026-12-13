@@ -104,7 +104,7 @@ const wrongCredentials = "the email or the password is wrong"
 // makes its login. Without that key nobody finishes it, and after
 // PLAYER_SIGNUP_TTL its email is free again. A brand the realm has no
 // organization of is refused before anything is written.
-func (a *api) signUp(w http.ResponseWriter, r *http.Request) {
+func (a *api) signUp(w http.ResponseWriter, r *http.Request, _ identity) {
 	var body signUpBody
 	if !a.readBody(w, r, &body) {
 		return
@@ -169,23 +169,33 @@ func (a *api) signUp(w http.ResponseWriter, r *http.Request) {
 	writeProto(w, http.StatusCreated, response)
 }
 
-// signIn is POST /signin (PR-100303, PR-100308): player-service finds the
+// signIn is POST /signin (PR-100303, PR-100308): the tokens of the player
+// in the body, for k6 and the tests. The browser signs in by POST /session,
+// whose tokens go to its cookies instead.
+func (a *api) signIn(w http.ResponseWriter, r *http.Request, _ identity) {
+	var body signInBody
+	if !a.readBody(w, r, &body) {
+		return
+	}
+	if token, signedIn := a.signInPlayer(w, r, body); signedIn {
+		writeJSON(w, http.StatusOK, token)
+	}
+}
+
+// signInPlayer signs in the player of the body: player-service finds the
 // player of the email in the brand by its blind index, and the realm signs
 // it in by its player_id and the password. Every refusal is the same 401 and
 // takes the same steps: an email of nobody and a player whose sign-in is
 // locked read the lock of a login that never exists and send that login with
 // the password to the realm, whose answer is not read; a wrong password
 // counts towards the lock of its player. A realm that refuses the client of
-// BFF is 503 and a line of the log, never a wrong password.
-func (a *api) signIn(w http.ResponseWriter, r *http.Request) {
-	var body signInBody
-	if !a.readBody(w, r, &body) {
-		return
-	}
+// BFF is 503 and a line of the log, never a wrong password. It returns the
+// tokens, or writes the refusal and reports false.
+func (a *api) signInPlayer(w http.ResponseWriter, r *http.Request, body signInBody) (signedIn, bool) {
 	found, err := a.players.FindPlayer(r.Context(), &playerv1.FindPlayerRequest{BrandId: body.BrandID, Email: body.Email.Reveal()})
 	if err != nil && status.Code(err) != codes.NotFound {
 		writePlayerError(r.Context(), w, a.logger, "FindPlayer", err)
-		return
+		return signedIn{}, false
 	}
 	known, playerID := found.GetPlayerId() != "", found.GetPlayerId()
 	if !known {
@@ -194,27 +204,27 @@ func (a *api) signIn(w http.ResponseWriter, r *http.Request) {
 	if locked := a.lockout.isLocked(r.Context(), playerID); !known || locked {
 		_, _ = a.accounts.signIn(r.Context(), uuid.Must(uuid.NewV7()).String(), body.Password.Reveal())
 		writeProblem(w, http.StatusUnauthorized, codeUnauthenticated, wrongCredentials)
-		return
+		return signedIn{}, false
 	}
 	token, err := a.accounts.signIn(r.Context(), playerID, body.Password.Reveal())
 	switch {
 	case errors.Is(err, errWrongCredentials):
 		a.lockout.wrongPassword(r.Context(), playerID)
 		writeProblem(w, http.StatusUnauthorized, codeUnauthenticated, wrongCredentials)
-		return
+		return signedIn{}, false
 	case err != nil:
 		a.realmFailed(r.Context(), w, "the realm did not sign a player in", err)
-		return
+		return signedIn{}, false
 	}
 	a.lockout.signedIn(r.Context(), playerID)
-	writeJSON(w, http.StatusOK, token)
+	return token, true
 }
 
 // refreshTokens is POST /token/refresh (PR-100308): the realm renews the
 // tokens of a player by its refresh token, through the client of the
 // sign-in. A refresh token it does not take is 401; the player signs in
 // again.
-func (a *api) refreshTokens(w http.ResponseWriter, r *http.Request) {
+func (a *api) refreshTokens(w http.ResponseWriter, r *http.Request, _ identity) {
 	var body refreshBody
 	if !a.readBody(w, r, &body) {
 		return

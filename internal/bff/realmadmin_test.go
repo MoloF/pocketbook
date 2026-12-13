@@ -2,6 +2,7 @@ package bff
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -38,20 +39,35 @@ type fakeRealm struct {
 	// searches and creations count the searches of users by their name and
 	// the users made.
 	searches, creations int
+	// ended are the refresh tokens whose sessions the logout ended, by the
+	// client the logout came through.
+	ended map[string]string
+	// codes are the codes of sign-ins of the staff, each with its verifier.
+	codes map[string]string
 }
 
 type fakeUser struct {
 	username, password string
 }
 
+// codeWithoutIDToken is a code the fake realm trades without an ID token,
+// as a realm whose client of the staff does not ask for openid does.
+const codeWithoutIDToken = "code-without-an-id-token"
+
 const (
 	realmTestSecret  = "realm-secret-of-the-test"
 	signinTestSecret = "signin-secret-of-the-test"
+	staffTestSecret  = "staff-secret-of-the-test"
 )
+
+// staffRefreshToken is a refresh token the realm issued through the client
+// of the staff, as Keycloak writes one: a JWT whose azp names the client.
+// The fake realm reads only that claim of it.
+var staffRefreshToken = "eyJhbGciOiJIUzUxMiJ9." + base64.RawURLEncoding.EncodeToString([]byte(`{"azp":"pocketbook-bff-staff","typ":"Refresh"}`)) + ".c2lnbmF0dXJl"
 
 func newFakeRealm(t *testing.T) *fakeRealm {
 	t.Helper()
-	realm := &fakeRealm{users: map[string]fakeUser{}, members: map[string][]string{}, orgs: map[string]bool{brandA: true, brandB: true}}
+	realm := &fakeRealm{users: map[string]fakeUser{}, members: map[string][]string{}, orgs: map[string]bool{brandA: true, brandB: true}, ended: map[string]string{}, codes: map[string]string{}}
 	notFound := func(w http.ResponseWriter, message string) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
@@ -97,9 +113,41 @@ func newFakeRealm(t *testing.T) *fakeRealm {
 			}
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"Invalid user credentials"}`))
+		case form.Get("client_id") == staffClient && form.Get("client_secret") != staffTestSecret:
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"invalid_client","error_description":"Invalid client or Invalid client credentials"}`))
+		case form.Get("grant_type") == "authorization_code" && form.Get("client_id") == staffClient:
+			realm.mu.Lock()
+			defer realm.mu.Unlock()
+			verifier, found := realm.codes[form.Get("code")]
+			delete(realm.codes, form.Get("code"))
+			if !found || verifier != form.Get("code_verifier") || form.Get("redirect_uri") != "http://bo.localhost:8000/api/staff/callback" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"Code not valid"}`))
+				return
+			}
+			if form.Get("code") == codeWithoutIDToken {
+				_, _ = w.Write([]byte(`{"access_token":"token-of-the-staff","token_type":"Bearer","expires_in":300,"refresh_token":"` + staffRefreshToken + `","refresh_expires_in":1800}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"access_token":"token-of-the-staff","id_token":"id-of-the-staff","token_type":"Bearer","expires_in":300,"refresh_token":"` + staffRefreshToken + `","refresh_expires_in":1800}`))
+		case form.Get("grant_type") == "refresh_token" && form.Get("client_id") == staffClient:
+			realm.mu.Lock()
+			defer realm.mu.Unlock()
+			if form.Get("refresh_token") != staffRefreshToken || realm.ended[staffRefreshToken] != "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"Invalid refresh token. Token client and authorized client don't match"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"access_token":"renewed-of-the-staff","token_type":"Bearer","expires_in":300,"refresh_token":"` + staffRefreshToken + `","refresh_expires_in":1800}`))
 		case form.Get("grant_type") == "refresh_token" && form.Get("client_id") == "pocketbook-bff-signin":
 			realm.mu.Lock()
 			defer realm.mu.Unlock()
+			if realm.ended[form.Get("refresh_token")] != "" || strings.Contains(form.Get("refresh_token"), ".") {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"Invalid refresh token"}`))
+				return
+			}
 			username, _ := strings.CutPrefix(form.Get("refresh_token"), "refresh-of-")
 			for _, user := range realm.users {
 				if user.username == username {
@@ -112,6 +160,32 @@ func newFakeRealm(t *testing.T) *fakeRealm {
 		default:
 			w.WriteHeader(http.StatusUnauthorized)
 		}
+	})
+	// The logout of the realm ends the session of a refresh token through
+	// the client that issued it, and refuses a token it does not take.
+	mux.HandleFunc("POST /logout", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		form := r.PostForm
+		secrets := map[string]string{"pocketbook-bff-signin": signinTestSecret, staffClient: staffTestSecret}
+		if want, known := secrets[form.Get("client_id")]; !known || form.Get("client_secret") != want {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"invalid_client"}`))
+			return
+		}
+		token := form.Get("refresh_token")
+		realm.mu.Lock()
+		defer realm.mu.Unlock()
+		staffToken := token == staffRefreshToken
+		if realm.ended[token] != "" || staffToken != (form.Get("client_id") == staffClient) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"Invalid refresh token"}`))
+			return
+		}
+		realm.ended[token] = form.Get("client_id")
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /admin/realms/{realm}/users", admin(func(w http.ResponseWriter, r *http.Request) {
 		var rep map[string]any
@@ -219,6 +293,8 @@ func (f *fakeRealm) adminOf(realmName, secret string) *realmAdmin {
 	cfg.KeycloakAdminSecret = secret
 	cfg.KeycloakSigninClient = "pocketbook-bff-signin"
 	cfg.KeycloakSigninSecret = signinTestSecret
+	cfg.KeycloakStaffSecret = staffTestSecret
+	cfg.KeycloakLogoutURL = f.URL + "/logout"
 	return newRealmAdmin(cfg)
 }
 
@@ -658,5 +734,128 @@ func TestAFailedRecordStopsBeforeTheMembership(t *testing.T) {
 	realm.mu.Unlock()
 	if len(members) != 0 {
 		t.Fatalf("the brand has the members %v, want none: the membership comes after the link", members)
+	}
+}
+
+// MEC-WEB: DELETE /session ends the session of its refresh token in the
+// realm, and the token is refused from then on; a session that is over
+// already is ended. The refresh and the logout go through the client that
+// issued the token, which its azp names: the client of the staff for a
+// token of the staff, the client of the sign-in for any other.
+func TestRealmAdminEndsASessionThroughItsClient(t *testing.T) {
+	realm := newFakeRealm(t)
+	admin := realm.admin(realmTestSecret)
+	defer admin.close()
+	player := uuid.Must(uuid.NewV7()).String()
+	if err := createLogin(testContext(t), admin, player, "the password", brandA); err != nil {
+		t.Fatal(err)
+	}
+	signed, err := admin.signIn(testContext(t), player, "the password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, token, client string
+	}{
+		{name: "a player", token: signed.RefreshToken, client: "pocketbook-bff-signin"},
+		{name: "the staff", token: staffRefreshToken, client: staffClient},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := admin.refresh(testContext(t), tt.token); err != nil {
+				t.Fatalf("refresh before the logout: %v, want new tokens through %s", err, tt.client)
+			}
+			if err := admin.logout(testContext(t), tt.token); err != nil {
+				t.Fatalf("logout: %v", err)
+			}
+			realm.mu.Lock()
+			through := realm.ended[tt.token]
+			realm.mu.Unlock()
+			if through != tt.client {
+				t.Errorf("the session was ended through %q, want %s", through, tt.client)
+			}
+			if _, err := admin.refresh(testContext(t), tt.token); !errors.Is(err, errWrongCredentials) {
+				t.Errorf("refresh after the logout: %v, want errWrongCredentials", err)
+			}
+			if err := admin.logout(testContext(t), tt.token); err != nil {
+				t.Errorf("a second logout: %v, want nil: the session is over", err)
+			}
+		})
+	}
+	admin.staffSecret = "a wrong secret"
+	if err := admin.logout(testContext(t), staffRefreshToken); !errors.Is(err, errClientRefused) {
+		t.Errorf("a logout with a wrong secret of the client: %v, want errClientRefused", err)
+	}
+}
+
+// MEC-WEB: the code of a sign-in of the staff is traded through the client
+// of the staff, with its secret, the verifier of the sign-in and the address
+// of the callback, for the tokens and the ID token. A code with another
+// verifier, or used twice, is errWrongCredentials.
+func TestRealmAdminTradesTheCodeOfTheStaff(t *testing.T) {
+	realm := newFakeRealm(t)
+	admin := realm.admin(realmTestSecret)
+	defer admin.close()
+	realm.mu.Lock()
+	realm.codes["the-code"] = "the-verifier"
+	realm.codes["another-code"] = "the-verifier"
+	realm.mu.Unlock()
+	tokens, idToken, err := admin.exchangeCode(testContext(t), "the-code", "the-verifier")
+	if err != nil || tokens.AccessToken != "token-of-the-staff" || tokens.RefreshToken != staffRefreshToken || idToken != "id-of-the-staff" {
+		t.Fatalf("exchangeCode = %+v, %q, %v; want the tokens and the ID token of the staff", tokens, idToken, err)
+	}
+	if _, _, err := admin.exchangeCode(testContext(t), "the-code", "the-verifier"); !errors.Is(err, errWrongCredentials) {
+		t.Errorf("the same code again: %v, want errWrongCredentials", err)
+	}
+	if _, _, err := admin.exchangeCode(testContext(t), "another-code", "another-verifier"); !errors.Is(err, errWrongCredentials) {
+		t.Errorf("a code with another verifier: %v, want errWrongCredentials", err)
+	}
+}
+
+// MEC-WEB, DEC-100177: a refresh token goes back to the realm through the
+// client its azp names when that is the client of the staff, and through the
+// client of the sign-in of the players otherwise: a token of a player, of
+// another client, without azp, or no JWT at all, which the realm then
+// refuses itself. Only the claim decides, read from a JWT of three parts.
+func TestTheClientOfARefreshTokenIsTheOneItsAzpNames(t *testing.T) {
+	admin := newFakeRealm(t).admin(realmTestSecret)
+	defer admin.close()
+	jwt := func(payload string) string {
+		return "eyJhbGciOiJIUzUxMiJ9." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".c2lnbmF0dXJl"
+	}
+	const signin = "pocketbook-bff-signin"
+	for _, tt := range []struct {
+		name, token, client, secret string
+	}{
+		{name: "a token of the staff", token: staffRefreshToken, client: staffClient, secret: staffTestSecret},
+		{name: "a token of a player", token: jwt(`{"azp":"pocketbook-bff-signin","typ":"Refresh"}`), client: signin, secret: signinTestSecret},
+		{name: "a token of another client", token: jwt(`{"azp":"pocketbook-dev","typ":"Refresh"}`), client: signin, secret: signinTestSecret},
+		{name: "a token without azp", token: jwt(`{"typ":"Refresh"}`), client: signin, secret: signinTestSecret},
+		{name: "a token whose azp is no string", token: jwt(`{"azp":["pocketbook-bff-staff"]}`), client: signin, secret: signinTestSecret},
+		{name: "no JWT", token: "refresh-of-a-player", client: signin, secret: signinTestSecret},
+		{name: "the staff in a payload that is no base64url", token: "eyJhbGciOiJIUzUxMiJ9." + base64.RawURLEncoding.EncodeToString([]byte(`{"azp":"pocketbook-bff-staff"}`)) + "=.c2ln", client: signin, secret: signinTestSecret},
+		{name: "the staff in a token of four parts", token: staffRefreshToken + ".more", client: signin, secret: signinTestSecret},
+		{name: "the staff in a token of two parts", token: staffRefreshToken[:strings.LastIndex(staffRefreshToken, ".")], client: signin, secret: signinTestSecret},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if client, secret := admin.clientOf(tt.token); client != tt.client || secret != tt.secret {
+				t.Errorf("clientOf = %s with its secret %t, want %s", client, secret == tt.secret, tt.client)
+			}
+		})
+	}
+}
+
+// A realm that trades a code for tokens without an ID token holds their
+// session all the same: exchangeCode says errNoIDToken and gives the tokens,
+// so that the callback ends that session.
+func TestRealmAdminGivesTheTokensOfACodeWithoutAnIDToken(t *testing.T) {
+	realm := newFakeRealm(t)
+	admin := realm.admin(realmTestSecret)
+	defer admin.close()
+	realm.mu.Lock()
+	realm.codes[codeWithoutIDToken] = "the-verifier"
+	realm.mu.Unlock()
+	tokens, idToken, err := admin.exchangeCode(testContext(t), codeWithoutIDToken, "the-verifier")
+	if !errors.Is(err, errNoIDToken) || idToken != "" || tokens.RefreshToken != staffRefreshToken {
+		t.Fatalf("exchangeCode = %+v, %q, %v; want errNoIDToken with the refresh token of the session", tokens, idToken, err)
 	}
 }

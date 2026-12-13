@@ -48,10 +48,17 @@ type rejection struct {
 	CurrentOdds string `json:"current_odds,omitempty"`
 }
 
-// ticketAnswer is the answer of POST /realtime/ticket.
+// ticketAnswer is the answer of POST /realtime/ticket and of POST
+// /realtime/guest-ticket.
 type ticketAnswer struct {
 	Ticket    string `json:"ticket"`
 	ExpiresAt string `json:"expires_at"`
+}
+
+// guestTicketBody is the body of POST /realtime/guest-ticket: the brand of
+// the page the guest reads.
+type guestTicketBody struct {
+	BrandID string `json:"brand_id"`
 }
 
 func (a *api) placeBet(w http.ResponseWriter, r *http.Request, who identity) {
@@ -182,6 +189,31 @@ func (a *api) issueTicket(w http.ResponseWriter, r *http.Request, who identity) 
 	signed, err := a.tickets.Sign(who.playerID, who.brandID, who.expires, now)
 	if err != nil {
 		a.logger.ErrorContext(r.Context(), "a ticket was not signed", "error", err.Error())
+		writeProblem(w, http.StatusInternalServerError, codeInternal, "the ticket could not be issued")
+		return
+	}
+	writeJSON(w, http.StatusOK, ticketAnswer{Ticket: signed, ExpiresAt: now.Add(ticket.Lifetime).UTC().Format(time.RFC3339Nano)})
+}
+
+// issueGuestTicket is POST /realtime/guest-ticket (DEC-100164): the ticket
+// of a guest of the brand, with no player, whose session ends after
+// BFF_GUEST_SESSION. realtime-service shows such a ticket the line and no
+// personal event. The brand is a UUID and no more is checked: the ticket
+// gives nothing a brand keeps, and no service is called (DEC-100172).
+func (a *api) issueGuestTicket(w http.ResponseWriter, r *http.Request, _ identity) {
+	var body guestTicketBody
+	if !a.readBody(w, r, &body) {
+		return
+	}
+	brand, err := uuid.Parse(body.BrandID)
+	if err != nil || brand == uuid.Nil {
+		writeProblem(w, http.StatusBadRequest, codeBadRequest, "brand_id is not a UUID")
+		return
+	}
+	now := a.now()
+	signed, err := a.tickets.Sign("", brand.String(), now.Add(a.cfg.GuestSession), now)
+	if err != nil {
+		a.logger.ErrorContext(r.Context(), "a ticket of a guest was not signed", "error", err.Error())
 		writeProblem(w, http.StatusInternalServerError, codeInternal, "the ticket could not be issued")
 		return
 	}

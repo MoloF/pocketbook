@@ -1,7 +1,11 @@
 package bff
 
 import (
+	"errors"
 	"fmt"
+	"net/netip"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/MoloF/pocketbook/pkg/ticket"
@@ -20,8 +24,8 @@ const (
 // values of .env.example, but for BFF_PROFILE: a BFF started without it
 // gives no free money.
 //
-// Four values have no default: the password of Redis, the key of the
-// tickets and the secrets of the two clients of the realm are secrets,
+// Five values have no default: the password of Redis, the key of the
+// tickets and the secrets of the three clients of the realm are secrets,
 // and a secret is not written in the code, not even the one of the local
 // stand. Without any of them the service does not start.
 type Config struct {
@@ -50,15 +54,35 @@ type Config struct {
 	// MaxInFlight is the most requests the API serves at once; one above it
 	// is answered 503 at once.
 	MaxInFlight int `env:"BFF_MAX_IN_FLIGHT" envDefault:"256"`
-	// OpenMaxInFlight is the most requests of the routes without a token,
-	// POST /signup, /signin and /token/refresh, served at once, apart from
-	// MaxInFlight: a flood of them is answered 503 at once and never takes
-	// the place of a bet (PR-100308).
+	// OpenMaxInFlight is the most requests of the routes without a token
+	// served at once, apart from MaxInFlight: the sign-up, the sign-in and
+	// the refresh, the session of the browser, the sign-in of the staff, the
+	// ticket of a guest and the catalog read without a token. A flood of
+	// them is answered 503 at once and never takes the place of a bet
+	// (PR-100308).
 	OpenMaxInFlight int `env:"BFF_OPEN_MAX_IN_FLIGHT" envDefault:"32"`
 	// IPRateLimitPerSecond is how many requests of the routes without a
 	// token one address makes in one second; the next ones of that second
-	// are answered 429. The address is the one the connection comes from.
+	// are answered 429. The address is the one the connection comes from,
+	// or the client a trusted proxy names (TrustedProxies).
 	IPRateLimitPerSecond int64 `env:"BFF_IP_RATE_LIMIT_PER_SECOND" envDefault:"10"`
+	// TrustedProxies are the proxies whose X-Forwarded-For BFF takes,
+	// addresses or networks separated by commas: on the stand the address
+	// the connections of web-proxy come from (DEC-100171). A request from
+	// one of them is counted by the right-most address of the header that
+	// is not one of them; any other request by the address of its
+	// connection.
+	TrustedProxies []string `env:"BFF_TRUSTED_PROXIES" envDefault:"127.0.0.1/32"`
+	// WebOrigins are the origins of the pages of the brands and of the
+	// back-office, scheme://host[:port], separated by commas. A request
+	// whose token comes from the cookie, but GET and HEAD, and every
+	// request of the session of the browser, comes from one of them with
+	// the header X-Pocketbook-Request, or is answered 403 CSRF (MEC-WEB).
+	WebOrigins []string `env:"BFF_WEB_ORIGINS" envDefault:"http://brand-a.localhost:8000,http://brand-b.localhost:8000,http://bo.localhost:8000"`
+	// GuestSession is how long the session of the ticket of a guest lasts:
+	// realtime-service closes its connection then, and the page takes a
+	// new ticket (DEC-100164).
+	GuestSession time.Duration `env:"BFF_GUEST_SESSION" envDefault:"30m"`
 	// SigninFailuresMax wrong passwords of one player within SigninLockout
 	// lock its sign-in until SigninLockout has passed since the first of
 	// them: a locked sign-in gets the 401 of a wrong password.
@@ -99,6 +123,18 @@ type Config struct {
 	KeycloakAdminClient  string        `env:"BFF_KEYCLOAK_ADMIN_CLIENT_ID" envDefault:"pocketbook-bff-admin"`
 	KeycloakSigninClient string        `env:"BFF_KEYCLOAK_SIGNIN_CLIENT_ID" envDefault:"pocketbook-bff-signin"`
 	KeycloakTimeout      time.Duration `env:"BFF_KEYCLOAK_TIMEOUT" envDefault:"750ms"`
+	// The sign-in of the staff in the browser (MEC-WEB): GET /staff/login
+	// sends the browser to KeycloakAuthURL, the authorization endpoint as
+	// the browser reaches it, with a code of the confidential client
+	// KeycloakStaffClient and PKCE S256; the realm sends it back to
+	// StaffRedirectURL, GET /staff/callback behind the proxy of the
+	// back-office, where BFF trades the code for the tokens at
+	// KeycloakTokenURL. DELETE /session ends the session of a refresh token
+	// at KeycloakLogoutURL, through the client that issued the token.
+	KeycloakAuthURL     string `env:"BFF_KEYCLOAK_AUTH_URL" envDefault:"http://localhost:8080/realms/pocketbook/protocol/openid-connect/auth"`
+	KeycloakLogoutURL   string `env:"BFF_KEYCLOAK_LOGOUT_URL" envDefault:"http://localhost:8080/realms/pocketbook/protocol/openid-connect/logout"`
+	KeycloakStaffClient string `env:"BFF_KEYCLOAK_STAFF_CLIENT_ID" envDefault:"pocketbook-bff-staff"`
+	StaffRedirectURL    string `env:"BFF_STAFF_REDIRECT_URL" envDefault:"http://bo.localhost:8000/api/staff/callback"`
 	// KeycloakAdminSecret is the secret of KeycloakAdminClient, shared with
 	// the realm of the stand. The value never reaches a log line, a span or
 	// an error.
@@ -106,6 +142,9 @@ type Config struct {
 	// KeycloakSigninSecret is the secret of KeycloakSigninClient, kept like
 	// KeycloakAdminSecret.
 	KeycloakSigninSecret string `env:"KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET,notEmpty"`
+	// KeycloakStaffSecret is the secret of KeycloakStaffClient, kept like
+	// KeycloakAdminSecret.
+	KeycloakStaffSecret string `env:"KEYCLOAK_BFF_STAFF_CLIENT_SECRET,notEmpty"`
 
 	// RedisAddr is the address of the shared Redis of the stand.
 	RedisAddr string `env:"BFF_REDIS_ADDR" envDefault:"localhost:6379"`
@@ -153,13 +192,23 @@ const (
 	signUpKeycloakCalls = 7
 )
 
-// The most calls of POST /signin: the limit of its address, the lock of the
-// player and its count of failures in Redis, FindPlayer and one sign-in in
-// Keycloak.
+// The most calls of POST /signin and of POST /session, its twin of the
+// browser: the limit of its address, the lock of the player and its count
+// of failures in Redis, FindPlayer and one sign-in in Keycloak.
 const (
 	signInRedisCalls    = 3
 	signInPlayerCalls   = 1
 	signInKeycloakCalls = 1
+)
+
+// The most calls of the other routes that call Keycloak in the browser:
+// the limit of the address, then one grant or one logout. POST
+// /session/refresh and DELETE /session make these; GET /staff/callback
+// makes one call of Keycloak more, the logout of a sign-in it refuses.
+const (
+	grantRedisCalls       = 1
+	grantKeycloakCalls    = 1
+	callbackKeycloakCalls = 2
 )
 
 // Validate checks the rules a value has to hold beyond having the type of its
@@ -181,6 +230,7 @@ func (c Config) Validate() error {
 		{"BFF_MAX_IN_FLIGHT", int64(c.MaxInFlight)},
 		{"BFF_OPEN_MAX_IN_FLIGHT", int64(c.OpenMaxInFlight)},
 		{"BFF_IP_RATE_LIMIT_PER_SECOND", c.IPRateLimitPerSecond},
+		{"BFF_GUEST_SESSION", int64(c.GuestSession)},
 		{"BFF_SIGNIN_FAILURES_MAX", c.SigninFailuresMax},
 		{"BFF_SIGNIN_LOCKOUT", int64(c.SigninLockout)},
 		{"BFF_JWKS_REFRESH_INTERVAL", int64(c.JWKSRefreshInterval)},
@@ -211,12 +261,28 @@ func (c Config) Validate() error {
 		{"BFF_KEYCLOAK_SIGNIN_CLIENT_ID", c.KeycloakSigninClient},
 		{"KEYCLOAK_BFF_ADMIN_CLIENT_SECRET", c.KeycloakAdminSecret},
 		{"KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET", c.KeycloakSigninSecret},
+		{"BFF_KEYCLOAK_AUTH_URL", c.KeycloakAuthURL},
+		{"BFF_KEYCLOAK_LOGOUT_URL", c.KeycloakLogoutURL},
+		{"BFF_KEYCLOAK_STAFF_CLIENT_ID", c.KeycloakStaffClient},
+		{"BFF_STAFF_REDIRECT_URL", c.StaffRedirectURL},
+		{"KEYCLOAK_BFF_STAFF_CLIENT_SECRET", c.KeycloakStaffSecret},
 		{"BFF_REDIS_ADDR", c.RedisAddr},
 		{"BFF_REDIS_USER", c.RedisUser},
 	}
 	for _, r := range required {
 		if r.value == "" {
 			return fmt.Errorf("%s: must not be empty", r.name)
+		}
+	}
+	if _, err := parseTrustedProxies(c.TrustedProxies); err != nil {
+		return fmt.Errorf("BFF_TRUSTED_PROXIES: %w", err)
+	}
+	if len(c.WebOrigins) == 0 {
+		return errors.New("BFF_WEB_ORIGINS: must not be empty")
+	}
+	for _, origin := range c.WebOrigins {
+		if err := checkOrigin(origin); err != nil {
+			return fmt.Errorf("BFF_WEB_ORIGINS: %w", err)
 		}
 	}
 	if c.Profile != profileDev && c.Profile != profileProd {
@@ -243,7 +309,7 @@ func (c Config) Validate() error {
 	if c.PlayerTimeout >= c.WriteTimeout-answerMargin {
 		return fmt.Errorf("BFF_PLAYER_TIMEOUT: must be shorter than BFF_WRITE_TIMEOUT less %s", answerMargin)
 	}
-	// The calls of POST /signup and of POST /signin, one after another, each
+	// The calls of every route that calls Keycloak, one after another, each
 	// to its own deadline, end before the deadline of the request; DELETE /me
 	// makes fewer than the sign-up.
 	for _, route := range []struct {
@@ -252,6 +318,10 @@ func (c Config) Validate() error {
 	}{
 		{"POST /signup", signUpRedisCalls, signUpPlayerCalls, signUpKeycloakCalls},
 		{"POST /signin", signInRedisCalls, signInPlayerCalls, signInKeycloakCalls},
+		{"POST /session", signInRedisCalls, signInPlayerCalls, signInKeycloakCalls},
+		{"POST /session/refresh", grantRedisCalls, 0, grantKeycloakCalls},
+		{"DELETE /session", grantRedisCalls, 0, grantKeycloakCalls},
+		{"GET /staff/callback", grantRedisCalls, 0, callbackKeycloakCalls},
 	} {
 		longest := time.Duration(route.redis)*c.RedisTimeout + time.Duration(route.player)*c.PlayerTimeout + time.Duration(route.keycloak)*c.KeycloakTimeout
 		if longest >= c.WriteTimeout-answerMargin {
@@ -260,4 +330,40 @@ func (c Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+// checkOrigin accepts an origin as a browser sends it in the header Origin:
+// a scheme, a host and maybe a port, nothing else. Anything more would never
+// be equal to what a browser sends, and the origin would let no one in.
+func checkOrigin(origin string) error {
+	parsed, err := url.Parse(origin)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" ||
+		parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.User != nil {
+		return fmt.Errorf("%q is not an origin like https://app.example.com", origin)
+	}
+	return nil
+}
+
+// parseTrustedProxies reads the trusted proxies: each an address, which
+// stands for itself alone, or a network in CIDR notation. None at all is
+// an error: the stand always has its proxy.
+func parseTrustedProxies(values []string) ([]netip.Prefix, error) {
+	if len(values) == 0 {
+		return nil, errors.New("must not be empty")
+	}
+	prefixes := make([]netip.Prefix, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if prefix, err := netip.ParsePrefix(value); err == nil {
+			prefixes = append(prefixes, prefix.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(value)
+		if err != nil {
+			return nil, fmt.Errorf("%q is neither an address nor a network", value)
+		}
+		addr = addr.Unmap()
+		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return prefixes, nil
 }

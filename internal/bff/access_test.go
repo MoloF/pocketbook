@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -117,18 +118,29 @@ func TestTheBrandIsTheOneOfTheToken(t *testing.T) {
 	}
 }
 
-// The checks run in the order of MEC-BFF: 401, then 403, then 429. A
-// request that is refused earlier never reaches a later check: a player
-// over its limit gets 401 for a bad token and 403 for an operation it may
-// not do, and the requests it may not do do not count against its limit.
+// The checks run in the order of MEC-BFF: 401, then 403 CSRF for a request
+// by the cookie from another site, then 403 for a right, then 429. A request
+// that is refused earlier never reaches a later check: a player over its
+// limit gets 401 for a bad token, 403 CSRF for a request of another site
+// before the check of its right, and 403 for an operation it may not do;
+// and the requests refused for CSRF or for a right do not count against its
+// limit (DEC-100177).
 func TestTheChecksRunInTheirOrder(t *testing.T) {
 	b := newBFF(t, options{})
 	who := player(b.now)
 	token := who.sign(t)
-	// Twenty-five refused requests: none counts.
+	foreign := map[string]string{"Origin": "http://evil.localhost:8000", csrfHeader: csrfValue}
+	byCookie := func(token string) map[string]string {
+		return withHeaders(foreign, map[string]string{"Cookie": accessCookie + "=" + token})
+	}
+	// Twenty-five requests refused for a right and twenty-five refused for
+	// CSRF, by the cookie of the player: none counts.
 	for i := range 25 {
-		if got, _ := b.do(t, request{method: http.MethodGet, path: "/bets", token: who.as("finance").sign(t)}); got != http.StatusForbidden {
+		if got, _ := b.do(t, request{method: http.MethodGet, path: "/balance", token: who.as("finance").sign(t)}); got != http.StatusForbidden {
 			t.Fatalf("forbidden request %d: status %d, want 403", i, got)
+		}
+		if got, body := b.do(t, request{method: http.MethodPost, path: "/realtime/ticket", headers: byCookie(token)}); got != http.StatusForbidden || !strings.Contains(body, `"code":"CSRF"`) {
+			t.Fatalf("request %d of another site: status %d, body %s; want 403 CSRF", i, got, body)
 		}
 	}
 	for i := range 20 {
@@ -142,23 +154,56 @@ func TestTheChecksRunInTheirOrder(t *testing.T) {
 		name string
 		req  request
 		want int
+		code string
 	}{
-		{name: "an expired token of the player", req: request{method: http.MethodGet, path: "/balance", token: expired.sign(t)}, want: http.StatusUnauthorized},
-		{name: "an operation the player may not do", req: request{method: http.MethodGet, path: "/bets", token: who.as("finance").sign(t)}, want: http.StatusForbidden},
-		{name: "one more request", req: request{method: http.MethodGet, path: "/balance", token: token}, want: http.StatusTooManyRequests},
+		{name: "an expired token of the player", req: request{method: http.MethodGet, path: "/balance", token: expired.sign(t)}, want: http.StatusUnauthorized, code: codeUnauthenticated},
+		{name: "an expired cookie from another site", req: request{method: http.MethodPost, path: "/realtime/ticket", headers: byCookie(expired.sign(t))}, want: http.StatusUnauthorized, code: codeUnauthenticated},
+		{name: "a cookie without the right from another site", req: request{method: http.MethodPost, path: "/realtime/ticket", headers: byCookie(who.as("finance").sign(t))}, want: http.StatusForbidden, code: codeCSRF},
+		{name: "an operation the player may not do", req: request{method: http.MethodGet, path: "/balance", token: who.as("finance").sign(t)}, want: http.StatusForbidden, code: codeForbidden},
+		{name: "one more request", req: request{method: http.MethodGet, path: "/balance", token: token}, want: http.StatusTooManyRequests, code: codeRateLimited},
+		{name: "one more request by the cookie from another site", req: request{method: http.MethodPost, path: "/realtime/ticket", headers: byCookie(token)}, want: http.StatusForbidden, code: codeCSRF},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got, body := b.do(t, tt.req); got != tt.want {
-				t.Errorf("status %d, want %d; body %s", got, tt.want, body)
+			if got, body := b.do(t, tt.req); got != tt.want || !strings.Contains(body, `"code":"`+tt.code+`"`) {
+				t.Errorf("status %d, body %s; want %d %s", got, body, tt.want, tt.code)
 			}
 		})
 	}
 }
 
+// The checks of a route without a token run in the order of MEC-BFF: 403
+// CSRF on a route of the session for a request of another site, then 429
+// of the limit of the address. A request refused for CSRF does not count
+// against the limit of its address (DEC-100177).
+func TestTheChecksOfAnOpenRouteRunInTheirOrder(t *testing.T) {
+	b := newBFF(t, options{cfg: func(c *Config) { c.IPRateLimitPerSecond = 3 }})
+	knownPlayer(t, b, "the password")
+	body := signInBodyOf("ann@example.test", "the password")
+	for i := range 10 {
+		got, answer := b.do(t, request{method: http.MethodPost, path: "/session", body: body, headers: map[string]string{"Origin": "http://evil.localhost:8000", csrfHeader: csrfValue}})
+		if got != http.StatusForbidden || !strings.Contains(answer, `"code":"CSRF"`) {
+			t.Fatalf("sign-in %d of another site: status %d, body %s; want 403 CSRF", i+1, got, answer)
+		}
+	}
+	for i := range 3 {
+		if got, answer := b.do(t, request{method: http.MethodPost, path: "/session", body: body, headers: fromPage()}); got != http.StatusOK {
+			t.Fatalf("sign-in %d from a page within the limit of the address: status %d, body %s; want 200: refusals for CSRF counted against it", i+1, got, answer)
+		}
+	}
+	if got, answer := b.do(t, request{method: http.MethodPost, path: "/session", body: body, headers: fromPage()}); got != http.StatusTooManyRequests {
+		t.Errorf("the fourth sign-in from a page in a second: status %d, body %s; want 429", got, answer)
+	}
+	if got, answer := b.do(t, request{method: http.MethodPost, path: "/session", body: body, headers: map[string]string{"Origin": "http://evil.localhost:8000"}}); got != http.StatusForbidden || !strings.Contains(answer, `"code":"CSRF"`) {
+		t.Errorf("a sign-in of another site over the limit of the address: status %d, body %s; want 403 CSRF: the check of the origin comes first", got, answer)
+	}
+}
+
 // The table "role -> operations" of MEC-BFF for the routes of RM-0007, the
-// void of RM-0009 and the profile of RM-0010: every route, every role,
-// allowed or 403.
+// void of RM-0009, the profile of RM-0010 and the session of stage 11:
+// every route with a token, every role, allowed or 403. Every staff role
+// reads the bets of its brand (DEC-100173), and every valid token reads
+// its session.
 func TestEveryRoleGetsTheRightsOfItsRow(t *testing.T) {
 	b := newBFF(t, options{})
 	eventID := uuid.Must(uuid.NewV7()).String()
@@ -169,8 +214,8 @@ func TestEveryRoleGetsTheRightsOfItsRow(t *testing.T) {
 		{req: request{method: http.MethodGet, path: "/catalog/events"}, allowed: []string{"player", "support", "finance", "admin"}},
 		{req: request{method: http.MethodGet, path: "/catalog/events/" + eventID}, allowed: []string{"player", "support", "finance", "admin"}},
 		{req: request{method: http.MethodPost, path: "/bets", body: betBody}, allowed: []string{"player"}},
-		{req: request{method: http.MethodGet, path: "/bets"}, allowed: []string{"player", "support"}},
-		{req: request{method: http.MethodGet, path: "/bets/" + uuid.Must(uuid.NewV7()).String()}, allowed: []string{"player", "support"}},
+		{req: request{method: http.MethodGet, path: "/bets"}, allowed: []string{"player", "support", "finance", "admin"}},
+		{req: request{method: http.MethodGet, path: "/bets/" + uuid.Must(uuid.NewV7()).String()}, allowed: []string{"player", "support", "finance", "admin"}},
 		{req: request{method: http.MethodGet, path: "/balance"}, allowed: []string{"player"}},
 		{req: request{method: http.MethodPost, path: "/deposits", body: `{"amount":"300","currency":"USD"}`}, allowed: []string{"player"}},
 		{req: request{method: http.MethodPost, path: "/realtime/ticket"}, allowed: []string{"player"}},
@@ -181,6 +226,7 @@ func TestEveryRoleGetsTheRightsOfItsRow(t *testing.T) {
 		{req: request{method: http.MethodDelete, path: "/me"}, allowed: []string{"player"}},
 		{req: request{method: http.MethodPut, path: "/me/limits", body: `{"daily_stake":"150"}`}, allowed: []string{"player"}},
 		{req: request{method: http.MethodPost, path: "/me/kyc", body: `{"document_number":"A1"}`}, allowed: []string{"player"}},
+		{req: request{method: http.MethodGet, path: "/session"}, allowed: []string{"player", "support", "finance", "admin"}},
 	}
 	b.wallet.answer("PlaceBet", &walletv1.PlaceBetResponse{Result: &walletv1.PlaceBetResponse_Accepted{Accepted: &walletv1.PlaceBetAccepted{}}}, nil)
 	for _, route := range routes {

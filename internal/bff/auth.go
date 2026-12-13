@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"strings"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -54,19 +52,20 @@ func newAuthenticator(issuer, audience string, keys oidc.KeySet, now func() time
 	})}
 }
 
-// errNoToken is a request without a bearer token, errNoSubject a token
-// that names no user: the player of every request is its subject, and the
-// limit of requests counts by it.
+// errNoToken is a request without a token, errNoSubject a token that names
+// no user: the player of every request is its subject, and the limit of
+// requests counts by it.
 var (
-	errNoToken   = errors.New("no bearer token")
+	errNoToken   = errors.New("no token")
 	errNoSubject = errors.New("the token names no subject")
 )
 
-// authenticate returns who the request comes from, or an error when it has
-// no token or one BFF does not take. The error never quotes the token.
-func (a *authenticator) authenticate(ctx context.Context, r *http.Request) (identity, error) {
-	raw, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !found || raw == "" {
+// authenticate returns who the access token raw belongs to, or an error
+// when there is none or BFF does not take it. The token comes from the
+// header Authorization or from the cookie of the browser (accessTokenOf). The
+// error never quotes the token.
+func (a *authenticator) authenticate(ctx context.Context, raw string) (identity, error) {
+	if raw == "" {
 		return identity{}, errNoToken
 	}
 	token, err := a.verifier.Verify(ctx, raw)
