@@ -99,6 +99,7 @@ func soakOfFiveMinutes() profile {
 			RealtimeEventsMissed:          value(0),
 			RealtimeSeqViolations:         value(0),
 			RealtimeUnexpectedCloses:      value(0),
+			RealtimeGuestPersonalEvents:   value(0),
 			RealtimeMessagesSkipped:       value(0),
 			RealtimeProjectionLagWorstS:   value(5),
 			RealtimeShutdownWorstS:        value(10),
@@ -561,6 +562,7 @@ func TestJudge(t *testing.T) {
 		{name: "an event a connected player missed", change: func(o *outcome) { o.Realtime.EventsMissed = 1 }, wantFailed: "realtime events missed"},
 		{name: "a delta out of order", change: func(o *outcome) { o.Realtime.SeqViolations = 1 }, wantFailed: "realtime seq violations"},
 		{name: "a connection the service closed for no reason", change: func(o *outcome) { o.Realtime.UnexpectedCloses = 1 }, wantFailed: "realtime unexpected closes"},
+		{name: "a personal event a guest got", change: func(o *outcome) { o.Realtime.GuestPersonalEvents = 1 }, wantFailed: "realtime guest personal events"},
 		{name: "a message of Kafka realtime passed by", change: func(o *outcome) { o.Realtime.MessagesSkipped = 1 }, wantFailed: "realtime messages skipped"},
 		{name: "the line of realtime over 5 s behind", change: func(o *outcome) { o.Realtime.ProjectionLagWorstS = 5.5 }, wantFailed: "realtime projection lag worst"},
 		{name: "a stop of realtime over 10 s", change: func(o *outcome) { o.Realtime.ShutdownS = 10.5 }, wantFailed: "realtime shutdown"},
@@ -630,8 +632,8 @@ func TestJudge(t *testing.T) {
 			measured.Settlement = &settlement
 			tt.change(&measured)
 			checks := judge(b, measured)
-			if len(checks) != 107 {
-				t.Fatalf("judge made %d checks, want 107: one for each of the 84 budgets that are one check, the wait of the background of wallet-service among them, and one each for the two other pools of wallet-service, the one of Redis of BFF and the one of settlement-service, the two pools of PgBouncer, the three copies of the line, the three services that read it back, the six consumer groups and the three groups of the settlement", len(checks))
+			if len(checks) != 108 {
+				t.Fatalf("judge made %d checks, want 108: one for each of the 85 budgets that are one check, the wait of the background of wallet-service among them, and one each for the two other pools of wallet-service, the one of Redis of BFF and the one of settlement-service, the two pools of PgBouncer, the three copies of the line, the three services that read it back, the six consumer groups and the three groups of the settlement", len(checks))
 			}
 			if got := failed(checks); got != tt.wantFailed {
 				t.Errorf("failed checks = %q, want %q", got, tt.wantFailed)

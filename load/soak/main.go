@@ -60,6 +60,7 @@ func realMain() int {
 		PlayerIndexKey:      os.Getenv(playerIndexKeyVariable),
 		RealmAdminSecret:    os.Getenv(realmAdminSecretVariable),
 		RealmSigninSecret:   os.Getenv(realmSigninSecretVariable),
+		RealmStaffSecret:    os.Getenv(realmStaffSecretVariable),
 		CanaryDSN:           os.Getenv(canaryDSNVariable),
 	}
 	flag.StringVar(&cfg.Profile, "profile", "smoke", "profile of the budgets file to run: smoke or soak")

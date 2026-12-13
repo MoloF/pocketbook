@@ -191,6 +191,10 @@ type config struct {
 	// RealmSigninSecret is the secret of the client BFF signs a player in
 	// through, by its player_id; only BFF is given it.
 	RealmSigninSecret string
+	// RealmStaffSecret is the secret of the client the staff signs in to
+	// the back-office through, which BFF needs to start; only BFF is given
+	// it.
+	RealmStaffSecret string
 	// ComposeFile and EnvFile are those of the stand: the canary reads the
 	// database of Keycloak in its container through docker compose.
 	ComposeFile string
@@ -809,6 +813,7 @@ func prepareBets(ctx context.Context, cfg config, p profile, client *http.Client
 		{cfg.TicketKey, ticketKeyVariable},
 		{cfg.RealmAdminSecret, realmAdminSecretVariable},
 		{cfg.RealmSigninSecret, realmSigninSecretVariable},
+		{cfg.RealmStaffSecret, realmStaffSecretVariable},
 		{cfg.PlayerDSN, playerDSNVariable},
 		{cfg.PlayerMasterKey, playerMasterKeyVariable},
 		{cfg.PlayerIndexKey, playerIndexKeyVariable},
@@ -1358,7 +1363,7 @@ var secretVariables = []string{
 	settlementDSNVariable, playerDSNVariable, canaryDSNVariable,
 	lineRedisPasswordVariable, redisPasswordVariable,
 	keycloakSecretVariable, bffRedisPasswordVariable, ticketKeyVariable, realmAdminSecretVariable, realmSigninSecretVariable,
-	playerMasterKeyVariable, playerIndexKeyVariable,
+	realmStaffSecretVariable, playerMasterKeyVariable, playerIndexKeyVariable,
 }
 
 // poolsToWatch returns the pools of PgBouncer the connection strings of the

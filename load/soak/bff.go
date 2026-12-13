@@ -57,7 +57,8 @@ const (
 )
 
 // bffEnv is the environment of BFF: that of the harness without any secret
-// but its own three, and with its own variables set.
+// but its own, and with its own variables set. BFF_TRUSTED_PROXIES comes from
+// make with the address of the proxy of the stand on its platform.
 func bffEnv(cfg config) []string {
 	return append(withoutVariables(os.Environ(), secretVariables...),
 		"BFF_HTTP_ADDR="+cfg.BFFAddr,
@@ -76,6 +77,7 @@ func bffEnv(cfg config) []string {
 		ticketKeyVariable+"="+cfg.TicketKey,
 		realmAdminSecretVariable+"="+cfg.RealmAdminSecret,
 		realmSigninSecretVariable+"="+cfg.RealmSigninSecret,
+		realmStaffSecretVariable+"="+cfg.RealmStaffSecret,
 		// The harness, its players and k6 all sign in from 127.0.0.1: the
 		// limit of an address, ten a second on the stand, would refuse the
 		// sign-ups and the sign-ins of a run, which are not what a run

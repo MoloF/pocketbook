@@ -266,6 +266,9 @@ type budgets struct {
 	// the service.
 	RealtimeSeqViolations    *float64 `json:"realtime_seq_violations,omitempty"`
 	RealtimeUnexpectedCloses *float64 `json:"realtime_unexpected_closes,omitempty"`
+	// RealtimeGuestPersonalEvents is how many personal events the guests of
+	// the run may get: a guest has no player (DEC-100172).
+	RealtimeGuestPersonalEvents *float64 `json:"realtime_guest_personal_events,omitempty"`
 	// RealtimeMessagesSkipped is the number of messages of Kafka the service
 	// may pass by unread: realtime_messages_skipped_total.
 	RealtimeMessagesSkipped *float64 `json:"realtime_messages_skipped,omitempty"`
@@ -427,6 +430,7 @@ func (b budgets) named() []namedBudget {
 		{"realtime_events_missed", b.RealtimeEventsMissed},
 		{"realtime_seq_violations", b.RealtimeSeqViolations},
 		{"realtime_unexpected_closes", b.RealtimeUnexpectedCloses},
+		{"realtime_guest_personal_events", b.RealtimeGuestPersonalEvents},
 		{"realtime_messages_skipped", b.RealtimeMessagesSkipped},
 		{"realtime_projection_lag_worst_s", b.RealtimeProjectionLagWorstS},
 		{"realtime_shutdown_worst_s", b.RealtimeShutdownWorstS},
@@ -519,6 +523,7 @@ func (b budgets) ofRealtime() []namedBudget {
 		{"realtime_events_missed", b.RealtimeEventsMissed},
 		{"realtime_seq_violations", b.RealtimeSeqViolations},
 		{"realtime_unexpected_closes", b.RealtimeUnexpectedCloses},
+		{"realtime_guest_personal_events", b.RealtimeGuestPersonalEvents},
 		{"realtime_messages_skipped", b.RealtimeMessagesSkipped},
 		{"realtime_projection_lag_worst_s", b.RealtimeProjectionLagWorstS},
 		{"realtime_shutdown_worst_s", b.RealtimeShutdownWorstS},
