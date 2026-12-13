@@ -75,6 +75,19 @@ type chainRun struct {
 	watchDone chan struct{}
 
 	redis *standRedis
+	// keysAtStart is how many keys Redis held beside the catalog when the
+	// chain started, and keysAdded how many more it holds at the end, once
+	// the line is empty: the names of the history the run wrote, which
+	// outlive the line, and the few counters of BFF that still live
+	// (DEC-100174). memoryAtStart is
+	// used_memory then: the samples are judged by what the run added to
+	// it, not by what earlier runs left, whose names live LINE_NAMES_TTL.
+	keysAtStart   float64
+	keysAdded     float64
+	memoryAtStart float64
+	// namesMissing counts the selections and the matches of the run whose
+	// names BFF does not give at the end; -1 until they are asked for.
+	namesMissing int
 	// The waits at the end of a run: how long the markets have to close once
 	// the feed has stopped, how long both copies of the line have to empty
 	// after that, and how often the catalog is synced, which line-service
@@ -134,6 +147,16 @@ func startChain(ctx context.Context, cfg config, p profile, client *http.Client,
 		}
 	}()
 
+	c.namesMissing = -1
+	startCtx, cancel := context.WithTimeout(ctx, hangAfter)
+	c.keysAtStart, err = redis.keysBesideTheCatalog(startCtx)
+	if err == nil {
+		c.memoryAtStart, err = redis.usedMemory(startCtx)
+	}
+	cancel()
+	if err != nil {
+		return nil, err
+	}
 	c.started = time.Now()
 	if c.line, err = startChild(c.lineLog, stopGrace, lineEnv(cfg), cfg.LinePath); err != nil {
 		return nil, err
@@ -308,6 +331,18 @@ func (c *chainRun) finish(ctx context.Context, client *http.Client, serviceMetri
 		return
 	}
 	logger.Print("every copy of the line is empty: the tombstones of the closed markets bound them")
+
+	// The names of the history stay after the line: what the run left in
+	// Redis is judged by its budget.
+	keysCtx, cancel := context.WithTimeout(ctx, hangAfter)
+	defer cancel()
+	keys, err := c.redis.keysBesideTheCatalog(keysCtx)
+	if err != nil {
+		fail("the keys of Redis at the end could not be read: %v", err)
+		return
+	}
+	c.keysAdded = keys - c.keysAtStart
+	logger.Printf("Redis holds %s keys more than at the start: the names of the history of the run", number(c.keysAdded))
 }
 
 // compare reads the catalog of matches from Redis and compares it with the
@@ -408,6 +443,7 @@ func (c *chainRun) measured(p profile, load window, restoreOfTheService time.Dur
 	if c.undecodable > 0 && measured.FirstProblem == "" {
 		measured.FirstProblem = fmt.Sprintf("%d messages of %s and %s that are no event", c.undecodable, feedTopic, lineTopic)
 	}
+	ofTheRun := selectionsOfTheRun(c.lineRecords)
 	return &chainOutcome{
 		Seed:          c.seed,
 		chainMeasured: measured,
@@ -415,8 +451,13 @@ func (c *chainRun) measured(p profile, load window, restoreOfTheService time.Dur
 			lineProcess:   c.restore.Seconds(),
 			walletProcess: restoreOfTheService.Seconds(),
 		},
-		CatalogMismatches: len(c.mismatches),
-		CatalogSettling:   c.settling,
+		CatalogMismatches:         len(c.mismatches),
+		CatalogSettling:           c.settling,
+		RedisUsedMemoryAtStartMiB: c.memoryAtStart / bytesInMiB,
+		RedisKeysAdded:            c.keysAdded,
+		LineNamesKeysEnd:          c.keysAdded - float64(ofTheRun.Selections+ofTheRun.Matches),
+		LineSelections:            ofTheRun,
+		LineNamesMissing:          c.namesMissing,
 		// A catalog that is far from the line would fill the report with one
 		// line a market: the budget is the count, and a few lines are enough
 		// to see what went wrong.
@@ -447,6 +488,7 @@ func lineEnv(cfg config) []string {
 		"LINE_SHUTDOWN_TIMEOUT="+serviceShutdown.String(),
 		"LINE_REMOVE_AFTER="+cfg.LineRemoveAfter.String(),
 		"LINE_CATALOG_SYNC_INTERVAL="+cfg.CatalogSyncEvery.String(),
+		lineNamesTTLVariable+"="+cfg.LineNamesTTL,
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="+cfg.TracesEndpoint,
 		lineRedisPasswordVariable+"="+cfg.LineRedisPassword,
 	)

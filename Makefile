@@ -542,6 +542,12 @@ down: docker-ready
 # (DEC-100171), and BFF trusts the address of the proxy with
 # X-Forwarded-For. The gRPC API of player-service stays on the loopback;
 # realtime-service is given the key of the tickets as BFF is.
+#
+# line-service is given LINE_NAMES_TTL of .env: the names of the history a
+# run writes live in the shared Redis of the stand for the time the stand
+# keeps them, six hours, and not the thirty days of the code (DEC-100174).
+# An .env older than the variable stops the command before anything runs,
+# and so does the harness.
 load: export WALLET_POSTGRES_DSN := $(WALLET_POSTGRES_DSN)
 load: export WALLET_WORKER_POSTGRES_DSN := $(WALLET_WORKER_POSTGRES_DSN)
 load: export WALLET_SETTLEMENT_POSTGRES_DSN := $(WALLET_SETTLEMENT_POSTGRES_DSN)
@@ -550,6 +556,7 @@ load: export WALLET_LOAD_POSTGRES_DSN := $(WALLET_LOAD_POSTGRES_DSN)
 load: export PGBOUNCER_STATS_DSN := $(PGBOUNCER_STATS_DSN)
 load: export LINE_REDIS_PASSWORD := $(LINE_REDIS_PASSWORD)
 load: export LINE_LOAD_REDIS_PASSWORD := $(LINE_LOAD_REDIS_PASSWORD)
+load: export LINE_NAMES_TTL := $(LINE_NAMES_TTL)
 load: export BFF_REDIS_PASSWORD := $(BFF_REDIS_PASSWORD)
 load: export REALTIME_TICKET_KEY := $(REALTIME_TICKET_KEY)
 load: export KEYCLOAK_LOAD_CLIENT_SECRET := $(KEYCLOAK_LOAD_CLIENT_SECRET)
@@ -562,6 +569,11 @@ load: export PLAYER_MASTER_KEY := $(PLAYER_MASTER_KEY)
 load: export PLAYER_BLIND_INDEX_KEY := $(PLAYER_BLIND_INDEX_KEY)
 load: export CANARY_POSTGRES_DSN := $(CANARY_POSTGRES_DSN)
 load: gen-ready $(K6_STAMP)
+	@if [ -z "$(LINE_NAMES_TTL)" ]; then \
+		echo "load: LINE_NAMES_TTL is not set in .env: line-service would keep the names of every run thirty days in the Redis of the stand."; \
+		echo "Add LINE_NAMES_TTL=6h to .env, as .env.example has it (DEC-100174)."; \
+		exit 1; \
+	fi
 	go build -o $(BIN)/wallet ./cmd/wallet
 	go build -o $(BIN)/line ./cmd/line
 	go build -o $(BIN)/feed-simulator ./cmd/feed-simulator

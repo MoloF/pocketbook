@@ -10,10 +10,10 @@ import (
 )
 
 // allBudgets is the budgets object of a profile that sets every budget.
-// Nineteen of them are about the bets, with BFF they go through, twenty-one
-// about the chain of the feed, sixteen about realtime-service, twelve about
-// the settlement and twelve about player-service and the canary, so the
-// profile has to place bets and have a feed:
+// Nineteen of them are about the bets, with BFF they go through,
+// twenty-three about the chain of the feed, sixteen about realtime-service,
+// twelve about the settlement and twelve about player-service and the
+// canary, so the profile has to place bets and have a feed:
 // soakRates, in the place of the rate, makes it.
 const allBudgets = `{
 	"latency_p50_ms": 5, "latency_p95_ms": 20, "latency_p99_ms": 50, "latency_worst_ms": 1000,
@@ -33,7 +33,7 @@ const allBudgets = `{
 	"feed_rate_share": 0.95, "line_latency_p50_ms": 3, "line_latency_p99_ms": 9,
 	"line_updates_lost": 0, "line_version_regressions": 0, "line_consumer_lag_worst": 10,
 	"line_selections_peak": 1500, "line_restore_worst_s": 1,
-	"catalog_age_worst_s": 3, "catalog_mismatches": 0, "redis_used_memory_peak_mib": 5,
+	"catalog_age_worst_s": 3, "catalog_mismatches": 0, "redis_used_memory_growth_mib": 1.5, "line_names_keys_end": 10, "line_names_missing": 0,
 	"line_memory_slope_mib_per_min": 1, "line_heap_slope_mib_per_min": 1, "line_memory_peak_mib": 100,
 	"line_goroutines_slope_per_min": 1, "line_goroutines_peak": 300,
 	"feed_memory_slope_mib_per_min": 1, "feed_heap_slope_mib_per_min": 1, "feed_memory_peak_mib": 80,
@@ -480,7 +480,9 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "line_restore_worst_s"},
 		{missing: "catalog_age_worst_s"},
 		{missing: "catalog_mismatches"},
-		{missing: "redis_used_memory_peak_mib"},
+		{missing: "redis_used_memory_growth_mib"},
+		{missing: "line_names_keys_end"},
+		{missing: "line_names_missing"},
 		{missing: "line_memory_slope_mib_per_min"},
 		{missing: "line_heap_slope_mib_per_min"},
 		{missing: "line_memory_peak_mib"},
@@ -535,7 +537,7 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "player_erase_retries"},
 		{missing: "pii_canary_hits"},
 	}
-	if len(tests) != len(limits) || len(tests) != 106 || len(tests) != len(budgets{}.named()) {
+	if len(tests) != len(limits) || len(tests) != 108 || len(tests) != len(budgets{}.named()) {
 		t.Fatalf("%d budgets are left out in turn, want each of the %d", len(tests), len(limits))
 	}
 
@@ -567,7 +569,7 @@ func TestTheBudgetsOfTheBetsAndOfTheChain(t *testing.T) {
 		count int
 	}{
 		{name: "the bets", of: (budgets{}).ofBets(), count: 19},
-		{name: "the chain", of: (budgets{}).ofChain(), count: 21},
+		{name: "the chain", of: (budgets{}).ofChain(), count: 23},
 		{name: "realtime-service", of: (budgets{}).ofRealtime(), count: 17},
 		{name: "the settlement", of: (budgets{}).ofSettlement(), count: 12},
 		{name: "player-service and the canary", of: (budgets{}).ofPlayer(), count: 14},

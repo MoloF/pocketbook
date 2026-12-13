@@ -217,9 +217,26 @@ type budgets struct {
 	// of selections the catalog in Redis may differ from the line in at the
 	// end of the run.
 	CatalogMismatches *float64 `json:"catalog_mismatches,omitempty"`
-	// RedisUsedMemoryPeakMiB is the memory the shared Redis of the stand may
-	// use in a sample: used_memory of INFO memory.
-	RedisUsedMemoryPeakMiB *float64 `json:"redis_used_memory_peak_mib,omitempty"`
+	// RedisUsedMemoryGrowthMiB is how much the used_memory of INFO memory of
+	// the shared Redis may grow over the run: the highest of the samples
+	// minus what it was when the chain started. The memory the server has
+	// anyway, and the names earlier runs left for LINE_NAMES_TTL, are no
+	// part of it; whether the names of the stand fit the Redis is the test
+	// of internal/line, by the formula of DEC-100174.
+	RedisUsedMemoryGrowthMiB *float64 `json:"redis_used_memory_growth_mib,omitempty"`
+	// LineNamesKeysEnd is how many keys Redis may hold at the end, once the
+	// line is empty, beyond one for every selection and every match the
+	// line published in the run: the names of the history (DEC-100174),
+	// and nothing more than the counters of BFF that still live. INFO
+	// keyspace counts an expired key until the server reclaims it, so the
+	// counters of the end of a run count, and those of the run before it
+	// may be reclaimed during it: the number may come out below zero.
+	LineNamesKeysEnd *float64 `json:"line_names_keys_end,omitempty"`
+	// LineNamesMissing is how many selections and matches of the run may go
+	// without their names through GET /catalog/selections of BFF at the end:
+	// line-service writes them and BFF reads them, each under its own
+	// prefixes of the keys.
+	LineNamesMissing *float64 `json:"line_names_missing,omitempty"`
 	// The memory and the goroutines of line-service and of feed-simulator,
 	// as those of the service: the slopes over the last two thirds of the
 	// run, the peaks over all of it.
@@ -406,7 +423,9 @@ func (b budgets) named() []namedBudget {
 		{"line_restore_worst_s", b.LineRestoreWorstS},
 		{"catalog_age_worst_s", b.CatalogAgeWorstS},
 		{"catalog_mismatches", b.CatalogMismatches},
-		{"redis_used_memory_peak_mib", b.RedisUsedMemoryPeakMiB},
+		{"redis_used_memory_growth_mib", b.RedisUsedMemoryGrowthMiB},
+		{"line_names_keys_end", b.LineNamesKeysEnd},
+		{"line_names_missing", b.LineNamesMissing},
 		{"line_memory_slope_mib_per_min", b.LineMemorySlopeMiBPerMin},
 		{"line_heap_slope_mib_per_min", b.LineHeapSlopeMiBPerMin},
 		{"line_memory_peak_mib", b.LineMemoryPeakMiB},
@@ -544,7 +563,9 @@ func (b budgets) ofChain() []namedBudget {
 		{"line_restore_worst_s", b.LineRestoreWorstS},
 		{"catalog_age_worst_s", b.CatalogAgeWorstS},
 		{"catalog_mismatches", b.CatalogMismatches},
-		{"redis_used_memory_peak_mib", b.RedisUsedMemoryPeakMiB},
+		{"redis_used_memory_growth_mib", b.RedisUsedMemoryGrowthMiB},
+		{"line_names_keys_end", b.LineNamesKeysEnd},
+		{"line_names_missing", b.LineNamesMissing},
 		{"line_memory_slope_mib_per_min", b.LineMemorySlopeMiBPerMin},
 		{"line_heap_slope_mib_per_min", b.LineHeapSlopeMiBPerMin},
 		{"line_memory_peak_mib", b.LineMemoryPeakMiB},

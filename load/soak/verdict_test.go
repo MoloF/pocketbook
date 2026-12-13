@@ -74,7 +74,9 @@ func soakOfFiveMinutes() profile {
 			LineRestoreWorstS:         value(10),
 			CatalogAgeWorstS:          value(5),
 			CatalogMismatches:         value(0),
-			RedisUsedMemoryPeakMiB:    value(32),
+			RedisUsedMemoryGrowthMiB:  value(32),
+			LineNamesKeysEnd:          value(5),
+			LineNamesMissing:          value(0),
 			LineMemorySlopeMiBPerMin:  value(1),
 			LineHeapSlopeMiBPerMin:    value(1),
 			LineMemoryPeakMiB:         value(100),
@@ -405,7 +407,7 @@ func TestJudge(t *testing.T) {
 	// run come to.
 	chainWithin := *healthyChain()
 	chainWithin.LineConsumerLagWorst, chainWithin.CatalogAgeWorstS = 4, 1.2
-	chainWithin.RedisUsedMemoryPeakMiB = 8
+	chainWithin.RedisUsedMemoryPeakMiB, chainWithin.RedisUsedMemoryGrowthMiB, chainWithin.LineNamesKeysEnd = 8, 0.4, 2
 	chainWithin.LineMemory.MemorySlopeMiBPerMin, chainWithin.LineMemory.MemoryPeakMiB = 0.1, 45
 	chainWithin.LineGoroutinesSlopePerMin, chainWithin.LineGoroutinesPeak = 0, 40
 	chainWithin.FeedMemory.MemorySlopeMiBPerMin, chainWithin.FeedMemory.MemoryPeakMiB = 0.1, 22
@@ -477,7 +479,12 @@ func TestJudge(t *testing.T) {
 		{name: "wallet-service took over 10 s to open to bets", change: func(o *outcome) { o.Chain.RestoreS[walletProcess] = 12 }, wantFailed: "restore wallet-service"},
 		{name: "a catalog over 5 s out of date", change: func(o *outcome) { o.Chain.CatalogAgeWorstS = 5.1 }, wantFailed: "catalog age worst"},
 		{name: "one mismatch of the catalog", change: func(o *outcome) { o.Chain.CatalogMismatches = 1 }, wantFailed: "catalog mismatches"},
-		{name: "a Redis of over 32 MiB", change: func(o *outcome) { o.Chain.RedisUsedMemoryPeakMiB = 32.5 }, wantFailed: "Redis used memory peak"},
+		{name: "a Redis grown by over 32 MiB", change: func(o *outcome) { o.Chain.RedisUsedMemoryGrowthMiB = 32.5 }, wantFailed: "Redis used memory growth"},
+		{name: "more than 5 keys left beyond the names of the run", change: func(o *outcome) { o.Chain.LineNamesKeysEnd = 6 }, wantFailed: "line names keys at the end"},
+		{name: "a selection of the run without its name", change: func(o *outcome) { o.Chain.LineNamesMissing = 1 }, wantFailed: "line names missing"},
+		{name: "names never asked for", change: func(o *outcome) {
+			o.Chain.LineNamesMissing, o.Chain.LineSelections = -1, lineSelection{Selections: 20, Matches: 2}
+		}, wantFailed: "line names missing"},
 		{name: "the memory of line-service growing by 2 MiB a minute", change: func(o *outcome) { o.Chain.LineMemory.MemorySlopeMiBPerMin = 2 }, wantFailed: "line memory slope"},
 		{name: "the memory of line-service over 100 MiB", change: func(o *outcome) { o.Chain.LineMemory.MemoryPeakMiB = 101 }, wantFailed: "line memory peak"},
 		{name: "the goroutines of line-service growing by 2 a minute", change: func(o *outcome) { o.Chain.LineGoroutinesSlopePerMin = 2 }, wantFailed: "line goroutines slope"},
@@ -515,7 +522,7 @@ func TestJudge(t *testing.T) {
 				o.Chain.LineConsumerLagWorst, o.Chain.CatalogAgeWorstS = 100, 5
 				o.Chain.LineSelectionsPeak[lineProcess], o.Chain.LineSelectionsPeak[walletProcess] = 800, 800
 				o.Chain.RestoreS[lineProcess], o.Chain.RestoreS[walletProcess] = 10, 10
-				o.Chain.RedisUsedMemoryPeakMiB = 32
+				o.Chain.RedisUsedMemoryGrowthMiB, o.Chain.LineNamesKeysEnd = 32, 5
 				o.Chain.LineMemory.MemorySlopeMiBPerMin, o.Chain.LineMemory.MemoryPeakMiB = 1, 100
 				o.Chain.LineGoroutinesSlopePerMin, o.Chain.LineGoroutinesPeak = 1, 150
 				o.Chain.FeedMemory.MemorySlopeMiBPerMin, o.Chain.FeedMemory.MemoryPeakMiB = 1, 64
@@ -632,8 +639,8 @@ func TestJudge(t *testing.T) {
 			measured.Settlement = &settlement
 			tt.change(&measured)
 			checks := judge(b, measured)
-			if len(checks) != 108 {
-				t.Fatalf("judge made %d checks, want 108: one for each of the 85 budgets that are one check, the wait of the background of wallet-service among them, and one each for the two other pools of wallet-service, the one of Redis of BFF and the one of settlement-service, the two pools of PgBouncer, the three copies of the line, the three services that read it back, the six consumer groups and the three groups of the settlement", len(checks))
+			if len(checks) != 110 {
+				t.Fatalf("judge made %d checks, want 110: one for each of the 87 budgets that are one check, the wait of the background of wallet-service among them, and one each for the two other pools of wallet-service, the one of Redis of BFF and the one of settlement-service, the two pools of PgBouncer, the three copies of the line, the three services that read it back, the six consumer groups and the three groups of the settlement", len(checks))
 			}
 			if got := failed(checks); got != tt.wantFailed {
 				t.Errorf("failed checks = %q, want %q", got, tt.wantFailed)
@@ -733,7 +740,7 @@ func TestMeasure(t *testing.T) {
 			!near(chain.RedisUsedMemoryPeakMiB, 40) || chain.LineWatchdogStalls != 1 || chain.FeedWatchdogStalls != 2 {
 			t.Errorf("chain = %+v, want 900 and 1000 selections, a lag of 250, a catalog of 9 s, 40 MiB of Redis and 1 and 2 stalls", chain)
 		}
-		want := "watchdog stalls, line consumer lag worst, line selections peak line-service, line selections peak wallet-service, catalog age worst, Redis used memory peak, feed goroutines peak"
+		want := "watchdog stalls, line consumer lag worst, line selections peak line-service, line selections peak wallet-service, catalog age worst, Redis used memory growth, feed goroutines peak"
 		if got := failed(judge(p.Budgets, measured)); got != want {
 			t.Errorf("failed checks = %q, want %q", got, want)
 		}

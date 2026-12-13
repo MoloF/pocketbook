@@ -52,6 +52,7 @@ func realMain() int {
 		StatsDSN:            os.Getenv(statsDSNVariable),
 		RedisPassword:       os.Getenv(redisPasswordVariable),
 		LineRedisPassword:   os.Getenv(lineRedisPasswordVariable),
+		LineNamesTTL:        os.Getenv(lineNamesTTLVariable),
 		KeycloakSecret:      os.Getenv(keycloakSecretVariable),
 		BFFRedisPassword:    os.Getenv(bffRedisPasswordVariable),
 		TicketKey:           os.Getenv(ticketKeyVariable),

@@ -378,6 +378,7 @@ func newHarness(t *testing.T, profileName, profiles string) *harness {
 		RedisPoolSize:     2,
 		RedisPassword:     theStand.RedisPassword(t, "line_load"),
 		LineRedisPassword: theStand.RedisPassword(t, "line"),
+		LineNamesTTL:      "6h",
 	}}
 }
 
@@ -717,6 +718,7 @@ func TestEachChildGetsOnlyTheSecretsItNeeds(t *testing.T) {
 		SettlementDSN:       "postgres://settlement:given@db/settlement",
 		SettlementAddr:      "0.0.0.0:8088",
 		LineRedisPassword:   "the-password-of-line",
+		LineNamesTTL:        "6h",
 		RedisPassword:       "the-password-of-the-load",
 		ServiceAddr:         "0.0.0.0:8081",
 		LineAddr:            "0.0.0.0:8082",
@@ -765,6 +767,7 @@ func TestEachChildGetsOnlyTheSecretsItNeeds(t *testing.T) {
 			env:  lineEnv(cfg),
 			want: map[string]string{
 				lineRedisPasswordVariable:    cfg.LineRedisPassword,
+				lineNamesTTLVariable:         "6h",
 				"LINE_HTTP_ADDR":             cfg.LineAddr,
 				"LINE_KAFKA_BROKERS":         cfg.KafkaBroker,
 				"LINE_REMOVE_AFTER":          "30s",
@@ -981,6 +984,22 @@ func TestRunRefuses(t *testing.T) {
 				h.cfg.LoadDSN = newDatabase(t)
 			},
 			wantErr: "the service did not take bets within",
+		},
+		{
+			// An old .env without it would give line-service its thirty
+			// days in the Redis of the stand. Nothing is started.
+			name:    "a feed without LINE_NAMES_TTL",
+			profile: "smoke",
+			change: func(t *testing.T, h *harness) {
+				h.cfg.BudgetsPath = writeBudgets(t, withBets)
+				h.cfg.WalletSettlementDSN = "postgres://wallet@db/wallet_settlement"
+				h.cfg.SettlementDSN = "postgres://settlement@db/settlement"
+				h.cfg.WorkerDSN = "postgres://wallet@db/wallet_worker"
+				h.cfg.LoadDSN = "postgres://wallet@db/wallet_load"
+				h.cfg.LineNamesTTL = ""
+				h.cfg.ServicePath = filepath.Join(t.TempDir(), "absent")
+			},
+			wantErr: "LINE_NAMES_TTL is not set",
 		},
 		{
 			name:    "a service address without a port",
