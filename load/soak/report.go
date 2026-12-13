@@ -602,7 +602,11 @@ func (r report) markdown() string {
 			if len(chain.Mismatches) > 0 {
 				fmt.Fprintf(&b, "| First mismatch | %s |\n", chain.Mismatches[0])
 			}
-			fmt.Fprintf(&b, "| Memory of the Redis of the stand, highest in a sample | %s MiB |\n", number(chain.RedisUsedMemoryPeakMiB))
+			fmt.Fprintf(&b, "| Memory of the Redis of the stand: at the start, highest in a sample, growth | %s MiB, %s MiB, %s MiB |\n",
+				number(chain.RedisUsedMemoryAtStartMiB), number(chain.RedisUsedMemoryPeakMiB), number(chain.RedisUsedMemoryGrowthMiB))
+			fmt.Fprintf(&b, "| Keys the run left in Redis, the names of the history | %s for %d selections of %d matches of the line: %s beyond one each |\n",
+				number(chain.RedisKeysAdded), chain.LineSelections.Selections, chain.LineSelections.Matches, number(chain.LineNamesKeysEnd))
+			fmt.Fprintf(&b, "| Selections and matches of the run without their names through BFF | %d |\n", chain.LineNamesMissing)
 			memoryRows(&b, "line-service", chain.LineMemory)
 			fmt.Fprintf(&b, "| Goroutines of line-service | slope %s per minute, peak %s |\n",
 				number(chain.LineGoroutinesSlopePerMin), number(chain.LineGoroutinesPeak))

@@ -97,6 +97,69 @@ func usedMemoryOf(info string) (float64, error) {
 	return 0, errors.New("INFO memory says no used_memory")
 }
 
+// keys is the number of keys the server holds: the keys of every database
+// in INFO keyspace.
+func (r *standRedis) keys(ctx context.Context) (float64, error) {
+	info, err := r.client.Info(ctx, "keyspace").Result()
+	if err != nil {
+		return 0, fmt.Errorf("ask the Redis of the stand for INFO keyspace: %w", err)
+	}
+	return keysOf(info)
+}
+
+// keysBesideTheCatalog is how many keys the server holds outside the
+// catalog of matches: all of them but the index and the entries it names.
+// The catalog changes on its own clock: entries a run left at its stop go at
+// the first sync of the next, and the last ones of a run may be on their way
+// out when its end is read.
+func (r *standRedis) keysBesideTheCatalog(ctx context.Context) (float64, error) {
+	all, err := r.keys(ctx)
+	if err != nil {
+		return 0, err
+	}
+	value, err := r.client.Get(ctx, catalogIndexKey).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return all, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read %s: %w", catalogIndexKey, err)
+	}
+	index := &linev1.CatalogIndex{}
+	if err := proto.Unmarshal(value, index); err != nil {
+		return 0, fmt.Errorf("%s is no CatalogIndex: %w", catalogIndexKey, err)
+	}
+	return all - 1 - float64(len(index.GetEventIds())), nil
+}
+
+// keysOf adds up the keys of the databases in the answer to INFO keyspace:
+// a line `db0:keys=12,expires=10,avg_ttl=0,...` for every database that has
+// a key, and none for an empty server.
+func keysOf(info string) (float64, error) {
+	var total float64
+	for line := range strings.Lines(info) {
+		name, fields, found := strings.Cut(strings.TrimSpace(line), ":")
+		if !found || !strings.HasPrefix(name, "db") {
+			continue
+		}
+		var counted bool
+		for field := range strings.SplitSeq(fields, ",") {
+			value, isKeys := strings.CutPrefix(field, "keys=")
+			if !isKeys {
+				continue
+			}
+			keys, err := strconv.ParseFloat(value, 64)
+			if err != nil {
+				return 0, fmt.Errorf("INFO keyspace says %s has %q keys", name, value)
+			}
+			total, counted = total+keys, true
+		}
+		if !counted {
+			return 0, fmt.Errorf("INFO keyspace says no keys of %s: %q", name, line)
+		}
+	}
+	return total, nil
+}
+
 // catalog reads the catalog of matches as Redis holds it: the index names
 // the matches, and the entries are read in one MGET.
 func (r *standRedis) catalog(ctx context.Context) (map[string]catalogMatch, error) {

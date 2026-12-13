@@ -140,6 +140,10 @@ type config struct {
 	// service it starts is given.
 	RedisPassword     string
 	LineRedisPassword string
+	// LineNamesTTL is LINE_NAMES_TTL of .env, which line-service is given:
+	// without it the service would keep the names of the run thirty days,
+	// its default, in the shared Redis of the stand (DEC-100174).
+	LineNamesTTL string
 	// KafkaBroker is the address of the Kafka of the stand: the service
 	// reads and writes its topics there, and the harness publishes the
 	// line and the players and reads the events of the bets.
@@ -258,6 +262,10 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 			if needed.value == "" {
 				return false, fmt.Errorf("profile %s has a feed and %s is not set: `make load` takes it from .env", p.Name, needed.variable)
 			}
+		}
+		if cfg.LineNamesTTL == "" {
+			return false, fmt.Errorf("profile %s has a feed and %s is not set: line-service would keep the names of the run %s, its default, in the Redis of the stand; "+
+				"add %s=6h to .env, as .env.example has it", p.Name, lineNamesTTLVariable, "thirty days", lineNamesTTLVariable)
 		}
 	}
 	// The pools of PgBouncer whose waits are judged: nil when the profile
@@ -535,6 +543,14 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	// its copy of the line empties as well, and is stopped after it.
 	if chain != nil && loadEnded {
 		chain.finish(ctx, client, serviceURL+"/metrics", logger)
+		if ctx.Err() != nil {
+			abandoned, loadEnded = errInterrupted.Error(), false
+		}
+	}
+	// The names of the history of the run, through BFF while it runs: a
+	// feed comes with the bets, so BFF is up whenever the chain is.
+	if chain != nil && bets != nil && loadEnded {
+		chain.askNames(ctx, client, bets.bffURL, logger)
 		if ctx.Err() != nil {
 			abandoned, loadEnded = errInterrupted.Error(), false
 		}
@@ -1354,6 +1370,9 @@ const (
 	statsDSNVariable          = "PGBOUNCER_STATS_DSN"
 	lineRedisPasswordVariable = "LINE_REDIS_PASSWORD"
 	redisPasswordVariable     = "LINE_LOAD_REDIS_PASSWORD"
+	// lineNamesTTLVariable is no secret: it is how long the names of the
+	// history a run writes stay in the shared Redis of the stand.
+	lineNamesTTLVariable = "LINE_NAMES_TTL"
 )
 
 // secretVariables are all of them: a process is given the ones it needs and

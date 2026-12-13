@@ -462,6 +462,12 @@ type chainOutcome struct {
 	LineConsumerLagWorst   float64 `json:"line_consumer_lag_worst"`
 	CatalogAgeWorstS       float64 `json:"catalog_age_worst_s"`
 	RedisUsedMemoryPeakMiB float64 `json:"redis_used_memory_peak_mib"`
+	// RedisUsedMemoryAtStartMiB is used_memory when the chain started, and
+	// RedisUsedMemoryGrowthMiB the peak above it: what the run added to the
+	// shared Redis, without the empty server and the names of earlier runs,
+	// which live LINE_NAMES_TTL.
+	RedisUsedMemoryAtStartMiB float64 `json:"redis_used_memory_at_start_mib"`
+	RedisUsedMemoryGrowthMiB  float64 `json:"redis_used_memory_growth_mib"`
 	// The memory and the goroutines of the two processes, as those of the
 	// service: the slopes over the last two thirds, the peaks over all of
 	// the run.
@@ -481,6 +487,39 @@ type chainOutcome struct {
 	CatalogMismatches int      `json:"catalog_mismatches"`
 	CatalogSettling   int      `json:"catalog_settling"`
 	Mismatches        []string `json:"mismatches,omitempty"`
+	// RedisKeysAdded is how many keys more than at the start Redis holds
+	// once the line is empty at the end: the names of the history of the
+	// run, one a match and one a selection, which live LINE_NAMES_TTL
+	// (DEC-100174), and the counters of BFF that still live. LineSelections
+	// is how many selections and matches the line published in the run,
+	// and LineNamesKeysEnd the keys added beyond one for each of them.
+	RedisKeysAdded   float64       `json:"redis_keys_added"`
+	LineSelections   lineSelection `json:"line_selections_of_the_run"`
+	LineNamesKeysEnd float64       `json:"line_names_keys_end"`
+	// LineNamesMissing counts the selections and the matches of the run
+	// whose names BFF did not give at the end, through GET
+	// /catalog/selections, as the history of bets asks for them; -1 when
+	// they were not asked for.
+	LineNamesMissing int `json:"line_names_missing"`
+}
+
+// lineSelection counts the selections and the matches of the line of a run.
+type lineSelection struct {
+	Selections int `json:"selections"`
+	Matches    int `json:"matches"`
+}
+
+// selectionsOfTheRun counts the selections and the matches the states of
+// line.odds name.
+func selectionsOfTheRun(records []lineRecord) lineSelection {
+	selections, matches := map[string]bool{}, map[string]bool{}
+	for _, r := range records {
+		if r.Tombstone {
+			continue
+		}
+		selections[r.Selection], matches[r.Event] = true, true
+	}
+	return lineSelection{Selections: len(selections), Matches: len(matches)}
 }
 
 // watchdogStalls is what the watchdogs of the chain counted; a run without a
@@ -654,6 +693,9 @@ func (c *chainOutcome) fromSamples(samples []chainSample, selectionsOfTheService
 		c.LineWatchdogStalls = max(c.LineWatchdogStalls, s.Line.WatchdogStalls)
 		c.FeedWatchdogStalls = max(c.FeedWatchdogStalls, s.Feed.WatchdogStalls)
 	}
+	// RedisUsedMemoryAtStartMiB is set by the chain before the samples are
+	// read.
+	c.RedisUsedMemoryGrowthMiB = c.RedisUsedMemoryPeakMiB - c.RedisUsedMemoryAtStartMiB
 
 	var lineOK, feedOK bool
 	c.LineMemory, lineOK = lineMemory.result(run)
@@ -858,7 +900,14 @@ func judge(b budgets, o outcome) []check {
 		}
 		atMost("catalog age worst", "s", chain.CatalogAgeWorstS, b.CatalogAgeWorstS)
 		atMost("catalog mismatches", "mismatches", float64(chain.CatalogMismatches), b.CatalogMismatches)
-		atMost("Redis used memory peak", "MiB", chain.RedisUsedMemoryPeakMiB, b.RedisUsedMemoryPeakMiB)
+		atMost("Redis used memory growth", "MiB", chain.RedisUsedMemoryGrowthMiB, b.RedisUsedMemoryGrowthMiB)
+		atMost("line names keys at the end", "keys", chain.LineNamesKeysEnd, b.LineNamesKeysEnd)
+		// Names never asked for are as many missing as there could be.
+		missing := float64(chain.LineNamesMissing)
+		if chain.LineNamesMissing < 0 {
+			missing = float64(chain.LineSelections.Selections + chain.LineSelections.Matches)
+		}
+		atMost("line names missing", "names", missing, b.LineNamesMissing)
 		memoryChecks("line ", chain.LineMemory, b.LineMemorySlopeMiBPerMin, b.LineMemoryPeakMiB, b.LineHeapSlopeMiBPerMin)
 		atMost("line goroutines slope", "per min", chain.LineGoroutinesSlopePerMin, b.LineGoroutinesSlopePerMin)
 		atMost("line goroutines peak", "goroutines", chain.LineGoroutinesPeak, b.LineGoroutinesPeak)
