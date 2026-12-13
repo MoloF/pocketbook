@@ -3,6 +3,7 @@ package bff
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,9 +35,21 @@ type accounts interface {
 	// the realm refuses the password or knows no such login,
 	// errClientRefused when it refuses the client of BFF.
 	signIn(ctx context.Context, playerID, password string) (signedIn, error)
-	// refresh renews the tokens of a player by its refresh token;
-	// errWrongCredentials for a refresh token the realm does not take.
+	// refresh renews the tokens of a refresh token, through the client
+	// that issued it; errWrongCredentials for a refresh token the realm
+	// does not take.
 	refresh(ctx context.Context, refreshToken string) (signedIn, error)
+	// logout ends the session of a refresh token in the realm, through the
+	// client that issued it: the token is refused from then on. A session
+	// that is over already is no error.
+	logout(ctx context.Context, refreshToken string) error
+	// exchangeCode trades the code of a sign-in of the staff, with the
+	// verifier of its PKCE, for the tokens and the ID token, through the
+	// client of the staff; errWrongCredentials for a code or a verifier the
+	// realm does not take. An answer without an ID token is errNoIDToken
+	// with the tokens all the same: the realm holds their session, which
+	// the caller ends.
+	exchangeCode(ctx context.Context, code, verifier string) (tokens signedIn, idToken string, err error)
 	// removeLogin removes the login of the id; one that is gone already is
 	// no error.
 	removeLogin(ctx context.Context, loginID string) error
@@ -56,9 +69,21 @@ type signedIn struct {
 	RefreshExpiresIn int    `json:"refresh_expires_in"`
 }
 
+// tokenAnswer is the answer of the token endpoint to a grant: the tokens
+// of signedIn, and the ID token of a grant that asked for openid.
+type tokenAnswer struct {
+	signedIn
+	IDToken string `json:"id_token"`
+}
+
 // errWrongCredentials is the refusal of a grant by the realm, invalid_grant:
 // a wrong password, no such login, or a refresh token it does not take.
 var errWrongCredentials = errors.New("the realm refused the credentials")
+
+// errNoIDToken is an answer to the code of a sign-in of the staff that
+// carries the tokens and no ID token: the client of the staff does not ask
+// for the scope openid, an error of the setup of the realm.
+var errNoIDToken = errors.New("the realm gave no id_token")
 
 // errClientRefused is the refusal of the client of BFF by the realm,
 // invalid_client or unauthorized_client: its secret or its settings are
@@ -84,30 +109,40 @@ const organizationNotFound = "Organization not found."
 // realmAdmin keeps the logins of the players through the admin API of the
 // realm, as the service account pocketbook-bff-admin, which may manage users
 // and organizations and nothing else, and signs players in and renews their
-// tokens through the confidential client pocketbook-bff-signin. Each call of the admin API asks
-// for a token by the client credentials first: a sign-up and an erasure are
-// rare, and a token kept between them would be one more secret in memory.
-// Two connections at the most, each call within its deadline.
+// tokens through the confidential client pocketbook-bff-signin. The staff
+// signs in through the confidential client pocketbook-bff-staff, whose code
+// it trades. Each call of the admin API asks for a token by the client
+// credentials first: a sign-up and an erasure are rare, and a token kept
+// between them would be one more secret in memory. Two connections at the
+// most, each call within its deadline.
 type realmAdmin struct {
-	adminURL     string
-	tokenURL     string
-	clientID     string
-	secret       string
-	signinClient string
-	signinSecret string
-	timeout      time.Duration
-	client       *http.Client
+	adminURL      string
+	tokenURL      string
+	logoutURL     string
+	clientID      string
+	secret        string
+	signinClient  string
+	signinSecret  string
+	staffClient   string
+	staffSecret   string
+	staffRedirect string
+	timeout       time.Duration
+	client        *http.Client
 }
 
 func newRealmAdmin(cfg Config) *realmAdmin {
 	return &realmAdmin{
-		adminURL:     strings.TrimSuffix(cfg.KeycloakAdminURL, "/"),
-		tokenURL:     cfg.KeycloakTokenURL,
-		clientID:     cfg.KeycloakAdminClient,
-		secret:       cfg.KeycloakAdminSecret,
-		signinClient: cfg.KeycloakSigninClient,
-		signinSecret: cfg.KeycloakSigninSecret,
-		timeout:      cfg.KeycloakTimeout,
+		adminURL:      strings.TrimSuffix(cfg.KeycloakAdminURL, "/"),
+		tokenURL:      cfg.KeycloakTokenURL,
+		logoutURL:     cfg.KeycloakLogoutURL,
+		clientID:      cfg.KeycloakAdminClient,
+		secret:        cfg.KeycloakAdminSecret,
+		signinClient:  cfg.KeycloakSigninClient,
+		signinSecret:  cfg.KeycloakSigninSecret,
+		staffClient:   cfg.KeycloakStaffClient,
+		staffSecret:   cfg.KeycloakStaffSecret,
+		staffRedirect: cfg.StaffRedirectURL,
+		timeout:       cfg.KeycloakTimeout,
 		client: &http.Client{Transport: &http.Transport{
 			MaxConnsPerHost:     2,
 			MaxIdleConnsPerHost: 2,
@@ -262,46 +297,110 @@ func (r *realmAdmin) signIn(ctx context.Context, playerID, password string) (sig
 	if err != nil {
 		return signedIn{}, fmt.Errorf("sign the player in: %w", err)
 	}
-	return token, nil
+	return token.signedIn, nil
 }
 
 // refresh asks the realm for new tokens by a refresh token, through the
-// client of the sign-in that issued it.
+// client that issued it: the realm renews a token through its own client
+// only.
 func (r *realmAdmin) refresh(ctx context.Context, refreshToken string) (signedIn, error) {
+	client, secret := r.clientOf(refreshToken)
 	token, err := r.grant(ctx, url.Values{
 		"grant_type":    {"refresh_token"},
-		"client_id":     {r.signinClient},
-		"client_secret": {r.signinSecret},
+		"client_id":     {client},
+		"client_secret": {secret},
 		"refresh_token": {refreshToken},
 	})
 	if err != nil {
-		return signedIn{}, fmt.Errorf("renew the tokens of the player: %w", err)
+		return signedIn{}, fmt.Errorf("renew the tokens: %w", err)
 	}
-	return token, nil
+	return token.signedIn, nil
 }
 
-// grant sends a grant of the client of the sign-in to the token endpoint.
-// The error of the realm decides the refusal: invalid_grant is the player's,
+// logout ends the session of the refresh token at the logout endpoint of
+// the realm, through the client that issued the token. invalid_grant is a
+// session that is over already: ended. invalid_client and
+// unauthorized_client are BFF's, errClientRefused; any other answer is a
+// failure.
+func (r *realmAdmin) logout(ctx context.Context, refreshToken string) error {
+	client, secret := r.clientOf(refreshToken)
+	status, answer, err := r.post(ctx, r.logoutURL, url.Values{"client_id": {client}, "client_secret": {secret}, "refresh_token": {refreshToken}})
+	if err != nil {
+		return fmt.Errorf("end the session: %w", err)
+	}
+	if status == http.StatusNoContent || status == http.StatusOK {
+		return nil
+	}
+	switch reason := realmError(answer); reason {
+	case "invalid_grant":
+		return nil
+	case "invalid_client", "unauthorized_client":
+		return fmt.Errorf("end the session: %w: status %d, %s", errClientRefused, status, reason)
+	default:
+		return fmt.Errorf("end the session: status %d, %q", status, reason)
+	}
+}
+
+// exchangeCode trades the code of a sign-in of the staff for its tokens
+// through the client of the staff, with the verifier of the PKCE of the
+// sign-in and the address the realm sent the code to.
+func (r *realmAdmin) exchangeCode(ctx context.Context, code, verifier string) (signedIn, string, error) {
+	token, err := r.grant(ctx, url.Values{
+		"grant_type":    {"authorization_code"},
+		"client_id":     {r.staffClient},
+		"client_secret": {r.staffSecret},
+		"code":          {code},
+		"code_verifier": {verifier},
+		"redirect_uri":  {r.staffRedirect},
+	})
+	if err != nil {
+		return signedIn{}, "", fmt.Errorf("trade the code of the staff: %w", err)
+	}
+	if token.IDToken == "" {
+		return token.signedIn, "", fmt.Errorf("trade the code of the staff: %w", errNoIDToken)
+	}
+	return token.signedIn, token.IDToken, nil
+}
+
+// clientOf is the client a refresh token was issued through, and its
+// secret: the client of the staff when the azp of the token names it, else
+// the client of the sign-in of the players. The azp is read without a check
+// of the token, which the realm checks: a token whose azp lies is refused
+// there, as invalid_grant.
+func (r *realmAdmin) clientOf(refreshToken string) (string, string) {
+	if parts := strings.Split(refreshToken, "."); len(parts) == 3 {
+		var claims struct {
+			AZP string `json:"azp"`
+		}
+		if payload, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil && json.Unmarshal(payload, &claims) == nil && claims.AZP == r.staffClient {
+			return r.staffClient, r.staffSecret
+		}
+	}
+	return r.signinClient, r.signinSecret
+}
+
+// grant sends a grant of a client of BFF to the token endpoint. The error
+// of the realm decides the refusal: invalid_grant is the caller's,
 // errWrongCredentials; invalid_client and unauthorized_client are BFF's,
 // errClientRefused; any other answer is a failure.
-func (r *realmAdmin) grant(ctx context.Context, form url.Values) (signedIn, error) {
-	status, answer, err := r.post(ctx, form)
+func (r *realmAdmin) grant(ctx context.Context, form url.Values) (tokenAnswer, error) {
+	status, answer, err := r.post(ctx, r.tokenURL, form)
 	if err != nil {
-		return signedIn{}, err
+		return tokenAnswer{}, err
 	}
 	if status != http.StatusOK {
 		switch reason := realmError(answer); reason {
 		case "invalid_grant":
-			return signedIn{}, errWrongCredentials
+			return tokenAnswer{}, errWrongCredentials
 		case "invalid_client", "unauthorized_client":
-			return signedIn{}, fmt.Errorf("%w: status %d, %s", errClientRefused, status, reason)
+			return tokenAnswer{}, fmt.Errorf("%w: status %d, %s", errClientRefused, status, reason)
 		default:
-			return signedIn{}, fmt.Errorf("status %d, %q", status, reason)
+			return tokenAnswer{}, fmt.Errorf("status %d, %q", status, reason)
 		}
 	}
-	var token signedIn
+	var token tokenAnswer
 	if err := json.Unmarshal(answer, &token); err != nil || token.AccessToken == "" || token.RefreshToken == "" {
-		return signedIn{}, errors.New("no access_token and refresh_token in the answer")
+		return tokenAnswer{}, errors.New("no access_token and refresh_token in the answer")
 	}
 	if token.TokenType == "" {
 		token.TokenType = "Bearer"
@@ -399,7 +498,7 @@ func realmErrorMessage(answer []byte) string {
 
 // token is a token of the service account for the admin API.
 func (r *realmAdmin) token(ctx context.Context) (string, error) {
-	status, answer, err := r.post(ctx, url.Values{"grant_type": {"client_credentials"}, "client_id": {r.clientID}, "client_secret": {r.secret}})
+	status, answer, err := r.post(ctx, r.tokenURL, url.Values{"grant_type": {"client_credentials"}, "client_id": {r.clientID}, "client_secret": {r.secret}})
 	if err != nil {
 		return "", fmt.Errorf("the token of the service account: %w", err)
 	}
@@ -415,13 +514,13 @@ func (r *realmAdmin) token(ctx context.Context) (string, error) {
 	return body.AccessToken, nil
 }
 
-// post sends a form to the token endpoint within the deadline of a call.
-// The error of the transport names the URL, never the form, which holds a
-// secret or a password.
-func (r *realmAdmin) post(ctx context.Context, form url.Values) (int, []byte, error) {
+// post sends a form to an endpoint of the realm, its token or its logout,
+// within the deadline of a call. The error of the transport names the URL,
+// never the form, which holds a secret, a password or a token.
+func (r *realmAdmin) post(ctx context.Context, target string, form url.Values) (int, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, r.tokenURL, strings.NewReader(form.Encode()))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(form.Encode()))
 	if err != nil {
 		return 0, nil, err
 	}

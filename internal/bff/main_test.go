@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -125,6 +126,8 @@ type tokenOf struct {
 	expires  time.Time
 	key      *rsa.PrivateKey
 	keyID    string
+	// nonce is the nonce of an ID token; none when empty.
+	nonce string
 }
 
 // player returns a token of a new player of brand-a, valid at now.
@@ -157,6 +160,9 @@ func (o tokenOf) sign(t testing.TB) string {
 		"iat":          o.expires.Add(-5 * time.Minute).Unix(),
 		"typ":          "Bearer",
 		"realm_access": map[string]any{"roles": o.roles},
+	}
+	if o.nonce != "" {
+		claims["nonce"] = o.nonce
 	}
 	if o.brands != nil {
 		organizations := map[string]any{}
@@ -200,8 +206,22 @@ func testConfig(jwksURL string) Config {
 		PlayerAddr: "127.0.0.1:1", KeycloakAdminURL: "http://127.0.0.1:1/admin/realms/pocketbook",
 		KeycloakTokenURL: "http://127.0.0.1:1/token", KeycloakAdminClient: "pocketbook-bff-admin", KeycloakAdminSecret: "realm-secret",
 		KeycloakSigninClient: "pocketbook-bff-signin", KeycloakSigninSecret: "signin-secret",
+		KeycloakAuthURL: "http://keycloak.test/auth", KeycloakLogoutURL: "http://127.0.0.1:1/logout",
+		KeycloakStaffClient: staffClient, KeycloakStaffSecret: "staff-secret", StaffRedirectURL: "http://bo.localhost:8000/api/staff/callback",
+		// The requests of the tests come from the loopback, which is no
+		// proxy here: a test that needs one trusts it itself.
+		TrustedProxies: []string{"192.0.2.1"},
+		WebOrigins:     []string{brandAOrigin, backOfficeOrigin},
+		GuestSession:   30 * time.Minute,
 	}
 }
+
+// The origins of the pages of the tests, and the client of the staff.
+const (
+	brandAOrigin     = "http://brand-a.localhost:8000"
+	backOfficeOrigin = "http://bo.localhost:8000"
+	staffClient      = "pocketbook-bff-staff"
+)
 
 // testBFF is the API of BFF on a test server, with what a test looks at.
 type testBFF struct {
@@ -442,6 +462,62 @@ type fakeAccounts struct {
 	noBrands map[string]bool
 	// refreshed are the refresh tokens the fake realm took.
 	refreshed []string
+	// ended are the refresh tokens whose sessions the fake realm ended: it
+	// takes them no more.
+	ended []string
+	// codes are the codes of sign-ins of the staff the fake realm trades,
+	// each once.
+	codes map[string]fakeCode
+}
+
+// fakeCode is a code of a sign-in of the staff: the verifier the fake realm
+// wants with it, and the tokens it gives for it.
+type fakeCode struct {
+	verifier string
+	tokens   signedIn
+	idToken  string
+}
+
+// exchangeCode trades a code the test gave the fake realm, with its
+// verifier, once.
+func (f *fakeAccounts) exchangeCode(_ context.Context, code, verifier string) (signedIn, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failing != nil {
+		return signedIn{}, "", f.failing
+	}
+	given, found := f.codes[code]
+	if !found || given.verifier != verifier {
+		return signedIn{}, "", errWrongCredentials
+	}
+	delete(f.codes, code)
+	if given.idToken == "" {
+		return given.tokens, "", errNoIDToken
+	}
+	return given.tokens, given.idToken, nil
+}
+
+// logout ends the session of the refresh token: the fake realm refuses it
+// from then on.
+func (f *fakeAccounts) logout(ctx context.Context, refreshToken string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failing != nil {
+		return f.failing
+	}
+	// A call of a context that is over never reaches the realm.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f.ended = append(f.ended, refreshToken)
+	return nil
+}
+
+// endedSessions are the refresh tokens whose sessions the fake realm ended.
+func (f *fakeAccounts) endedSessions() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.ended...)
 }
 
 // fakeLogin is a login the fake realm made.
@@ -518,7 +594,7 @@ func (f *fakeAccounts) refresh(_ context.Context, refreshToken string) (signedIn
 		return signedIn{}, f.failing
 	}
 	playerID, found := strings.CutPrefix(refreshToken, "refresh-of-")
-	if !found {
+	if !found || slices.Contains(f.ended, refreshToken) {
 		return signedIn{}, errWrongCredentials
 	}
 	f.refreshed = append(f.refreshed, refreshToken)

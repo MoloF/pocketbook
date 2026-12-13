@@ -284,6 +284,52 @@
       }
     },
     {
+      "clientId": "pocketbook-bff-staff",
+      "name": "BFF staff sign-in",
+      "description": "The confidential client of the sign-in of the staff to the back-office: a code with PKCE S256 that BFF trades at its callback, no password grant. Its browser flow denies a player before its password, as pocketbook-dev does.",
+      "enabled": true,
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${KEYCLOAK_BFF_STAFF_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "frontchannelLogout": false,
+      "redirectUris": [
+        "http://bo.localhost:8000/api/staff/callback"
+      ],
+      "webOrigins": [],
+      "protocol": "openid-connect",
+      "defaultClientScopes": [
+        "basic",
+        "roles",
+        "organization"
+      ],
+      "optionalClientScopes": [],
+      "protocolMappers": [
+        {
+          "name": "audience pocketbook-bff",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "pocketbook-bff",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "client.session.idle.timeout": "1800",
+        "client.session.max.lifespan": "36000"
+      },
+      "authenticationFlowBindingOverrides": {
+        "browser": "019b2400-0000-7000-8000-0000000000f3"
+      }
+    },
+    {
       "id": "019b2400-0000-7000-8000-0000000000f2",
       "clientId": "admin-permissions",
       "name": "Fine-grained admin permissions",
@@ -614,8 +660,39 @@
       ]
     },
     {
+      "id": "019b2400-0000-7000-8000-0000000000f3",
+      "alias": "browser of the staff",
+      "description": "The browser flow of pocketbook-bff-staff: a user name, then a player is denied before its password is asked for, then the password (MEC-WEB).",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "auth-username-form",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false
+        },
+        {
+          "authenticatorFlow": true,
+          "requirement": "CONDITIONAL",
+          "priority": 15,
+          "flowAlias": "deny players",
+          "userSetupAllowed": false
+        },
+        {
+          "authenticator": "auth-password-form",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 20,
+          "userSetupAllowed": false
+        }
+      ]
+    },
+    {
       "alias": "deny players",
-      "description": "A user with the role player gets no token from pocketbook-dev.",
+      "description": "A user with the role player gets no token from pocketbook-dev and no code from pocketbook-bff-staff.",
       "providerId": "basic-flow",
       "topLevel": false,
       "builtIn": false,

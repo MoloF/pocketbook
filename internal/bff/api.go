@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net"
 	"net/http"
 	"time"
 
@@ -33,9 +32,14 @@ type api struct {
 	players   players
 	accounts  accounts
 	tickets   *ticket.Signer
-	now       func() time.Time
-	logger    *slog.Logger
-	watchdog  *obs.Watchdog
+	proxies   proxies
+	// staffIDTokens checks the ID token the realm gives at the end of a
+	// sign-in of the staff: its signature, its audience, the client of the
+	// staff, and its expiry.
+	staffIDTokens *oidc.IDTokenVerifier
+	now           func() time.Time
+	logger        *slog.Logger
+	watchdog      *obs.Watchdog
 
 	// inFlight holds a token for every request of a route with a token
 	// being served, openInFlight one for every request of a route without.
@@ -56,7 +60,15 @@ type api struct {
 // of the tickets. now is the clock of the tokens, of the counters and of the
 // tickets.
 func newAPI(cfg Config, w wallet, p players, users accounts, client *redis.Client, keys oidc.KeySet, tickets *ticket.Signer, now func() time.Time, logger *slog.Logger, watchdog *obs.Watchdog) *api {
+	// The configuration is valid by now (Config.Validate).
+	trusted, _ := parseTrustedProxies(cfg.TrustedProxies)
 	a := &api{
+		proxies: trusted,
+		staffIDTokens: oidc.NewVerifier(cfg.Issuer, keys, &oidc.Config{
+			ClientID:             cfg.KeycloakStaffClient,
+			SupportedSigningAlgs: []string{oidc.RS256},
+			Now:                  now,
+		}),
 		cfg:       cfg,
 		auth:      newAuthenticator(cfg.Issuer, cfg.Audience, keys, now),
 		limiter:   newRateLimiter(client, cfg.RedisTimeout, cfg.RateLimitPerSecond, now, logger),
@@ -94,44 +106,102 @@ func (a *api) collectors() []prometheus.Collector {
 	return append(collectors, a.overloaded, a.openOverloaded, a.requestsInFlight)
 }
 
-// handler serves a request of a caller that may do its operation.
+// handler serves a request. who is the caller its token names, the zero
+// identity on a route without a token.
 type handler func(w http.ResponseWriter, r *http.Request, who identity)
 
-// routes returns the API: the routes of RM-0007, the void of RM-0009 and
-// the profile of RM-0010 behind the limit of requests in flight, and the
-// sign-up, the sign-in and the refresh behind a limit of their own, so that
-// a flood of them never takes the place of a bet (PR-100308). The answers of
-// /me and of the routes without a token, refusals too, are not stored on
-// the way. A path that is no route gets 404 from the mux.
+// routeKind is how a route takes a token.
+type routeKind string
+
+const (
+	// kindToken: a valid token is required, and the right of its roles.
+	kindToken routeKind = "token"
+	// kindOpen: no token, as before a sign-in; the limits of the routes
+	// without a token.
+	kindOpen routeKind = "open"
+	// kindOptional: a request with a token, from the header or the cookie,
+	// takes the checks of a token, and a bad token is 401; one without, the
+	// checks of an open route (DEC-100172).
+	kindOptional routeKind = "optional"
+)
+
+// route is a row of the table of the routes of BFF.
+type route struct {
+	// Method and Path are the pattern of the route in the mux.
+	Method, Path string
+	Kind         routeKind
+	// Operation is what the route does in the table of rights, for a route
+	// that takes a token; empty on an open one.
+	Operation operation
+	// csrf makes every request of the route pass the check of its origin,
+	// whether a token comes with it or not: the routes of the session of
+	// the browser, which set and clear its cookies.
+	csrf bool
+	// noStore marks every answer as one no cache may keep.
+	noStore bool
+	handle  handler
+}
+
+// routeTable is every route of BFF; the routes of the API are these and no
+// other. A test reads it to hold the checks of each kind, and the e2e of
+// stage 11 to find a route no screen calls (AC-100011).
+//
+// The routes without a token share a limit of their own, so that a flood
+// of them never takes the place of a bet (PR-100308). The answers of /me,
+// of the session, of the routes without a token and of the catalog, which
+// a guest reads without one, refusals too, are not stored on the way.
+func (a *api) routeTable() []route {
+	table := []route{
+		{Method: http.MethodGet, Path: "/catalog/events", Kind: kindOptional, Operation: opReadCatalog, noStore: true, handle: a.listEvents},
+		{Method: http.MethodGet, Path: "/catalog/events/{id}", Kind: kindOptional, Operation: opReadCatalog, noStore: true, handle: a.getEvent},
+		{Method: http.MethodPost, Path: "/bets", Kind: kindToken, Operation: opPlaceBet, handle: a.placeBet},
+		{Method: http.MethodGet, Path: "/bets", Kind: kindToken, Operation: opReadBets, handle: a.listBets},
+		{Method: http.MethodGet, Path: "/bets/{id}", Kind: kindToken, Operation: opReadBets, handle: a.getBet},
+		{Method: http.MethodGet, Path: "/balance", Kind: kindToken, Operation: opReadBalance, handle: a.getBalance},
+	}
+	if a.cfg.Profile == profileDev {
+		table = append(table, route{Method: http.MethodPost, Path: "/deposits", Kind: kindToken, Operation: opDeposit, handle: a.deposit})
+	}
+	return append(table,
+		route{Method: http.MethodPost, Path: "/realtime/ticket", Kind: kindToken, Operation: opIssueTicket, handle: a.issueTicket},
+		route{Method: http.MethodPost, Path: "/realtime/guest-ticket", Kind: kindOpen, noStore: true, handle: a.issueGuestTicket},
+		route{Method: http.MethodPost, Path: "/admin/bets/{id}/void", Kind: kindToken, Operation: opVoidBet, handle: a.voidBet},
+		route{Method: http.MethodPost, Path: "/signup", Kind: kindOpen, noStore: true, handle: a.signUp},
+		route{Method: http.MethodPost, Path: "/signin", Kind: kindOpen, noStore: true, handle: a.signIn},
+		route{Method: http.MethodPost, Path: "/token/refresh", Kind: kindOpen, noStore: true, handle: a.refreshTokens},
+		route{Method: http.MethodPost, Path: "/session", Kind: kindOpen, csrf: true, noStore: true, handle: a.openSession},
+		route{Method: http.MethodPost, Path: "/session/refresh", Kind: kindOpen, csrf: true, noStore: true, handle: a.refreshSession},
+		route{Method: http.MethodDelete, Path: "/session", Kind: kindOpen, csrf: true, noStore: true, handle: a.closeSession},
+		route{Method: http.MethodGet, Path: "/session", Kind: kindToken, Operation: opReadSession, noStore: true, handle: a.getSession},
+		route{Method: http.MethodGet, Path: "/staff/login", Kind: kindOpen, noStore: true, handle: a.staffLogin},
+		route{Method: http.MethodGet, Path: "/staff/callback", Kind: kindOpen, noStore: true, handle: a.staffCallback},
+		route{Method: http.MethodGet, Path: "/me", Kind: kindToken, Operation: opReadProfile, noStore: true, handle: a.getProfile},
+		route{Method: http.MethodDelete, Path: "/me", Kind: kindToken, Operation: opErase, noStore: true, handle: a.erase},
+		route{Method: http.MethodPut, Path: "/me/limits", Kind: kindToken, Operation: opSetLimits, noStore: true, handle: a.setLimits},
+		route{Method: http.MethodPost, Path: "/me/kyc", Kind: kindToken, Operation: opSubmitKyc, noStore: true, handle: a.submitKyc},
+	)
+}
+
+// routes returns the API: the mux of the routes of routeTable, each behind
+// the checks of its kind. A path that is no route gets 404 from the mux.
 func (a *api) routes(telemetry *obs.Telemetry) http.Handler {
 	mux := http.NewServeMux()
-	route := func(pattern string, op operation, h handler) {
-		mux.Handle(pattern, newTrace(telemetry.Middleware(pattern, limitInFlight(a.inFlight, a.overloaded, a.guard(op, h)))))
+	for _, rt := range a.routeTable() {
+		pattern := rt.Method + " " + rt.Path
+		var h http.Handler
+		switch rt.Kind {
+		case kindToken:
+			h = limitInFlight(a.inFlight, a.overloaded, a.guard(rt))
+		case kindOpen:
+			h = limitInFlight(a.openInFlight, a.openOverloaded, a.open(rt))
+		case kindOptional:
+			h = a.optional(rt)
+		}
+		if rt.noStore {
+			h = noStore(h)
+		}
+		mux.Handle(pattern, newTrace(telemetry.Middleware(pattern, h)))
 	}
-	private := func(pattern string, op operation, h handler) {
-		mux.Handle(pattern, newTrace(telemetry.Middleware(pattern, noStore(limitInFlight(a.inFlight, a.overloaded, a.guard(op, h))))))
-	}
-	public := func(pattern string, h http.HandlerFunc) {
-		mux.Handle(pattern, newTrace(telemetry.Middleware(pattern, noStore(limitInFlight(a.openInFlight, a.openOverloaded, a.open(h))))))
-	}
-	route("GET /catalog/events", opReadCatalog, a.listEvents)
-	route("GET /catalog/events/{id}", opReadCatalog, a.getEvent)
-	route("POST /bets", opPlaceBet, a.placeBet)
-	route("GET /bets", opReadBets, a.listBets)
-	route("GET /bets/{id}", opReadBets, a.getBet)
-	route("GET /balance", opReadBalance, a.getBalance)
-	if a.cfg.Profile == profileDev {
-		route("POST /deposits", opDeposit, a.deposit)
-	}
-	route("POST /realtime/ticket", opIssueTicket, a.issueTicket)
-	route("POST /admin/bets/{id}/void", opVoidBet, a.voidBet)
-	public("POST /signup", a.signUp)
-	public("POST /signin", a.signIn)
-	public("POST /token/refresh", a.refreshTokens)
-	private("GET /me", opReadProfile, a.getProfile)
-	private("DELETE /me", opErase, a.erase)
-	private("PUT /me/limits", opSetLimits, a.setLimits)
-	private("POST /me/kyc", opSubmitKyc, a.submitKyc)
 	return mux
 }
 
@@ -185,12 +255,14 @@ func limitInFlight(slots chan struct{}, overloaded prometheus.Counter, next http
 // client as a broken connection.
 const answerMargin = 500 * time.Millisecond
 
-// guard runs the checks of every route, in the order of MEC-BFF: a request
-// without a valid token gets 401, one whose caller may not do the operation
-// 403, one above the limit of its player 429. Only then does the handler
-// run. A request has WriteTimeout - answerMargin to be served in, under the
-// watchdog, and its body is bounded by MaxBodyBytes.
-func (a *api) guard(op operation, h handler) http.Handler {
+// guard runs the checks of a route with a token, in the order of MEC-BFF:
+// a request without a valid token gets 401; one whose token came from the
+// cookie, other than GET and HEAD, and not from a page of the site, 403
+// CSRF; one whose caller may not do the operation 403; one above the limit
+// of its player 429. Only then does the handler run. A request has
+// WriteTimeout - answerMargin to be served in, under the watchdog, and its
+// body is bounded by MaxBodyBytes.
+func (a *api) guard(rt route) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		end := a.watchdog.Begin(watchdogRequest, a.cfg.WriteTimeout)
 		defer end()
@@ -199,14 +271,21 @@ func (a *api) guard(op operation, h handler) http.Handler {
 		r = r.WithContext(ctx)
 		r.Body = http.MaxBytesReader(w, r.Body, a.cfg.MaxBodyBytes)
 
-		who, err := a.auth.authenticate(ctx, r)
+		raw, fromCookie := accessTokenOf(r)
+		who, err := a.auth.authenticate(ctx, raw)
 		if err != nil {
 			// The reason stays here: it may quote the token, and the client
 			// learns nothing it could use.
-			writeProblem(w, http.StatusUnauthorized, codeUnauthenticated, "a valid bearer token is required")
+			writeProblem(w, http.StatusUnauthorized, codeUnauthenticated, "a valid token is required")
 			return
 		}
-		if !allowed(who, op) {
+		// A request with the header Authorization needs no check: no page
+		// of another site can make a browser send it.
+		if (rt.csrf || fromCookie && !safeMethod(r.Method)) && !a.fromOwnPage(r) {
+			refuseCSRF(w)
+			return
+		}
+		if !allowed(who, rt.Operation) {
 			writeProblem(w, http.StatusForbidden, codeForbidden, "the token does not allow this operation")
 			return
 		}
@@ -214,16 +293,16 @@ func (a *api) guard(op operation, h handler) http.Handler {
 			writeProblem(w, http.StatusTooManyRequests, codeRateLimited, "too many requests this second, slow down")
 			return
 		}
-		h(w, r, who)
+		rt.handle(w, r, who)
 	})
 }
 
-// open runs a route that takes no token, the sign-up, the sign-in and the
-// refresh: the same deadline, watchdog and bound of the body as guard, and
-// instead of the checks of a token, of a right and of the limit of a
-// player, who has no token yet, the limit of the address the request comes
-// from, 429 above it.
-func (a *api) open(h http.HandlerFunc) http.Handler {
+// open runs a route that takes no token: the same deadline, watchdog and
+// bound of the body as guard, and instead of the checks of a token, of a
+// right and of the limit of a player, who has no token yet, the check of
+// the origin on a route of the session of the browser, 403 CSRF, then the
+// limit of the address the request comes from, 429 above it.
+func (a *api) open(rt route) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		end := a.watchdog.Begin(watchdogRequest, a.cfg.WriteTimeout)
 		defer end()
@@ -231,23 +310,34 @@ func (a *api) open(h http.HandlerFunc) http.Handler {
 		defer cancel()
 		r = r.WithContext(ctx)
 		r.Body = http.MaxBytesReader(w, r.Body, a.cfg.MaxBodyBytes)
-		if !a.ipLimiter.allow(ctx, ipPrefix+clientAddress(r)) {
+		if rt.csrf && !a.fromOwnPage(r) {
+			refuseCSRF(w)
+			return
+		}
+		if !a.ipLimiter.allow(ctx, ipPrefix+a.proxies.clientAddress(r)) {
 			writeProblem(w, http.StatusTooManyRequests, codeRateLimited, "too many requests this second, slow down")
 			return
 		}
-		h(w, r)
+		rt.handle(w, r, identity{})
 	})
 }
 
-// clientAddress is the address the connection of the request comes from.
-// BFF trusts no header for it: a proxy in front of it would need its own
-// rule, and the stand has none.
-func clientAddress(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+// optional runs a route whose token is optional (DEC-100172): a request
+// that names a token takes every check of a route with a token, in the
+// places of BFF_MAX_IN_FLIGHT and under the limit of its player, as k6
+// reads the catalog; one without takes the checks of an open route, in the
+// places of BFF_OPEN_MAX_IN_FLIGHT and under the limit of its address. A
+// token that is not valid is 401, never a guest.
+func (a *api) optional(rt route) http.Handler {
+	withToken := limitInFlight(a.inFlight, a.overloaded, a.guard(rt))
+	without := limitInFlight(a.openInFlight, a.openOverloaded, a.open(rt))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hasToken(r) {
+			withToken.ServeHTTP(w, r)
+			return
+		}
+		without.ServeHTTP(w, r)
+	})
 }
 
 // isTooLarge tells the error of a body above MaxBodyBytes.

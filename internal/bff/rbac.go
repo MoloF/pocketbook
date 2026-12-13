@@ -32,6 +32,7 @@ const (
 	opErase       operation = "erase the player"
 	opSetLimits   operation = "set the limits"
 	opSubmitKyc   operation = "submit KYC"
+	opReadSession operation = "read the session"
 )
 
 // right is who may do an operation.
@@ -43,13 +44,15 @@ type right struct {
 }
 
 // rights is the table "role -> operations" of MEC-BFF, for the routes of
-// RM-0007, the void of RM-0009 and the profile of RM-0010. A role that is not in the row of an
-// operation is answered 403.
+// RM-0007, the void of RM-0009, the profile of RM-0010 and the session of
+// the browser of stage 11. A role that is not in the row of an operation is
+// answered 403. The routes without a token are not in this table.
 var rights = map[operation]right{
 	opReadCatalog: {anyToken: true},
 	opPlaceBet:    {roles: []role{rolePlayer}},
-	// A player reads its own bets, support any bet of its brand.
-	opReadBets:    {roles: []role{rolePlayer, roleSupport}},
+	// A player reads its own bets, the staff any bet of its brand
+	// (DEC-100173): finance and admin open the bet they void.
+	opReadBets:    {roles: []role{rolePlayer, roleSupport, roleFinance, roleAdmin}},
 	opReadBalance: {roles: []role{rolePlayer}},
 	opDeposit:     {roles: []role{rolePlayer}},
 	opIssueTicket: {roles: []role{rolePlayer}},
@@ -62,6 +65,9 @@ var rights = map[operation]right{
 	opErase:       {roles: []role{rolePlayer}},
 	opSetLimits:   {roles: []role{rolePlayer}},
 	opSubmitKyc:   {roles: []role{rolePlayer}},
+	// Who the token is, for the page that cannot read it (DEC-100173):
+	// every valid token, a player's or the staff's.
+	opReadSession: {anyToken: true},
 }
 
 // allowed reports whether who may do op.
@@ -85,4 +91,10 @@ func allowed(who identity, op operation) bool {
 // even when it has a role of staff as well.
 func readsOwnOnly(who identity) bool {
 	return slices.Contains(who.roles, rolePlayer)
+}
+
+// isStaff reports whether who has a role of the staff: support, finance or
+// admin. Only the staff signs in to the back-office.
+func isStaff(who identity) bool {
+	return slices.ContainsFunc(who.roles, func(r role) bool { return r == roleSupport || r == roleFinance || r == roleAdmin })
 }
