@@ -229,6 +229,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100157](records/DEC/DEC-100157.md) Полный набор, Kafka с SCRAM · docs · accepted
 - [DEC-100158](records/DEC/DEC-100158.md) Prometheus и Alertmanager, таблица дополнена · docs · accepted
 - [DEC-100159](records/DEC/DEC-100159.md) Сделать на этапе 11 по DEC-100099 · docs · accepted
+- [DEC-100160](records/DEC/DEC-100160.md) Не переводить: id сценария фида остаются UUID v4 из seed, код не меняется. Э… · docs · accepted
 
 ## Specs
 
