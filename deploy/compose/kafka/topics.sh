@@ -7,14 +7,14 @@
 # this file inside the container of the broker, once the broker is ready,
 # with the address of the broker as its argument.
 #
-# The list is the table of topics in the spec (MEC-KAFKA): the seven topics
+# The list is the table of topics in the spec (MEC-KAFKA): the eight topics
 # of the services, and the dead-letter topics of the consumers that run. A
 # dead-letter topic comes with the first consumer that needs it:
 # wallet-service reads player.events and line.odds, and settlement.events
-# under the group `wallet-settlement`; line-service reads feed.odds and
-# feed.results under the group `line`; settlement-service reads feed.results
-# under the group `settlement-results` and bet.events under the group
-# `settlement-bets`. A message no reader of them can ever process goes to
+# under the group `wallet-settlement`; line-service reads feed.odds,
+# feed.results and feed.events under the group `line`; settlement-service
+# reads feed.results under the group `settlement-results` and bet.events
+# under the group `settlement-bets`. A message no reader of them can ever process goes to
 # <topic>.dlq; two groups that read one topic share its dead-letter topic,
 # and the header dlq-group says whose letter it is. Such a topic is not compacted
 # whatever its source is: every message in it is a separate alert, and a
@@ -46,9 +46,15 @@ partitions=12
 # of the line, is kept an hour longer (delete.retention.ms): more than a
 # read of the topic from the start takes, so no consumer can walk past the
 # selection and miss that it is gone.
+#
+# feed.events, the descriptions of the matches, is compacted on the same
+# clock and for the same reason: line-service reads it from the start when
+# it starts, and the feed takes a match that is over out of it with a
+# tombstone.
 topics="
 feed.odds:delete
 feed.results:delete
+feed.events:compact:segment.ms=600000,min.cleanable.dirty.ratio=0.1,delete.retention.ms=3600000
 line.odds:compact:segment.ms=600000,min.cleanable.dirty.ratio=0.1,delete.retention.ms=3600000
 player.events:compact
 bet.events:delete
@@ -58,6 +64,7 @@ player.events.dlq:delete
 line.odds.dlq:delete
 feed.odds.dlq:delete
 feed.results.dlq:delete
+feed.events.dlq:delete
 bet.events.dlq:delete
 settlement.events.dlq:delete
 "

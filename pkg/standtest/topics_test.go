@@ -100,6 +100,14 @@ func TestTopicsOfTheStandAreDeclared(t *testing.T) {
 	}{
 		{topic: "feed.odds", settings: map[string]string{"cleanup.policy": "delete"}},
 		{topic: "feed.results", settings: map[string]string{"cleanup.policy": "delete"}},
+		// The descriptions of the matches: line-service reads them from the
+		// start as it reads line.odds, and on the same clock of compaction.
+		{topic: "feed.events", settings: map[string]string{
+			"cleanup.policy":            "compact",
+			"segment.ms":                "600000",
+			"min.cleanable.dirty.ratio": "0.1",
+			"delete.retention.ms":       "3600000",
+		}},
 		// The copy of the line: every new consumer reads it from the start
 		// and only the latest message of a key matters to it. It is
 		// compacted on a clock of its own, which topics.sh writes down.
@@ -115,16 +123,17 @@ func TestTopicsOfTheStandAreDeclared(t *testing.T) {
 		{topic: "settlement.events", settings: map[string]string{"cleanup.policy": "delete"}},
 		// The dead-letter topic of every consumer that runs: those of
 		// wallet-service, which reads settlement.events too; those of
-		// line-service, which reads feed.odds and feed.results; and those
-		// of settlement-service, which reads feed.results, sharing its
-		// dead-letter topic with line-service, and bet.events. None of them
-		// is compacted, whatever its source is: every message in it is an
-		// alert of its own.
+		// line-service, which reads feed.odds, feed.results and
+		// feed.events; and those of settlement-service, which reads
+		// feed.results, sharing its dead-letter topic with line-service,
+		// and bet.events. None of them is compacted, whatever its source
+		// is: every message in it is an alert of its own.
 		{topic: "player.events.dlq", settings: map[string]string{"cleanup.policy": "delete"}},
 		{topic: "line.odds.dlq", settings: map[string]string{"cleanup.policy": "delete"}},
 		{topic: "settlement.events.dlq", settings: map[string]string{"cleanup.policy": "delete"}},
 		{topic: "feed.odds.dlq", settings: map[string]string{"cleanup.policy": "delete"}},
 		{topic: "feed.results.dlq", settings: map[string]string{"cleanup.policy": "delete"}},
+		{topic: "feed.events.dlq", settings: map[string]string{"cleanup.policy": "delete"}},
 		{topic: "bet.events.dlq", settings: map[string]string{"cleanup.policy": "delete"}},
 	}
 	for _, tt := range tests {
