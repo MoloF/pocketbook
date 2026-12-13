@@ -1,6 +1,6 @@
 ---
 id: MEC-SERVICES
-rev: 7
+rev: 8
 class: canon
 tier: 2
 title: "Сервисы и границы данных"
@@ -53,12 +53,12 @@ Redis на стенде один на все сервисы (DEC-100116). Каж
 
 | Схема | Владелец | Таблицы |
 | --- | --- | --- |
-| `wallet` | wallet-service | `accounts`, `ledger_tx`, `ledger_entries`, `outbox_events`, `inbox`, `idempotency_keys` |
+| `wallet` | wallet-service | `accounts`, `ledger_tx`, `ledger_entries`, `outbox_events`, `outbox_relay_lease`, `inbox`, `idempotency_keys` |
 | `bet` | wallet-service | `bets`, `bet_selections`, `player_projection`, `player_daily_stakes` |
-| `settlement` | settlement-service | `results`, `selections`, `bets`, `settlements`, `outbox_events`, `inbox` |
-| `player` | player-service | `players`, `player_keys`, `player_index`, `access_audit`, `outbox_events` |
+| `settlement` | settlement-service | `results`, `selections`, `bets`, `settlements`, `outbox_events`, `outbox_relay_lease`, `inbox` |
+| `player` | player-service | `players`, `player_keys`, `player_index`, `access_audit`, `player_logins`, `outbox_events`, `outbox_relay_lease` |
 
-- Таблицы `outbox_events`, `inbox` и `idempotency_keys` приходят из пакетов `pkg/outbox`, `pkg/inbox` и `pkg/idem` вместе с индексами; сервис их не описывает (MEC-PACKAGES). Они ложатся в схему, на которую указывает `search_path` роли: у wallet-service это `wallet`, поэтому ключи идемпотентности лежат там, а не рядом со ставками в `bet` (DEC-100111).
+- Таблицы `outbox_events` и `outbox_relay_lease`, `inbox` и `idempotency_keys` приходят из пакетов `pkg/outbox`, `pkg/inbox` и `pkg/idem` вместе с индексами; сервис их не описывает (MEC-PACKAGES). Они ложатся в схему, на которую указывает `search_path` роли: у wallet-service это `wallet`, поэтому ключи идемпотентности лежат там, а не рядом со ставками в `bet` (DEC-100111).
 - Таблицы схемы `bet` миграция wallet-service называет со схемой, `bet.`: `search_path` роли указывает на `wallet`.
 - `bet.player_daily_stakes` — строка-счётчик ставок игрока за сутки UTC в одной валюте; её держит дневной лимит (MEC-BET-PLACEMENT).
 - У wallet-service один outbox на обе схемы: ставка, холд и события пишутся одной транзакцией.
