@@ -145,9 +145,18 @@ func (a *api) signUp(w http.ResponseWriter, r *http.Request) {
 		writePlayerError(r.Context(), w, a.logger, "Register", err)
 		return
 	}
-	// A repeat answers the player of the registration it started.
+	// A repeat answers the player of the registration it started, and the
+	// link to its user when the first one recorded it.
 	playerID := response.GetProfile().GetPlayerId()
-	if err := a.accounts.create(r.Context(), playerID, body.Password.Reveal(), brand.String()); err != nil {
+	record := func(ctx context.Context, userID string) error {
+		_, err := a.players.RecordLogin(ctx, &playerv1.RecordLoginRequest{BrandId: brand.String(), PlayerId: playerID, Login: &playerv1.Login{Issuer: a.cfg.Issuer, UserId: userID}})
+		return err
+	}
+	searched, err := a.accounts.makeLogin(r.Context(), playerID, body.Password.Reveal(), brand.String(), a.userOf(response.GetLogin()), record)
+	if searched {
+		a.logger.WarnContext(r.Context(), "the login of a player was found by a search of the realm: its id had not been recorded", "player_id", playerID)
+	}
+	if err != nil {
 		a.logger.WarnContext(r.Context(), "the login of a new player was not made: its registration waits for a repeat", "player_id", playerID, "error", err.Error())
 		writeProblem(w, http.StatusServiceUnavailable, codeSignUpNotFinished, "the sign-up did not finish, repeat it with the same Idempotency-Key")
 		return
@@ -289,16 +298,34 @@ func (a *api) submitKyc(w http.ResponseWriter, r *http.Request, who identity) {
 // answers 404, which is success. A realm that fails is 503 and the request
 // is repeated; 204 once both are done.
 func (a *api) erase(w http.ResponseWriter, r *http.Request, who identity) {
-	if _, err := a.players.Erase(r.Context(), &playerv1.EraseRequest{BrandId: who.brandID, PlayerId: who.playerID}); err != nil {
+	erased, err := a.players.Erase(r.Context(), &playerv1.EraseRequest{BrandId: who.brandID, PlayerId: who.playerID})
+	if err != nil {
 		writePlayerError(r.Context(), w, a.logger, "Erase", err)
 		return
 	}
-	if err := a.accounts.remove(r.Context(), who.playerID); err != nil {
+	// The login is removed by the link player-service recorded; a search of
+	// the realm, slow with the fine-grained permissions, only when none was.
+	if user := a.userOf(erased.GetLogin()); user != "" {
+		err = a.accounts.removeLogin(r.Context(), user)
+	} else {
+		a.logger.WarnContext(r.Context(), "the login of an erased player is searched for in the realm: its id had not been recorded", "player_id", who.playerID)
+		err = a.accounts.remove(r.Context(), who.playerID)
+	}
+	if err != nil {
 		a.logger.WarnContext(r.Context(), "the user of an erased player is still in the realm", "player_id", who.playerID, "error", err.Error())
 		writeProblem(w, http.StatusServiceUnavailable, codeAccountNotRemoved, "the player is erased and its sign-in is not removed yet, repeat the request")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// userOf is the id of the user a link names in the realm of BFF, empty for
+// no link or a link to another realm.
+func (a *api) userOf(login *playerv1.Login) string {
+	if login.GetIssuer() != a.cfg.Issuer {
+		return ""
+	}
+	return login.GetUserId()
 }
 
 // writePlayerError answers the error of a call of player-service and logs

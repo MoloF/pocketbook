@@ -397,6 +397,10 @@ func (f *fakePlayer) FindPlayer(_ context.Context, in *playerv1.FindPlayerReques
 	return call(&f.fakeWallet, "FindPlayer", in, &playerv1.FindPlayerResponse{})
 }
 
+func (f *fakePlayer) RecordLogin(_ context.Context, in *playerv1.RecordLoginRequest, _ ...grpc.CallOption) (*playerv1.RecordLoginResponse, error) {
+	return call(&f.fakeWallet, "RecordLogin", in, &playerv1.RecordLoginResponse{})
+}
+
 func (f *fakePlayer) FinishRegistration(_ context.Context, in *playerv1.FinishRegistrationRequest, _ ...grpc.CallOption) (*playerv1.FinishRegistrationResponse, error) {
 	return call(&f.fakeWallet, "FinishRegistration", in, &playerv1.FinishRegistrationResponse{})
 }
@@ -420,9 +424,15 @@ func (f *fakePlayer) Erase(_ context.Context, in *playerv1.EraseRequest, _ ...gr
 // fakeAccounts is the realm for the tests of BFF: it makes, signs in and
 // removes the logins of players, and fails while failing is set.
 type fakeAccounts struct {
-	mu        sync.Mutex
-	created   []fakeLogin
-	removed   []string
+	mu      sync.Mutex
+	created []fakeLogin
+	removed []string
+	// removedLogins are the logins removed by their id; known the ids of
+	// logins made before each makeLogin was given.
+	removedLogins []string
+	known         []string
+	// searching makes every login made before found by a search.
+	searching bool
 	signedIn  []string
 	failing   error
 	passwords map[string]string
@@ -439,17 +449,43 @@ type fakeLogin struct {
 	playerID, password, brandID string
 }
 
-func (f *fakeAccounts) create(_ context.Context, playerID, password, brandID string) error {
+// create makes the login of a player in the fake realm, as a sign-up with
+// no login made before does.
+func (f *fakeAccounts) create(ctx context.Context, playerID, password, brandID string) error {
+	_, err := f.makeLogin(ctx, playerID, password, brandID, "", nil)
+	return err
+}
+
+// makeLogin makes the login of the player, login-of-<player_id>, and gives
+// its id to record; a known id sets the password of that login.
+func (f *fakeAccounts) makeLogin(ctx context.Context, playerID, password, brandID, known string, record func(context.Context, string) error) (bool, error) {
+	f.mu.Lock()
+	if f.failing != nil {
+		f.mu.Unlock()
+		return false, f.failing
+	}
+	f.created = append(f.created, fakeLogin{playerID: playerID, password: password, brandID: brandID})
+	f.known = append(f.known, known)
+	if f.passwords == nil {
+		f.passwords = map[string]string{}
+	}
+	f.passwords[playerID] = password
+	searched := f.searching
+	f.mu.Unlock()
+	if known == "" && record != nil {
+		return searched, record(ctx, "login-of-"+playerID)
+	}
+	return searched, nil
+}
+
+// removeLogin removes the login of the id.
+func (f *fakeAccounts) removeLogin(_ context.Context, loginID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failing != nil {
 		return f.failing
 	}
-	f.created = append(f.created, fakeLogin{playerID: playerID, password: password, brandID: brandID})
-	if f.passwords == nil {
-		f.passwords = map[string]string{}
-	}
-	f.passwords[playerID] = password
+	f.removedLogins = append(f.removedLogins, loginID)
 	return nil
 }
 

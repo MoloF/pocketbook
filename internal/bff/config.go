@@ -133,12 +133,23 @@ type Config struct {
 
 // The most calls of the longest request, POST /signup, one after another:
 // the limit of its address in Redis; the token and the organization of the
-// brand in Keycloak; Register and FinishRegistration in player-service; and
-// in Keycloak between them the token, the user, and for a user made before
-// its search and its password, and the membership of the brand.
+// brand in Keycloak; Register, RecordLogin and FinishRegistration in
+// player-service; and in Keycloak between them the token, the user, and for
+// a user made before whose id was not recorded its search and its password,
+// and the membership of the brand.
+//
+// That is 7 calls of Keycloak at the most, and 8 in one rare recovery
+// (review #3 of T-0015): a recorded user the realm no longer has, whose new
+// password answers 404, is made anew, answered 409 because the realm has
+// another user of its name, then searched, given the password and made a
+// member. The budget stays 7: when every call takes its whole timeout, the
+// deadline of the request cuts that last call, the client gets 503
+// SIGNUP_NOT_FINISHED, and its repeat with the same Idempotency-Key
+// finishes the sign-up, since the id the search found is recorded before
+// the membership.
 const (
 	signUpRedisCalls    = 1
-	signUpPlayerCalls   = 2
+	signUpPlayerCalls   = 3
 	signUpKeycloakCalls = 7
 )
 

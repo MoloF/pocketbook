@@ -77,12 +77,12 @@ func TestConfigFromEnv(t *testing.T) {
 		{name: "no secret of the sign-in client of the realm", environ: []string{theSecrets[0], theSecrets[1], theSecrets[2]}, wantInErr: "KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET"},
 		{name: "no deadline of a call of player-service", environ: with("BFF_PLAYER_TIMEOUT=0s"), wantInErr: "BFF_PLAYER_TIMEOUT: must be positive"},
 		{name: "a call of player-service that outlives the answer", environ: with("BFF_PLAYER_TIMEOUT=9500ms"), wantInErr: "BFF_PLAYER_TIMEOUT: must be shorter than BFF_WRITE_TIMEOUT less 500ms"},
-		// POST /signup: one call of Redis of 1s, two of player-service of 1s
-		// and seven of Keycloak end before 10s less 500ms (PR-100308).
-		{name: "a sign-up that outlives the answer", environ: with("BFF_KEYCLOAK_TIMEOUT=929ms"), wantInErr: "POST /signup makes 1 calls of Redis, 2 of player-service and 7 of Keycloak, 9.503s in all"},
-		{name: "a sign-up that just fits", environ: with("BFF_KEYCLOAK_TIMEOUT=928ms"), want: func() bff.Config {
+		// POST /signup: one call of Redis of 1s, three of player-service of
+		// 1s and seven of Keycloak end before 10s less 500ms (PR-100308).
+		{name: "a sign-up that outlives the answer", environ: with("BFF_KEYCLOAK_TIMEOUT=786ms"), wantInErr: "POST /signup makes 1 calls of Redis, 3 of player-service and 7 of Keycloak, 9.502s in all"},
+		{name: "a sign-up that just fits", environ: with("BFF_KEYCLOAK_TIMEOUT=785ms"), want: func() bff.Config {
 			cfg := defaultConfig
-			cfg.KeycloakTimeout = 928 * time.Millisecond
+			cfg.KeycloakTimeout = 785 * time.Millisecond
 			return cfg
 		}()},
 		{name: "no limit of the open routes in flight", environ: with("BFF_OPEN_MAX_IN_FLIGHT=0"), wantInErr: "BFF_OPEN_MAX_IN_FLIGHT: must be positive"},
