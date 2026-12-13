@@ -2215,7 +2215,7 @@ at 5 ms, 2.8 times the worst of those runs, 1.78 ms.
 | --- | --- | --- | --- | --- |
 | RSS: slope MiB/min, peak MiB | 0.06, 42.6 | 0.30, 43.7 | 0.45, 43.6 | 1, 100 |
 | Goroutines: slope per minute, peak | 0, 241 | 0, 238 | 0, 243 | 1, 600 |
-| Goroutines before the clients, once they had gone; excess | 29, 30; 1 | 29, 29; 0 | 1 | 2 |
+| Goroutines before the clients, once they had gone; excess | 29, 30; 1 | 29, 29; 0 | 1; 2 in CI | 4 |
 | Connections, peak and once the clients had gone | 106, 0 | 104, 0 | 0 at the end | 0 |
 | Delta latency p50 / p99, ms | 1.48 / 3.65 | 1.34 / 3.31 | 1.45 / 3.01 | 5 / 15 |
 | Bet event latency p99, ms | 100.5 | 100.5 | 101.0 | 300 |
@@ -2233,10 +2233,11 @@ at 5 ms, 2.8 times the worst of those runs, 1.78 ms.
   was taken. `/healthz` and `/metrics` now close the connection after every request, and
   the acceptance runs ended with the goroutines they started with, or one more. The
   budget was 1; the first acceptance run ended with one more, the budget itself, so by
-  the worst times two to three (DEC-100104) it is 2. A connection whose goroutines do
-  not end leaves two of them, which this budget alone would let pass, but the connection
-  stays counted, and `realtime_connections_end`, 0, fails the run; two such connections
-  fail both.
+  the worst times two to three (DEC-100104) it was 2. The soak of CI run 49044022416 of
+  PR #20 ended with 2 more, the budget itself, so it is 4, the worst of the laptop and of
+  CI times two. A connection whose goroutines do not end leaves two of them, which this
+  budget alone would let pass, but the connection stays counted until both have ended,
+  and `realtime_connections_end`, 0, fails the run.
 - A delta reaches its client 1.4 ms after line-service wrote its state, at the median,
   and 3.3 to 3.7 ms at p99. Kafka counts its timestamps in whole milliseconds. The event
   of a bet comes 50 ms after the answer at the median and 100 ms at p99, which is the
