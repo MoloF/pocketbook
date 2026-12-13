@@ -23,7 +23,7 @@ func TestAHangingHubIsAStallOfItsLoop(t *testing.T) {
 	}
 	line := NewLine(time.Now)
 	line.StartFrom(map[int32]int64{})
-	h := newHub(line, 10, 10)
+	h := newHub(line, 10, 5, 10)
 	reader := &lineReader{topic: "line.odds", hub: h, logger: discardLogger, watchdog: watchdog, skipped: newSkippedCounter(), hubTurn: 50 * time.Millisecond}
 	value, err := proto.Marshal(state("s1", "e1", "m1", "1.85", statusOpen, 1))
 	if err != nil {
@@ -68,7 +68,7 @@ func TestHangingReadersAreStallsOfTheirLoops(t *testing.T) {
 		t.Fatal(err)
 	}
 	line := NewLine(time.Now)
-	h := newHub(line, 10, 10)
+	h := newHub(line, 10, 5, 10)
 	skipped := newSkippedCounter()
 	lines := &lineReader{brokers: cfg.KafkaBrokers, topic: cfg.topics.line, hub: h, logger: discardLogger, watchdog: watchdog, skipped: skipped, hubTurn: hubTurnTimeout, leaveWithin: leaveTimeout}
 	events := newEventReader(cfg.KafkaBrokers, cfg.topics.bets, cfg.topics.wallet, h, discardLogger, watchdog, skipped, leaveTimeout)

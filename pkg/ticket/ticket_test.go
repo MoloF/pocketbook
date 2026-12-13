@@ -78,14 +78,47 @@ func TestATicketIsSignedAndLivesThirtySeconds(t *testing.T) {
 	}
 }
 
-func TestASignerWantsALongKeyAndAPlayer(t *testing.T) {
+func TestASignerWantsALongKeyAndABrand(t *testing.T) {
 	if _, err := NewSigner(testKey[:MinKeyLength-1]); err == nil {
 		t.Errorf("NewSigner took a key of %d bytes, want it refused", MinKeyLength-1)
 	}
 	signer := newSigner(t, testKey)
-	for _, tt := range []struct{ player, brand string }{{"", "brand-a"}, {"player-1", ""}} {
+	for _, tt := range []struct{ player, brand string }{{"player-1", ""}, {"", ""}} {
 		if _, err := signer.Sign(tt.player, tt.brand, time.Now(), time.Now()); err == nil {
 			t.Errorf("Sign(%q, %q) = nil error, want a refusal", tt.player, tt.brand)
 		}
+	}
+}
+
+// DEC-100172: a ticket without a player is the ticket of a guest of its
+// brand. It is signed and checked like any other, and says it is a guest's;
+// the ticket of a player never does. A payload without a brand is refused
+// even under the right key.
+func TestATicketWithoutAPlayerIsAGuests(t *testing.T) {
+	signer := newSigner(t, testKey)
+	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	guest, err := signer.Sign("", "brand-a", now.Add(30*time.Minute), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := signer.Verify(guest, now)
+	if err != nil {
+		t.Fatalf("Verify of the ticket of a guest = %v, want it taken", err)
+	}
+	if !claims.Guest() || claims.BrandID != "brand-a" || !claims.SessionExpires.Equal(now.Add(30*time.Minute)) {
+		t.Errorf("Verify = %+v, guest %t; want a guest of brand-a whose session ends in 30 minutes", claims, claims.Guest())
+	}
+	player, err := signer.Sign("player-1", "brand-a", now.Add(time.Minute), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claims, err := signer.Verify(player, now); err != nil || claims.Guest() {
+		t.Errorf("Verify of the ticket of a player = %+v, %v; want a player, not a guest", claims, err)
+	}
+
+	noBrand := "v1." + base64.RawURLEncoding.EncodeToString([]byte(`{"player_id":"","brand_id":"","exp":9999999999999,"session_exp":9999999999999}`))
+	noBrand += "." + base64.RawURLEncoding.EncodeToString(signer.mac(noBrand))
+	if _, err := signer.Verify(noBrand, now); !errors.Is(err, ErrInvalid) {
+		t.Errorf("Verify of a signed ticket without a brand = %v, want ErrInvalid", err)
 	}
 }

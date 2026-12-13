@@ -122,7 +122,7 @@ func open(cfg Config, telemetry *obs.Telemetry) (*parts, error) {
 	}
 	now := cfg.clock()
 	line := NewLine(now)
-	h := newHub(line, cfg.MaxConnections, cfg.MaxTopics)
+	h := newHub(line, cfg.MaxConnections, cfg.MaxGuestConnections, cfg.MaxTopics)
 	skipped := newSkippedCounter()
 	topics := cfg.topicsToRead()
 	// The readers leave their groups while the clients close, and are done
@@ -143,10 +143,18 @@ func open(cfg Config, telemetry *obs.Telemetry) (*parts, error) {
 	}
 	metrics := slices.Concat(
 		[]prometheus.Collector{
+			// One series for the guests, one for the players: the guests may
+			// take REALTIME_MAX_GUEST_CONNECTIONS of them at the most.
 			prometheus.NewGaugeFunc(prometheus.GaugeOpts{
-				Name: "realtime_connections",
-				Help: "WebSocket connections open on the instance.",
-			}, func() float64 { return float64(h.connections()) }),
+				Name:        "realtime_connections",
+				Help:        "WebSocket connections open on the instance, of guests and of players.",
+				ConstLabels: prometheus.Labels{"kind": "guest"},
+			}, func() float64 { return float64(h.connectionsOf(true)) }),
+			prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+				Name:        "realtime_connections",
+				Help:        "WebSocket connections open on the instance, of guests and of players.",
+				ConstLabels: prometheus.Labels{"kind": "player"},
+			}, func() float64 { return float64(h.connectionsOf(false)) }),
 			prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 				Name: "line_selections",
 				Help: "Selections the copy of the line holds in memory, bounded by the tombstones line-service writes.",

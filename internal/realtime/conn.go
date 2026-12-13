@@ -213,7 +213,7 @@ func newEndpoint(cfg Config, signer *ticket.Signer, h *hub, ready func() bool, l
 		tracer: tracer,
 		refused: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "realtime_handshakes_refused_total",
-			Help: "Handshakes refused before the upgrade, by status: 401 a ticket that is not valid, 403 an origin not allowed, 503 the instance not ready yet, full or stopping.",
+			Help: "Handshakes refused before the upgrade, by status: 401 a ticket that is not valid, 403 an origin not allowed, 503 the instance not ready yet, full, full of guests or stopping.",
 		}, []string{"status"}),
 		closes: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "realtime_closes_total",
@@ -233,7 +233,7 @@ func (e *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	defer e.hub.release()
+	defer e.hub.release(c.player.guest())
 	e.hub.register(c)
 
 	written := make(chan struct{})
@@ -276,8 +276,8 @@ func (e *endpoint) handshake(w http.ResponseWriter, r *http.Request) (*client, *
 	}
 	// The instance takes no client until it is ready, by the same check as
 	// /healthz: its line read back and the start of its personal events
-	// known.
-	if !e.ready() || !e.hub.reserve() {
+	// known. A guest takes a slot of the guests (DEC-100172).
+	if !e.ready() || !e.hub.reserve(claims.Guest()) {
 		return refuse(http.StatusServiceUnavailable)
 	}
 
@@ -293,7 +293,7 @@ func (e *endpoint) handshake(w http.ResponseWriter, r *http.Request) (*client, *
 	})
 	if err != nil {
 		// Accept has answered the request itself.
-		e.hub.release()
+		e.hub.release(claims.Guest())
 		span.SetStatus(codes.Error, "the upgrade failed")
 		return nil, nil, false
 	}

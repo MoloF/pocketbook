@@ -17,23 +17,24 @@ var theRequired = []string{"REALTIME_TICKET_KEY=0123456789abcdef0123456789abcdef
 // defaultConfig is what the service runs with when the required values are
 // the only variables set: the values of .env.example.
 var defaultConfig = realtime.Config{
-	HTTPAddr:          "127.0.0.1:8086",
-	AdminAddr:         "127.0.0.1:8087",
-	TracesEndpoint:    "http://localhost:4318/v1/traces",
-	ShutdownTimeout:   10 * time.Second,
-	KafkaBrokers:      []string{"localhost:9092"},
-	TicketKey:         "0123456789abcdef0123456789abcdef",
-	AllowedOrigins:    []string{"https://app.example.com"},
-	MaxConnections:    1000,
-	MaxTopics:         200,
-	MaxFrameBytes:     4096,
-	CommandsPerSecond: 10,
-	CommandBurst:      20,
-	QueueFrames:       256,
-	WriteTimeout:      5 * time.Second,
-	PingInterval:      30 * time.Second,
-	ReadHeaderTimeout: 2 * time.Second,
-	MaxHeaderBytes:    8192,
+	HTTPAddr:            "127.0.0.1:8086",
+	AdminAddr:           "127.0.0.1:8087",
+	TracesEndpoint:      "http://localhost:4318/v1/traces",
+	ShutdownTimeout:     10 * time.Second,
+	KafkaBrokers:        []string{"localhost:9092"},
+	TicketKey:           "0123456789abcdef0123456789abcdef",
+	AllowedOrigins:      []string{"https://app.example.com"},
+	MaxConnections:      1000,
+	MaxGuestConnections: 500,
+	MaxTopics:           200,
+	MaxFrameBytes:       4096,
+	CommandsPerSecond:   10,
+	CommandBurst:        20,
+	QueueFrames:         256,
+	WriteTimeout:        5 * time.Second,
+	PingInterval:        30 * time.Second,
+	ReadHeaderTimeout:   2 * time.Second,
+	MaxHeaderBytes:      8192,
 }
 
 func with(variables ...string) []string {
@@ -65,6 +66,10 @@ func TestConfigFromEnv(t *testing.T) {
 		// Every limit and every time is above zero: zero means "none" to
 		// the library that takes it, or lets nothing through.
 		{name: "no limit of connections", environ: with("REALTIME_MAX_CONNECTIONS=0"), wantInErr: "REALTIME_MAX_CONNECTIONS: must be positive"},
+		{name: "no limit of guests", environ: with("REALTIME_MAX_GUEST_CONNECTIONS=0"), wantInErr: "REALTIME_MAX_GUEST_CONNECTIONS: must be positive"},
+		// DEC-100172: the guests never hold every connection; the players
+		// keep the rest.
+		{name: "guests as many as the connections", environ: with("REALTIME_MAX_GUEST_CONNECTIONS=1000"), wantInErr: "REALTIME_MAX_GUEST_CONNECTIONS: must be below REALTIME_MAX_CONNECTIONS"},
 		{name: "no limit of topics", environ: with("REALTIME_MAX_TOPICS=0"), wantInErr: "REALTIME_MAX_TOPICS: must be positive"},
 		{name: "no limit of a message", environ: with("REALTIME_MAX_FRAME_BYTES=0"), wantInErr: "REALTIME_MAX_FRAME_BYTES: must be positive"},
 		{name: "no commands a second", environ: with("REALTIME_COMMANDS_PER_SECOND=0"), wantInErr: "REALTIME_COMMANDS_PER_SECOND: must be positive"},
@@ -89,10 +94,10 @@ func TestConfigFromEnv(t *testing.T) {
 		},
 		{
 			name:    "limits of its own",
-			environ: with("REALTIME_MAX_CONNECTIONS=5", "REALTIME_QUEUE_FRAMES=64"),
+			environ: with("REALTIME_MAX_CONNECTIONS=5", "REALTIME_MAX_GUEST_CONNECTIONS=4", "REALTIME_QUEUE_FRAMES=64"),
 			want: func() realtime.Config {
 				c := defaultConfig
-				c.MaxConnections, c.QueueFrames = 5, 64
+				c.MaxConnections, c.MaxGuestConnections, c.QueueFrames = 5, 4, 64
 				return c
 			}(),
 		},
@@ -160,7 +165,7 @@ func TestDefaultsMatchEnvExample(t *testing.T) {
 	for _, variable := range []string{
 		"REALTIME_HTTP_ADDR", "REALTIME_ADMIN_ADDR", "REALTIME_SHUTDOWN_TIMEOUT", "REALTIME_KAFKA_BROKERS",
 		"REALTIME_TICKET_KEY", "REALTIME_ALLOWED_ORIGINS",
-		"REALTIME_MAX_CONNECTIONS", "REALTIME_MAX_TOPICS", "REALTIME_MAX_FRAME_BYTES",
+		"REALTIME_MAX_CONNECTIONS", "REALTIME_MAX_GUEST_CONNECTIONS", "REALTIME_MAX_TOPICS", "REALTIME_MAX_FRAME_BYTES",
 		"REALTIME_COMMANDS_PER_SECOND", "REALTIME_COMMAND_BURST", "REALTIME_QUEUE_FRAMES",
 		"REALTIME_WRITE_TIMEOUT", "REALTIME_PING_INTERVAL", "REALTIME_READ_HEADER_TIMEOUT", "REALTIME_MAX_HEADER_BYTES",
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",

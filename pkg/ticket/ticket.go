@@ -1,6 +1,8 @@
 // Package ticket signs and checks the tickets BFF gives a player for
 // realtime-service: a ticket lets one WebSocket in for Lifetime after it was
-// signed, as the player and the brand of the token it was issued for.
+// signed, as the player and the brand of the token it was issued for. A
+// ticket with no player is the ticket of a guest of the brand, who signed
+// in nowhere: it lets the line in and no personal event (DEC-100172).
 //
 // A ticket is three parts joined by dots: the version v1, the payload as
 // base64url JSON and the HMAC-SHA256 of the first two parts under the key
@@ -42,14 +44,21 @@ var (
 // Claims is what a ticket says.
 type Claims struct {
 	// PlayerID and BrandID are those of the token the ticket was issued
-	// for.
+	// for; PlayerID is empty in the ticket of a guest.
 	PlayerID string
 	BrandID  string
 	// Expires is when the ticket stops being taken.
 	Expires time.Time
 	// SessionExpires is when the token the ticket was issued for expires:
-	// realtime-service ends the session then.
+	// realtime-service ends the session then. A guest has no token: BFF
+	// gives its session a lifetime of its own.
 	SessionExpires time.Time
+}
+
+// Guest reports whether the ticket is that of a guest: no player, so no
+// personal event.
+func (c Claims) Guest() bool {
+	return c.PlayerID == ""
 }
 
 // payload is the JSON of the second part. Times are Unix milliseconds.
@@ -75,10 +84,10 @@ func NewSigner(key []byte) (*Signer, error) {
 }
 
 // Sign returns a ticket for the player and the brand, taken until now plus
-// Lifetime.
+// Lifetime. An empty player signs the ticket of a guest of the brand.
 func (s *Signer) Sign(playerID, brandID string, sessionExpires, now time.Time) (string, error) {
-	if playerID == "" || brandID == "" {
-		return "", errors.New("ticket: the player and the brand are required")
+	if brandID == "" {
+		return "", errors.New("ticket: the brand is required")
 	}
 	body, err := json.Marshal(payload{
 		PlayerID:       playerID,
@@ -112,7 +121,7 @@ func (s *Signer) Verify(ticket string, now time.Time) (Claims, error) {
 		return Claims{}, ErrInvalid
 	}
 	var p payload
-	if err := json.Unmarshal(body, &p); err != nil || p.PlayerID == "" || p.BrandID == "" || p.Expires == 0 {
+	if err := json.Unmarshal(body, &p); err != nil || p.BrandID == "" || p.Expires == 0 {
 		return Claims{}, ErrInvalid
 	}
 	claims := Claims{
