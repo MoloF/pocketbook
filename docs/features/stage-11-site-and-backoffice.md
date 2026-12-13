@@ -77,9 +77,9 @@ MEC-WEB, MEC-BFF, MEC-REALTIME, MEC-LINE, MEC-CONTRACTS, MEC-BET-PLACEMENT, MEC-
 
 11a. Ответ `POST /api/session` несёт `__Host-pb_access` (HttpOnly, Secure, SameSite=Strict, Path=/) и `__Secure-pb_refresh` (HttpOnly, Secure, SameSite=Strict, Path=/api/session), а токенов в теле нет; `document.cookie` в браузере их не содержит; `POST /api/session/refresh` выдаёт новые; после `DELETE /api/session` прежний refresh-токен realm отвергает. Запрос по cookie, кроме GET и HEAD, с чужим `Origin` или без `X-Pocketbook-Request` — 403 `CSRF`, и ставки нет; тот же запрос с `Authorization` проходит, smoke k6 не меняется. Красят тест: токен в теле; cookie без HttpOnly; снятая проверка `Origin`.
 
-### За прокси лимит адреса считает браузер {#AC-100004 done=false}
+### За прокси лимит адреса считает браузер {#AC-100004 done=false rev=2}
 
-11a. Открытый маршрут через прокси с двух адресов в `X-Forwarded-For` даёт каждому свой лимит; тот же заголовок от адреса не из `BFF_TRUSTED_PROXIES` не учитывается. В журнале прокси нет билета, cookie и `Authorization`. Красит тест: доверие любому адресу.
+11a. Прокси заменяет `X-Forwarded-For` адресом соединения, а не дописывает. Тест BFF: соединение с адреса из `BFF_TRUSTED_PROXIES` с двумя разными адресами в `X-Forwarded-For` получает на открытом маршруте два счётчика лимита адреса; тот же заголовок с адреса не из списка считается по адресу соединения — при лимите 1 второй запрос той же секунды получает 429. e2e через nginx стенда: ключ лимита адреса в Redis называет адрес клиента, который показывает журнал прокси, а адреса, который клиент сам написал в `X-Forwarded-For`, нет ни в одном ключе; в журнале прокси нет билета, строки запроса, cookie и `Authorization`. Тест `pkg/standtest` краснеет на `nginx.conf`, который дописывает заголовок или пишет в журнал строку запроса или cookie. Красят тест: доверие любому адресу; прокси, который дописывает `X-Forwarded-For`; `BFF_TRUSTED_PROXIES`, не равный адресу, с которого приходит прокси.
 
 ### Гость видит коэффициенты без входа {#AC-100005 done=false}
 
