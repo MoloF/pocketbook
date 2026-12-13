@@ -223,6 +223,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100151](records/DEC/DEC-100151.md) 1) BFF больше не удаляет логин, сделанный при регистрации: при неудачно… · docs · accepted
 - [DEC-100152](records/DEC/DEC-100152.md) 1) У всех процессов ряд горутин для наклона — минимум за каждые 30 с; н… · docs · accepted
 - [DEC-100153](records/DEC/DEC-100153.md) 1) Связь с пользователем внешнего провайдера входа — данные нашей си… · docs · accepted
+- [DEC-100154](records/DEC/DEC-100154.md) Четыре PR в main, по одному на критерий · docs · accepted
 
 ## Specs
 
