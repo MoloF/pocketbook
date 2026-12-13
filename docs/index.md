@@ -237,6 +237,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100165](records/DEC/DEC-100165.md) Описание события даёт фид. feed-simulator пишет в новый сжимаемый топик `feed.… · docs · accepted
 - [DEC-100166](records/DEC/DEC-100166.md) Владелец — wallet-service: он и проверяет валюту и границы ставки, поэтому… · docs · accepted
 - [DEC-100167](records/DEC/DEC-100167.md) Поле `refuse_higher_odds` (bool) в `PlaceBetRequest` и в теле `POST /bets`, по умолчанию false — се… · docs · accepted
+- [DEC-100168](records/DEC/DEC-100168.md) Строится в этом этапе, в wallet-service. `POST /admin/bets/{id}/settle` {outcome: win, lose или void}… · docs · accepted
 
 ## Specs
 
