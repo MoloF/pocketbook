@@ -22,11 +22,14 @@ type accounts interface {
 	// brandExists tells whether the realm has the organization of the
 	// brand.
 	brandExists(ctx context.Context, brandID string) (bool, error)
-	// create makes the login of a player of the brand. A login made before
-	// by a sign-up that did not finish takes the password of this one; a
-	// login that cannot be made a member of its brand stays, and a repeat
-	// of the sign-up with the same Idempotency-Key makes it a member.
-	create(ctx context.Context, playerID, password, brandID string) error
+	// makeLogin makes the login of a player of the brand and makes it a
+	// member of the brand. known is the id of a login a sign-up of the
+	// player made before, which takes the password of this one; a new login
+	// has its id given to record before it is made a member. searched is
+	// true when a login made before had no id recorded and was found by its
+	// user name. A login that cannot be made a member of its brand stays,
+	// and a repeat of the sign-up with the same Idempotency-Key makes it one.
+	makeLogin(ctx context.Context, playerID, password, brandID, known string, record func(context.Context, string) error) (searched bool, err error)
 	// signIn signs the player in by its player_id; errWrongCredentials when
 	// the realm refuses the password or knows no such login,
 	// errClientRefused when it refuses the client of BFF.
@@ -34,8 +37,11 @@ type accounts interface {
 	// refresh renews the tokens of a player by its refresh token;
 	// errWrongCredentials for a refresh token the realm does not take.
 	refresh(ctx context.Context, refreshToken string) (signedIn, error)
-	// remove removes the login of the player; one that is gone already is
+	// removeLogin removes the login of the id; one that is gone already is
 	// no error.
+	removeLogin(ctx context.Context, loginID string) error
+	// remove finds the login of the player by its user name and removes it,
+	// when no id of it is recorded; one that is gone already is no error.
 	remove(ctx context.Context, playerID string) error
 }
 
@@ -129,23 +135,68 @@ func (r *realmAdmin) brandExists(ctx context.Context, brandID string) (bool, err
 	return false, fmt.Errorf("read the organization of the brand: status %d, %q", status, realmError(answer))
 }
 
-// create makes the user of the player: its user name the player_id, its
+// makeLogin makes the user of the player: its user name the player_id, its
 // password, the group of players and the membership of its brand, which the
-// token names. Nothing else: no email, no name, no attribute.
+// token names. Nothing else: no email, no name, no attribute. One token of
+// the service account serves every call.
 //
-// A user name the realm has already is the login of a sign-up of this player
-// that did not finish, which only a repeat with its Idempotency-Key reaches
-// (player-service): the login takes the password of the repeat. A membership
-// that fails is an error and the login stays: it cannot sign in, because
-// player-service finds the player by its email only once the registration
-// is finished, and the repeat finishes it. It is never removed here: a
-// parallel repeat of the same sign-up may have made it and finished the
-// registration with it (round 4 of T-0015).
-func (r *realmAdmin) create(ctx context.Context, playerID, password, brandID string) error {
+// A login a sign-up of the player made before is reached by its id, known,
+// with no search: the search of users is the one call of the admin API the
+// fine-grained permissions make slow, about 70 ms on a laptop whatever the
+// number of users, and it timed out on a runner of CI (round 4 of T-0015).
+// It takes the password of this sign-up. A known id the realm no longer has
+// is a login to make anew. The realm picks the id of a new user, whatever id
+// the request names, so the id is given to record as soon as the realm
+// answers it, before its membership, so that a repeat after a failure of the
+// membership finds it. A user name the realm has already,
+// with no id recorded, is the login of a sign-up that failed between the
+// two: it is found by a search, searched, and its id recorded.
+//
+// A membership that fails is an error and the login stays: it cannot sign
+// in, because player-service finds the player by its email only once the
+// registration is finished, and the repeat finishes it. It is never removed
+// here: a parallel repeat of the same sign-up may have made it and finished
+// the registration with it.
+func (r *realmAdmin) makeLogin(ctx context.Context, playerID, password, brandID, known string, record func(context.Context, string) error) (bool, error) {
 	token, err := r.token(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
+	id, searched := known, false
+	if id != "" {
+		switch err := r.setPassword(ctx, token, id, password); {
+		case errors.Is(err, errLoginGone):
+			id = ""
+		case err != nil:
+			return false, err
+		}
+	}
+	if id == "" {
+		if id, searched, err = r.newLogin(ctx, token, playerID, password); err != nil {
+			return searched, err
+		}
+		if err := record(ctx, id); err != nil {
+			return searched, fmt.Errorf("record the id of the login of the player: %w", err)
+		}
+	}
+	member, err := json.Marshal(id)
+	if err != nil {
+		return searched, err
+	}
+	status, answer, _, err := r.admin(ctx, token, http.MethodPost, r.adminURL+"/organizations/"+url.PathEscape(brandID)+"/members", member)
+	if err != nil {
+		return searched, fmt.Errorf("make the player a member of its brand: %w", err)
+	}
+	if status != http.StatusCreated && status != http.StatusConflict {
+		return searched, fmt.Errorf("make the player a member of its brand: status %d, %q", status, realmError(answer))
+	}
+	return searched, nil
+}
+
+// newLogin makes the user of the player and returns its id. A user name the
+// realm has already is a login made before whose id was not recorded: it is
+// found by a search, searched, and takes the password.
+func (r *realmAdmin) newLogin(ctx context.Context, token, playerID, password string) (id string, searched bool, err error) {
 	user, err := json.Marshal(map[string]any{
 		"username": playerID,
 		"enabled":  true,
@@ -155,58 +206,47 @@ func (r *realmAdmin) create(ctx context.Context, playerID, password, brandID str
 		},
 	})
 	if err != nil {
-		return err
+		return "", false, err
 	}
 	status, answer, location, err := r.admin(ctx, token, http.MethodPost, r.adminURL+"/users", user)
-	var id string
 	switch {
 	case err != nil:
-		return fmt.Errorf("make the user of the player: %w", err)
+		return "", false, fmt.Errorf("make the user of the player: %w", err)
 	case status == http.StatusCreated && location != "":
-		id = path.Base(location)
-	case status == http.StatusConflict:
-		if id, err = r.setPassword(ctx, token, playerID, password); err != nil {
-			return err
-		}
-	default:
-		return fmt.Errorf("make the user of the player: status %d, %q", status, realmError(answer))
+		return path.Base(location), false, nil
+	case status != http.StatusConflict:
+		return "", false, fmt.Errorf("make the user of the player: status %d, %q", status, realmError(answer))
 	}
-	member, err := json.Marshal(id)
+	ids, err := r.userIDs(ctx, token, playerID)
+	if err != nil {
+		return "", true, err
+	}
+	if len(ids) != 1 {
+		return "", true, fmt.Errorf("the user of the player: the realm has %d users of its name", len(ids))
+	}
+	return ids[0], true, r.setPassword(ctx, token, ids[0], password)
+}
+
+// errLoginGone is a login whose id the realm no longer has.
+var errLoginGone = errors.New("the realm has no login of the id")
+
+// setPassword gives the user of the id the password, errLoginGone when the
+// realm has no user of it.
+func (r *realmAdmin) setPassword(ctx context.Context, token, id, password string) error {
+	credential, err := json.Marshal(map[string]any{"type": "password", "value": password, "temporary": false})
 	if err != nil {
 		return err
 	}
-	status, answer, _, err = r.admin(ctx, token, http.MethodPost, r.adminURL+"/organizations/"+url.PathEscape(brandID)+"/members", member)
-	if err != nil {
-		return fmt.Errorf("make the player a member of its brand: %w", err)
+	status, answer, _, err := r.admin(ctx, token, http.MethodPut, r.adminURL+"/users/"+url.PathEscape(id)+"/reset-password", credential)
+	switch {
+	case err != nil:
+		return fmt.Errorf("set the password of the user of the player: %w", err)
+	case status == http.StatusNoContent:
+		return nil
+	case status == http.StatusNotFound && realmError(answer) == userNotFound:
+		return errLoginGone
 	}
-	if status != http.StatusCreated && status != http.StatusConflict {
-		return fmt.Errorf("make the player a member of its brand: status %d, %q", status, realmError(answer))
-	}
-	return nil
-}
-
-// setPassword gives the user of the player, made by a sign-up that did not
-// finish, the password of the repeat, and returns its id.
-func (r *realmAdmin) setPassword(ctx context.Context, token, playerID, password string) (string, error) {
-	ids, err := r.userIDs(ctx, token, playerID)
-	if err != nil {
-		return "", err
-	}
-	if len(ids) != 1 {
-		return "", fmt.Errorf("the user of the player: the realm has %d users of its name", len(ids))
-	}
-	credential, err := json.Marshal(map[string]any{"type": "password", "value": password, "temporary": false})
-	if err != nil {
-		return "", err
-	}
-	status, answer, _, err := r.admin(ctx, token, http.MethodPut, r.adminURL+"/users/"+url.PathEscape(ids[0])+"/reset-password", credential)
-	if err != nil {
-		return "", fmt.Errorf("set the password of the user of the player: %w", err)
-	}
-	if status != http.StatusNoContent {
-		return "", fmt.Errorf("set the password of the user of the player: status %d, %q", status, realmError(answer))
-	}
-	return ids[0], nil
+	return fmt.Errorf("set the password of the user of the player: status %d, %q", status, realmError(answer))
 }
 
 // signIn asks the realm for the tokens of the player by its player_id and
@@ -269,9 +309,21 @@ func (r *realmAdmin) grant(ctx context.Context, form url.Values) (signedIn, erro
 	return token, nil
 }
 
-// remove finds the user of the player by its user name and deletes it. A
-// user the realm does not have is a user removed before: a repeat of DELETE
-// /me after a failure ends here. A realm that is not there is a failure.
+// removeLogin deletes the user of the id. A user the realm does not have is
+// a user removed before: a repeat of DELETE /me after a failure ends here.
+// A realm that is not there is a failure.
+func (r *realmAdmin) removeLogin(ctx context.Context, loginID string) error {
+	token, err := r.token(ctx)
+	if err != nil {
+		return err
+	}
+	return r.deleteUser(ctx, token, loginID)
+}
+
+// remove finds the user of the player by its user name and deletes it, when
+// no id of it is recorded: a search the fine-grained permissions make slow,
+// kept for a login whose id a failure left unrecorded. A user the realm does
+// not have is a user removed before; a realm that is not there is a failure.
 func (r *realmAdmin) remove(ctx context.Context, playerID string) error {
 	token, err := r.token(ctx)
 	if err != nil {
@@ -282,13 +334,22 @@ func (r *realmAdmin) remove(ctx context.Context, playerID string) error {
 		return err
 	}
 	for _, id := range ids {
-		status, answer, _, err := r.admin(ctx, token, http.MethodDelete, r.adminURL+"/users/"+url.PathEscape(id), nil)
-		if err != nil {
-			return fmt.Errorf("remove the user from the realm: %w", err)
+		if err := r.deleteUser(ctx, token, id); err != nil {
+			return err
 		}
-		if status != http.StatusNoContent && (status != http.StatusNotFound || realmError(answer) != userNotFound) {
-			return fmt.Errorf("remove the user from the realm: status %d, %q", status, realmError(answer))
-		}
+	}
+	return nil
+}
+
+// deleteUser deletes the user of the id: 204, or a 404 that names the user
+// as missing, is success.
+func (r *realmAdmin) deleteUser(ctx context.Context, token, id string) error {
+	status, answer, _, err := r.admin(ctx, token, http.MethodDelete, r.adminURL+"/users/"+url.PathEscape(id), nil)
+	if err != nil {
+		return fmt.Errorf("remove the user from the realm: %w", err)
+	}
+	if status != http.StatusNoContent && (status != http.StatusNotFound || realmError(answer) != userNotFound) {
+		return fmt.Errorf("remove the user from the realm: status %d, %q", status, realmError(answer))
 	}
 	return nil
 }

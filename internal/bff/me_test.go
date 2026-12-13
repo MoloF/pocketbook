@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -288,13 +289,17 @@ func TestSignUpRegistersThenMakesALogin(t *testing.T) {
 		t.Fatalf("POST /signup: status %d, body %s; want 201", got, body)
 	}
 	calls := b.player.calls()
-	if len(calls) != 2 {
-		t.Fatalf("player-service was called with %v, want Register and FinishRegistration", calls)
+	if len(calls) != 3 {
+		t.Fatalf("player-service was called with %v, want Register, RecordLogin and FinishRegistration", calls)
 	}
 	registered, ok := calls[0].(*playerv1.RegisterRequest)
-	finished, finishedOK := calls[1].(*playerv1.FinishRegistrationRequest)
-	if !ok || !finishedOK {
-		t.Fatalf("player-service was called with %v, want Register and FinishRegistration", calls)
+	recorded, recordedOK := calls[1].(*playerv1.RecordLoginRequest)
+	finished, finishedOK := calls[2].(*playerv1.FinishRegistrationRequest)
+	if !ok || !recordedOK || !finishedOK {
+		t.Fatalf("player-service was called with %v, want Register, RecordLogin and FinishRegistration", calls)
+	}
+	if recorded.GetPlayerId() != answered || recorded.GetLogin().GetUserId() != "login-of-"+answered || recorded.GetLogin().GetIssuer() != testIssuer {
+		t.Fatalf("RecordLogin of %q with %v, want the user the realm made for %s in %s", recorded.GetPlayerId(), recorded.GetLogin(), answered, testIssuer)
 	}
 	id, err := uuid.Parse(registered.GetPlayerId())
 	if err != nil || id.Version() != 7 || registered.GetBrandId() != brandA || registered.GetEmail() != "ann@example.test" || registered.GetIdempotencyKey() != key[idempotencyKeyHeader] {
@@ -419,5 +424,103 @@ func TestSignInByEmail(t *testing.T) {
 	b.player.answer("FindPlayer", nil, status.Error(codes.Unavailable, "player-service: the database: down"))
 	if got, _, body := signIn("ann@example.test", "the password"); got != http.StatusServiceUnavailable {
 		t.Fatalf("a sign-in with player-service down: status %d, body %s; want 503", got, body)
+	}
+}
+
+// Round 4 of T-0015: DELETE /me removes the user by the link player-service
+// recorded and answers, with no search; only an erased player with no link
+// to the realm of BFF is searched for, with a line of the log at WARN.
+func TestTheErasureRemovesTheLoginByItsRecordedID(t *testing.T) {
+	b := newBFF(t, options{})
+	b.player.answer("Erase", &playerv1.EraseResponse{Login: &playerv1.Login{Issuer: testIssuer, UserId: "the-login"}}, nil)
+	if got, body := b.do(t, request{method: http.MethodDelete, path: "/me", token: player(b.now).sign(t)}); got != http.StatusNoContent {
+		t.Fatalf("DELETE /me with a recorded login: status %d, body %s; want 204", got, body)
+	}
+	b.accounts.mu.Lock()
+	byID, bySearch := slices.Clone(b.accounts.removedLogins), slices.Clone(b.accounts.removed)
+	b.accounts.mu.Unlock()
+	if !slices.Equal(byID, []string{"the-login"}) || len(bySearch) != 0 {
+		t.Fatalf("the realm removed %v by id and %v by a search, want the login by its id alone", byID, bySearch)
+	}
+
+	for i, erased := range []*playerv1.EraseResponse{{}, {Login: &playerv1.Login{Issuer: "https://another.test/realms/pocketbook", UserId: "the-login"}}} {
+		b.player.answer("Erase", erased, nil)
+		if got, body := b.do(t, request{method: http.MethodDelete, path: "/me", token: player(b.now).sign(t)}); got != http.StatusNoContent {
+			t.Fatalf("DELETE /me with the link %v: status %d, body %s; want 204", erased.GetLogin(), got, body)
+		}
+		if removed := b.accounts.removals(); len(removed) != i+1 {
+			t.Fatalf("with the link %v the realm removed %v by a search, want the player", erased.GetLogin(), removed)
+		}
+	}
+	b.accounts.mu.Lock()
+	byID = slices.Clone(b.accounts.removedLogins)
+	b.accounts.mu.Unlock()
+	if len(byID) != 1 {
+		t.Fatalf("the realm removed %v by id, want only the user of the link to its own realm", byID)
+	}
+	if !strings.Contains(b.logs.String(), "its id had not been recorded") {
+		t.Fatalf("the search for a login is not logged: %s", b.logs.String())
+	}
+}
+
+// A repeat of a sign-up hands the realm the id of the login player-service
+// answered with the registration, and records nothing again; a login found
+// by a search of the realm instead is logged at WARN.
+func TestARepeatOfTheSignUpHandsTheStoredLoginOn(t *testing.T) {
+	b := newBFF(t, options{})
+	answered := uuid.Must(uuid.NewV7()).String()
+	b.player.answer("Register", &playerv1.RegisterResponse{Profile: &playerv1.Profile{PlayerId: answered}, Login: &playerv1.Login{Issuer: testIssuer, UserId: "the-login"}}, nil)
+	if got, body := b.do(t, request{method: http.MethodPost, path: "/signup", headers: signUpKey(), body: signUpRequest}); got != http.StatusCreated {
+		t.Fatalf("the repeat: status %d, body %s; want 201", got, body)
+	}
+	b.accounts.mu.Lock()
+	known := slices.Clone(b.accounts.known)
+	b.accounts.mu.Unlock()
+	if !slices.Equal(known, []string{"the-login"}) {
+		t.Fatalf("the realm was given the logins %q made before, want the one player-service answered", known)
+	}
+	for _, call := range b.player.calls() {
+		if _, recorded := call.(*playerv1.RecordLoginRequest); recorded {
+			t.Fatalf("a repeat with a stored login recorded it again: %v", call)
+		}
+	}
+	if strings.Contains(b.logs.String(), "found by a search") {
+		t.Fatalf("a login reached by its id is logged as searched: %s", b.logs.String())
+	}
+
+	b.accounts.mu.Lock()
+	b.accounts.searching = true
+	b.accounts.mu.Unlock()
+	b.player.answer("Register", &playerv1.RegisterResponse{Profile: &playerv1.Profile{PlayerId: answered}, Login: &playerv1.Login{Issuer: "https://another.test/realms/pocketbook", UserId: "the-login"}}, nil)
+	if got, body := b.do(t, request{method: http.MethodPost, path: "/signup", headers: signUpKey(), body: signUpRequest}); got != http.StatusCreated {
+		t.Fatalf("the repeat with a link to another realm: status %d, body %s; want 201", got, body)
+	}
+	b.accounts.mu.Lock()
+	known = slices.Clone(b.accounts.known)
+	b.accounts.mu.Unlock()
+	if !slices.Equal(known, []string{"the-login", ""}) {
+		t.Fatalf("the realm was given the logins %q made before, want none for a link to another realm", known)
+	}
+	if !strings.Contains(b.logs.String(), "found by a search of the realm") {
+		t.Fatalf("a login found by a search is not logged: %s", b.logs.String())
+	}
+}
+
+// Review #5 of T-0015: RecordLogin that fails is a sign-up that did not
+// finish: 503 SIGNUP_NOT_FINISHED, and FinishRegistration is never called,
+// so the repeat with the same key finds the registration unfinished.
+func TestAFailedRecordLoginDoesNotFinishTheSignUp(t *testing.T) {
+	b := newBFF(t, options{})
+	answered := uuid.Must(uuid.NewV7()).String()
+	b.player.answer("Register", &playerv1.RegisterResponse{Profile: &playerv1.Profile{PlayerId: answered}}, nil)
+	b.player.answer("RecordLogin", nil, status.Error(codes.Unavailable, "player-service: the database: down"))
+	got, body := b.do(t, request{method: http.MethodPost, path: "/signup", headers: signUpKey(), body: signUpRequest})
+	if got != http.StatusServiceUnavailable || !strings.Contains(body, codeSignUpNotFinished) {
+		t.Fatalf("a sign-up whose RecordLogin fails: status %d, body %s; want 503 %s", got, body, codeSignUpNotFinished)
+	}
+	for _, call := range b.player.calls() {
+		if _, finished := call.(*playerv1.FinishRegistrationRequest); finished {
+			t.Fatalf("a sign-up whose link was not recorded was finished: %v", b.player.calls())
+		}
 	}
 }

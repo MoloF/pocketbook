@@ -35,6 +35,9 @@ type fakeRealm struct {
 	orgs map[string]bool
 	// failMembers answers every membership with this status when it is set.
 	failMembers int
+	// searches and creations count the searches of users by their name and
+	// the users made.
+	searches, creations int
 }
 
 type fakeUser struct {
@@ -118,6 +121,7 @@ func newFakeRealm(t *testing.T) *fakeRealm {
 			return
 		}
 		realm.made = append(realm.made, rep)
+		realm.creations++
 		for _, user := range realm.users {
 			if user.username == rep["username"] {
 				w.WriteHeader(http.StatusConflict)
@@ -136,6 +140,7 @@ func newFakeRealm(t *testing.T) *fakeRealm {
 		w.WriteHeader(http.StatusCreated)
 	}))
 	mux.HandleFunc("GET /admin/realms/{realm}/users", admin(func(w http.ResponseWriter, r *http.Request) {
+		realm.searches++
 		found := []map[string]string{}
 		for id, user := range realm.users {
 			if user.username == r.URL.Query().Get("username") {
@@ -234,6 +239,13 @@ func (f *fakeRealm) idOfLocked(username string) string {
 	return ""
 }
 
+// createLogin makes the login of a player as a first sign-up does: no id
+// known, and the id made not recorded.
+func createLogin(ctx context.Context, admin *realmAdmin, playerID, password, brandID string) error {
+	_, err := admin.makeLogin(ctx, playerID, password, brandID, "", func(context.Context, string) error { return nil })
+	return err
+}
+
 func testContext(t *testing.T) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -252,7 +264,7 @@ func TestRealmAdminMakesALoginWithoutPersonalData(t *testing.T) {
 	admin := realm.admin(realmTestSecret)
 	defer admin.close()
 	player, brand := uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String()
-	if err := admin.create(ctx, player, "the password", brand); err != nil {
+	if err := createLogin(ctx, admin, player, "the password", brand); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	if len(realm.made) != 1 {
@@ -292,7 +304,7 @@ func TestRealmAdminRemovesTheUser(t *testing.T) {
 	admin := realm.admin(realmTestSecret)
 	defer admin.close()
 	player := uuid.Must(uuid.NewV7()).String()
-	if err := admin.create(ctx, player, "the password", uuid.Must(uuid.NewV7()).String()); err != nil {
+	if err := createLogin(ctx, admin, player, "the password", uuid.Must(uuid.NewV7()).String()); err != nil {
 		t.Fatal(err)
 	}
 	if err := admin.remove(ctx, player); err != nil {
@@ -306,7 +318,7 @@ func TestRealmAdminRemovesTheUser(t *testing.T) {
 	}
 
 	other := uuid.Must(uuid.NewV7()).String()
-	if err := admin.create(ctx, other, "the password", uuid.Must(uuid.NewV7()).String()); err != nil {
+	if err := createLogin(ctx, admin, other, "the password", uuid.Must(uuid.NewV7()).String()); err != nil {
 		t.Fatal(err)
 	}
 	realm.failDelete = http.StatusInternalServerError
@@ -331,7 +343,7 @@ func TestRealmAdminTellsAMissingRealmFromAMissingUser(t *testing.T) {
 	right := realm.admin(realmTestSecret)
 	defer right.close()
 	player := uuid.Must(uuid.NewV7()).String()
-	if err := right.create(ctx, player, "the password", uuid.Must(uuid.NewV7()).String()); err != nil {
+	if err := createLogin(ctx, right, player, "the password", uuid.Must(uuid.NewV7()).String()); err != nil {
 		t.Fatal(err)
 	}
 	wrongRealm := realm.adminOf("pocketbok", realmTestSecret)
@@ -357,7 +369,7 @@ func TestRealmAdminTellsAWrongClientFromAWrongPassword(t *testing.T) {
 	admin := realm.admin(realmTestSecret)
 	defer admin.close()
 	player := uuid.Must(uuid.NewV7()).String()
-	if err := admin.create(testContext(t), player, "the password", brandA); err != nil {
+	if err := createLogin(testContext(t), admin, player, "the password", brandA); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := admin.signIn(testContext(t), player, "another password"); !errors.Is(err, errWrongCredentials) || errors.Is(err, errClientRefused) {
@@ -382,7 +394,7 @@ func TestRealmAdminRenewsTheTokens(t *testing.T) {
 	admin := realm.admin(realmTestSecret)
 	defer admin.close()
 	player := uuid.Must(uuid.NewV7()).String()
-	if err := admin.create(testContext(t), player, "the password", brandA); err != nil {
+	if err := createLogin(testContext(t), admin, player, "the password", brandA); err != nil {
 		t.Fatal(err)
 	}
 	first, err := admin.signIn(testContext(t), player, "the password")
@@ -407,10 +419,10 @@ func TestRealmAdminTakesTheLoginOfAnUnfinishedSignUp(t *testing.T) {
 	admin := realm.admin(realmTestSecret)
 	defer admin.close()
 	player := uuid.Must(uuid.NewV7()).String()
-	if err := admin.create(testContext(t), player, "the first password", brandA); err != nil {
+	if err := createLogin(testContext(t), admin, player, "the first password", brandA); err != nil {
 		t.Fatal(err)
 	}
-	if err := admin.create(testContext(t), player, "the password of the repeat", brandA); err != nil {
+	if err := createLogin(testContext(t), admin, player, "the password of the repeat", brandA); err != nil {
 		t.Fatalf("create of a login made before: %v", err)
 	}
 	if _, err := admin.signIn(testContext(t), player, "the password of the repeat"); err != nil {
@@ -437,7 +449,7 @@ func TestRealmAdminKeepsALoginOutsideItsBrand(t *testing.T) {
 	realm.failMembers = http.StatusInternalServerError
 	realm.mu.Unlock()
 	player := uuid.Must(uuid.NewV7()).String()
-	if err := admin.create(testContext(t), player, "the password", brandA); err == nil {
+	if err := createLogin(testContext(t), admin, player, "the password", brandA); err == nil {
 		t.Fatal("create with a membership that fails = nil, want an error")
 	}
 	id := realm.idOf(player)
@@ -448,7 +460,7 @@ func TestRealmAdminKeepsALoginOutsideItsBrand(t *testing.T) {
 	if id == "" || deletes != 0 {
 		t.Fatalf("after a membership that failed the login is %q and the realm got %d deletes, want the login kept", id, deletes)
 	}
-	if err := admin.create(testContext(t), player, "the password", brandA); err != nil {
+	if err := createLogin(testContext(t), admin, player, "the password", brandA); err != nil {
 		t.Fatalf("the repeat of the sign-up: %v", err)
 	}
 	if _, err := admin.signIn(testContext(t), player, "the password"); err != nil {
@@ -472,14 +484,14 @@ func TestAFailedRepeatKeepsTheLoginAnotherFinished(t *testing.T) {
 	admin := realm.admin(realmTestSecret)
 	defer admin.close()
 	player := uuid.Must(uuid.NewV7()).String()
-	if err := admin.create(testContext(t), player, "the password", brandA); err != nil {
+	if err := createLogin(testContext(t), admin, player, "the password", brandA); err != nil {
 		t.Fatal(err)
 	}
 	id := realm.idOf(player)
 	realm.mu.Lock()
 	realm.failMembers = http.StatusInternalServerError
 	realm.mu.Unlock()
-	if err := admin.create(testContext(t), player, "the password", brandA); err == nil {
+	if err := createLogin(testContext(t), admin, player, "the password", brandA); err == nil {
 		t.Fatal("the repeat whose membership fails = nil, want an error")
 	}
 	if _, err := admin.signIn(testContext(t), player, "the password"); err != nil {
@@ -509,5 +521,142 @@ func TestRealmAdminTellsAMissingBrand(t *testing.T) {
 	defer other.close()
 	if _, err := other.brandExists(testContext(t), brandA); err == nil {
 		t.Fatal("brandExists in a realm that is not there = nil error, want a failure")
+	}
+}
+
+// counts are the searches and the users the fake realm made so far.
+func (f *fakeRealm) counts() (searches, creations int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.searches, f.creations
+}
+
+// Round 4 of T-0015 (the owner's option i): a login whose id player-service
+// recorded is reached by that id. The repeat of a sign-up sets its password
+// and the erasure removes it with no search of the realm, which the
+// fine-grained permissions make slow, and no second user.
+func TestAStoredLoginIDIsUsedWithNoSearch(t *testing.T) {
+	realm := newFakeRealm(t)
+	admin := realm.admin(realmTestSecret)
+	defer admin.close()
+	player := uuid.Must(uuid.NewV7()).String()
+	var recorded string
+	if _, err := admin.makeLogin(testContext(t), player, "the first password", brandA, "", func(_ context.Context, id string) error { recorded = id; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if recorded == "" || recorded != realm.idOf(player) {
+		t.Fatalf("the id recorded is %q, want the id of the user made, %q", recorded, realm.idOf(player))
+	}
+	searchesBefore, creationsBefore := realm.counts()
+	searched, err := admin.makeLogin(testContext(t), player, "the password of the repeat", brandA, recorded, func(context.Context, string) error {
+		t.Fatal("a known login was recorded again")
+		return nil
+	})
+	if err != nil || searched {
+		t.Fatalf("the repeat with the stored id: searched %v, %v; want no search", searched, err)
+	}
+	if _, err := admin.signIn(testContext(t), player, "the password of the repeat"); err != nil {
+		t.Fatalf("a sign-in with the password of the repeat: %v", err)
+	}
+	if err := admin.removeLogin(testContext(t), recorded); err != nil {
+		t.Fatal(err)
+	}
+	searches, creations := realm.counts()
+	if searches != searchesBefore || creations != creationsBefore || realm.idOf(player) != "" {
+		t.Fatalf("with the stored id the realm got %d searches and %d users more and still has %q, want none, none and the login gone",
+			searches-searchesBefore, creations-creationsBefore, realm.idOf(player))
+	}
+}
+
+// The fallback: a login made by a sign-up that failed before its id was
+// recorded is found by a search of its user name, reported as searched, and
+// its id is recorded then.
+func TestALoginWithNoStoredIDIsFoundBySearch(t *testing.T) {
+	realm := newFakeRealm(t)
+	admin := realm.admin(realmTestSecret)
+	defer admin.close()
+	player := uuid.Must(uuid.NewV7()).String()
+	if err := createLogin(testContext(t), admin, player, "the first password", brandA); err != nil {
+		t.Fatal(err)
+	}
+	var recorded string
+	searched, err := admin.makeLogin(testContext(t), player, "the password of the repeat", brandA, "", func(_ context.Context, id string) error { recorded = id; return nil })
+	if err != nil || !searched || recorded != realm.idOf(player) {
+		t.Fatalf("a repeat with no stored id: searched %v, recorded %q, %v; want the login found by a search and its id %q recorded", searched, recorded, err, realm.idOf(player))
+	}
+	if _, err := admin.signIn(testContext(t), player, "the password of the repeat"); err != nil {
+		t.Fatalf("a sign-in with the password of the repeat: %v", err)
+	}
+}
+
+// A retry after the id was stored and the membership failed: the first
+// sign-up made the login, recorded its id and failed at the membership; the
+// repeat reaches the login by the stored id, makes it a member and makes no
+// user and no search.
+func TestARetryAfterAFailedMembershipUsesTheStoredID(t *testing.T) {
+	realm := newFakeRealm(t)
+	admin := realm.admin(realmTestSecret)
+	defer admin.close()
+	player := uuid.Must(uuid.NewV7()).String()
+	realm.mu.Lock()
+	realm.failMembers = http.StatusInternalServerError
+	realm.mu.Unlock()
+	var recorded string
+	if _, err := admin.makeLogin(testContext(t), player, "the password", brandA, "", func(_ context.Context, id string) error { recorded = id; return nil }); err == nil {
+		t.Fatal("a sign-up whose membership fails = nil, want an error")
+	}
+	if recorded == "" {
+		t.Fatal("the id of the login was not recorded before the membership")
+	}
+	realm.mu.Lock()
+	realm.failMembers = 0
+	realm.mu.Unlock()
+	searchesBefore, creationsBefore := realm.counts()
+	recordedAgain := false
+	if _, err := admin.makeLogin(testContext(t), player, "the password", brandA, recorded, func(context.Context, string) error { recordedAgain = true; return nil }); err != nil || recordedAgain {
+		t.Fatalf("the repeat: recorded a login again %v, %v; want the stored one used", recordedAgain, err)
+	}
+	searches, creations := realm.counts()
+	realm.mu.Lock()
+	member := slices.Contains(realm.members[brandA], recorded)
+	realm.mu.Unlock()
+	if searches != searchesBefore || creations != creationsBefore || !member {
+		t.Fatalf("the repeat made %d searches and %d users, and the login is a member: %v; want none, none and a member", searches-searchesBefore, creations-creationsBefore, member)
+	}
+}
+
+// A stored id whose login the realm no longer has, removed by hand, is a
+// login to make anew; its new id is recorded.
+func TestAStoredIDTheRealmLostIsMadeAnew(t *testing.T) {
+	realm := newFakeRealm(t)
+	admin := realm.admin(realmTestSecret)
+	defer admin.close()
+	player := uuid.Must(uuid.NewV7()).String()
+	var recorded string
+	searched, err := admin.makeLogin(testContext(t), player, "the password", brandA, uuid.Must(uuid.NewV7()).String(), func(_ context.Context, id string) error { recorded = id; return nil })
+	if err != nil || searched || recorded == "" || recorded != realm.idOf(player) {
+		t.Fatalf("a lost login: searched %v, recorded %q, %v; want a new login %q recorded with no search", searched, recorded, err, realm.idOf(player))
+	}
+}
+
+// Review #5 of T-0015: a link that cannot be recorded stops the sign-up
+// before the membership. The user stays, unlinked, for the repeat to find
+// by a search; a member that player-service cannot link would be a login a
+// repeat might not reach by its id.
+func TestAFailedRecordStopsBeforeTheMembership(t *testing.T) {
+	realm := newFakeRealm(t)
+	admin := realm.admin(realmTestSecret)
+	defer admin.close()
+	player := uuid.Must(uuid.NewV7()).String()
+	unavailable := errors.New("player-service is unavailable")
+	_, err := admin.makeLogin(testContext(t), player, "the password", brandA, "", func(context.Context, string) error { return unavailable })
+	if !errors.Is(err, unavailable) {
+		t.Fatalf("a sign-up whose link is not recorded = %v, want the error of the record", err)
+	}
+	realm.mu.Lock()
+	members := slices.Clone(realm.members[brandA])
+	realm.mu.Unlock()
+	if len(members) != 0 {
+		t.Fatalf("the brand has the members %v, want none: the membership comes after the link", members)
 	}
 }
