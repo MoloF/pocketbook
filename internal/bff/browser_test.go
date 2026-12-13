@@ -782,7 +782,7 @@ func TestTheTableOfTheRoutesIsTheMux(t *testing.T) {
 	for pattern, want := range map[string]routeKind{
 		"POST /session": kindOpen, "POST /session/refresh": kindOpen, "DELETE /session": kindOpen, "GET /session": kindToken,
 		"GET /staff/login": kindOpen, "GET /staff/callback": kindOpen, "POST /realtime/guest-ticket": kindOpen,
-		"GET /catalog/events": kindOptional, "GET /catalog/events/{id}": kindOptional,
+		"GET /catalog/events": kindOptional, "GET /catalog/events/{id}": kindOptional, "GET /catalog/selections": kindOptional,
 	} {
 		if kinds[pattern] != want {
 			t.Errorf("%s is of kind %q, want %q", pattern, kinds[pattern], want)
@@ -1001,7 +1001,9 @@ func TestTheCatalogIsNotStoredOnTheWay(t *testing.T) {
 		{name: "the catalog without a token", req: request{method: http.MethodGet, path: "/catalog/events"}, want: http.StatusOK},
 		{name: "an event of no catalog without a token", req: request{method: http.MethodGet, path: "/catalog/events/" + uuid.Must(uuid.NewV7()).String()}, want: http.StatusNotFound},
 		{name: "the catalog over the limit of the address", req: request{method: http.MethodGet, path: "/catalog/events"}, want: http.StatusTooManyRequests},
+		{name: "the names of selections over the limit of the address", req: request{method: http.MethodGet, path: "/catalog/selections?ids=" + uuid.Must(uuid.NewV7()).String()}, want: http.StatusTooManyRequests},
 		{name: "the catalog with a token", req: request{method: http.MethodGet, path: "/catalog/events", token: player(b.now).sign(t)}, want: http.StatusOK},
+		{name: "the names of selections with a token", req: request{method: http.MethodGet, path: "/catalog/selections?ids=" + uuid.Must(uuid.NewV7()).String(), token: player(b.now).sign(t)}, want: http.StatusOK},
 		{name: "the catalog with an expired cookie", req: request{method: http.MethodGet, path: "/catalog/events", headers: map[string]string{"Cookie": accessCookie + "=" + func() string {
 			expired := player(b.now)
 			expired.expires = b.now.Add(-time.Second)

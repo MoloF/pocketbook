@@ -154,6 +154,7 @@ func (a *api) routeTable() []route {
 	table := []route{
 		{Method: http.MethodGet, Path: "/catalog/events", Kind: kindOptional, Operation: opReadCatalog, noStore: true, handle: a.listEvents},
 		{Method: http.MethodGet, Path: "/catalog/events/{id}", Kind: kindOptional, Operation: opReadCatalog, noStore: true, handle: a.getEvent},
+		{Method: http.MethodGet, Path: "/catalog/selections", Kind: kindOptional, Operation: opReadCatalog, noStore: true, handle: a.selectionNames},
 		{Method: http.MethodPost, Path: "/bets", Kind: kindToken, Operation: opPlaceBet, handle: a.placeBet},
 		{Method: http.MethodGet, Path: "/bets", Kind: kindToken, Operation: opReadBets, handle: a.listBets},
 		{Method: http.MethodGet, Path: "/bets/{id}", Kind: kindToken, Operation: opReadBets, handle: a.getBet},

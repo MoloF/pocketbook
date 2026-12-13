@@ -16,6 +16,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/redis/go-redis/v9/maintnotifications"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
@@ -64,6 +65,137 @@ func TestTheCatalogIsReadFromRedis(t *testing.T) {
 	}{{first, http.StatusOK}, {gone, http.StatusNotFound}, {"not-an-id", http.StatusNotFound}} {
 		if status, body := b.do(t, request{method: http.MethodGet, path: "/catalog/events/" + tt.id, token: token}); status != tt.want {
 			t.Errorf("GET /catalog/events/%s: status %d, want %d; body %s", tt.id, status, tt.want, body)
+		}
+	}
+}
+
+// AC-100007, DEC-100174: the names of the history come from Redis in two
+// MGETs, the selections and the matches they name, with or without a token:
+// a selection that has a name maps to it, and its match to its own; one
+// without a name, its time to live over or never written, is left out, and
+// so is a match whose name is gone. Up to 100 UUIDs, separated by commas, in
+// one ids or several; anything else is 400.
+func TestSelectionNamesAreReadFromRedis(t *testing.T) {
+	b := newBFF(t, options{})
+	ctx := context.Background()
+	match, lost := uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String()
+	home, away, ofLost, unknown := uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String()
+	startsAt := timestamppb.New(time.Date(2026, 12, 13, 18, 0, 0, 0, time.UTC))
+	writeNames(ctx, t,
+		map[string]*linev1.CatalogEventName{match: {Sport: "football", League: "Vellmoor League", HomeTeam: "Brenmarsh Otters", AwayTeam: "Quillford Herons", StartsAt: startsAt}},
+		map[string]*linev1.CatalogSelectionName{
+			home:   {EventId: match, MarketKind: "handicap", MarketParameter: "-1.5", SelectionKind: "home", SelectionParameter: "-1.5"},
+			away:   {EventId: match, MarketKind: "handicap", MarketParameter: "-1.5", SelectionKind: "away", SelectionParameter: "+1.5"},
+			ofLost: {EventId: lost, MarketKind: "total", MarketParameter: "2.5", SelectionKind: "over"},
+		})
+	many := make([]string, maxSelectionNames+1)
+	for i := range many {
+		many[i] = uuid.Must(uuid.NewV7()).String()
+	}
+
+	type answer struct {
+		Selections map[string]struct {
+			EventID            string `json:"event_id"`
+			MarketKind         string `json:"market_kind"`
+			MarketParameter    string `json:"market_parameter"`
+			SelectionKind      string `json:"selection_kind"`
+			SelectionParameter string `json:"selection_parameter"`
+		} `json:"selections"`
+		Events map[string]struct {
+			Sport    string `json:"sport"`
+			League   string `json:"league"`
+			HomeTeam string `json:"home_team"`
+			AwayTeam string `json:"away_team"`
+			StartsAt string `json:"starts_at"`
+		} `json:"events"`
+	}
+	tests := []struct {
+		name           string
+		query          string
+		token          bool
+		want           int
+		wantSelections []string
+		wantEvents     []string
+	}{
+		{name: "known ids of one match", query: "ids=" + home + "," + away, want: http.StatusOK, wantSelections: []string{home, away}, wantEvents: []string{match}},
+		{name: "known and unknown ids", query: "ids=" + home + "," + unknown, want: http.StatusOK, wantSelections: []string{home}, wantEvents: []string{match}},
+		{name: "unknown ids only", query: "ids=" + unknown, want: http.StatusOK},
+		{name: "a match whose name is gone", query: "ids=" + ofLost, want: http.StatusOK, wantSelections: []string{ofLost}},
+		{name: "several ids, one asked twice, in capitals", query: "ids=" + home + "&ids=" + strings.ToUpper(home) + "," + away, want: http.StatusOK, wantSelections: []string{home, away}, wantEvents: []string{match}},
+		{name: "an id in capitals only", query: "ids=" + strings.ToUpper(away), want: http.StatusOK, wantSelections: []string{away}, wantEvents: []string{match}},
+		{name: "with a token", query: "ids=" + away, token: true, want: http.StatusOK, wantSelections: []string{away}, wantEvents: []string{match}},
+		{name: "100 ids", query: "ids=" + strings.Join(many[:maxSelectionNames], ","), want: http.StatusOK},
+		{name: "101 ids", query: "ids=" + strings.Join(many, ","), want: http.StatusBadRequest},
+		{name: "no ids", query: "", want: http.StatusBadRequest},
+		{name: "an empty ids", query: "ids=", want: http.StatusBadRequest},
+		{name: "an id that is no UUID", query: "ids=" + home + ",selection-1", want: http.StatusBadRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := request{method: http.MethodGet, path: "/catalog/selections?" + tt.query}
+			if tt.token {
+				req.token = player(b.now).sign(t)
+			}
+			status, body := b.do(t, req)
+			if status != tt.want {
+				t.Fatalf("status %d, want %d; body %s", status, tt.want, body)
+			}
+			if status != http.StatusOK {
+				if !strings.Contains(body, `"code":"BAD_REQUEST"`) {
+					t.Errorf("the refusal is %s, want the code BAD_REQUEST", body)
+				}
+				return
+			}
+			var got answer
+			if err := json.Unmarshal([]byte(body), &got); err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Selections) != len(tt.wantSelections) || len(got.Events) != len(tt.wantEvents) {
+				t.Fatalf("the answer names %d selections and %d matches, want %v and %v: %s", len(got.Selections), len(got.Events), tt.wantSelections, tt.wantEvents, body)
+			}
+			for _, id := range tt.wantSelections {
+				if got.Selections[id].EventID == "" || got.Selections[id].SelectionKind == "" {
+					t.Errorf("the selection %s is named %+v", id, got.Selections[id])
+				}
+			}
+			for _, id := range tt.wantEvents {
+				event := got.Events[id]
+				if event.Sport != "football" || event.HomeTeam != "Brenmarsh Otters" || event.AwayTeam != "Quillford Herons" || event.StartsAt != "2026-12-13T18:00:00Z" {
+					t.Errorf("the match %s is named %+v", id, event)
+				}
+			}
+			if s, has := got.Selections[away]; has && (s.MarketKind != "handicap" || s.MarketParameter != "-1.5" || s.SelectionParameter != "+1.5") {
+				t.Errorf("the away side of the handicap is named %+v", s)
+			}
+		})
+	}
+}
+
+// writeNames writes names of the history as line-service does, with a time
+// to live, under the user admin of the tests: BFF may not write them.
+func writeNames(ctx context.Context, t *testing.T, events map[string]*linev1.CatalogEventName, selections map[string]*linev1.CatalogSelectionName) {
+	t.Helper()
+	admin := redis.NewClient(&redis.Options{
+		Addr: theStand.RedisAddr(t), Username: "admin", Password: theStand.RedisPassword(t, "admin"),
+		DisableIdentity: true, MaintNotificationsConfig: &maintnotifications.Config{Mode: maintnotifications.ModeDisabled},
+	})
+	defer func() { _ = admin.Close() }()
+	for id, name := range events {
+		value, err := proto.Marshal(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := admin.Set(ctx, catalogEventNamePrefix+id, value, time.Hour).Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, name := range selections {
+		value, err := proto.Marshal(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := admin.Set(ctx, catalogSelectionPrefix+id, value, time.Hour).Err(); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -127,6 +259,9 @@ func TestWithoutRedisBetsPassAndTheCatalogIs503(t *testing.T) {
 	}
 	if status, body := b.do(t, request{method: http.MethodGet, path: "/catalog/events/" + uuid.Must(uuid.NewV7()).String(), token: token}); status != http.StatusServiceUnavailable {
 		t.Errorf("GET /catalog/events/{id}: status %d, want 503; body %s", status, body)
+	}
+	if status, body := b.do(t, request{method: http.MethodGet, path: "/catalog/selections?ids=" + uuid.Must(uuid.NewV7()).String(), token: token}); status != http.StatusServiceUnavailable {
+		t.Errorf("GET /catalog/selections: status %d, want 503; body %s", status, body)
 	}
 }
 

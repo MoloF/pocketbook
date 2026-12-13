@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -12,14 +13,21 @@ import (
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
 )
 
-// The keys line-service keeps the catalog under (MEC-CONTRACTS).
+// The keys line-service keeps the catalog under (MEC-CONTRACTS), and the
+// names of the matches and of the selections it keeps for the history of
+// bets (DEC-100165, DEC-100174).
 const (
-	catalogIndexKey    = "catalog:events"
-	catalogEventPrefix = "catalog:event:"
+	catalogIndexKey        = "catalog:events"
+	catalogEventPrefix     = "catalog:event:"
+	catalogEventNamePrefix = "catalog:event-name:"
+	catalogSelectionPrefix = "catalog:selection:"
 	// maxCatalogEvents bounds what one answer reads: the line of the stand
 	// has fifty events, and a catalog a thousand times larger is not one
 	// BFF serves in one answer.
 	maxCatalogEvents = 1000
+	// maxSelectionNames is how many selections one request may name: a
+	// page of the history of bets, and one MGET of each kind.
+	maxSelectionNames = 100
 )
 
 // errCatalogTooLarge is an index that names more events than one answer
@@ -78,6 +86,62 @@ func (c *catalogReader) events(ctx context.Context) ([]*linev1.CatalogEvent, err
 		events = append(events, event)
 	}
 	return events, nil
+}
+
+// names returns the names of the selections that have one, by their id, and
+// of the matches they name, by theirs: two MGETs, the selections first. A
+// selection whose name is gone, its time to live over, or was never written
+// is left out, and so is a match whose name is gone.
+func (c *catalogReader) names(ctx context.Context, ids []string) (map[string]*linev1.CatalogSelectionName, map[string]*linev1.CatalogEventName, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	keys := make([]string, len(ids))
+	for i, id := range ids {
+		keys[i] = catalogSelectionPrefix + id
+	}
+	values, err := c.client.MGet(ctx, keys...).Result()
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the names of the selections: %w", err)
+	}
+	selections := make(map[string]*linev1.CatalogSelectionName, len(values))
+	var events []string
+	for i, value := range values {
+		text, isText := value.(string)
+		if !isText {
+			continue
+		}
+		name := &linev1.CatalogSelectionName{}
+		if err := proto.Unmarshal([]byte(text), name); err != nil {
+			return nil, nil, fmt.Errorf("read the name of a selection: %w", err)
+		}
+		selections[ids[i]] = name
+		if !slices.Contains(events, name.GetEventId()) {
+			events = append(events, name.GetEventId())
+		}
+	}
+	matches := make(map[string]*linev1.CatalogEventName, len(events))
+	if len(events) == 0 {
+		return selections, matches, nil
+	}
+	keys = keys[:0]
+	for _, id := range events {
+		keys = append(keys, catalogEventNamePrefix+id)
+	}
+	if values, err = c.client.MGet(ctx, keys...).Result(); err != nil {
+		return nil, nil, fmt.Errorf("read the names of the matches: %w", err)
+	}
+	for i, value := range values {
+		text, isText := value.(string)
+		if !isText {
+			continue
+		}
+		name := &linev1.CatalogEventName{}
+		if err := proto.Unmarshal([]byte(text), name); err != nil {
+			return nil, nil, fmt.Errorf("read the name of a match: %w", err)
+		}
+		matches[events[i]] = name
+	}
+	return selections, matches, nil
 }
 
 // event returns one event of the catalog, nil when there is none.

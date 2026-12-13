@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -259,6 +260,64 @@ func (a *api) getEvent(w http.ResponseWriter, r *http.Request, _ identity) {
 		return
 	}
 	writeProto(w, http.StatusOK, event)
+}
+
+// selectionNames answers the names of the selections of the query ids, for
+// the history of bets: up to maxSelectionNames UUIDs, separated by commas,
+// in one ids or in several. The answer maps every selection that has a
+// name to it, and every match those name to its own; a selection without
+// one is left out (DEC-100165, DEC-100174).
+func (a *api) selectionNames(w http.ResponseWriter, r *http.Request, _ identity) {
+	var ids []string
+	for _, values := range r.URL.Query()["ids"] {
+		for value := range strings.SplitSeq(values, ",") {
+			id, err := uuid.Parse(value)
+			if err != nil {
+				writeProblem(w, http.StatusBadRequest, codeBadRequest, "ids are the ids of selections, UUIDs separated by commas")
+				return
+			}
+			// The keys are written with the ids as line-service writes
+			// them; a selection asked for twice is read once.
+			if !slices.Contains(ids, id.String()) {
+				ids = append(ids, id.String())
+			}
+		}
+	}
+	switch {
+	case len(ids) == 0:
+		writeProblem(w, http.StatusBadRequest, codeBadRequest, "ids names no selection")
+		return
+	case len(ids) > maxSelectionNames:
+		writeProblem(w, http.StatusBadRequest, codeBadRequest, fmt.Sprintf("ids names %d selections, at most %d are answered at once", len(ids), maxSelectionNames))
+		return
+	}
+	selections, matches, err := a.catalog.names(r.Context(), ids)
+	if err != nil {
+		a.logger.ErrorContext(r.Context(), "the names of the selections are not read", "error", err.Error())
+		writeProblem(w, http.StatusServiceUnavailable, codeUnavailable, "the names cannot be read now, try again")
+		return
+	}
+	body := struct {
+		Selections map[string]json.RawMessage `json:"selections"`
+		Events     map[string]json.RawMessage `json:"events"`
+	}{Selections: make(map[string]json.RawMessage, len(selections)), Events: make(map[string]json.RawMessage, len(matches))}
+	for id, name := range selections {
+		value, err := protoJSON.Marshal(name)
+		if err != nil {
+			writeProblem(w, http.StatusInternalServerError, codeInternal, "the answer could not be written")
+			return
+		}
+		body.Selections[id] = value
+	}
+	for id, name := range matches {
+		value, err := protoJSON.Marshal(name)
+		if err != nil {
+			writeProblem(w, http.StatusInternalServerError, codeInternal, "the answer could not be written")
+			return
+		}
+		body.Events[id] = value
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // readBody reads the JSON body of the request into into, which must hold
