@@ -456,13 +456,11 @@ func (r *realm) renewDue(ctx context.Context, failed func(error)) {
 		} else {
 			answer, err = r.token(ctx, url.Values{"grant_type": {"refresh_token"}, "client_id": {staffClient}, "refresh_token": {s.refresh}})
 		}
-		overtaken := r.endRenewal(id, answer, err == nil)
+		r.endRenewal(id, answer, err == nil)
 		switch {
 		case err == nil:
-		case ctx.Err() != nil || overtaken:
-			// The run is ending, or the erasure of the player overtook the
-			// renewal in flight: its login was being removed, and the
-			// refusal is no error of the run.
+		case ctx.Err() != nil:
+			// The run is ending.
 		case s.throughBFF:
 			r.failRefresh(err)
 		default:
@@ -486,16 +484,16 @@ func (r *realm) beginRenewal(id string) bool {
 }
 
 // endRenewal gives back what beginRenewal took and keeps the tokens of a
-// renewal that went through. It reports whether the erasure of the player
-// began while the renewal was in flight, in which case a refusal is no
-// error of the run.
-func (r *realm) endRenewal(id string, answer tokenAnswer, renewed bool) bool {
+// renewal that went through. An erasure of the player waiting for it goes
+// on from here: every refusal of a renewal is an error of the run, for the
+// login the renewal used was still there while it was in flight.
+func (r *realm) endRenewal(id string, answer tokenAnswer, renewed bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	defer r.renewals.Broadcast()
 	s := r.tokens[id]
 	if s == nil {
-		return true
+		return
 	}
 	s.renewing = false
 	if renewed {
@@ -503,15 +501,16 @@ func (r *realm) endRenewal(id string, answer tokenAnswer, renewed bool) bool {
 		s.access, s.refresh = answer.AccessToken, answer.RefreshToken
 		s.expires, s.renewAt = now.Add(lifetime), now.Add(renewalPeriod(lifetime))
 	}
-	return s.erasing
 }
 
 // beginErasure marks the player whose erasure is about to be sent and waits
 // for a renewal of its token in flight. From here on BFF removes its login
 // from the realm, so no renewal of it may start: in the smoke of CI a wave
 // of renewals and the erasures of the load met on one tick, and the renewal
-// of the erased player was refused 401 and counted as an error of the run.
-// It reports whether the run knew the player.
+// of the erased player was refused 401 and counted as an error of the run. A
+// renewal in flight ends before DELETE /me goes out, while the login is
+// still there, so the erasure makes no renewal fail. It reports whether the
+// run knew the player.
 func (r *realm) beginErasure(id string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()

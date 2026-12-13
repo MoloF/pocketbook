@@ -24,15 +24,14 @@ export type Player = { email: string; password: string };
 // The repeats of a client after BFF answered 503, as the harness of the load
 // repeats them (sendRetried of load/soak/player.go): retryTries tries in
 // all, the first repeat after retryFirst milliseconds and every next one
-// after twice as long, up to retryCeiling. Every 503 of BFF asks for a
-// repeat — a sign-up whose login the realm did not make in time
-// (SIGNUP_NOT_FINISHED), a realm that did not answer a sign-in
+// after twice as long, so the pauses are 250, 500, 1000 and 2000 ms. Every
+// 503 of BFF asks for a repeat — a sign-up whose login the realm did not
+// make in time (SIGNUP_NOT_FINISHED), a realm that did not answer a sign-in
 // (UNAVAILABLE), an erasure whose login is still there (ACCOUNT_NOT_REMOVED)
 // — and on a cold Keycloak in CI the first of them is the usual answer
-// (MEC-BFF, DEC-100142).
+// (MEC-BFF-REST, DEC-100142).
 const retryTries = 5;
 const retryFirst = 250;
-const retryCeiling = 4000;
 
 // retried503 sends the request again while BFF answers 503, retryTries at
 // the most, and gives back the last answer. Every try is the same request,
@@ -46,7 +45,7 @@ async function retried503<T>(send: () => Promise<T>, statusOf: (answer: T) => nu
       return answer;
     }
     await new Promise((resume) => setTimeout(resume, wait));
-    wait = Math.min(2 * wait, retryCeiling);
+    wait *= 2;
   }
 }
 
