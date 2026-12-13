@@ -2,28 +2,84 @@ syntax = "proto3";
 
 package pocketbook.line.v1;
 
+import "google/protobuf/timestamp.proto";
+import "pocketbook/common/v1/event_state.proto";
 import "pocketbook/line/v1/events.proto";
 
 // The catalog of events is kept in Redis by line-service and read by the BFF
 // (MEC-LINE, MEC-BFF). It names the events, their markets and their
-// selections with the status of every market, and nothing else: no odds,
-// which are in line.odds, and no names.
+// selections with the status of every market, and the description the feed
+// gave of each match (EventDescribed); no odds, which are in line.odds.
 //
 // These messages are values in Redis, not events: they have no envelope.
 
 // CatalogEvent is one event of the catalog. Key catalog:event:<event_id>.
+//
+// The fields of the description are empty until line-service has a
+// description of the match from the feed.
 message CatalogEvent {
   message Market {
     string market_id = 1;
     MarketStatus status = 2;
     repeated string selection_ids = 3;
+    // The kind of the market and its parameter, as EventDescribed has them.
+    string kind = 4;
+    string parameter = 5;
+    // The selections of selection_ids, in the same order, each with its
+    // kind and parameter: empty ones while the feed has not described the
+    // market.
+    repeated Selection selections = 6;
+  }
+
+  // A selection of a market with its description.
+  message Selection {
+    string selection_id = 1;
+    string kind = 2;
+    string parameter = 3;
   }
 
   string event_id = 1;
   repeated Market markets = 2;
+  // The description of the match, as EventDescribed has it.
+  string sport = 3;
+  string league = 4;
+  string home_team = 5;
+  string away_team = 6;
+  google.protobuf.Timestamp starts_at = 7;
+  pocketbook.common.v1.EventState state = 8;
+  int32 period = 9;
+  int32 minute = 10;
+  int32 home_score = 11;
+  int32 away_score = 12;
 }
 
 // CatalogIndex lists the events of the catalog. Key catalog:events.
 message CatalogIndex {
   repeated string event_ids = 1;
+}
+
+// The names of matches and selections outlive the line: the history of
+// bets names what a bet was on long after its match has left the catalog
+// (DEC-100165). line-service writes them once a selection of the line is
+// described, with the time to live LINE_NAMES_TTL; the match is written
+// once under its own key, and a selection names its match by its id
+// (DEC-100174).
+
+// CatalogEventName names a match. Key catalog:event-name:<event_id>.
+message CatalogEventName {
+  string sport = 1;
+  string league = 2;
+  string home_team = 3;
+  string away_team = 4;
+  google.protobuf.Timestamp starts_at = 5;
+}
+
+// CatalogSelectionName names a selection. Key
+// catalog:selection:<selection_id>.
+message CatalogSelectionName {
+  string event_id = 1;
+  string market_kind = 2;
+  string market_parameter = 3;
+  string selection_kind = 4;
+  string selection_parameter = 5;
 }
