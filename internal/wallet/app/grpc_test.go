@@ -336,3 +336,25 @@ func (h *heldBalances) GetBalance(ctx context.Context, _ *walletv1.GetBalanceReq
 		return nil, status.FromContextError(ctx.Err()).Err()
 	}
 }
+
+// The stop of the service can beat the start of its gRPC server to the
+// listener: the context is cancelled before the goroutine that serves has
+// called Serve. grpc-go then answers grpc.ErrServerStopped, which is the
+// stop the service itself asked for and not a failure to serve.
+func TestServeGRPCStartedAfterTheStop(t *testing.T) {
+	server, healthServer := NewGRPCServer(
+		walletv1.UnimplementedWalletServiceServer{},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		noop.NewTracerProvider().Tracer(""),
+		time.Minute,
+		2,
+	)
+	if !stopGRPC(context.Background(), server, healthServer) {
+		t.Fatal("stopGRPC reported calls in flight on a server that never served")
+	}
+
+	// Serve closes the listener it is given before it reports the stop.
+	if err := serveGRPC(server, listen(t)); err != nil {
+		t.Errorf("serveGRPC after the stop = %v, want a clean stop", err)
+	}
+}
