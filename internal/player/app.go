@@ -114,7 +114,7 @@ func serve(ctx context.Context, cfg Config, admin, grpcListener net.Listener) er
 	}()
 	go func() {
 		defer close(grpcServed)
-		grpcErr = p.grpc.Serve(grpcListener)
+		grpcErr = serveGRPC(p.grpc, grpcListener)
 	}()
 	logger.Info("player-service started", "admin_addr", admin.Addr().String(), "grpc_addr", grpcListener.Addr().String())
 

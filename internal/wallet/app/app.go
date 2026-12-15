@@ -299,7 +299,7 @@ func serve(ctx context.Context, cfg Config, httpListener, grpcListener net.Liste
 	}()
 	go func() {
 		defer close(grpcServed)
-		grpcErr = parts.grpc.Serve(grpcListener)
+		grpcErr = serveGRPC(parts.grpc, grpcListener)
 	}()
 	logger.Info("wallet-service started", "addr", httpListener.Addr().String(), "grpc_addr", grpcListener.Addr().String())
 
@@ -341,7 +341,7 @@ func serve(ctx context.Context, cfg Config, httpListener, grpcListener net.Liste
 	}
 
 	// Serve returns http.ErrServerClosed when it is stopped by Shutdown, and
-	// the gRPC server nil when it is stopped.
+	// serveGRPC nothing when the gRPC server is stopped.
 	if !errors.Is(serveErr, http.ErrServerClosed) {
 		return fmt.Errorf("serve http: %w", serveErr)
 	}

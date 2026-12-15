@@ -3,6 +3,7 @@ package player
 import (
 	"context"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel/trace/noop"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -160,4 +162,32 @@ func header(r *kgo.Record, name string) string {
 		}
 	}
 	return ""
+}
+
+// The stop of the service can beat the start of its gRPC server to the
+// listener: the context is cancelled before the goroutine that serves has
+// called Serve. grpc-go then answers grpc.ErrServerStopped, which is the
+// stop the service itself asked for and not a failure to serve.
+func TestServeGRPCStartedAfterTheStop(t *testing.T) {
+	server, healthServer := NewGRPCServer(
+		playerv1.UnimplementedPlayerServiceServer{},
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		noop.NewTracerProvider().Tracer(""),
+		time.Minute,
+		2,
+		16<<10,
+	)
+	if !stopGRPC(context.Background(), server, healthServer) {
+		t.Fatal("stopGRPC reported calls in flight on a server that never served")
+	}
+
+	var listenConfig net.ListenConfig
+	listener, err := listenConfig.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	// Serve closes the listener it is given before it reports the stop.
+	if err := serveGRPC(server, listener); err != nil {
+		t.Errorf("serveGRPC after the stop = %v, want a clean stop", err)
+	}
 }
