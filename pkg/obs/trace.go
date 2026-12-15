@@ -18,14 +18,6 @@ import (
 // Collector that accepts a batch and never answers is given up on after it.
 const exportTimeout = 10 * time.Second
 
-// quietGrace is how long stopTraces waits, past the deadline of its caller,
-// for the shutdown it has given up on to end. The shutdown reports the export
-// it was cancelled in the middle of, and that report is a line of the
-// service's log: it belongs inside the stop, not after the last line the
-// caller writes. The wait is bounded because a stop that does not return is
-// a hung process (ADR-001).
-const quietGrace = 2 * time.Second
-
 // newExporter returns the exporter that sends spans to the Collector over
 // OTLP/HTTP. It opens no connection: a Collector that is down does not stop
 // the service from starting.
@@ -81,8 +73,7 @@ func newTracerProvider(exporter sdktrace.SpanExporter, serviceName string) *sdkt
 }
 
 // stopTraces exports the spans still queued and stops the provider. It
-// returns when ctx is done plus quietGrace at the latest, and nothing of the
-// telemetry writes a line after it has returned.
+// returns when ctx is done at the latest.
 func stopTraces(ctx context.Context, provider *sdktrace.TracerProvider, exporter *otlptrace.Exporter) error {
 	// The provider is shut down with a context that never ends. Given one
 	// that is already done, it returns without stopping its batch goroutine,
@@ -99,19 +90,6 @@ func stopTraces(ctx context.Context, provider *sdktrace.TracerProvider, exporter
 		// further one fail at once, so the shutdown above ends within
 		// moments instead of waiting for the Collector.
 		_ = exporter.Shutdown(context.Background())
-		// The last thing that shutdown does is report the export it just
-		// cancelled, as a WARN line of the service's log. Waiting for it
-		// keeps that line inside the stop: the caller writes the last line
-		// of the process once this returns, and nothing may follow it.
-		grace := time.NewTimer(quietGrace)
-		defer grace.Stop()
-		select {
-		case flushErr := <-flushed:
-			// Whatever the shutdown reports, the stop is the deadline that
-			// passed: that is what the caller is told.
-			_ = flushErr
-		case <-grace.C:
-		}
 		return ctx.Err()
 	}
 }
