@@ -41,10 +41,11 @@ type Telemetry struct {
 // that stops it.
 //
 // The stop function exports the spans still queued. It returns when its
-// context is done even if the Collector has not answered; the export is then
-// abandoned, so nothing keeps running behind the caller's back. Nothing the
-// telemetry has to say is written after it has returned: the caller writes
-// the last line of the process itself.
+// context is done even if the Collector has not answered, so the service
+// stops within the deadline it was given; the export is then given up on. It
+// may still end by itself a moment later, but it writes nothing: no line of
+// the telemetry follows the stop, because the caller writes the last line of
+// the process after it.
 func Setup(ctx context.Context, cfg Config) (*Telemetry, func(context.Context) error, error) {
 	return setup(ctx, cfg, os.Stdout)
 }
@@ -65,7 +66,9 @@ func setup(ctx context.Context, cfg Config, w io.Writer) (*Telemetry, func(conte
 
 	// The SDK reports a failed export through this process-wide handler, by
 	// default as plain text on stderr. The service has one log stream, so the
-	// failure becomes a JSON line like any other.
+	// failure becomes a JSON line like any other. A later Setup in the same
+	// process takes the handler over: whichever telemetry was set up last
+	// writes these lines.
 	handler := &errorHandler{logger: logger}
 	otel.SetErrorHandler(handler)
 
@@ -73,9 +76,11 @@ func setup(ctx context.Context, cfg Config, w io.Writer) (*Telemetry, func(conte
 		err := stopTraces(ctx, provider, exporter)
 		// The caller writes its own last line from here on, and when the
 		// service failed that line is the one the log pipeline reads as the
-		// end of the process. stopTraces has waited for what the exporter
-		// still had to report, and whatever reaches the handler after it is
-		// not written at all.
+		// end of the process. The export that was given up on may still end
+		// after this and report that it was cancelled; the handler is closed,
+		// so what it says is dropped. Only the text of that error is lost:
+		// the stop returns the error of its context, and the service reports
+		// the spans as not exported in a line of its own.
 		handler.close()
 		return err
 	}
@@ -95,17 +100,12 @@ type errorHandler struct {
 	mu sync.Mutex
 	// closed: the telemetry has stopped.
 	closed bool
-	// afterClose counts the errors reported after the close, which no line
-	// shows. They belong to an export that was given up on, and the service
-	// has already reported those spans as lost.
-	afterClose int64
 }
 
 func (h *errorHandler) Handle(err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
-		h.afterClose++
 		return
 	}
 	h.logger.Warn("telemetry error", "error", err.Error())
@@ -115,13 +115,6 @@ func (h *errorHandler) close() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.closed = true
-}
-
-// errorsAfterClose is how many errors were reported after the close.
-func (h *errorHandler) errorsAfterClose() int64 {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.afterClose
 }
 
 // New returns telemetry that writes its log lines to w and starts its spans

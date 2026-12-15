@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel"
 	"go.uber.org/goleak"
 )
 
@@ -217,62 +218,78 @@ func TestStopReturnsAtDeadline(t *testing.T) {
 }
 
 // Nothing the telemetry has to say may be written after the stop function
-// has returned. The caller writes the last line of the process then, and
-// when the service failed that line is the one the log pipeline reads as the
-// end of it.
+// has returned. The caller writes the last line of the process then, and when
+// the service failed that line is the one the log pipeline reads as the end
+// of it.
 //
-// The export below is in flight at a Collector that never answers when the
-// deadline passes. Stopping the exporter cancels it, and the SDK reports the
-// cancelled export through the process-wide error handler, which writes a
-// line of the service's log.
+// The export below is given up on at a Collector that never answers.
+// Stopping the exporter cancels it, and the SDK reports that cancelled export
+// through the process-wide error handler, which writes a line of the
+// service's log: a line that would land after the last one.
 func TestNothingIsWrittenAfterStop(t *testing.T) {
-	// Long enough for the export to be in flight at the Collector, short
-	// enough to keep the test quick.
-	const deadline = 500 * time.Millisecond
-
-	release := make(chan struct{})
-	hung := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		// The server notices a dropped connection only after the request
-		// body has been read.
-		_, _ = io.Copy(io.Discard, r.Body)
-		select {
-		case <-r.Context().Done():
-		case <-release:
-		}
-	}))
-	t.Cleanup(hung.Close)
-	t.Cleanup(func() { close(release) })
-
-	stream := &sealedLog{}
-	telemetry, stop, err := setup(context.Background(), Config{
-		ServiceName:    "obs-test",
-		TracesEndpoint: hung.URL + "/v1/traces",
-	}, stream)
-	if err != nil {
-		t.Fatalf("setup: %v", err)
+	tests := []struct {
+		name     string
+		deadline time.Duration
+	}{
+		{name: "deadline ahead", deadline: 500 * time.Millisecond},
+		// The caller has spent its whole deadline on the requests in flight,
+		// which is where CI caught the line after the last one.
+		{name: "deadline already passed", deadline: 0},
 	}
-	request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
-	handler := telemetry.Middleware("GET /", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	handler.ServeHTTP(httptest.NewRecorder(), request)
 
-	ctx, cancel := context.WithTimeout(context.Background(), deadline)
-	defer cancel()
-	if err := stop(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("stop = %v, want context.DeadlineExceeded", err)
-	}
-	// The process writes its last line here.
-	written := stream.seal()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// The Collector holds the request until the stop has returned:
+			// the export then ends and reports that it was cancelled, with
+			// the last line of the process already written.
+			release := make(chan struct{})
+			hung := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				// The server notices a dropped connection only after the
+				// request body has been read.
+				_, _ = io.Copy(io.Discard, r.Body)
+				<-release
+			}))
+			t.Cleanup(hung.Close)
 
-	// Time for the export that was cancelled to be reported.
-	time.Sleep(deadline)
+			// The export that is given up on runs on from here, and must be
+			// gone before the test judges what was written.
+			startedBefore := goleak.IgnoreCurrent()
 
-	if after := stream.afterSeal(); after != "" {
-		t.Errorf("written after the stop returned:\n%s", after)
-	}
-	// The export was given up on, so the SDK had something to report: its
-	// line belongs before the last line of the process, not nowhere.
-	if !strings.Contains(written, "telemetry error") {
-		t.Errorf("the stop wrote:\n%s\nwant the export it gave up on reported in a line of its own", written)
+			stream := &sealedLog{}
+			telemetry, stop, err := setup(context.Background(), Config{
+				ServiceName:    "obs-test",
+				TracesEndpoint: hung.URL + "/v1/traces",
+			}, stream)
+			if err != nil {
+				t.Fatalf("setup: %v", err)
+			}
+			request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
+			handler := telemetry.Middleware("GET /", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+			handler.ServeHTTP(httptest.NewRecorder(), request)
+
+			ctx, cancel := context.WithTimeout(context.Background(), tt.deadline)
+			defer cancel()
+			if err := stop(ctx); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("stop = %v, want context.DeadlineExceeded", err)
+			}
+			// The process writes its last line here.
+			stream.seal()
+
+			// The Collector lets the export go, and the telemetry reports
+			// what became of it. Waiting for its goroutines to end waits for
+			// every line it still had to write.
+			close(release)
+			goleak.VerifyNone(t, startedBefore)
+
+			// What the SDK reports once the service has stopped reaches the
+			// same handler, whether the export, a span or the provider
+			// itself is what failed.
+			otel.Handle(errors.New("an export reported after the stop"))
+
+			if after := stream.afterSeal(); after != "" {
+				t.Errorf("written after the stop returned:\n%s", after)
+			}
+		})
 	}
 }
 
@@ -309,8 +326,8 @@ func (l *sealedLog) afterSeal() string {
 	return l.after.String()
 }
 
-// An error the SDK reports once the telemetry has stopped is counted instead
-// of written: the lines of the process have ended.
+// An error the SDK reports once the telemetry has stopped is dropped: the
+// lines of the process have ended.
 func TestErrorHandlerStopsWriting(t *testing.T) {
 	var written strings.Builder
 	handler := &errorHandler{logger: newLogger(&written)}
@@ -324,9 +341,6 @@ func TestErrorHandlerStopsWriting(t *testing.T) {
 	}
 	if strings.Contains(written.String(), "after the telemetry stopped") {
 		t.Errorf("the handler wrote %q, want nothing after the close", written.String())
-	}
-	if count := handler.errorsAfterClose(); count != 1 {
-		t.Errorf("errors counted after the close = %d, want 1", count)
 	}
 }
 
