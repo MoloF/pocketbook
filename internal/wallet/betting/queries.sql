@@ -72,7 +72,7 @@ VALUES (sqlc.arg(bet_id), sqlc.arg(selection_id), sqlc.arg(odds), sqlc.arg(odds_
 -- name: GetBet :one
 SELECT b.id, b.player_id, b.currency, b.stake, b.accepted_at, b.settled_at, b.voided_at,
        coalesce(b.outcome, '')::text AS outcome, coalesce(b.result_version, 0)::bigint AS result_version,
-       coalesce(b.payout, 0)::numeric AS payout,
+       coalesce(b.payout, 0)::numeric AS payout, b.manual_settlement_at,
        s.selection_id, s.odds, s.odds_version
 FROM bet.bets AS b
 JOIN bet.bet_selections AS s ON s.bet_id = b.id
@@ -81,16 +81,21 @@ WHERE b.id = sqlc.arg(id)
   AND (sqlc.narg(player_id)::uuid IS NULL OR b.player_id = sqlc.narg(player_id)::uuid);
 
 -- One page of the bets of a player, the newest first, after the last bet of
--- the page before: by the index bets_player_newest_idx.
+-- the page before, accepted at accepted_from or later: by the index
+-- bets_player_newest_idx. The end of the period is where the first page
+-- starts. A status, when one is named, is a filter on the few bets of the
+-- player.
 -- name: ListPlayerBets :many
 SELECT b.id, b.player_id, b.currency, b.stake, b.accepted_at, b.settled_at, b.voided_at,
        coalesce(b.outcome, '')::text AS outcome, coalesce(b.result_version, 0)::bigint AS result_version,
-       coalesce(b.payout, 0)::numeric AS payout,
+       coalesce(b.payout, 0)::numeric AS payout, b.manual_settlement_at,
        s.selection_id, s.odds, s.odds_version
 FROM bet.bets AS b
 JOIN bet.bet_selections AS s ON s.bet_id = b.id
 WHERE b.brand_id = sqlc.arg(brand_id)
   AND b.player_id = sqlc.arg(player_id)
+  AND (sqlc.narg(status)::text IS NULL OR b.status = sqlc.narg(status)::text)
+  AND b.accepted_at >= sqlc.arg(accepted_from)::timestamptz
   AND (b.accepted_at, b.id) < (sqlc.arg(after_accepted_at)::timestamptz, sqlc.arg(after_id)::uuid)
 ORDER BY b.accepted_at DESC, b.id DESC
 LIMIT sqlc.arg(page_size);
@@ -99,11 +104,29 @@ LIMIT sqlc.arg(page_size);
 -- name: ListBrandBets :many
 SELECT b.id, b.player_id, b.currency, b.stake, b.accepted_at, b.settled_at, b.voided_at,
        coalesce(b.outcome, '')::text AS outcome, coalesce(b.result_version, 0)::bigint AS result_version,
-       coalesce(b.payout, 0)::numeric AS payout,
+       coalesce(b.payout, 0)::numeric AS payout, b.manual_settlement_at,
        s.selection_id, s.odds, s.odds_version
 FROM bet.bets AS b
 JOIN bet.bet_selections AS s ON s.bet_id = b.id
 WHERE b.brand_id = sqlc.arg(brand_id)
+  AND b.accepted_at >= sqlc.arg(accepted_from)::timestamptz
+  AND (b.accepted_at, b.id) < (sqlc.arg(after_accepted_at)::timestamptz, sqlc.arg(after_id)::uuid)
+ORDER BY b.accepted_at DESC, b.id DESC
+LIMIT sqlc.arg(page_size);
+
+-- The bets of a brand in one status: by the index
+-- bets_brand_status_newest_idx, a query of its own so that the plan of the
+-- statement always has the status to go by.
+-- name: ListBrandBetsOfStatus :many
+SELECT b.id, b.player_id, b.currency, b.stake, b.accepted_at, b.settled_at, b.voided_at,
+       coalesce(b.outcome, '')::text AS outcome, coalesce(b.result_version, 0)::bigint AS result_version,
+       coalesce(b.payout, 0)::numeric AS payout, b.manual_settlement_at,
+       s.selection_id, s.odds, s.odds_version
+FROM bet.bets AS b
+JOIN bet.bet_selections AS s ON s.bet_id = b.id
+WHERE b.brand_id = sqlc.arg(brand_id)
+  AND b.status = sqlc.arg(status)
+  AND b.accepted_at >= sqlc.arg(accepted_from)::timestamptz
   AND (b.accepted_at, b.id) < (sqlc.arg(after_accepted_at)::timestamptz, sqlc.arg(after_id)::uuid)
 ORDER BY b.accepted_at DESC, b.id DESC
 LIMIT sqlc.arg(page_size);
@@ -141,7 +164,7 @@ WHERE bet.player_projection.version < EXCLUDED.version;
 SELECT b.id, b.brand_id, b.player_id, b.currency, b.stake, b.accepted_at, b.settled_at, b.voided_at,
        coalesce(b.outcome, '')::text AS outcome, coalesce(b.result_version, 0)::bigint AS result_version,
        coalesce(b.payout, 0)::numeric AS payout, b.version,
-       (b.manual_settlement_at IS NOT NULL)::bool AS settled_by_hand,
+       (b.manual_settlement_at IS NOT NULL)::bool AS settled_by_hand, b.manual_settlement_at,
        s.selection_id, s.odds, s.odds_version
 FROM bet.bets AS b
 JOIN bet.bet_selections AS s ON s.bet_id = b.id
@@ -150,7 +173,8 @@ FOR NO KEY UPDATE OF b;
 
 -- The first settlement of a bet: the latch settled_at with the result it is
 -- settled by, and the next version of the bet. No row comes back when the
--- bet is settled or voided already.
+-- bet is settled, settled by hand or voided already: the second line behind
+-- the check under the lock of the bet.
 -- name: SettleBet :one
 UPDATE bet.bets
 SET settled_at     = now(),
@@ -161,12 +185,14 @@ SET settled_at     = now(),
     version        = version + 1
 WHERE id = sqlc.arg(id)
   AND settled_at IS NULL
+  AND manual_settlement_at IS NULL
   AND voided_at IS NULL
 RETURNING version, settled_at;
 
 -- A later version of the result of a settled bet: the latch stays, the
 -- result changes. No row comes back for a version that is not newer than
--- the one applied, or for a voided bet.
+-- the one applied, for a bet settled by hand, whose result the hand keeps,
+-- or for a voided bet.
 -- name: ResettleBet :one
 UPDATE bet.bets
 SET outcome        = sqlc.arg(outcome)::text,
@@ -175,6 +201,7 @@ SET outcome        = sqlc.arg(outcome)::text,
     version        = version + 1
 WHERE id = sqlc.arg(id)
   AND settled_at IS NOT NULL
+  AND manual_settlement_at IS NULL
   AND voided_at IS NULL
   AND result_version < sqlc.arg(result_version)::bigint
 RETURNING version;
@@ -189,3 +216,92 @@ SET voided_at = now(),
 WHERE id = sqlc.arg(id)
   AND voided_at IS NULL
 RETURNING version, voided_at;
+
+-- The settlement by hand of a bet (DEC-100168): the latch
+-- manual_settlement_at, the latch settled_at when the bet had no settlement
+-- yet, the outcome and the payout of the hand, and the next version of the
+-- bet. The version of the result stays that of the last result applied, 0
+-- when there was none. No row comes back for a bet settled by hand or
+-- voided already.
+-- name: SettleBetManually :one
+UPDATE bet.bets
+SET manual_settlement_at = now(),
+    settled_at           = coalesce(settled_at, now()),
+    status               = sqlc.arg(status),
+    outcome              = sqlc.arg(outcome)::text,
+    result_version       = coalesce(result_version, 0),
+    payout               = sqlc.arg(payout)::numeric,
+    version              = version + 1
+WHERE id = sqlc.arg(id)
+  AND manual_settlement_at IS NULL
+  AND voided_at IS NULL
+RETURNING version, settled_at, manual_settlement_at;
+
+-- The currency of a brand a bet or a deposit is checked against, by the
+-- keys of the two tables and without a lock: a change of the settings
+-- committed meanwhile is read by the next request. No row comes back for a
+-- brand without settings; listed is false for a currency the brand has not
+-- listed.
+-- name: FindBrandCurrency :one
+SELECT (c.currency IS NOT NULL)::bool AS listed,
+       coalesce(c.decimals, 0)::int AS decimals,
+       coalesce(c.stake_min, 0)::numeric AS stake_min,
+       coalesce(c.stake_max, 0)::numeric AS stake_max,
+       coalesce(c.enabled, false)::bool AS enabled
+FROM wallet.brands AS b
+LEFT JOIN wallet.brand_currencies AS c ON c.brand_id = b.id AND c.currency = sqlc.arg(currency)
+WHERE b.id = sqlc.arg(brand_id);
+
+-- name: GetBrand :one
+SELECT id, name, domain, region, locale, theme, operator, license, accept_higher_odds, version
+FROM wallet.brands
+WHERE id = sqlc.arg(id);
+
+-- The brand of a domain, the case aside: by the index brands_domain_unique.
+-- name: GetBrandByDomain :one
+SELECT id, name, domain, region, locale, theme, operator, license, accept_higher_odds, version
+FROM wallet.brands
+WHERE lower(domain) = lower(sqlc.arg(domain)::text);
+
+-- name: ListBrandCurrencies :many
+SELECT currency, decimals::int AS decimals, stake_min, stake_max, enabled, is_default
+FROM wallet.brand_currencies
+WHERE brand_id = sqlc.arg(brand_id)
+ORDER BY currency;
+
+-- The first settings of a brand, at version 1. No row is inserted when the
+-- brand has settings already: the caller read a version that is gone. A
+-- domain another brand has is an error of the unique index of the domain.
+-- name: InsertBrand :execrows
+INSERT INTO wallet.brands (id, name, domain, region, locale, theme, operator, license, accept_higher_odds, version)
+VALUES (sqlc.arg(id), sqlc.arg(name), sqlc.arg(domain), sqlc.arg(region), sqlc.arg(locale), sqlc.arg(theme),
+        sqlc.arg(operator), sqlc.arg(license), sqlc.arg(accept_higher_odds), 1)
+ON CONFLICT (id) DO NOTHING;
+
+-- The settings of a brand from the version the caller read to the next
+-- one. No row changes when that version is not the current one.
+-- name: UpdateBrand :execrows
+UPDATE wallet.brands
+SET name               = sqlc.arg(name),
+    domain             = sqlc.arg(domain),
+    region             = sqlc.arg(region),
+    locale             = sqlc.arg(locale),
+    theme              = sqlc.arg(theme),
+    operator           = sqlc.arg(operator),
+    license            = sqlc.arg(license),
+    accept_higher_odds = sqlc.arg(accept_higher_odds),
+    version            = version + 1,
+    updated_at         = now()
+WHERE id = sqlc.arg(id)
+  AND version = sqlc.arg(version);
+
+-- The currencies of a brand are written whole with every change of its
+-- settings: the old ones go, under the lock the change of the brand holds.
+-- name: DeleteBrandCurrencies :exec
+DELETE FROM wallet.brand_currencies
+WHERE brand_id = sqlc.arg(brand_id);
+
+-- name: InsertBrandCurrency :exec
+INSERT INTO wallet.brand_currencies (brand_id, currency, decimals, stake_min, stake_max, enabled, is_default)
+VALUES (sqlc.arg(brand_id), sqlc.arg(currency), sqlc.arg(decimals)::smallint, sqlc.arg(stake_min), sqlc.arg(stake_max),
+        sqlc.arg(enabled), sqlc.arg(is_default));

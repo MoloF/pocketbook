@@ -51,6 +51,9 @@ type placeRequest struct {
 	selection Selection
 	stake     money.Amount
 	currency  string
+	// refuseHigher refuses the bet when the odds of the line rose above the
+	// requested ones (DEC-100167).
+	refuseHigher bool
 }
 
 // PlaceBet takes a bet (MEC-BET-PLACEMENT). The key of the request, the bet,
@@ -102,6 +105,9 @@ func (s *Server) PlaceBet(ctx context.Context, req *walletv1.PlaceBetRequest) (*
 		return nil, status.Error(codes.FailedPrecondition, "IDEMPOTENCY_KEY_REUSED: the idempotency key was used for another request")
 	case errors.Is(err, idem.ErrBusy):
 		return nil, status.Error(codes.Aborted, "a request with this idempotency key is still running: try again")
+	case isStatus(err):
+		// The currency of the brand refused the request: nothing is stored.
+		return nil, err
 	case err != nil:
 		return nil, s.internal(ctx, "PlaceBet", err)
 	}
@@ -130,6 +136,14 @@ func (s *Server) place(ctx context.Context, tx pgx.Tx, r placeRequest) (*walletv
 		return nil, errKeyUsedUp
 	}
 
+	// The currency of the brand, by its key and without a lock: a currency
+	// the brand has not enabled, or a stake with more digits than it has,
+	// is a request that cannot be read, and the transaction rolls back.
+	rule, err := s.currencyRuleOf(ctx, tx, r.brandID, r.currency, r.stake)
+	if err != nil {
+		return nil, err
+	}
+
 	// The player, from the projection, without a lock.
 	player, err := queries.FindPlayer(ctx, tx, r.playerID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -141,12 +155,14 @@ func (s *Server) place(ctx context.Context, tx pgx.Tx, r placeRequest) (*walletv
 	if player.Deleted || playerStatus(player.Status) != playerActive || player.BrandID != r.brandID {
 		return rejected(walletv1.PlaceBetRejectionCode_PLACE_BET_REJECTION_CODE_PLAYER_BLOCKED, money.Amount{}), nil
 	}
-	if r.stake.Cmp(s.cfg.StakeMin) < 0 || r.stake.Cmp(s.cfg.StakeMax) > 0 {
+	// The bounds of the currency of the brand, those of the configuration
+	// for a brand without settings.
+	if r.stake.Cmp(rule.stakeMin) < 0 || r.stake.Cmp(rule.stakeMax) > 0 {
 		return rejected(walletv1.PlaceBetRejectionCode_PLACE_BET_REJECTION_CODE_LIMIT_EXCEEDED, money.Amount{}), nil
 	}
 
 	// The line, from memory.
-	if code, current := s.line.check(r.selection.ID, r.selection.Odds); code != walletv1.PlaceBetRejectionCode_PLACE_BET_REJECTION_CODE_UNSPECIFIED {
+	if code, current := s.line.check(r.selection.ID, r.selection.Odds, r.refuseHigher); code != walletv1.PlaceBetRejectionCode_PLACE_BET_REJECTION_CODE_UNSPECIFIED {
 		return rejected(code, current), nil
 	}
 
@@ -391,6 +407,7 @@ func (s *Server) parsePlaceBet(req *walletv1.PlaceBetRequest) (placeRequest, err
 	if r.stake, err = money.Parse(req.GetStake()); err != nil {
 		return placeRequest{}, invalid("stake %q is not a decimal number", req.GetStake())
 	}
+	r.refuseHigher = req.GetRefuseHigherOdds()
 	return r, nil
 }
 
@@ -408,13 +425,30 @@ func mustAmount(s string) money.Amount {
 }
 
 // hash is what tells this request from another one with the same key. The
-// amounts are taken as numbers, so "10.50" and "10.5" are one request.
+// amounts are taken as numbers, so "10.50" and "10.5" are one request. The
+// flag refuse_higher_odds is a field of the hash only when it is set: a
+// request without it has the hash it had before the flag was added, and a
+// key stored then still answers its repeat.
 func (r placeRequest) hash() idem.Hash {
-	return idem.HashOf(
+	fields := []string{
 		r.selection.ID.String(),
 		r.selection.Odds.String(),
 		strconv.FormatInt(r.selection.OddsVersion, 10),
 		r.stake.String(),
 		r.currency,
-	)
+	}
+	if r.refuseHigher {
+		fields = append(fields, "refuse_higher_odds")
+	}
+	return idem.HashOf(fields...)
+}
+
+// isStatus reports whether err is a status of gRPC: an answer a step chose,
+// passed on as it is.
+func isStatus(err error) bool {
+	if err == nil {
+		return false
+	}
+	_, ok := status.FromError(err)
+	return ok
 }

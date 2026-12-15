@@ -783,6 +783,8 @@ func TestTheTableOfTheRoutesIsTheMux(t *testing.T) {
 		"POST /session": kindOpen, "POST /session/refresh": kindOpen, "DELETE /session": kindOpen, "GET /session": kindToken,
 		"GET /staff/login": kindOpen, "GET /staff/callback": kindOpen, "POST /realtime/guest-ticket": kindOpen,
 		"GET /catalog/events": kindOptional, "GET /catalog/events/{id}": kindOptional, "GET /catalog/selections": kindOptional,
+		"GET /brands/by-domain/{domain}": kindOpen, "GET /admin/brand": kindToken, "PUT /admin/brand": kindToken,
+		"POST /admin/bets/{id}/settle": kindToken, "GET /entries": kindToken, "GET /admin/players": kindToken, "POST /admin/players/search": kindToken,
 	} {
 		if kinds[pattern] != want {
 			t.Errorf("%s is of kind %q, want %q", pattern, kinds[pattern], want)

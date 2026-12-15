@@ -200,7 +200,8 @@ func TestTheChecksOfAnOpenRouteRunInTheirOrder(t *testing.T) {
 }
 
 // The table "role -> operations" of MEC-BFF for the routes of RM-0007, the
-// void of RM-0009, the profile of RM-0010 and the session of stage 11:
+// void of RM-0009, the profile of RM-0010, the session and the back-office
+// of stage 11:
 // every route with a token, every role, allowed or 403. Every staff role
 // reads the bets of its brand (DEC-100173), and every valid token reads
 // its session.
@@ -228,6 +229,15 @@ func TestEveryRoleGetsTheRightsOfItsRow(t *testing.T) {
 		{req: request{method: http.MethodPut, path: "/me/limits", body: `{"daily_stake":"150"}`}, allowed: []string{"player"}},
 		{req: request{method: http.MethodPost, path: "/me/kyc", body: `{"document_number":"A1"}`}, allowed: []string{"player"}},
 		{req: request{method: http.MethodGet, path: "/session"}, allowed: []string{"player", "support", "finance", "admin"}},
+		// Stage 11, the back-office (DEC-100173): the staff reads, finance
+		// and admin settle by hand, admin alone edits the brand; a player
+		// reads the entries of its own bets.
+		{req: request{method: http.MethodPost, path: "/admin/bets/" + uuid.Must(uuid.NewV7()).String() + "/settle", body: `{"outcome":"win"}`}, allowed: []string{"finance", "admin"}},
+		{req: request{method: http.MethodGet, path: "/entries?bet_id=" + uuid.Must(uuid.NewV7()).String()}, allowed: []string{"player", "support", "finance", "admin"}},
+		{req: request{method: http.MethodGet, path: "/admin/players"}, allowed: []string{"support", "finance", "admin"}},
+		{req: request{method: http.MethodPost, path: "/admin/players/search", body: `{"email":"a@example.test"}`}, allowed: []string{"support", "finance", "admin"}},
+		{req: request{method: http.MethodGet, path: "/admin/brand"}, allowed: []string{"support", "finance", "admin"}},
+		{req: request{method: http.MethodPut, path: "/admin/brand", body: `{"name":"Brand A"}`}, allowed: []string{"admin"}},
 	}
 	b.wallet.answer("PlaceBet", &walletv1.PlaceBetResponse{Result: &walletv1.PlaceBetResponse_Accepted{Accepted: &walletv1.PlaceBetAccepted{}}}, nil)
 	for _, route := range routes {

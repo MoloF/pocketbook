@@ -225,8 +225,9 @@ func (l *Line) lagOf(progress *partitionProgress) time.Duration {
 
 // check checks a bet on the selection at the odds against the copy. It
 // returns the code of the refusal and, with ODDS_CHANGED, the odds of the
-// selection now; UNSPECIFIED when the bet passes.
-func (l *Line) check(selectionID uuid.UUID, odds money.Amount) (walletv1.PlaceBetRejectionCode, money.Amount) {
+// selection now; UNSPECIFIED when the bet passes. refuseHigher refuses odds
+// of the line above the requested ones too (DEC-100167).
+func (l *Line) check(selectionID uuid.UUID, odds money.Amount, refuseHigher bool) (walletv1.PlaceBetRejectionCode, money.Amount) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	state, found := l.selections[selectionID]
@@ -238,8 +239,9 @@ func (l *Line) check(selectionID uuid.UUID, odds money.Amount) (walletv1.PlaceBe
 	case l.lagOf(l.partitions[state.partition]) > l.staleAfter:
 		return walletv1.PlaceBetRejectionCode_PLACE_BET_REJECTION_CODE_LINE_STALE, money.Amount{}
 	// The bet is taken when the odds now are not below the ones the client
-	// saw, and is fixed at those.
-	case state.odds.Cmp(odds) < 0:
+	// saw, and is fixed at those; with refuseHigher, only when they are the
+	// same.
+	case state.odds.Cmp(odds) < 0, refuseHigher && state.odds.Cmp(odds) > 0:
 		return walletv1.PlaceBetRejectionCode_PLACE_BET_REJECTION_CODE_ODDS_CHANGED, state.odds
 	}
 	return walletv1.PlaceBetRejectionCode_PLACE_BET_REJECTION_CODE_UNSPECIFIED, money.Amount{}

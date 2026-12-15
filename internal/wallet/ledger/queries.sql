@@ -149,3 +149,72 @@ FROM (
   GROUP BY a.currency
   HAVING sum(e.amount) <> 0
 ) AS unbalanced;
+
+-- The operations of a bet whose entries lie on the accounts of its player
+-- in the brand, the cash, the hold and the debt, the newest first, after the
+-- last one of the page before: the ids are UUID v7, made in the order of
+-- time. Found by the index of the operations of a bet, a handful of them. An
+-- operation that moved nothing for the player, a resettlement that changed
+-- no payout, has no entry there and is left out.
+-- name: ListBetOperations :many
+SELECT DISTINCT t.id, t.kind, t.bet_id, t.idempotency_key, t.created_at
+FROM wallet.ledger_tx AS t
+JOIN wallet.ledger_entries AS e ON e.tx_id = t.id
+JOIN wallet.accounts AS a ON a.id = e.account_id
+WHERE t.bet_id = sqlc.arg(bet_id)
+  AND a.brand_id = sqlc.arg(brand_id)
+  AND a.owner_id = sqlc.arg(owner_id)
+  AND a.kind IN ('cash', 'hold', 'debt')
+  AND t.id < sqlc.arg(after_id)::uuid
+ORDER BY t.id DESC
+LIMIT sqlc.arg(page_size);
+
+-- A page of the operations of a player of the brand, the newest first, by
+-- its accounts, the cash, the hold and the debt in every currency, a few at
+-- the most. Each account gives the first page_size of its own entries after
+-- the last operation of the page before, read backwards from the index
+-- ledger_entries_account_tx_idx, so no account is read past a page whatever
+-- its history; the union of them, an operation counted once, is cut to the
+-- page.
+--
+-- The page is right only while an operation writes one entry at the most
+-- on each account of a player: then the first page_size entries of an
+-- account are page_size operations, and every operation of the page is
+-- among the entries read. An operation with two entries on one account
+-- would take two places of that account, and a newer operation of the
+-- player could fall out of the page unseen. Every operation of the ledger
+-- keeps to it, and TestAnOperationWritesOneEntryAnAccountOfAPlayer fails
+-- for one that does not, a new kind of operation included.
+-- name: ListPlayerOperations :many
+SELECT t.id, t.kind, t.bet_id, t.idempotency_key, t.created_at
+FROM (
+  SELECT DISTINCT page.tx_id
+  FROM wallet.accounts AS a
+  CROSS JOIN LATERAL (
+    SELECT e.tx_id
+    FROM wallet.ledger_entries AS e
+    WHERE e.account_id = a.id
+      AND e.tx_id < sqlc.arg(after_id)::uuid
+    ORDER BY e.tx_id DESC
+    LIMIT sqlc.arg(page_size)
+  ) AS page
+  WHERE a.brand_id = sqlc.arg(brand_id)
+    AND a.owner_id = sqlc.arg(owner_id)
+    AND a.kind IN ('cash', 'hold', 'debt')
+  ORDER BY page.tx_id DESC
+  LIMIT sqlc.arg(page_size)
+) AS ids
+JOIN wallet.ledger_tx AS t ON t.id = ids.tx_id
+ORDER BY t.id DESC;
+
+-- The entries of the operations on the accounts of a player of a brand,
+-- the cash, the hold and the debt, in the order they were inserted.
+-- name: ListOwnerEntries :many
+SELECT e.tx_id, a.kind, a.currency, e.amount
+FROM wallet.ledger_entries AS e
+JOIN wallet.accounts AS a ON a.id = e.account_id
+WHERE e.tx_id = ANY(sqlc.arg(tx_ids)::uuid[])
+  AND a.brand_id = sqlc.arg(brand_id)
+  AND a.owner_id = sqlc.arg(owner_id)
+  AND a.kind IN ('cash', 'hold', 'debt')
+ORDER BY e.id;

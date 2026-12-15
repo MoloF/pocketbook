@@ -120,11 +120,11 @@ func TestLineStatesInAnyOrderGiveOneState(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		code, _ := line.check(selection, money.Amount{})
+		code, _ := line.check(selection, money.Amount{}, false)
 		if code.String() != "PLACE_BET_REJECTION_CODE_UNSPECIFIED" {
 			t.Fatalf("round %d: a bet on the selection is refused with %s, want it open at version 3", round, code)
 		}
-		if code, current := line.check(selection, mustAmount("2")); current.String() != "1.9" {
+		if code, current := line.check(selection, mustAmount("2"), false); current.String() != "1.9" {
 			t.Fatalf("round %d: a bet at 2 = %s with the odds %s now, want ODDS_CHANGED with 1.9", round, code, current)
 		}
 	}

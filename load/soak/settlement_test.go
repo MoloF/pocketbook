@@ -197,7 +197,7 @@ func TestMeasureSettlement(t *testing.T) {
 			if tt.results != nil {
 				results = tt.results
 			}
-			m := measureSettlement(threeBets, results, rows, applied)
+			m := measureSettlement(threeBets, results, rows, applied, nil)
 			if got := [3]int{m.UnsettledEnd, m.MoneyMismatches, m.StaleApplied}; got != tt.want {
 				t.Errorf("unsettled, mismatches, stale = %v, want %v (first problem: %s)", got, tt.want, m.FirstProblem)
 			}
@@ -326,7 +326,7 @@ func TestReadBetRowsReadsTheMoneyOfTheLedger(t *testing.T) {
 				{At: settlementAt.Add(10 * time.Second), Bet: a.String(), ResultVersion: 2},
 				{At: settlementAt.Add(10 * time.Second), Bet: b.String(), ResultVersion: 2},
 			}
-			m := measureSettlement(placed, twoVersions, rows, applied)
+			m := measureSettlement(placed, twoVersions, rows, applied, nil)
 			if m.MoneyMismatches != tt.wantMismatches || m.UnsettledEnd != 0 || m.StaleApplied != 0 {
 				t.Errorf("unsettled, mismatches, stale = %d, %d, %d; want 0, %d, 0 (first problem: %s)",
 					m.UnsettledEnd, m.MoneyMismatches, m.StaleApplied, tt.wantMismatches, m.FirstProblem)
@@ -345,7 +345,7 @@ func TestReadBetRowsReadsTheMoneyOfTheLedger(t *testing.T) {
 // result to that of its BetSettlementApplied, and the versions of results
 // are counted.
 func TestSettlementLatencyAndResults(t *testing.T) {
-	m := measureSettlement(threeBets, twoVersions, wellSettled(), wellApplied())
+	m := measureSettlement(threeBets, twoVersions, wellSettled(), wellApplied(), nil)
 	if m.Results != 2 || m.Corrections != 1 {
 		t.Errorf("results %d, corrections %d; want 2 and 1", m.Results, m.Corrections)
 	}
@@ -380,7 +380,7 @@ func TestPayoutOf(t *testing.T) {
 // A run that did not reach a rule of the settlement fails, whatever its
 // budgets say.
 func TestSettlementFailures(t *testing.T) {
-	reached := settlementMeasured{Resettled: 3, VoidedBefore: 1, VoidedAfter: 1}
+	reached := settlementMeasured{Resettled: 3, VoidedBefore: 1, VoidedAfter: 1, ManualBefore: 1, ManualAfter: 1}
 	if got := reached.failures(); len(got) != 0 {
 		t.Errorf("failures = %v, want none", got)
 	}
@@ -392,6 +392,8 @@ func TestSettlementFailures(t *testing.T) {
 		{name: "no resettlement", change: func(m *settlementMeasured) { m.Resettled = 0 }, want: "no bet was settled again"},
 		{name: "no void before a settlement", change: func(m *settlementMeasured) { m.VoidedBefore = 0 }, want: "no bet was voided before its settlement"},
 		{name: "no void after a settlement", change: func(m *settlementMeasured) { m.VoidedAfter = 0 }, want: "no bet was voided after its settlement"},
+		{name: "no settlement by hand before a result", change: func(m *settlementMeasured) { m.ManualBefore = 0 }, want: "no bet was settled by hand before its result"},
+		{name: "no settlement by hand after a result", change: func(m *settlementMeasured) { m.ManualAfter = 0 }, want: "no bet was settled by hand after its result"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			m := reached
@@ -464,8 +466,24 @@ kafka_consumer_lag{group="wallet-settlement",partition="1",topic="settlement.eve
 // the bets.
 type fakeVoids struct {
 	walletv1.WalletServiceClient
-	mu     sync.Mutex
-	voided []string
+	mu      sync.Mutex
+	voided  []string
+	byHand  []string
+	outcome []commonv1.Outcome
+}
+
+func (f *fakeVoids) SettleBetManually(_ context.Context, in *walletv1.SettleBetManuallyRequest, _ ...grpc.CallOption) (*walletv1.SettleBetManuallyResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.byHand = append(f.byHand, in.GetBetId())
+	f.outcome = append(f.outcome, in.GetOutcome())
+	return &walletv1.SettleBetManuallyResponse{}, nil
+}
+
+func (f *fakeVoids) settledByHand() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string{}, f.byHand...)
 }
 
 func (f *fakeVoids) VoidBet(_ context.Context, in *walletv1.VoidBetRequest, _ ...grpc.CallOption) (*walletv1.VoidBetResponse, error) {
@@ -482,7 +500,9 @@ func (f *fakeVoids) bets() []string {
 }
 
 // Of every hundred bets accepted, the fiftieth is voided at once and the
-// hundredth once its settlement is applied, and not before.
+// hundredth once its settlement is applied, and not before; the
+// twenty-fifth is settled by hand at once and the seventy-fifth once its
+// settlement is applied, the outcomes in turn.
 func TestVoidsBeforeAndAfterTheSettlement(t *testing.T) {
 	tally := newBetTally()
 	tally.mu.Lock()
@@ -516,13 +536,89 @@ func TestVoidsBeforeAndAfterTheSettlement(t *testing.T) {
 		}
 	}
 	waitFor([]string{betName(50), betName(150)})
+	waitForHand := func(want []string) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for !reflect.DeepEqual(api.settledByHand(), want) {
+			if time.Now().After(deadline) {
+				t.Fatalf("settled by hand %v, want %v", api.settledByHand(), want)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	waitForHand([]string{betName(25), betName(125)})
 
 	events.mu.Lock()
 	events.settled[betName(100)] = true
+	events.settled[betName(75)] = true
 	events.mu.Unlock()
 	waitFor([]string{betName(50), betName(150), betName(100)})
+	waitForHand([]string{betName(25), betName(125), betName(75)})
 	if got := v.failures(); got != nil {
 		t.Errorf("failures = %v, want none", got)
+	}
+	want := map[string]commonv1.Outcome{betName(25): win, betName(125): lose, betName(75): void}
+	if got := v.settledByHand(); !reflect.DeepEqual(got, want) {
+		t.Errorf("the outcomes by hand are %v, want %v", got, want)
+	}
+}
+
+// A bet settled by hand through BFF keeps the latch and the outcome of the
+// hand, whatever result came after, and its money is the payout of that
+// outcome; it counts before or after its result by the version it keeps.
+func TestMeasureSettlementByHand(t *testing.T) {
+	byHand := map[string]commonv1.Outcome{"bet-a": void, "bet-b": lose}
+	for _, tt := range []struct {
+		name        string
+		rows        func(map[string]betRow)
+		want        [2]int
+		wantProblem string
+		wantHand    [2]int
+	}{
+		{name: "both kept by hand", wantHand: [2]int{1, 1}},
+		{
+			name: "the latch is not set",
+			rows: func(r map[string]betRow) {
+				r["bet-a"] = betRow{Status: "settled", Settled: true, ResultVersion: 2, Payout: "0", Moved: "0", Outcome: "lose"}
+			},
+			want:        [2]int{1, 0},
+			wantProblem: "the bet bet-a, settled by hand void, is settled with the outcome \"lose\", by hand false",
+			wantHand:    [2]int{1, 0},
+		},
+		{
+			name: "money moved twice by hand",
+			rows: func(r map[string]betRow) {
+				r["bet-b"] = betRow{Status: "settled", Settled: true, ResultVersion: 0, Payout: "0", Moved: "-10", Manual: true, Outcome: "lose"}
+			},
+			want:        [2]int{0, 1},
+			wantProblem: "the bet bet-b, settled by hand lose, keeps the payout 0 and the ledger moved -10, want 0",
+			wantHand:    [2]int{1, 1},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rows := wellSettled()
+			// bet-a won 25 by version 1 and was settled by hand void after:
+			// 15 went back. bet-b was settled by hand lose before any result.
+			rows["bet-a"] = betRow{Status: "settled", Settled: true, ResultVersion: 1, Payout: "10", Moved: "10", Manual: true, Outcome: "void"}
+			rows["bet-b"] = betRow{Status: "settled", Settled: true, ResultVersion: 0, Payout: "0", Moved: "0", Manual: true, Outcome: "lose"}
+			if tt.rows != nil {
+				tt.rows(rows)
+			}
+			applied := append(wellApplied(), appliedRecord{At: settlementAt.Add(time.Minute), Bet: "bet-a", ResultVersion: 1, Manual: true})
+			m := measureSettlement(threeBets, twoVersions, rows, applied, byHand)
+			if got := [2]int{m.UnsettledEnd, m.MoneyMismatches}; got != tt.want {
+				t.Errorf("unsettled, mismatches = %v, want %v (first problem: %s)", got, tt.want, m.FirstProblem)
+			}
+			if !strings.Contains(m.FirstProblem, tt.wantProblem) || (tt.wantProblem == "") != (m.FirstProblem == "") {
+				t.Errorf("first problem = %q, want %q", m.FirstProblem, tt.wantProblem)
+			}
+			if got := [2]int{m.ManualBefore, m.ManualAfter}; got != tt.wantHand {
+				t.Errorf("by hand before, after = %v, want %v", got, tt.wantHand)
+			}
+			if m.StaleApplied != 0 {
+				t.Errorf("stale applied %d, want 0: a settlement by hand carries an older version and is not judged by it", m.StaleApplied)
+			}
+		})
 	}
 }
 

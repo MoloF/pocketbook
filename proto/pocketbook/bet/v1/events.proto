@@ -30,7 +30,8 @@ message BetAccepted {
 }
 
 // BetSettlementApplied: wallet-service has applied a BetSettled of
-// settlement-service to the bet and moved the money.
+// settlement-service to the bet and moved the money, or a member of staff
+// settled the bet by hand (manual).
 message BetSettlementApplied {
   pocketbook.common.v1.Envelope envelope = 1;
   string bet_id = 2;
@@ -39,8 +40,13 @@ message BetSettlementApplied {
   // The meaning of payout is defined by the stage that writes the event
   // (RM-0009); no consumer relies on it before.
   string payout = 5;
-  // Version of the result that was applied.
+  // Version of the result that was applied. A settlement by hand applies
+  // none: it carries the version of the last result applied before it, 0
+  // when there was none.
   int64 result_version = 6;
+  // True for a settlement by hand (SettleBetManually): the results of the
+  // feed that come later are not applied to the bet.
+  bool manual = 7;
 }
 
 // BetVoided: the bet was returned with VoidBet.

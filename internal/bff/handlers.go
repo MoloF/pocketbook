@@ -7,11 +7,11 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	betv1 "github.com/MoloF/pocketbook/gen/pocketbook/bet/v1"
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
@@ -33,6 +33,9 @@ type placeBetBody struct {
 	} `json:"selections"`
 	Stake    string `json:"stake"`
 	Currency string `json:"currency"`
+	// RefuseHigherOdds refuses the bet when the odds rose above the
+	// requested ones too (DEC-100167); false by default.
+	RefuseHigherOdds bool `json:"refuse_higher_odds"`
 }
 
 // depositBody is the body of POST /deposits.
@@ -73,11 +76,12 @@ func (a *api) placeBet(w http.ResponseWriter, r *http.Request, who identity) {
 		return
 	}
 	request := &walletv1.PlaceBetRequest{
-		BrandId:        who.brandID,
-		PlayerId:       who.playerID,
-		IdempotencyKey: key,
-		Stake:          body.Stake,
-		Currency:       body.Currency,
+		BrandId:          who.brandID,
+		PlayerId:         who.playerID,
+		IdempotencyKey:   key,
+		Stake:            body.Stake,
+		Currency:         body.Currency,
+		RefuseHigherOdds: body.RefuseHigherOdds,
 	}
 	for _, s := range body.Selections {
 		request.Selections = append(request.Selections, &betv1.BetSelection{SelectionId: s.SelectionID, Odds: s.Odds, OddsVersion: s.OddsVersion})
@@ -99,20 +103,52 @@ func (a *api) placeBet(w http.ResponseWriter, r *http.Request, who identity) {
 	writeProto(w, http.StatusCreated, response.GetAccepted())
 }
 
+// betStatuses are the statuses GET /bets filters by, as the query names
+// them.
+var betStatuses = map[string]betv1.BetStatus{
+	"accepted": betv1.BetStatus_BET_STATUS_ACCEPTED,
+	"settled":  betv1.BetStatus_BET_STATUS_SETTLED,
+	"voided":   betv1.BetStatus_BET_STATUS_VOIDED,
+}
+
+// listBets is GET /bets: the bets of the player, or of the brand for a
+// member of staff, of one status with ?status=, accepted within ?from= and
+// before ?to=, both RFC 3339 times (DEC-100169).
 func (a *api) listBets(w http.ResponseWriter, r *http.Request, who identity) {
-	request := &walletv1.ListBetsRequest{BrandId: who.brandID, PageToken: r.URL.Query().Get("page_token")}
+	query := r.URL.Query()
+	request := &walletv1.ListBetsRequest{BrandId: who.brandID, PageToken: query.Get("page_token")}
 	// A member of staff reads the bets of the brand: the service takes an
 	// empty player for that (MEC-CONTRACTS).
 	if readsOwnOnly(who) {
 		request.PlayerId = who.playerID
 	}
-	if size := r.URL.Query().Get("page_size"); size != "" {
-		n, err := strconv.ParseInt(size, 10, 32)
-		if err != nil {
-			writeProblem(w, http.StatusBadRequest, codeBadRequest, "page_size is not a number")
+	size, ok := pageSize(w, query.Get("page_size"))
+	if !ok {
+		return
+	}
+	request.PageSize = size
+	if value := query.Get("status"); value != "" {
+		status, known := betStatuses[value]
+		if !known {
+			writeProblem(w, http.StatusBadRequest, codeBadRequest, "status must be accepted, settled or voided")
 			return
 		}
-		request.PageSize = int32(n)
+		request.Status = status
+	}
+	for _, bound := range []struct {
+		name string
+		into **timestamppb.Timestamp
+	}{{"from", &request.AcceptedFrom}, {"to", &request.AcceptedTo}} {
+		value := query.Get(bound.name)
+		if value == "" {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339, value)
+		if err != nil {
+			writeProblem(w, http.StatusBadRequest, codeBadRequest, bound.name+" is not an RFC 3339 time")
+			return
+		}
+		*bound.into = timestamppb.New(at)
 	}
 	response, err := a.wallet.ListBets(r.Context(), request)
 	if err != nil {
