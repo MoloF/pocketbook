@@ -230,7 +230,7 @@ func startWallet(ctx context.Context, t *testing.T, provider trace.TracerProvide
 		t.Fatal(err)
 	}
 	api, err := betting.NewServer(betting.Config{
-		Currencies: []string{"USD"}, StakeMin: stakeMin, StakeMax: stakeMax,
+		Currencies: []string{"USD", "EUR"}, StakeMin: stakeMin, StakeMax: stakeMax,
 		Keys: idem.DefaultConfig(), Topics: betting.DefaultTopics(),
 	}, pool, line, logger)
 	if err != nil {
@@ -258,6 +258,14 @@ func startWallet(ctx context.Context, t *testing.T, provider trace.TracerProvide
 // points BFF at a player-service and a realm of the test.
 func startBFF(ctx context.Context, t *testing.T, provider trace.TracerProvider, walletAddr, jwksURL string, changes ...func(*bff.Config)) string {
 	t.Helper()
+	url, _ := startBFFWithLog(ctx, t, provider, walletAddr, jwksURL, changes...)
+	return url
+}
+
+// startBFFWithLog is startBFF, and returns the log BFF writes besides: every
+// line of the run, for the checks of the canary (MEC-PII).
+func startBFFWithLog(ctx context.Context, t *testing.T, provider trace.TracerProvider, walletAddr, jwksURL string, changes ...func(*bff.Config)) (string, *processLog) {
+	t.Helper()
 	api, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -270,7 +278,7 @@ func startBFF(ctx context.Context, t *testing.T, provider trace.TracerProvider, 
 		HTTPAddr: api.Addr().String(), AdminAddr: admin.Addr().String(),
 		ShutdownTimeout: 10 * time.Second, Profile: "dev",
 		ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: time.Minute,
-		MaxHeaderBytes: 16384, MaxBodyBytes: 16384, MaxInFlight: 256, OpenMaxInFlight: 32,
+		MaxHeaderBytes: 16384, MaxBodyBytes: 16384, MaxInFlight: 256, OpenMaxInFlight: 32, OpenWalletMaxInFlight: 2,
 		IPRateLimitPerSecond: 1000, SigninFailuresMax: 5, SigninLockout: 15 * time.Minute,
 		Issuer: issuer, Audience: audience, JWKSURL: jwksURL, JWKSRefreshInterval: 5 * time.Minute, JWKSTimeout: 5 * time.Second,
 		WalletAddr: walletAddr, WalletTimeout: 5 * time.Second,
@@ -291,7 +299,8 @@ func startBFF(ctx context.Context, t *testing.T, provider trace.TracerProvider, 
 	}
 	runCtx, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- bff.Serve(runCtx, cfg, obs.New(io.Discard, provider), api, admin) }()
+	logs := &processLog{}
+	go func() { done <- bff.Serve(runCtx, cfg, obs.New(logs, provider), api, admin) }()
 	t.Cleanup(func() {
 		stop()
 		if err := <-done; err != nil {
@@ -308,7 +317,7 @@ func startBFF(ctx context.Context, t *testing.T, provider trace.TracerProvider, 
 		if response, err := http.DefaultClient.Do(request); err == nil {
 			_ = response.Body.Close()
 			if response.StatusCode == http.StatusOK {
-				return "http://" + api.Addr().String()
+				return "http://" + api.Addr().String(), logs
 			}
 		}
 		if time.Now().After(deadline) {

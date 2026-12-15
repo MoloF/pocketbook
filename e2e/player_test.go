@@ -63,6 +63,28 @@ type playerProcess struct {
 	admin, grpc, dsn string
 	cmd              *exec.Cmd
 	exited           chan struct{}
+	// logs is what the process wrote to its stdout and its stderr, across
+	// its restarts, for the checks of the canary (MEC-PII).
+	logs *processLog
+}
+
+// processLog keeps the output of a process: exec copies its stdout and its
+// stderr from goroutines of their own.
+type processLog struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (l *processLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.Write(p)
+}
+
+func (l *processLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.String()
 }
 
 // startPlayer starts player-service on the database of the test, as its own
@@ -88,7 +110,10 @@ func (p *playerProcess) start(t *testing.T) {
 		// Nothing listens there: the spans of the process go nowhere.
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:1/v1/traces",
 	)
-	p.cmd.Stdout, p.cmd.Stderr = io.Discard, io.Discard
+	if p.logs == nil {
+		p.logs = &processLog{}
+	}
+	p.cmd.Stdout, p.cmd.Stderr = p.logs, p.logs
 	if err := p.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -336,12 +361,14 @@ var playerTopics sync.Once
 // its relay and its projection of the players, player-service as a process,
 // BFF pointed at both and at a realm of the test.
 type playerChain struct {
-	ctx      context.Context
-	pool     *pgxpool.Pool
-	player   *playerProcess
-	realm    *testRealm
-	key      *rsa.PrivateKey
-	bffURL   string
+	ctx    context.Context
+	pool   *pgxpool.Pool
+	player *playerProcess
+	realm  *testRealm
+	key    *rsa.PrivateKey
+	bffURL string
+	// bffLog is every line BFF wrote, for the checks of the canary.
+	bffLog   *processLog
 	brand    uuid.UUID
 	selector uuid.UUID
 }
@@ -378,7 +405,7 @@ func newPlayerChain(ctx context.Context, t *testing.T) *playerChain {
 	c := &playerChain{ctx: ctx, pool: pool, brand: brand, selector: selection, realm: newTestRealm(t, key), key: key}
 	c.player = startPlayer(t, theStand.DSNAs(t, pool.Config().ConnString(), "player"))
 	jwks := jwksServer(t, key)
-	c.bffURL = startBFF(ctx, t, provider, walletAddr, jwks.URL, func(cfg *bff.Config) {
+	c.bffURL, c.bffLog = startBFFWithLog(ctx, t, provider, walletAddr, jwks.URL, func(cfg *bff.Config) {
 		cfg.PlayerAddr = c.player.grpc
 		cfg.KeycloakAdminURL = c.realm.URL + "/admin/realms/pocketbook"
 		cfg.KeycloakTokenURL = c.realm.URL + "/token"
