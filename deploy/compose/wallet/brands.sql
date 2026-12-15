@@ -1,10 +1,11 @@
 -- The settings of the two brands of the stand (DEC-100175): Brand A and
 -- Brand B, the organizations brand-a and brand-b of the realm, by their ids
--- there. `make up` applies the file after the migrations, as the role
--- wallet over a connection of its migrations, straight to PostgreSQL. A
--- brand that has settings keeps them, its currencies too: a change made
--- through PUT /admin/brand survives the next `make up`. The brands a load
--- run makes get no settings and take the bounds of the configuration.
+-- there. `make migrate`, and so `make up`, applies the file after the
+-- migrations, as the role wallet over a connection of its migrations,
+-- straight to PostgreSQL. A brand that has settings keeps them, its
+-- currencies too: a change made through PUT /admin/brand survives the next
+-- `make up`. The brand a load run makes is not here: the admin of the run
+-- gives it its settings through PUT /admin/brand at the start of the run.
 --
 -- The names are of no real operator, and the themes are palettes of the
 -- design tokens. A stake of 1 to 1000 with 2 decimals in EUR and in USD, as
