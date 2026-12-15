@@ -1,6 +1,6 @@
 ---
 id: MEC-OBSERVABILITY
-rev: 12
+rev: 13
 class: canon
 tier: 2
 title: "Observability"
@@ -55,7 +55,7 @@ realtime-service в трейс ставки не входит: Kafka он чит
 | Деньги | `ledger_tx_total{kind}`, `wallet_hold_duration_seconds`, `insufficient_funds_total`, `ledger_invariant_violations`, `ledger_reconcile_last_success_timestamp_seconds` |
 | Outbox и Kafka | `outbox_pending_rows`, `outbox_oldest_age_seconds`, lag по consumer group, `inbox_duplicates_total`, `dlq_messages_total{group,topic}`, `projection_lag_seconds{projection}` |
 | Расчёт | `settlement_bets_settled_total`, `settlement_bets_left_out_total{reason}` у settlement-service; `settlement_skipped_total{reason}` у wallet-service |
-| Фид и линия в памяти | `feed_published_total{topic}`, `line_selections`, `line_stale_updates_total`, `line_late_updates_total`, `catalog_synced_timestamp_seconds` |
+| Фид и линия в памяти | `feed_published_total{topic}`, `line_selections`, `line_stale_updates_total`, `line_late_updates_total`, `line_stale_descriptions_total`, `catalog_synced_timestamp_seconds` |
 | BFF | `bff_rate_limited_total`, `bff_rate_limit_failures_total`, `bff_requests_overloaded_total`, `bff_open_requests_overloaded_total`, `bff_requests_in_flight`, `bff_ip_rate_limited_total`, `bff_ip_rate_limit_failures_total`, `bff_signin_locked_total`, `bff_signin_lockout_failures_total`, `bff_redis_pool_in_use_connections`, `bff_redis_pool_max_connections`, `bff_redis_pool_timeouts_total`, `bff_jwks_loaded_timestamp_seconds`, `bff_jwks_refresh_failures_total` |
 | realtime-service | `realtime_connections{kind}`, `realtime_closes_total{code}`, `realtime_handshakes_refused_total{status}`, `realtime_messages_skipped_total{topic,reason}`; копия линии — `line_selections`, `projection_lag_seconds{projection="line"}` |
 | Рантайм и база | Горутины, паузы GC, heap; пул pgx: `db_pool_acquired_connections{pool}`, `db_pool_max_connections{pool}`, `db_pool_acquire_waits_total{pool}`, `db_pool_acquire_wait_seconds_total{pool}`; длительность запросов |
@@ -74,10 +74,11 @@ realtime-service в трейс ставки не входит: Kafka он чит
 
 Метрики фида и линии в памяти (RM-0006, MEC-LINE):
 
-- `feed_published_total{topic}` у feed-simulator — сообщения фида, которые подтвердили брокеры, по топику. Обе серии, `feed.odds` и `feed.results`, есть с первой секунды: топик, куда ещё ничего не записано, показывает ноль, а не пропадает.
+- `feed_published_total{topic}` у feed-simulator — сообщения фида, которые подтвердили брокеры, по топику. Все три серии, `feed.odds`, `feed.results` и `feed.events`, есть с первой секунды: топик, куда ещё ничего не записано, показывает ноль, а не пропадает.
 - `line_selections` — исходы в памяти. У line-service это линия: живые исходы, исходы закрытых рынков в паузе и молчащих событий до забвения; у wallet-service и realtime-service — их копии линии. Её ограничивают tombstone-записи, выдержка судит её пик (PRA-STAB-SOAK).
 - `line_stale_updates_total` — обновления фида, которые ничего не изменили: не новее того, что у исхода в линии, или для закрытого рынка. Повторы и устаревшие версии сценария растят её штатно.
 - `line_late_updates_total` — обновления, которые отвергла защита по возрасту: исхода в линии нет, а фид отправил коэффициент больше чем за `LINE_REMOVE_AFTER` до обработки. Это отдельный счётчик, а не причина в предыдущем: его рост значит, что line-service отстал от фида или простоял дольше паузы.
+- `line_stale_descriptions_total` — описания матчей из `feed.events`, которые ничего не изменили: версия не новее той, что у описания матча в линии (RM-100001). Повтор после сбоя растит её штатно; описание, которое не применить никогда, уходит в `feed.events.dlq` и считается в `dlq_messages_total`.
 - `catalog_synced_timestamp_seconds` — когда каталог в Redis последний раз оказался или стал в ладу с линией, время Unix. Синхронизация, которая упала или не уложилась в срок, её не меняет, и время перестаёт расти: возраст каталога — текущее время минус эта метрика, как у сверки ledger. Худший возраст за прогон судит выдержка (PRA-STAB-SOAK).
 
 Метрики BFF (RM-0007, MEC-BFF):
