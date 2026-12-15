@@ -252,6 +252,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100177](records/DEC/DEC-100177.md) 1. Маршрут с токеном: предел одновременных → маршрут → токен 401 → CSRF 4… · docs · accepted
 - [DEC-100178](records/DEC/DEC-100178.md) 1. Проверено на OrbStack: соединение контейнера с host.docker.internal приходит к с… · docs · accepted
 - [DEC-100179](records/DEC/DEC-100179.md) Отказ после обмена кода закрывает сессию · docs · accepted
+- [DEC-100180](records/DEC/DEC-100180.md) 1. Описание публикуется, когда матч входит в фид (PREMATCH), на стартовом с… · docs · accepted
 
 ## Specs
 
