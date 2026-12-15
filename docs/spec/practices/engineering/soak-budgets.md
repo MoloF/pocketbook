@@ -13,7 +13,7 @@ disciplines: [engineering]
 
 Числа, которыми выдержка судит стенд; как она идёт и что измеряет, сказано в PRA-STAB-SOAK. Профили и их бюджеты лежат в `load/healthz.budgets.json`. Профиль без любого бюджета своей таблицы отвергается до запуска, как и бюджет ставок в профиле без `bet_rate` и бюджет цепочки линии в профиле без `feed_rate`; превышение любого бюджета завершает прогон ненулевым кодом. Какой этап ввёл какой бюджет, числа прогонов и их причины записаны в README, раздел «Soak numbers».
 
-## Как ставятся числа {#PRA-BUDGETS-RULE rev=6}
+## Как ставятся числа {#PRA-BUDGETS-RULE rev=7}
 
 Бюджет — худшее, что намерено, умноженное на 2–3 (DEC-100104, DEC-100119). Нули стоят у потерь, регрессий, расхождений, открытого лимита и пропущенных сообщений, доля частоты — 0.95, наклоны памяти, кучи Go и горутин — 1 у каждого процесса; наклон горутин считается по минимумам целых окон в 30 с, у BFF — за вычетом запросов в обработке (PRA-STAB-SOAK, DEC-100152).
 
@@ -32,12 +32,16 @@ disciplines: [engineering]
 - Бюджеты player-service (RM-0010) — по двум приёмочным выдержкам на ноутбуке, `soak-20261212T084724Z` и `soak-20261212T085318Z`, и выдержкам раннера CI. Прогон 49044022416 — PASS, 127 проверок из 127: наклон памяти player-service 0.03 МиБ/мин, наклон горутин BFF 0, канарейка 0. Прогон 49045721503 красный на 503 `DELETE /me` — поиск пользователя в Keycloak упирался в срок, теперь пользователь берётся по записанной связи (MEC-PII, PR-100324), — и на наклоне горутин BFF 1.043 по прежней мере, которую сменил DEC-100152. Пик памяти 24.2 МиБ → 100, горутин 23 → 300, возраст outbox 0.006 с → 1, как у остальных. Задержка `/me` p99 — от начала запроса до ответа BFF — на ноутбуке 5.3 мс, бюджет — 200 мс плана. Вход по почте p99 на ноутбуке 40.1 мс, бюджет — 1000 мс, пока прогоны CI не зададут его сами. `player_pool_acquire_wait_s` — пол, как `worker_pool_acquire_wait_s` (DEC-100139): каждый прогон намерил 0 с. Потерянные версии игрока, расхождения его проекции и находки канарейки — нули (DEC-100143).
 - `player_signup_retries` и `player_erase_retries` — пол, 3 за прогон: худшее намеренное — 0. Повтор `POST /signup` или `DELETE /me` после 503 — не ошибка, если последняя попытка прошла (MEC-BFF-REST); их рост значит, что регистрация или удаление начали отказывать.
 - `realtime_guest_personal_events` (RM-100001) — ноль, как у потерь, а не худшее × 2–3: личное событие у гостя — чужие данные (DEC-100172).
+- Бюджеты описаний матчей и словаря названий (RM-100001, часть 11b) — по четырём выдержкам на ноутбуке, ветка, `main`, ветка, `main`, все прошли, и шести прогонам smoke ветки. Память общего Redis судится приростом, а не пиком: `redis_used_memory_growth_mib` — наибольший `used_memory` в пробе минус значение на старте цепочки. Пик в 5 МиБ валил бы повторные прогоны: названия прежних прогонов живут `LINE_NAMES_TTL`, на стенде 6 ч, поверх 1.5 МиБ пустого сервера. Выдержки ветки намерили 0.522 и 0.636 МиБ, бюджет soak 1.5 — 2.36 худшего, smoke — 0.5. Помещается ли словарь стенда в его Redis, проверяет не выдержка, а тест `internal/line` по формуле MEC-INFRA (DEC-100174).
+- `line_names_keys_end` — ключи вне каталога, которые прогон оставил в Redis, когда линия опустела, сверх одного на каждый исход и матч прогона; два ключа на исход оставили бы сотни. Две выдержки и шесть прогонов smoke намерили от −13 до +1: это шум `INFO keyspace`, который считает истёкший счётчик BFF, пока сервер его не убрал, около ±13, поэтому число бывает и меньше нуля. Бюджет — около трёх шумов: 40 в soak, 30 в smoke. `line_names_missing` — ноль в обоих профилях, как у потерь: line-service и BFF каждый держат свои приставки ключей, и ошибка в любой из них оставила бы историю без названий.
+- Описания подняли два бюджета line-service. Пик горутин — 400 вместо 300: выдержки намерили 171 и 175, и 48 из них добавили 12 партиций `feed.events` по 4 обработчика. Отставание группы `line` — 15 сообщений вместо 10: худшее 6, в одной пробе.
+- Цена описаний в каталоге: ответ вырос примерно с 0.9 до 2 КиБ на матч, и каталог через BFF отвечал за 1.51–1.63 мс в медиане против 1.07 на `main`, за 3.4–4.1 мс в p99 против 2.8–2.9. Бюджеты запросов остались прежними, 5 и 50 мс.
 
 Что память линии ограничена, доказывает не пик исходов, а пустая линия в конце прогона (PRA-STAB-SOAK).
 
-## Профиль soak {#PRA-BUDGETS-SOAK rev=6}
+## Профиль soak {#PRA-BUDGETS-SOAK rev=7}
 
-У профиля soak сто шесть бюджетов; он идёт 5 минут на 100 запросах/с, 50 ставках/с, 20 чтениях/с, 100 обновлениях фида/с и 1 состоянии игрока/с. С RM-0009 фид правит 5% результатов (`result_correction_share` 0.05, MEC-LINE). С RM-100001 рядом с игроками realtime-service весь прогон читают двадцать гостей бренда прогона: билет `POST /realtime/guest-ticket` без игрока, подписка на `live`.
+У профиля soak сто восемь бюджетов; он идёт 5 минут на 100 запросах/с, 50 ставках/с, 20 чтениях/с, 100 обновлениях фида/с и 1 состоянии игрока/с. С RM-0009 фид правит 5% результатов (`result_correction_share` 0.05, MEC-LINE). С RM-100001 рядом с игроками realtime-service весь прогон читают двадцать гостей бренда прогона: билет `POST /realtime/guest-ticket` без игрока, подписка на `live`.
 
 | Бюджет | Значение | О чём |
 | --- | --- | --- |
@@ -71,14 +75,16 @@ disciplines: [engineering]
 | `line_latency_p50_ms`, `line_latency_p99_ms` | 3, 9 | Задержка линии от записи `OddsReceived` новой версии до записи первого `LineUpdated` с ней, мс, не больше |
 | `line_updates_lost` | 0 | Новые версии фида без `LineUpdated` за 30 с, кроме оправданных закрытием рынка и ещё не истёкших |
 | `line_version_regressions` | 0 | Состояния линии не новее предыдущего состояния исхода |
-| `line_consumer_lag_worst` | 10 | Отставание группы `line` от фида в пробе, сообщений по всем партициям, не больше |
+| `line_consumer_lag_worst` | 15 | Отставание группы `line` от фида в пробе, сообщений по всем партициям, не больше |
 | `line_selections_peak` | 1500 | Пик исходов в памяти, у line-service, wallet-service и realtime-service отдельно, не больше |
-| `line_restore_worst_s` | 1 | Восстановление линии на старте, с, не больше: line-service и realtime-service — до первого 200 на `/healthz`, wallet-service — до `SERVING` |
+| `line_restore_worst_s` | 1 | Восстановление линии на старте, с, не больше: line-service — с описаниями из `feed.events` — и realtime-service — до первого 200 на `/healthz`, wallet-service — до `SERVING` |
 | `catalog_age_worst_s` | 3 | Возраст последней синхронизации каталога в пробе, с, по `catalog_synced_timestamp_seconds`, не больше |
 | `catalog_mismatches` | 0 | Расхождения каталога в Redis с линией в конце прогона: событие, рынок, статус или набор исходов |
-| `redis_used_memory_peak_mib` | 5 | Пик `used_memory` общего Redis в пробе, МиБ, не больше |
+| `redis_used_memory_growth_mib` | 1.5 | Прирост `used_memory` общего Redis за прогон, МиБ, не больше: наибольшее значение в пробе минус значение на старте цепочки |
+| `line_names_keys_end` | 40 | Ключи вне каталога, которые прогон оставил в Redis, когда линия опустела, сверх одного на каждый исход и каждый матч прогона: названия для истории (DEC-100174) и ещё живые счётчики BFF; не больше |
+| `line_names_missing` | 0 | Исходы прогона, которых `GET /catalog/selections` BFF в конце не назвал или назвал с чужим матчем, и матчи прогона без названия; спрашивается по 100 id без токена, не спрошенные считаются все |
 | `line_memory_slope_mib_per_min`, `line_heap_slope_mib_per_min`, `line_memory_peak_mib` | 1, 1, 100 | Наклон памяти, наклон кучи Go и пик памяти line-service, не больше |
-| `line_goroutines_slope_per_min`, `line_goroutines_peak` | 1, 300 | Наклон и пик числа горутин line-service, не больше |
+| `line_goroutines_slope_per_min`, `line_goroutines_peak` | 1, 400 | Наклон и пик числа горутин line-service, не больше |
 | `feed_memory_slope_mib_per_min`, `feed_heap_slope_mib_per_min`, `feed_memory_peak_mib` | 1, 1, 80 | Наклон памяти, наклон кучи Go и пик памяти feed-simulator, не больше |
 | `feed_goroutines_slope_per_min`, `feed_goroutines_peak` | 1, 40 | Наклон и пик числа горутин feed-simulator, не больше |
 | `realtime_memory_slope_mib_per_min`, `realtime_heap_slope_mib_per_min`, `realtime_memory_peak_mib` | 1, 1, 100 | Наклон памяти, наклон кучи Go и пик памяти realtime-service, не больше |
@@ -113,6 +119,6 @@ disciplines: [engineering]
 | `player_signup_retries`, `player_erase_retries` | 3, 3 | Повторы `POST /signup` и `DELETE /me` после ответа 503 за прогон, не больше |
 | `pii_canary_hits` | 0 | Места, где канарейка нашла маркер персональных данных прогона: логи, спаны, Kafka, таблицы, база и лог Keycloak (MEC-PII) |
 
-## Профиль smoke {#PRA-BUDGETS-SMOKE rev=4}
+## Профиль smoke {#PRA-BUDGETS-SMOKE rev=5}
 
-Профиль smoke — 30 с, 20 запросов/с, 10 ставок/с, 4 чтения/с, 20 обновлений фида/с и 1 состояние игрока/с — держит двадцать восемь бюджетов: нулевые `errors`, `bet_errors`, `idempotency_violations`, `events_lost`, `events_duplicate_effects`, `ledger_invariant_violations`, `watchdog_stalls`, `dlq_messages`, `line_updates_lost`, `line_version_regressions`, `catalog_mismatches`, `rate_limited_unexpected`, `bff_rate_limit_failures`, `bff_redis_pool_timeouts`, `realtime_events_missed`, `realtime_seq_violations`, `realtime_unexpected_closes`, `realtime_guest_personal_events`, `realtime_messages_skipped`, `settlement_unsettled_end`, `settlement_money_mismatches`, `settlement_stale_applied`, `player_events_lost`, `player_projection_mismatches` и `pii_canary_hits`, `reconcile_age_worst_s` 15, `pgbouncer_wait_worst_ms` 100 и `signin_latency_p99_ms` 1000. Памяти smoke не судит: ADR-001 судит её по прогонам от пяти минут. Фид в нём тоже правит 5% результатов. Ответы сценария, перерасчёт и возвраты до и после расчёта он требует так же, как soak (DEC-100086, DEC-100108, DEC-100112, DEC-100140).
+Профиль smoke — 30 с, 20 запросов/с, 10 ставок/с, 4 чтения/с, 20 обновлений фида/с и 1 состояние игрока/с — держит тридцать один бюджет: нулевые `errors`, `bet_errors`, `idempotency_violations`, `events_lost`, `events_duplicate_effects`, `ledger_invariant_violations`, `watchdog_stalls`, `dlq_messages`, `line_updates_lost`, `line_version_regressions`, `catalog_mismatches`, `line_names_missing`, `rate_limited_unexpected`, `bff_rate_limit_failures`, `bff_redis_pool_timeouts`, `realtime_events_missed`, `realtime_seq_violations`, `realtime_unexpected_closes`, `realtime_guest_personal_events`, `realtime_messages_skipped`, `settlement_unsettled_end`, `settlement_money_mismatches`, `settlement_stale_applied`, `player_events_lost`, `player_projection_mismatches` и `pii_canary_hits`, `reconcile_age_worst_s` 15, `pgbouncer_wait_worst_ms` 100, `redis_used_memory_growth_mib` 0.5, `line_names_keys_end` 30 и `signin_latency_p99_ms` 1000. Памяти процессов smoke не судит: ADR-001 судит её по прогонам от пяти минут; прирост памяти общего Redis — не наклон, а то, что прогон в нём оставил, и его smoke судит. Фид в нём тоже правит 5% результатов. Ответы сценария, перерасчёт и возвраты до и после расчёта он требует так же, как soak (DEC-100086, DEC-100108, DEC-100112, DEC-100140).
