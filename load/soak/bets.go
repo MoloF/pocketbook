@@ -66,6 +66,11 @@ const (
 	oddsAbovePercent   = 5
 	outOfBoundsPercent = 2
 	unknownPercent     = 1
+	// Of the bets: with refuse_higher_odds (DEC-100167), half of them asking
+	// for odds a step below the line, as if the odds rose after the client
+	// read them: those are refused ODDS_CHANGED, which without the flag
+	// would be taken.
+	refuseHigherPercent = 10
 )
 
 // scenarioCurrencies are the currencies of the players, one each.
@@ -320,8 +325,24 @@ func (l *betLoad) nextBet() (*walletv1.PlaceBetRequest, *playerState) {
 		req.Selections[0].SelectionId = uuid.Must(uuid.NewV7()).String()
 	case roll < oddsAbovePercent+outOfBoundsPercent+2*unknownPercent:
 		req.PlayerId, known = l.stranger(), nil
+	case roll < oddsAbovePercent+outOfBoundsPercent+2*unknownPercent+refuseHigherPercent:
+		req.RefuseHigherOdds = true
+		if rand.IntN(2) == 0 {
+			req.Selections[0].Odds = belowTheLine(selection.Odds)
+		}
 	}
 	return req, known
+}
+
+// belowTheLine returns odds a step below the ones given, as a decimal string
+// with two places, when they stay above 1: the line offers more, which a bet
+// with refuse_higher_odds refuses. Other odds are passed on as they came.
+func belowTheLine(odds string) string {
+	value, err := decimal.NewFromString(odds)
+	if err != nil || value.Sub(oddsStep).LessThanOrEqual(decimal.NewFromInt(1)) {
+		return odds
+	}
+	return value.Sub(oddsStep).StringFixed(2)
 }
 
 // stranger returns a player the service does not know: one of the run that
@@ -424,6 +445,9 @@ type betTally struct {
 	dropped        int
 	reads          int
 	deposits       int
+	// refusedHigher counts the first calls with refuse_higher_odds answered
+	// ODDS_CHANGED.
+	refusedHigher int
 }
 
 func newBetTally() *betTally {
@@ -474,7 +498,11 @@ func (t *betTally) called(req *walletv1.PlaceBetRequest, response *walletv1.Plac
 		t.placedBy[bet.GetBetId()] = placed
 		t.betIDs = append(t.betIDs, bet.GetBetId())
 	} else {
-		t.answers[response.GetRejected().GetCode().String()]++
+		code := response.GetRejected().GetCode()
+		t.answers[code.String()]++
+		if req.GetRefuseHigherOdds() && code == walletv1.PlaceBetRejectionCode_PLACE_BET_REJECTION_CODE_ODDS_CHANGED {
+			t.refusedHigher++
+		}
 	}
 }
 
@@ -629,7 +657,10 @@ type betsOutcome struct {
 	Dropped       int     `json:"dropped"`
 	// Answers counts the answers to the first calls: accepted, or the code.
 	Answers map[string]int `json:"answers"`
-	Repeats int            `json:"repeats"`
+	// RefusedHigher counts the bets with refuse_higher_odds answered
+	// ODDS_CHANGED.
+	RefusedHigher int `json:"refused_higher_odds"`
+	Repeats       int `json:"repeats"`
 	// Aborted counts the calls answered ABORTED while another call of
 	// their key ran.
 	Aborted  int `json:"aborted"`
@@ -670,6 +701,7 @@ func (l *betLoad) outcome(events eventsVerdict) betsOutcome {
 		Bets:                   t.bets,
 		Dropped:                t.dropped,
 		Answers:                t.answers,
+		RefusedHigher:          t.refusedHigher,
 		Repeats:                t.repeats,
 		Aborted:                t.aborted,
 		Reads:                  t.reads,
@@ -709,6 +741,9 @@ func (o betsOutcome) failures() []string {
 		if o.Answers[code] == 0 {
 			failures = append(failures, fmt.Sprintf("no bet was answered %s: the scenario did not reach that rule", code))
 		}
+	}
+	if o.RefusedHigher == 0 {
+		failures = append(failures, "no bet with refuse_higher_odds was answered ODDS_CHANGED: the scenario did not reach the flag")
 	}
 	if o.ThroughBFF {
 		for _, answer := range []struct {

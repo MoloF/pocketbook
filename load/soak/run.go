@@ -849,8 +849,8 @@ func prepareBets(ctx context.Context, cfg config, p profile, client *http.Client
 	// the catalog as and the probe of realtime-service. The harness makes the
 	// other users here, each an opaque login of a UUID v7 and nothing
 	// personal (PR-100303): two players who never register, so that the
-	// service does not know them, a user who reads as support and a member
-	// of staff of finance.
+	// service does not know them, a user who reads as support, a member of
+	// staff of finance and an admin, who gives the brand its settings.
 	b.realm = newRealm(cfg.KeycloakURL, cfg.KeycloakSecret, cfg.RealmSigninSecret, client)
 	// Every token is renewed the first time at a point of its period the
 	// seed of the run draws, so that the renewals of the users, who all sign
@@ -861,11 +861,12 @@ func prepareBets(ctx context.Context, cfg config, p profile, client *http.Client
 		{count: strangerCount, path: playersGroup},
 		{count: 1, path: supportsGroup},
 		{count: 1, path: financesGroup},
+		{count: 1, path: adminsGroup},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("the users of the run in Keycloak: %w", err)
 	}
-	strangers, support, finance := users[0], users[1][0], users[2][0]
+	strangers, support, finance, admin := users[0], users[1][0], users[2][0], users[3][0]
 	var renewCtx context.Context
 	renewCtx, b.stopRenew = context.WithCancel(context.Background())
 	b.renewDone = make(chan struct{})
@@ -930,7 +931,12 @@ func prepareBets(ctx context.Context, cfg config, p profile, client *http.Client
 	}()
 
 	b.bffClient = newBFFClient()
-	api := &restWallet{url: bffURL, client: b.bffClient, realm: b.realm, support: support, finance: finance}
+	api := &restWallet{url: bffURL, client: b.bffClient, realm: b.realm, support: support, finance: finance, admin: admin}
+	// The brand of the run has settings, so that every bet and deposit of
+	// the run reads the currency of its brand, as on a site (ADR-001).
+	if err := setRunBrand(ctx, api, name); err != nil {
+		return nil, err
+	}
 	tally := newBetTally()
 	b.realm.renewThrough(bffURL, b.bffClient, tally)
 	catalogCount := catalogUserCount(p.Rate)
@@ -969,6 +975,43 @@ func prepareBets(ctx context.Context, cfg config, p profile, client *http.Client
 	logger.Printf("the bets of the brand %s: %d selections of the line, %d players in %v",
 		brand, chain.watch.selections(), playerCount, scenarioCurrencies)
 	return b, nil
+}
+
+// runBrandSettings are the settings of the brand of a run: every currency of
+// the scenario, enabled, with two decimals and the bounds of the
+// configuration of the stand, 1 to 1000, so that a bet of the scenario is
+// answered as without them and a stake out of the bounds still gets
+// LIMIT_EXCEEDED. The domain is that of the organization of the run.
+func runBrandSettings(name string) *walletv1.Brand {
+	brand := &walletv1.Brand{
+		Name: name, Domain: name + ".test", Region: "EU", Locale: "en-IE", Theme: "nord",
+		Operator: "Load run", License: "Load run", AcceptHigherOdds: true,
+	}
+	for i, currency := range scenarioCurrencies {
+		brand.Currencies = append(brand.Currencies, &walletv1.BrandCurrency{
+			Currency: currency, Decimals: 2, StakeMin: "1", StakeMax: "1000", Enabled: true, IsDefault: i == 0,
+		})
+	}
+	return brand
+}
+
+// setRunBrand gives the brand of the run its settings through PUT
+// /admin/brand, version 0, as its admin, and reads them back as support.
+func setRunBrand(ctx context.Context, api *restWallet, name string) error {
+	callCtx, cancel := context.WithTimeout(ctx, hangAfter)
+	defer cancel()
+	written, err := api.UpdateBrand(callCtx, &walletv1.UpdateBrandRequest{Brand: runBrandSettings(name), Version: 0})
+	if err != nil {
+		return fmt.Errorf("the settings of the brand of the run: %w", err)
+	}
+	read, err := api.GetBrand(callCtx, &walletv1.GetBrandRequest{})
+	if err != nil {
+		return fmt.Errorf("the settings of the brand of the run, read back: %w", err)
+	}
+	if written.GetBrand().GetVersion() != 1 || read.GetBrand().GetVersion() != 1 || len(read.GetBrand().GetCurrencies()) != len(scenarioCurrencies) {
+		return fmt.Errorf("the settings of the brand of the run are %v, want version 1 with the %d currencies of the scenario", read.GetBrand(), len(scenarioCurrencies))
+	}
+	return nil
 }
 
 // stopVoiding stops the voids; it may be called more than once.

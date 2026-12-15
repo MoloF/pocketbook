@@ -47,6 +47,12 @@ type api struct {
 	overloaded     prometheus.Counter
 	openInFlight   chan struct{}
 	openOverloaded prometheus.Counter
+	// openWallet holds a token for every call of wallet-service a route
+	// without a token makes (DEC-100172); openWalletOverloaded counts the
+	// requests answered 503 for want of one, apart from those of
+	// BFF_OPEN_MAX_IN_FLIGHT.
+	openWallet           chan struct{}
+	openWalletOverloaded prometheus.Counter
 	// requestsInFlight is the gauge of the requests being served, the slots
 	// of both limits taken: the soak takes them from the goroutines of BFF
 	// before it judges their slope, since every request holds goroutines
@@ -88,6 +94,11 @@ func newAPI(cfg Config, w wallet, p players, users accounts, client *redis.Clien
 			Help: "Requests answered 503 at once: BFF was serving BFF_MAX_IN_FLIGHT requests already.",
 		}),
 		openInFlight: make(chan struct{}, cfg.OpenMaxInFlight),
+		openWallet:   make(chan struct{}, cfg.OpenWalletMaxInFlight),
+		openWalletOverloaded: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "bff_open_wallet_overloaded_total",
+			Help: "Requests of the routes without a token answered 503 at once: BFF_OPEN_WALLET_MAX_IN_FLIGHT of them were calling wallet-service already.",
+		}),
 		openOverloaded: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "bff_open_requests_overloaded_total",
 			Help: "Requests of the routes without a token answered 503 at once: BFF was serving BFF_OPEN_MAX_IN_FLIGHT of them already.",
@@ -103,7 +114,7 @@ func newAPI(cfg Config, w wallet, p players, users accounts, client *redis.Clien
 func (a *api) collectors() []prometheus.Collector {
 	collectors := append(a.limiter.collectors(), a.ipLimiter.collectors()...)
 	collectors = append(collectors, a.lockout.collectors()...)
-	return append(collectors, a.overloaded, a.openOverloaded, a.requestsInFlight)
+	return append(collectors, a.overloaded, a.openOverloaded, a.openWalletOverloaded, a.requestsInFlight)
 }
 
 // handler serves a request. who is the caller its token names, the zero
@@ -167,6 +178,13 @@ func (a *api) routeTable() []route {
 		route{Method: http.MethodPost, Path: "/realtime/ticket", Kind: kindToken, Operation: opIssueTicket, handle: a.issueTicket},
 		route{Method: http.MethodPost, Path: "/realtime/guest-ticket", Kind: kindOpen, noStore: true, handle: a.issueGuestTicket},
 		route{Method: http.MethodPost, Path: "/admin/bets/{id}/void", Kind: kindToken, Operation: opVoidBet, handle: a.voidBet},
+		route{Method: http.MethodPost, Path: "/admin/bets/{id}/settle", Kind: kindToken, Operation: opSettleBet, handle: a.settleBet},
+		route{Method: http.MethodGet, Path: "/entries", Kind: kindToken, Operation: opReadEntries, handle: a.listEntries},
+		route{Method: http.MethodGet, Path: "/admin/players", Kind: kindToken, Operation: opReadPlayers, noStore: true, handle: a.listPlayers},
+		route{Method: http.MethodPost, Path: "/admin/players/search", Kind: kindToken, Operation: opReadPlayers, noStore: true, handle: a.searchPlayer},
+		route{Method: http.MethodGet, Path: "/admin/brand", Kind: kindToken, Operation: opReadBrand, noStore: true, handle: a.getBrand},
+		route{Method: http.MethodPut, Path: "/admin/brand", Kind: kindToken, Operation: opEditBrand, noStore: true, handle: a.updateBrand},
+		route{Method: http.MethodGet, Path: "/brands/by-domain/{domain}", Kind: kindOpen, noStore: true, handle: a.brandByDomain},
 		route{Method: http.MethodPost, Path: "/signup", Kind: kindOpen, noStore: true, handle: a.signUp},
 		route{Method: http.MethodPost, Path: "/signin", Kind: kindOpen, noStore: true, handle: a.signIn},
 		route{Method: http.MethodPost, Path: "/token/refresh", Kind: kindOpen, noStore: true, handle: a.refreshTokens},

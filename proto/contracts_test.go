@@ -55,11 +55,11 @@ var wantServices = []struct {
 }{
 	{
 		service: "pocketbook.wallet.v1.WalletService",
-		methods: []string{"PlaceBet", "GetBet", "ListBets", "VoidBet", "GetBalance", "Deposit"},
+		methods: []string{"PlaceBet", "GetBet", "ListBets", "VoidBet", "GetBalance", "Deposit", "GetBrand", "GetPublicBrand", "UpdateBrand", "SettleBetManually", "ListEntries"},
 	},
 	{
 		service: "pocketbook.player.v1.PlayerService",
-		methods: []string{"Register", "RecordLogin", "FinishRegistration", "FindPlayer", "GetProfile", "SetLimits", "SubmitKyc", "Erase"},
+		methods: []string{"Register", "RecordLogin", "FinishRegistration", "FindPlayer", "ListPlayers", "GetProfile", "SetLimits", "SubmitKyc", "Erase"},
 	},
 }
 

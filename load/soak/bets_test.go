@@ -83,19 +83,48 @@ func TestTallyOfTheBets(t *testing.T) {
 	})
 }
 
-// Every answer of the scenario has to come once, but LINE_STALE.
+// Every answer of the scenario has to come once, but LINE_STALE, and a bet
+// with refuse_higher_odds has to be refused for odds that rose.
 func TestEveryAnswerOfTheScenarioHasToCome(t *testing.T) {
 	answers := map[string]int{}
 	for _, code := range codesOfTheScenario {
 		answers[code] = 1
 	}
-	if failures := (betsOutcome{Answers: answers}).failures(); len(failures) != 0 {
+	if failures := (betsOutcome{Answers: answers, RefusedHigher: 1}).failures(); len(failures) != 0 {
 		t.Errorf("failures = %q, want none when every answer came", failures)
 	}
+	if failures := (betsOutcome{Answers: answers}).failures(); len(failures) != 1 || !strings.Contains(failures[0], "refuse_higher_odds") {
+		t.Errorf("failures = %q, want the one about the flag that never refused a bet", failures)
+	}
 	delete(answers, "PLACE_BET_REJECTION_CODE_ODDS_CHANGED")
-	failures := betsOutcome{Answers: answers}.failures()
+	failures := betsOutcome{Answers: answers, RefusedHigher: 1}.failures()
 	if len(failures) != 1 || !strings.Contains(failures[0], "ODDS_CHANGED") {
 		t.Errorf("failures = %q, want the one answer that never came", failures)
+	}
+}
+
+// A bet with refuse_higher_odds answered ODDS_CHANGED is counted apart; one
+// without the flag, or with it and another answer, is not.
+func TestRefusedHigherOddsAreCounted(t *testing.T) {
+	tally := newBetTally()
+	oddsChanged := &walletv1.PlaceBetResponse{Result: &walletv1.PlaceBetResponse_Rejected{Rejected: &walletv1.PlaceBetRejected{
+		Code: walletv1.PlaceBetRejectionCode_PLACE_BET_REJECTION_CODE_ODDS_CHANGED, CurrentOdds: "2",
+	}}}
+	tally.called(&walletv1.PlaceBetRequest{IdempotencyKey: "flag", RefuseHigherOdds: true}, oddsChanged, nil, firstCall, time.Millisecond, time.Now())
+	tally.called(&walletv1.PlaceBetRequest{IdempotencyKey: "no flag"}, oddsChanged, nil, firstCall, time.Millisecond, time.Now())
+	tally.called(&walletv1.PlaceBetRequest{IdempotencyKey: "flag, taken", RefuseHigherOdds: true}, acceptedAnswer("b1"), nil, firstCall, time.Millisecond, time.Now())
+	if tally.refusedHigher != 1 {
+		t.Errorf("refused for higher odds: %d, want 1", tally.refusedHigher)
+	}
+}
+
+// A bet asking for odds below the line is a step below, with two places, and
+// odds a step would bring to 1 or below are left as they are.
+func TestBelowTheLine(t *testing.T) {
+	for in, want := range map[string]string{"1.85": "1.80", "2": "1.95", "1.05": "1.05", "1.04": "1.04", "x": "x"} {
+		if got := belowTheLine(in); got != want {
+			t.Errorf("belowTheLine(%s) = %s, want %s", in, got, want)
+		}
 	}
 }
 
@@ -192,7 +221,7 @@ func TestBetsTakeTheLineFromTheView(t *testing.T) {
 	stranger := uuid.Must(uuid.NewV7())
 	load := newBetLoad(nil, uuid.Must(uuid.NewV7()), watch, []uuid.UUID{uuid.Must(uuid.NewV7())}, []uuid.UUID{stranger})
 
-	var asked, above, unknown, strangers int
+	var asked, above, below, refusing, unknown, strangers int
 	for range 2000 {
 		req, _ := load.nextBet()
 		// A player the service does not know is a stranger of the run: BFF
@@ -206,6 +235,9 @@ func TestBetsTakeTheLineFromTheView(t *testing.T) {
 		}
 		selection := req.GetSelections()[0]
 		state, inTheLine := watch.view.states[selection.GetSelectionId()]
+		if req.GetRefuseHigherOdds() {
+			refusing++
+		}
 		switch {
 		case !inTheLine:
 			unknown++
@@ -214,6 +246,8 @@ func TestBetsTakeTheLineFromTheView(t *testing.T) {
 			asked++
 		case selection.GetOdds() == aboveTheLine(state.Odds):
 			above++
+		case req.GetRefuseHigherOdds() && selection.GetOdds() == belowTheLine(state.Odds):
+			below++
 		default:
 			t.Fatalf("a bet on %s asks for the odds %s, which the line has as %s",
 				state.Selection, selection.GetOdds(), state.Odds)
@@ -224,11 +258,13 @@ func TestBetsTakeTheLineFromTheView(t *testing.T) {
 		}
 	}
 	// 5% of the bets ask for odds above the line and 1% name a selection
-	// nobody knows: both shares are far enough from zero to show in 2000
-	// bets, and the rest take the line as it is.
-	if asked == 0 || above == 0 || unknown == 0 || strangers == 0 {
-		t.Errorf("2000 bets: %d at the odds of the line, %d above them, %d on a selection nobody knows, %d of a stranger; want some of each",
-			asked, above, unknown, strangers)
+	// nobody knows; 10% refuse higher odds, half of them asking for odds
+	// below the line, a step lower, only with the flag: the shares are far
+	// enough from zero to show in 2000 bets, and the rest take the line as
+	// it is.
+	if asked == 0 || above == 0 || below == 0 || refusing == 0 || unknown == 0 || strangers == 0 {
+		t.Errorf("2000 bets: %d at the odds of the line, %d above them, %d below them, %d refusing higher odds, %d on a selection nobody knows, %d of a stranger; want some of each",
+			asked, above, below, refusing, unknown, strangers)
 	}
 }
 

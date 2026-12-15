@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package pocketbook.player.v1;
 
+import "google/protobuf/timestamp.proto";
 import "pocketbook/player/v1/player.proto";
 
 // PlayerService is the gRPC API of player-service. Only the BFF calls it.
@@ -30,11 +31,20 @@ service PlayerService {
   // registration is finished, and the player can sign in by its email. A
   // finished registration gets the same empty answer.
   rpc FinishRegistration(FinishRegistrationRequest) returns (FinishRegistrationResponse);
-  // REST: POST /signin. The player of an email in a brand whose registration
-  // is finished, found by the blind index of the email: nothing is
-  // decrypted, and an erased player is not found. NOT_FOUND when there is
-  // none.
+  // REST: POST /signin, and POST /admin/players/search for a member of
+  // staff. The player of an email in a brand whose registration is
+  // finished, found by the blind index of the email: nothing is decrypted,
+  // and an erased player is not found. NOT_FOUND when there is none.
+  //
+  // A search of a member of staff names it in actor_id and actor_role: the
+  // player found is written to the journal of the reads with the purpose
+  // staff_search, in the transaction of the search, and the answer carries
+  // its summary.
   rpc FindPlayer(FindPlayerRequest) returns (FindPlayerResponse);
+  // REST: GET /admin/players (DEC-100169). The live players of the brand
+  // whose registration is finished, the newest first, a page at a time,
+  // without personal data: nothing is decrypted.
+  rpc ListPlayers(ListPlayersRequest) returns (ListPlayersResponse);
   // REST: GET /me.
   rpc GetProfile(GetProfileRequest) returns (GetProfileResponse);
   // REST: PUT /me/limits.
@@ -101,10 +111,45 @@ message FindPlayerRequest {
   string player_id = 2;
   // Personal data.
   string email = 3;
+  // The member of staff who searches, for the journal: the subject of its
+  // token, 1 to 255 bytes, and one of support, finance and admin. Both empty
+  // for the sign-in.
+  string actor_id = 4;
+  string actor_role = 5;
 }
 
 message FindPlayerResponse {
   string player_id = 1;
+  // Set for a search of a member of staff.
+  PlayerSummary player = 2;
+}
+
+message ListPlayersRequest {
+  string brand_id = 1;
+  // Empty: the BFF acts for a member of staff.
+  string player_id = 2;
+  // The largest number of players to return.
+  int32 page_size = 3;
+  // next_page_token of the previous response; empty for the first page.
+  string page_token = 4;
+}
+
+message ListPlayersResponse {
+  repeated PlayerSummary players = 1;
+  // Empty when there are no more players.
+  string next_page_token = 2;
+}
+
+// PlayerSummary is a player as the back-office lists it: no personal data.
+message PlayerSummary {
+  string player_id = 1;
+  // "pl_" and the last six characters of player_id: what a screen shows.
+  string masked_id = 2;
+  PlayerStatus status = 3;
+  string currency = 4;
+  KycStatus kyc_status = 5;
+  Limits limits = 6;
+  google.protobuf.Timestamp created_at = 7;
 }
 
 message GetProfileRequest {

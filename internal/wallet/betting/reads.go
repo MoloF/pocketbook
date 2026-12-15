@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -57,12 +58,13 @@ func (s *Server) GetBet(ctx context.Context, req *walletv1.GetBetRequest) (*wall
 	}
 	bet := betOf(row.ID, row.PlayerID, row.Currency, row.Stake, row.AcceptedAt, row.SettledAt, row.VoidedAt,
 		Selection{ID: row.SelectionID, Odds: row.Odds, OddsVersion: row.OddsVersion})
-	bet.Outcome, bet.Payout, bet.ResultVersion = Outcome(row.Outcome), row.Payout, row.ResultVersion
+	bet.Outcome, bet.Payout, bet.ResultVersion, bet.ManualAt = Outcome(row.Outcome), row.Payout, row.ResultVersion, row.ManualSettlementAt
 	return &walletv1.GetBetResponse{Bet: bet.proto()}, nil
 }
 
 // ListBets returns the bets of the player, or of the brand for a member of
-// staff, the newest first, a page at a time.
+// staff, the newest first, a page at a time: of one status when the request
+// names one, and accepted within the period it names (DEC-100169).
 func (s *Server) ListBets(ctx context.Context, req *walletv1.ListBetsRequest) (*walletv1.ListBetsResponse, error) {
 	brandID, err := parseID("brand_id", req.GetBrandId())
 	if err != nil {
@@ -81,40 +83,58 @@ func (s *Server) ListBets(ctx context.Context, req *walletv1.ListBetsRequest) (*
 	case size > maxPageSize:
 		size = maxPageSize
 	}
+	filter, err := readBetFilter(req)
+	if err != nil {
+		return nil, err
+	}
 	afterAt, afterID, err := readPageToken(req.GetPageToken())
 	if err != nil {
 		return nil, err
 	}
+	// The end of the period is where the first page starts: a bet accepted
+	// at it or later comes before the first one listed.
+	if req.GetPageToken() == "" && filter.to != nil {
+		afterAt, afterID = *filter.to, uuid.Nil
+	}
 
 	// One more than the page: whether there is a next page.
-	var bets []Bet
+	var (
+		bets []Bet
+		rows []betdb.ListBrandBetsRow
+	)
 	queries := betdb.New()
-	if player.Valid {
-		rows, err := queries.ListPlayerBets(ctx, s.pool, betdb.ListPlayerBetsParams{
-			BrandID: brandID, PlayerID: player.UUID, AfterAcceptedAt: afterAt, AfterID: afterID, PageSize: size + 1,
+	switch {
+	case player.Valid:
+		var playerRows []betdb.ListPlayerBetsRow
+		playerRows, err = queries.ListPlayerBets(ctx, s.pool, betdb.ListPlayerBetsParams{
+			BrandID: brandID, PlayerID: player.UUID, Status: filter.status, AcceptedFrom: filter.from,
+			AfterAcceptedAt: afterAt, AfterID: afterID, PageSize: size + 1,
 		})
-		if err != nil {
-			return nil, s.internal(ctx, "ListBets", err)
+		for _, row := range playerRows {
+			rows = append(rows, betdb.ListBrandBetsRow(row))
 		}
-		for _, row := range rows {
-			bet := betOf(row.ID, row.PlayerID, row.Currency, row.Stake, row.AcceptedAt, row.SettledAt, row.VoidedAt,
-				Selection{ID: row.SelectionID, Odds: row.Odds, OddsVersion: row.OddsVersion})
-			bet.Outcome, bet.Payout, bet.ResultVersion = Outcome(row.Outcome), row.Payout, row.ResultVersion
-			bets = append(bets, bet)
-		}
-	} else {
-		rows, err := queries.ListBrandBets(ctx, s.pool, betdb.ListBrandBetsParams{
-			BrandID: brandID, AfterAcceptedAt: afterAt, AfterID: afterID, PageSize: size + 1,
+	case filter.status.Valid:
+		var statusRows []betdb.ListBrandBetsOfStatusRow
+		statusRows, err = queries.ListBrandBetsOfStatus(ctx, s.pool, betdb.ListBrandBetsOfStatusParams{
+			BrandID: brandID, Status: filter.status.String, AcceptedFrom: filter.from,
+			AfterAcceptedAt: afterAt, AfterID: afterID, PageSize: size + 1,
 		})
-		if err != nil {
-			return nil, s.internal(ctx, "ListBets", err)
+		for _, row := range statusRows {
+			rows = append(rows, betdb.ListBrandBetsRow(row))
 		}
-		for _, row := range rows {
-			bet := betOf(row.ID, row.PlayerID, row.Currency, row.Stake, row.AcceptedAt, row.SettledAt, row.VoidedAt,
-				Selection{ID: row.SelectionID, Odds: row.Odds, OddsVersion: row.OddsVersion})
-			bet.Outcome, bet.Payout, bet.ResultVersion = Outcome(row.Outcome), row.Payout, row.ResultVersion
-			bets = append(bets, bet)
-		}
+	default:
+		rows, err = queries.ListBrandBets(ctx, s.pool, betdb.ListBrandBetsParams{
+			BrandID: brandID, AcceptedFrom: filter.from, AfterAcceptedAt: afterAt, AfterID: afterID, PageSize: size + 1,
+		})
+	}
+	if err != nil {
+		return nil, s.internal(ctx, "ListBets", err)
+	}
+	for _, row := range rows {
+		bet := betOf(row.ID, row.PlayerID, row.Currency, row.Stake, row.AcceptedAt, row.SettledAt, row.VoidedAt,
+			Selection{ID: row.SelectionID, Odds: row.Odds, OddsVersion: row.OddsVersion})
+		bet.Outcome, bet.Payout, bet.ResultVersion, bet.ManualAt = Outcome(row.Outcome), row.Payout, row.ResultVersion, row.ManualSettlementAt
+		bets = append(bets, bet)
 	}
 
 	response := &walletv1.ListBetsResponse{}
@@ -128,6 +148,46 @@ func (s *Server) ListBets(ctx context.Context, req *walletv1.ListBetsRequest) (*
 		response.Bets[i] = bet.proto()
 	}
 	return response, nil
+}
+
+// betFilter is the filter of ListBets: a status, the start of the period,
+// and its end, nil for none.
+type betFilter struct {
+	status pgtype.Text
+	from   time.Time
+	to     *time.Time
+}
+
+// earliest is the start of a period that names none: before any bet.
+var earliest = time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
+
+func readBetFilter(req *walletv1.ListBetsRequest) (betFilter, error) {
+	filter := betFilter{from: earliest}
+	switch req.GetStatus() {
+	case betv1.BetStatus_BET_STATUS_UNSPECIFIED:
+	case betv1.BetStatus_BET_STATUS_ACCEPTED:
+		filter.status = pgtype.Text{String: string(StatusAccepted), Valid: true}
+	case betv1.BetStatus_BET_STATUS_SETTLED:
+		filter.status = pgtype.Text{String: string(StatusSettled), Valid: true}
+	case betv1.BetStatus_BET_STATUS_VOIDED:
+		filter.status = pgtype.Text{String: string(StatusVoided), Valid: true}
+	default:
+		return betFilter{}, invalid("status %d is no status of a bet", req.GetStatus())
+	}
+	if from := req.GetAcceptedFrom(); from != nil {
+		if err := from.CheckValid(); err != nil {
+			return betFilter{}, invalid("accepted_from is not a time")
+		}
+		filter.from = from.AsTime()
+	}
+	if to := req.GetAcceptedTo(); to != nil {
+		if err := to.CheckValid(); err != nil {
+			return betFilter{}, invalid("accepted_to is not a time")
+		}
+		end := to.AsTime()
+		filter.to = &end
+	}
+	return filter, nil
 }
 
 // GetBalance returns the balance of the player in the currency of the

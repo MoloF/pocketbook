@@ -56,16 +56,40 @@ var restOfStatus = map[codes.Code]struct {
 	codes.DeadlineExceeded:   {http.StatusGatewayTimeout, codeDeadlineExceeded, "the service did not answer in time, try again with the same key"},
 }
 
+// conflicts are the codes of the statuses that carry the reason of a
+// conflict, and conflictMessages the message of each reason.
+var (
+	conflicts = map[codes.Code]bool{codes.Aborted: true, codes.FailedPrecondition: true, codes.AlreadyExists: true}
+
+	conflictMessages = map[string]string{
+		"STALE_VERSION":            "the settings were changed since they were read: read them again",
+		"DOMAIN_TAKEN":             "another brand has this domain",
+		"BET_VOIDED":               "the bet is voided",
+		"ALREADY_SETTLED_MANUALLY": "the bet is settled by hand with another outcome",
+	}
+)
+
 // writeCallError answers the error of a call of wallet-service and logs it.
 // A status the table does not name is a failure of BFF or of the service:
 // 500. The line of a 5xx holds the text of the status, which tells what
 // failed. The text of a 4xx is left out: the service quotes there what the
 // client sent, a body of 16 KiB included, and no body reaches a log line.
+//
+// A refusal the wallet gives a reason, in the ErrorInfo of its status, is a
+// conflict with the state of what the request changes: 409 with the reason
+// as the code (STALE_VERSION, DOMAIN_TAKEN, BET_VOIDED,
+// ALREADY_SETTLED_MANUALLY).
 func writeCallError(ctx context.Context, w http.ResponseWriter, logger *slog.Logger, method string, err error) {
 	s := status.Convert(err)
 	rest, found := restOfStatus[s.Code()]
 	if !found {
 		rest.status, rest.code, rest.message = http.StatusInternalServerError, codeInternal, "the request failed, try again"
+	}
+	if reason := reasonOf(s); reason != "" && conflicts[s.Code()] {
+		rest.status, rest.code, rest.message = http.StatusConflict, reason, conflictMessages[reason]
+		if rest.message == "" {
+			rest.message = "the request conflicts with the state of what it changes"
+		}
 	}
 	if rest.status >= http.StatusInternalServerError {
 		logger.WarnContext(ctx, "the call of wallet-service failed", "method", method, "code", s.Code().String(), "error", s.Message())

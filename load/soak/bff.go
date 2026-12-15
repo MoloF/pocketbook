@@ -103,6 +103,7 @@ type restWallet struct {
 	realm   *realm
 	support string // the id of the support user of the run
 	finance string // the id of the finance user of the run
+	admin   string // the id of the admin user of the run
 
 	mu         sync.Mutex
 	unexpected int // 429 to anyone but the noisy player
@@ -112,9 +113,10 @@ var _ walletv1.WalletServiceClient = (*restWallet)(nil)
 
 // betBody is the body of POST /bets.
 type betBody struct {
-	Selections []selectionBody `json:"selections"`
-	Stake      string          `json:"stake"`
-	Currency   string          `json:"currency"`
+	Selections       []selectionBody `json:"selections"`
+	Stake            string          `json:"stake"`
+	Currency         string          `json:"currency"`
+	RefuseHigherOdds bool            `json:"refuse_higher_odds,omitempty"`
 }
 
 type selectionBody struct {
@@ -130,7 +132,7 @@ type refusal struct {
 }
 
 func (w *restWallet) PlaceBet(ctx context.Context, in *walletv1.PlaceBetRequest, _ ...grpc.CallOption) (*walletv1.PlaceBetResponse, error) {
-	body := betBody{Stake: in.GetStake(), Currency: in.GetCurrency()}
+	body := betBody{Stake: in.GetStake(), Currency: in.GetCurrency(), RefuseHigherOdds: in.GetRefuseHigherOdds()}
 	for _, s := range in.GetSelections() {
 		body.Selections = append(body.Selections, selectionBody{SelectionID: s.GetSelectionId(), Odds: s.GetOdds(), OddsVersion: s.GetOddsVersion()})
 	}
@@ -196,6 +198,88 @@ func (w *restWallet) VoidBet(ctx context.Context, in *walletv1.VoidBetRequest, _
 	// A member of staff of the brand with the role finance voids it, as
 	// the harness voided it as staff over gRPC.
 	return answerOf(w, ctx, http.MethodPost, "/admin/bets/"+in.GetBetId()+"/void", w.finance, &walletv1.VoidBetResponse{})
+}
+
+func (w *restWallet) SettleBetManually(ctx context.Context, in *walletv1.SettleBetManuallyRequest, _ ...grpc.CallOption) (*walletv1.SettleBetManuallyResponse, error) {
+	// A member of staff of the brand with the role finance settles it by
+	// hand, as it voids one (DEC-100168).
+	outcome := strings.ToLower(strings.TrimPrefix(in.GetOutcome().String(), "OUTCOME_"))
+	status, answer, err := w.send(ctx, http.MethodPost, "/admin/bets/"+in.GetBetId()+"/settle", w.finance, "", map[string]string{"outcome": outcome})
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, statusOf(status, answer)
+	}
+	response := &walletv1.SettleBetManuallyResponse{}
+	return response, protojson.Unmarshal(answer, response)
+}
+
+func (w *restWallet) GetBrand(ctx context.Context, _ *walletv1.GetBrandRequest, _ ...grpc.CallOption) (*walletv1.GetBrandResponse, error) {
+	brand, err := answerOf(w, ctx, http.MethodGet, "/admin/brand", w.support, &walletv1.Brand{})
+	if err != nil {
+		return nil, err
+	}
+	return &walletv1.GetBrandResponse{Brand: brand}, nil
+}
+
+func (w *restWallet) GetPublicBrand(context.Context, *walletv1.GetPublicBrandRequest, ...grpc.CallOption) (*walletv1.GetPublicBrandResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "the scenario has no site to read its brand by a domain")
+}
+
+// brandBody is the body of PUT /admin/brand.
+type brandBody struct {
+	Name             string              `json:"name"`
+	Domain           string              `json:"domain"`
+	Region           string              `json:"region"`
+	Locale           string              `json:"locale"`
+	Theme            string              `json:"theme"`
+	Operator         string              `json:"operator"`
+	License          string              `json:"license"`
+	AcceptHigherOdds bool                `json:"accept_higher_odds"`
+	Currencies       []brandCurrencyBody `json:"currencies"`
+	Version          int64               `json:"version"`
+}
+
+type brandCurrencyBody struct {
+	Currency  string `json:"currency"`
+	Decimals  int32  `json:"decimals"`
+	StakeMin  string `json:"stake_min"`
+	StakeMax  string `json:"stake_max"`
+	Enabled   bool   `json:"enabled"`
+	IsDefault bool   `json:"is_default"`
+}
+
+// UpdateBrand writes the settings of the brand of the run as its admin
+// does, through PUT /admin/brand.
+func (w *restWallet) UpdateBrand(ctx context.Context, in *walletv1.UpdateBrandRequest, _ ...grpc.CallOption) (*walletv1.UpdateBrandResponse, error) {
+	b := in.GetBrand()
+	body := brandBody{
+		Name: b.GetName(), Domain: b.GetDomain(), Region: b.GetRegion(), Locale: b.GetLocale(), Theme: b.GetTheme(),
+		Operator: b.GetOperator(), License: b.GetLicense(), AcceptHigherOdds: b.GetAcceptHigherOdds(), Version: in.GetVersion(),
+	}
+	for _, c := range b.GetCurrencies() {
+		body.Currencies = append(body.Currencies, brandCurrencyBody{
+			Currency: c.GetCurrency(), Decimals: c.GetDecimals(), StakeMin: c.GetStakeMin(), StakeMax: c.GetStakeMax(),
+			Enabled: c.GetEnabled(), IsDefault: c.GetIsDefault(),
+		})
+	}
+	status, answer, err := w.send(ctx, http.MethodPut, "/admin/brand", w.admin, "", body)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, statusOf(status, answer)
+	}
+	brand := &walletv1.Brand{}
+	if err := protojson.Unmarshal(answer, brand); err != nil {
+		return nil, err
+	}
+	return &walletv1.UpdateBrandResponse{Brand: brand}, nil
+}
+
+func (w *restWallet) ListEntries(context.Context, *walletv1.ListEntriesRequest, ...grpc.CallOption) (*walletv1.ListEntriesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "the scenario reads the ledger in the database")
 }
 
 // answerOf sends a request without a body and reads its answer of 200.

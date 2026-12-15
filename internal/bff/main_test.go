@@ -196,7 +196,7 @@ func testConfig(jwksURL string) Config {
 	return Config{
 		ShutdownTimeout: 10 * time.Second, Profile: profileDev,
 		ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: time.Minute,
-		MaxHeaderBytes: 16384, MaxBodyBytes: 16384, MaxInFlight: 256, OpenMaxInFlight: 32,
+		MaxHeaderBytes: 16384, MaxBodyBytes: 16384, MaxInFlight: 256, OpenMaxInFlight: 32, OpenWalletMaxInFlight: 2,
 		IPRateLimitPerSecond: 1000, SigninFailuresMax: 5, SigninLockout: 15 * time.Minute,
 		Issuer: testIssuer, Audience: testAudience, JWKSURL: jwksURL, JWKSRefreshInterval: 5 * time.Minute, JWKSTimeout: 5 * time.Second,
 		WalletTimeout: 5 * time.Second, RedisPoolSize: 8, RedisTimeout: time.Second, RateLimitPerSecond: 20,
@@ -405,6 +405,26 @@ func (f *fakeWallet) Deposit(_ context.Context, in *walletv1.DepositRequest, _ .
 	return call(f, "Deposit", in, &walletv1.DepositResponse{})
 }
 
+func (f *fakeWallet) GetBrand(_ context.Context, in *walletv1.GetBrandRequest, _ ...grpc.CallOption) (*walletv1.GetBrandResponse, error) {
+	return call(f, "GetBrand", in, &walletv1.GetBrandResponse{})
+}
+
+func (f *fakeWallet) GetPublicBrand(_ context.Context, in *walletv1.GetPublicBrandRequest, _ ...grpc.CallOption) (*walletv1.GetPublicBrandResponse, error) {
+	return call(f, "GetPublicBrand", in, &walletv1.GetPublicBrandResponse{})
+}
+
+func (f *fakeWallet) UpdateBrand(_ context.Context, in *walletv1.UpdateBrandRequest, _ ...grpc.CallOption) (*walletv1.UpdateBrandResponse, error) {
+	return call(f, "UpdateBrand", in, &walletv1.UpdateBrandResponse{})
+}
+
+func (f *fakeWallet) SettleBetManually(_ context.Context, in *walletv1.SettleBetManuallyRequest, _ ...grpc.CallOption) (*walletv1.SettleBetManuallyResponse, error) {
+	return call(f, "SettleBetManually", in, &walletv1.SettleBetManuallyResponse{})
+}
+
+func (f *fakeWallet) ListEntries(_ context.Context, in *walletv1.ListEntriesRequest, _ ...grpc.CallOption) (*walletv1.ListEntriesResponse, error) {
+	return call(f, "ListEntries", in, &walletv1.ListEntriesResponse{})
+}
+
 // fakePlayer is player-service for the tests of BFF: it answers what a test
 // set and keeps the requests, as fakeWallet does.
 type fakePlayer struct{ fakeWallet }
@@ -423,6 +443,10 @@ func (f *fakePlayer) RecordLogin(_ context.Context, in *playerv1.RecordLoginRequ
 
 func (f *fakePlayer) FinishRegistration(_ context.Context, in *playerv1.FinishRegistrationRequest, _ ...grpc.CallOption) (*playerv1.FinishRegistrationResponse, error) {
 	return call(&f.fakeWallet, "FinishRegistration", in, &playerv1.FinishRegistrationResponse{})
+}
+
+func (f *fakePlayer) ListPlayers(_ context.Context, in *playerv1.ListPlayersRequest, _ ...grpc.CallOption) (*playerv1.ListPlayersResponse, error) {
+	return call(&f.fakeWallet, "ListPlayers", in, &playerv1.ListPlayersResponse{})
 }
 
 func (f *fakePlayer) GetProfile(_ context.Context, in *playerv1.GetProfileRequest, _ ...grpc.CallOption) (*playerv1.GetProfileResponse, error) {
@@ -713,4 +737,24 @@ func (s walletServer) GetBalance(ctx context.Context, in *walletv1.GetBalanceReq
 
 func (s walletServer) Deposit(ctx context.Context, in *walletv1.DepositRequest) (*walletv1.DepositResponse, error) {
 	return s.fake.Deposit(ctx, in)
+}
+
+func (s walletServer) GetBrand(ctx context.Context, in *walletv1.GetBrandRequest) (*walletv1.GetBrandResponse, error) {
+	return s.fake.GetBrand(ctx, in)
+}
+
+func (s walletServer) GetPublicBrand(ctx context.Context, in *walletv1.GetPublicBrandRequest) (*walletv1.GetPublicBrandResponse, error) {
+	return s.fake.GetPublicBrand(ctx, in)
+}
+
+func (s walletServer) UpdateBrand(ctx context.Context, in *walletv1.UpdateBrandRequest) (*walletv1.UpdateBrandResponse, error) {
+	return s.fake.UpdateBrand(ctx, in)
+}
+
+func (s walletServer) SettleBetManually(ctx context.Context, in *walletv1.SettleBetManuallyRequest) (*walletv1.SettleBetManuallyResponse, error) {
+	return s.fake.SettleBetManually(ctx, in)
+}
+
+func (s walletServer) ListEntries(ctx context.Context, in *walletv1.ListEntriesRequest) (*walletv1.ListEntriesResponse, error) {
+	return s.fake.ListEntries(ctx, in)
 }

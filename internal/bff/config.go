@@ -61,6 +61,12 @@ type Config struct {
 	// them is answered 503 at once and never takes the place of a bet
 	// (PR-100308).
 	OpenMaxInFlight int `env:"BFF_OPEN_MAX_IN_FLIGHT" envDefault:"32"`
+	// OpenWalletMaxInFlight is the most calls of wallet-service the routes
+	// without a token make at once, the settings of a brand a page reads by
+	// its domain: one above it is answered 503 at once. Guests then hold at
+	// most this many connections of the pool of the requests of
+	// wallet-service, which places the bets (DEC-100172).
+	OpenWalletMaxInFlight int `env:"BFF_OPEN_WALLET_MAX_IN_FLIGHT" envDefault:"2"`
 	// IPRateLimitPerSecond is how many requests of the routes without a
 	// token one address makes in one second; the next ones of that second
 	// are answered 429. The address is the one the connection comes from,
@@ -229,6 +235,7 @@ func (c Config) Validate() error {
 		{"BFF_MAX_BODY_BYTES", c.MaxBodyBytes},
 		{"BFF_MAX_IN_FLIGHT", int64(c.MaxInFlight)},
 		{"BFF_OPEN_MAX_IN_FLIGHT", int64(c.OpenMaxInFlight)},
+		{"BFF_OPEN_WALLET_MAX_IN_FLIGHT", int64(c.OpenWalletMaxInFlight)},
 		{"BFF_IP_RATE_LIMIT_PER_SECOND", c.IPRateLimitPerSecond},
 		{"BFF_GUEST_SESSION", int64(c.GuestSession)},
 		{"BFF_SIGNIN_FAILURES_MAX", c.SigninFailuresMax},

@@ -48,6 +48,12 @@ func (s *Server) Deposit(ctx context.Context, req *walletv1.DepositRequest) (*wa
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var err error
 		answer, _, err = s.keys.Run(ctx, tx, key, idem.HashOf(amount.String(), currency), func(ctx context.Context) ([]byte, error) {
+			// The currency of the brand, as for a bet: enabled, and the
+			// amount within its decimals. Its bounds are those of a stake
+			// and do not bound a deposit.
+			if _, err := s.currencyRuleOf(ctx, tx, brandID, currency, amount); err != nil {
+				return nil, err
+			}
 			op, err := ledger.Deposit(ctx, tx, ledger.DepositParams{
 				BrandID:  brandID,
 				PlayerID: playerID,
@@ -90,6 +96,8 @@ func (s *Server) Deposit(ctx context.Context, req *walletv1.DepositRequest) (*wa
 		return nil, status.Error(codes.FailedPrecondition, "IDEMPOTENCY_KEY_REUSED: the idempotency key was used for another request")
 	case errors.Is(err, idem.ErrBusy):
 		return nil, status.Error(codes.Aborted, "a request with this idempotency key is still running: try again")
+	case isStatus(err):
+		return nil, err
 	case err != nil:
 		return nil, s.internal(ctx, "Deposit", err)
 	}

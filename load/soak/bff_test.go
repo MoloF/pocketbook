@@ -148,7 +148,7 @@ func TestTheProbesOfAccess(t *testing.T) {
 
 // A run through BFF fails when one answer of access never came.
 func TestEveryAnswerOfAccessHasToCome(t *testing.T) {
-	all := betsOutcome{Answers: map[string]int{}, ThroughBFF: true, Unauthorized: 1, Forbidden: 1, RateLimited: 1}
+	all := betsOutcome{Answers: map[string]int{}, ThroughBFF: true, Unauthorized: 1, Forbidden: 1, RateLimited: 1, RefusedHigher: 1}
 	for _, code := range codesOfTheScenario {
 		all.Answers[code] = 1
 	}
