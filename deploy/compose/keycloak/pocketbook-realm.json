@@ -153,6 +153,13 @@
       "realmRoles": [
         "finance"
       ]
+    },
+    {
+      "name": "admins",
+      "path": "/admins",
+      "realmRoles": [
+        "admin"
+      ]
     }
   ],
   "clients": [
