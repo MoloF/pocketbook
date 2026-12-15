@@ -239,9 +239,8 @@ func TestNothingIsWrittenAfterStop(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// The Collector holds the request until the stop has returned:
-			// the export then ends and reports that it was cancelled, with
-			// the last line of the process already written.
+			// The Collector takes the export and never answers, so the
+			// export is still in flight when the stop gives up on it.
 			release := make(chan struct{})
 			hung := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 				// The server notices a dropped connection only after the
@@ -251,8 +250,9 @@ func TestNothingIsWrittenAfterStop(t *testing.T) {
 			}))
 			t.Cleanup(hung.Close)
 
-			// The export that is given up on runs on from here, and must be
-			// gone before the test judges what was written.
+			// The export that is given up on, and the shutdown waiting for
+			// it, run on from here. Both must be gone before the test judges
+			// what was written.
 			startedBefore := goleak.IgnoreCurrent()
 
 			stream := &sealedLog{}
@@ -275,9 +275,12 @@ func TestNothingIsWrittenAfterStop(t *testing.T) {
 			// The process writes its last line here.
 			stream.seal()
 
-			// The Collector lets the export go, and the telemetry reports
-			// what became of it. Waiting for its goroutines to end waits for
-			// every line it still had to write.
+			// Cancelling the export closed its connection on the client
+			// side, so it has already ended and reported the cancellation,
+			// without waiting for the Collector: releasing the Collector
+			// only lets its own handler goroutine end. Waiting for the
+			// goroutines of both sides to be gone waits for every line the
+			// telemetry still had to write.
 			close(release)
 			goleak.VerifyNone(t, startedBefore)
 
@@ -311,12 +314,12 @@ func (l *sealedLog) Write(p []byte) (int, error) {
 	return l.before.Write(p)
 }
 
-// seal closes the stream and returns what was written until then.
-func (l *sealedLog) seal() string {
+// seal closes the stream: what is written from now on is a line after the
+// last line of the process.
+func (l *sealedLog) seal() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.sealed = true
-	return l.before.String()
 }
 
 // afterSeal returns what was written after the seal.
