@@ -107,10 +107,11 @@ func unaryInterceptor(logger *slog.Logger, tracer trace.Tracer, defaultTimeout t
 
 // serveGRPC serves the API on the listener until the server is stopped, and
 // returns only what the service has to fail on. Serve answers
-// grpc.ErrServerStopped when the stop of the service beat it to the
-// listener: ctx was cancelled before this call had started. Nothing else
-// ever stops this server, so that is the stop the service asked for and not
-// a failure to serve.
+// grpc.ErrServerStopped when the service stopped the server before Serve
+// registered the listener: ctx was cancelled or the HTTP server failed.
+// Nothing else ever stops this server, so that is the stop the service
+// asked for and not a failure to serve. Serve closes the listener on that
+// path too, as the stop of the service promises.
 func serveGRPC(server *grpc.Server, listener net.Listener) error {
 	if err := server.Serve(listener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		return err
