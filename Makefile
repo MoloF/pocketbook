@@ -462,9 +462,15 @@ SPANS_DIR := load/reports/spans
 # creates the ones in its list and fails the command when a topic is not as
 # the list declares it.
 #
-# The migrations come last, by the same `make migrate` a developer calls: a
+# The migrations come next, by the same `make migrate` a developer calls: a
 # stand that is up has its tables. Called again on a running stand, the
 # command finds nothing to start, nothing to create and nothing to apply.
+#
+# Last, the settings of Brand A and Brand B (deploy/compose/wallet/brands.sql,
+# DEC-100175): psql in the container of PostgreSQL runs the file as the role
+# wallet over TCP, one of the two connections its migrations have, with the
+# password the container holds, which never reaches a command line of the
+# host. A brand with settings keeps them.
 up: docker-ready
 	@mkdir -p $(SPANS_DIR)
 	$(COMPOSE) up --detach --wait --wait-timeout $(UP_TIMEOUT)
@@ -479,6 +485,7 @@ up: docker-ready
 	done
 	$(COMPOSE) exec --no-TTY kafka sh /opt/pocketbook/topics.sh "localhost:$(KAFKA_PORT)"
 	@$(MAKE) --no-print-directory migrate
+	$(COMPOSE) exec --no-TTY postgres sh -c 'PGPASSWORD="$$WALLET_POSTGRES_PASSWORD" psql --set ON_ERROR_STOP=1 --quiet --host 127.0.0.1 --username wallet --dbname "$$POSTGRES_DB" --single-transaction' < deploy/compose/wallet/brands.sql
 	@echo "up: the stand is ready"
 
 # Removes the containers, their data and the network of the stand.
