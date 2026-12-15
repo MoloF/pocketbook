@@ -505,3 +505,29 @@ func TestPackageHasNoFloat(t *testing.T) {
 		t.Fatal("no source file of the package was checked")
 	}
 }
+
+// Places counts the digits after the point of the value, as String writes
+// it: a currency with two decimals takes 12.50 and refuses 12.505.
+func TestPlaces(t *testing.T) {
+	for _, tt := range []struct {
+		in   string
+		want int
+	}{
+		{in: "12", want: 0},
+		{in: "12.00", want: 0},
+		{in: "1200", want: 0},
+		{in: "12.5", want: 1},
+		{in: "12.50", want: 1},
+		{in: "12.05", want: 2},
+		{in: "12.505", want: 3},
+		{in: "-0.001", want: 3},
+		{in: "0", want: 0},
+		{in: "0.000000000000000001", want: 18},
+	} {
+		t.Run(tt.in, func(t *testing.T) {
+			if got := mustParse(t, tt.in).Places(); got != tt.want {
+				t.Errorf("Places(%s) = %d, want %d", tt.in, got, tt.want)
+			}
+		})
+	}
+}

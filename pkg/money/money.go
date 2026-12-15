@@ -91,6 +91,17 @@ func (a Amount) String() string {
 	return normalized.StringFixed(-normalized.Exponent())
 }
 
+// Places returns how many digits the amount has after the point as String
+// writes it, the trailing zeros not counted: 1 for 12.50 and for 12.5, 0 for
+// 12 and for 12.00. A currency with a number of decimals takes an amount
+// whose Places are not above them.
+func (a Amount) Places() int {
+	if exponent := a.d.Normalize().Exponent(); exponent < 0 {
+		return int(-exponent)
+	}
+	return 0
+}
+
 // Add returns a + b. The sum is exact and is not checked against the range
 // of the column: a sum that does not fit numeric(36,18) is rejected by the
 // database when it is stored.
