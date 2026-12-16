@@ -74,9 +74,10 @@ export class Metrics {
       last = now;
     }, delayTick).unref();
     // The entries of the GCs come a moment after them, so the heap read
-    // here holds what was allocated since, a fraction of a MiB.
+    // here holds what was allocated since, a fraction of a MiB. An entry
+    // without its detail is passed over: a throw here would end the site.
     new PerformanceObserver((list) => {
-      const major = list.getEntries().some((entry) => (entry as PerformanceEntry & { detail: { kind: number } }).detail.kind === constants.NODE_PERFORMANCE_GC_MAJOR);
+      const major = list.getEntries().some((entry) => (entry as PerformanceEntry & { detail?: { kind?: number } }).detail?.kind === constants.NODE_PERFORMANCE_GC_MAJOR);
       if (major) {
         this.heapAfterMajorGC = getHeapStatistics().used_heap_size;
       }
