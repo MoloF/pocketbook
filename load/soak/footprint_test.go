@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -141,6 +142,18 @@ func TestNiceChildRunsAtTheLowerPriority(t *testing.T) {
 	if pid != started.cmd.Process.Pid {
 		t.Fatalf("the footprint of sleep is read for the process %d, want %d", pid, started.cmd.Process.Pid)
 	}
+	// nice adds siteNice to the niceness of the harness, which a shell
+	// may have raised already (zsh runs a job in the background at +5),
+	// up to the greatest, 19.
+	own, err := exec.CommandContext(t.Context(), "ps", "-o", "nice=", "-p", strconv.Itoa(os.Getpid())).Output()
+	if err != nil {
+		t.Fatalf("ps: %v", err)
+	}
+	base, err := strconv.Atoi(strings.TrimSpace(string(own)))
+	if err != nil {
+		t.Fatalf("the niceness of the test: %v", err)
+	}
+	want := strconv.Itoa(min(base+siteNice, 19))
 	// nice replaces itself with sleep: once the command of the pid is
 	// sleep, its niceness is that of sleep.
 	var command, niceness string
@@ -156,7 +169,7 @@ func TestNiceChildRunsAtTheLowerPriority(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if niceness != strconv.Itoa(siteNice) {
-		t.Errorf("the process %d runs %q at niceness %q, want sleep at %d", pid, command, niceness, siteNice)
+	if niceness != want {
+		t.Errorf("the process %d runs %q at niceness %q, want sleep at %s, %d above the test", pid, command, niceness, want, siteNice)
 	}
 }

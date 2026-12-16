@@ -91,7 +91,7 @@ func TestMeasureSiteJudgesALeak(t *testing.T) {
 			LoopDelay: []loopBucket{{0.01, at.Seconds() * 50}, {0.05, at.Seconds() * 50}, {math.Inf(1), at.Seconds() * 50}}, ProxyMemoryBytes: 12 * bytesInMiB,
 		}})
 	}
-	site, err := measureSite(samples, run, &sitePages{Pages: 1000, ServerErrs: 1, TTFBMs: latency{P50: 5}})
+	site, err := measureSite(samples, run, &sitePages{Pages: 1000, ServerErrs: 1, TTFBMs: latency{P50: 5}}, false)
 	if err != nil {
 		t.Fatalf("measureSite: %v", err)
 	}
@@ -179,12 +179,15 @@ func TestMeasureSiteTakesTheWorstDelayOfTheLoop(t *testing.T) {
 		name string
 		// lastSlow is the count of the bucket up to 1 s at the end: one
 		// delay past 50 ms in the run when it is one above the others.
-		lastSlow  float64
-		greatest  float64
-		wantWorst float64
+		lastSlow float64
+		// allSlow puts every delay of the run between 50 ms and 1 s.
+		allSlow            bool
+		greatest           float64
+		wantP99, wantWorst float64
 	}{
-		{"a delay of 734 ms in the run", 2, 0.734, 734},
-		{"a slow start of 2 s, the run within 50 ms", 1, 2, 50},
+		{"a delay of 734 ms in the run", 2, false, 0.734, 50, 734},
+		{"a slow start of 2 s, the run within 50 ms", 1, false, 2, 50, 50},
+		{"every delay up to 1 s, the greatest 300 ms: the p99 is no more than the worst", 0, true, 0.3, 300, 300},
 	}
 	for _, tt := range tests {
 		var samples []chainSample
@@ -194,18 +197,21 @@ func TestMeasureSiteTakesTheWorstDelayOfTheLoop(t *testing.T) {
 			if at == run {
 				slow = fast - 1 + tt.lastSlow
 			}
+			if tt.allSlow {
+				fast = 1
+			}
 			samples = append(samples, chainSample{At: at, Site: &siteScraped{
 				RSSBytes: 100 * bytesInMiB, FootprintBytes: 100 * bytesInMiB, HeapUsedBytes: 30 * bytesInMiB,
 				LoopDelay:           []loopBucket{{0.05, fast}, {1, slow}, {math.Inf(1), slow}},
 				LoopDelayMaxSeconds: tt.greatest,
 			}})
 		}
-		site, err := measureSite(samples, run, nil)
+		site, err := measureSite(samples, run, nil, false)
 		if err != nil {
 			t.Fatalf("%s: measureSite: %v", tt.name, err)
 		}
-		if site.LoopDelayWorstMs != tt.wantWorst {
-			t.Errorf("%s: worst %v ms, want %v", tt.name, site.LoopDelayWorstMs, tt.wantWorst)
+		if site.LoopDelayP99Ms != tt.wantP99 || site.LoopDelayWorstMs != tt.wantWorst {
+			t.Errorf("%s: p99 %v ms and worst %v ms, want %v and %v", tt.name, site.LoopDelayP99Ms, site.LoopDelayWorstMs, tt.wantP99, tt.wantWorst)
 		}
 	}
 }
@@ -224,34 +230,53 @@ func TestMeasureSiteJudgesTheLiveHeap(t *testing.T) {
 		27.9, 43.3, 29.8, 37.8, 44.1, 25.9, 39.8}
 	tests := []struct {
 		name string
-		// leak is the growth of the live heap, MiB a minute.
-		leak     float64
-		wantPass bool
+		// leak is the growth of the live heap, MiB a minute; majorEvery is
+		// the time between two major GCs, 0 for a gauge that stopped.
+		leak       float64
+		majorEvery time.Duration
+		judgeHeap  bool
+		// wantReadings is the count of fresh readings in the last two
+		// thirds; wantErr says the run cannot tell the slope.
+		wantReadings int
+		wantErr      bool
+		wantPass     bool
 	}{
-		{"a flat live heap under a sawtooth that rises", 0, true},
-		{"a live heap that grows by 1.2 MiB a minute", 1.2, false},
+		{"a flat live heap under a sawtooth that rises", 0, 5 * time.Second, true, 41, false, true},
+		{"a live heap that grows by 1.2 MiB a minute", 1.2, 5 * time.Second, true, 41, false, false},
+		{"a gauge that stopped", 0, 0, true, 0, true, false},
+		{"a major GC every 25 s, nine readings", 0, 25 * time.Second, true, 9, true, false},
+		{"a gauge that stopped in a profile without a budget of the heap", 0, 0, false, 0, false, true},
 	}
 	for _, tt := range tests {
 		var samples []chainSample
 		for i, used := range sawtooth {
 			at := time.Duration(i) * 5 * time.Second
-			// A new major GC every 5 s: its reading of 16 MiB, a few KiB
-			// apart, and the leak.
-			live := 16 + float64(i%7)*0.01 + tt.leak*at.Minutes()
+			// Each major GC reads 16 MiB, a few KiB apart, and the leak.
+			live := 16.0
+			if tt.majorEvery > 0 {
+				gc := int(at / tt.majorEvery)
+				live = 16 + float64(gc%7)*0.01 + tt.leak*(time.Duration(gc)*tt.majorEvery).Minutes()
+			}
 			samples = append(samples, chainSample{At: at, Site: &siteScraped{
 				RSSBytes: 200 * bytesInMiB, FootprintBytes: 200 * bytesInMiB,
 				HeapUsedBytes: used * bytesInMiB, HeapAfterMajorGCBytes: live * bytesInMiB,
 			}})
 		}
-		site, err := measureSite(samples, run, nil)
+		site, err := measureSite(samples, run, nil, tt.judgeHeap)
+		if tt.wantErr {
+			if err == nil || !strings.Contains(err.Error(), "fresh readings of the live heap") {
+				t.Errorf("%s: error %v, want too few fresh readings of the live heap", tt.name, err)
+			}
+			continue
+		}
 		if err != nil {
 			t.Fatalf("%s: measureSite: %v", tt.name, err)
 		}
 		if site.HeapUsedSlopeMiBPerMin < 2 {
 			t.Errorf("%s: the sawtooth has a slope of %v MiB/min, want the 2.77 of CI", tt.name, site.HeapUsedSlopeMiBPerMin)
 		}
-		if site.LiveHeapReadings != 41 {
-			t.Errorf("%s: %d readings of the live heap in the last two thirds, want 41", tt.name, site.LiveHeapReadings)
+		if site.LiveHeapReadings != tt.wantReadings {
+			t.Errorf("%s: %d readings of the live heap in the last two thirds, want %d", tt.name, site.LiveHeapReadings, tt.wantReadings)
 		}
 		passed := true
 		for _, c := range judge(soakOfFiveMinutes().Budgets, outcome{Site: site}) {

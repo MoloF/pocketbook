@@ -396,7 +396,7 @@ func (r report) markdown() string {
 		fmt.Fprintf(&b, "| Requests k6 could not start | %d |\n", o.Dropped)
 		fmt.Fprintf(&b, "| Latency p50 / p95 / p99 / worst, ms | %s / %s / %s / %s |\n",
 			number(o.LatencyMs.P50), number(o.LatencyMs.P95), number(o.LatencyMs.P99), number(o.LatencyMs.Worst))
-		memoryRows(&b, "wallet-service", o.memoryOutcome)
+		memoryRows(&b, "wallet-service", "Heap in use of wallet-service", o.memoryOutcome)
 		fmt.Fprintf(&b, "| Goroutines of wallet-service | slope %s per minute, peak %s |\n",
 			number(o.GoroutinesSlopePerMin), number(o.GoroutinesPeak))
 		fmt.Fprintf(&b, "| Ledger invariant violations, highest in a sample | %s |\n", number(o.InvariantViolations))
@@ -478,8 +478,8 @@ func (r report) markdown() string {
 					number(site.TTFBMs.P50), number(site.TTFBMs.P95), number(site.TTFBMs.P99), number(site.TTFBMs.Worst))
 				fmt.Fprintf(&b, "| Pages answered 5xx | %s%% |\n", number(site.ServerErrorShare*100))
 			}
-			memoryRows(&b, "the site", site.memoryOutcome)
-			fmt.Fprintf(&b, "| Heap of V8 in use at the samples, a sawtooth, no budget | slope %s MiB/min, peak %s MiB |\n", number(site.HeapUsedSlopeMiBPerMin), number(site.HeapUsedPeakMiB))
+			memoryRows(&b, "the site", "Live heap of the site, after a major GC", site.memoryOutcome)
+			fmt.Fprintf(&b, "| Heap of V8 in use at the samples, a sawtooth of its young generation, no budget | slope %s MiB/min, peak %s MiB |\n", number(site.HeapUsedSlopeMiBPerMin), number(site.HeapUsedPeakMiB))
 			fmt.Fprintf(&b, "| Readings of the live heap in the last two thirds, one a major GC at most | %d |\n", site.LiveHeapReadings)
 			fmt.Fprintf(&b, "| Delay of the event loop over the run, p99 / worst, each at most | %s / %s ms |\n", number(site.LoopDelayP99Ms), number(site.LoopDelayWorstMs))
 			fmt.Fprintf(&b, "| Memory outside the heap of V8: external, malloc of V8 | slope %s and %s MiB/min, peak %s and %s MiB |\n",
@@ -487,8 +487,8 @@ func (r report) markdown() string {
 			fmt.Fprintf(&b, "| Watchdog stalls | %s |\n", number(site.WatchdogStalls))
 			fmt.Fprintf(&b, "| Age of the catalog of the site, worst | %s s |\n", number(site.CatalogAgeWorstS))
 			fmt.Fprintf(&b, "| Memory of web-proxy | slope %s MiB/min, peak %s MiB |\n", number(site.ProxyMemorySlopeMiBPerMin), number(site.ProxyMemoryPeakMiB))
-			b.WriteString("\nThe heap in use of the site is the live heap of V8, read right after its last\n")
-			b.WriteString("major GC; its limit is --max-old-space-size 256 MiB.\n")
+			b.WriteString("\nThe live heap of the site is the heap of V8 in use right after its last major\n")
+			b.WriteString("GC, which its budget judges; its limit is --max-old-space-size 256 MiB.\n")
 		}
 
 		if bff := o.BFF; bff != nil {
@@ -498,7 +498,7 @@ func (r report) markdown() string {
 				fmt.Fprintf(&b, "| Answered 401, 403, and 429 to the noisy player | %d, %d, %d |\n", bets.Unauthorized, bets.Forbidden, bets.RateLimited)
 				fmt.Fprintf(&b, "| 429 to anyone else | %d |\n", bets.RateLimitedUnexpected)
 			}
-			memoryRows(&b, "BFF", bff.memoryOutcome)
+			memoryRows(&b, "BFF", "Heap in use of BFF", bff.memoryOutcome)
 			fmt.Fprintf(&b, "| Goroutines slope / peak | %s per min / %s |\n", number(bff.GoroutinesSlopePerMin), number(bff.GoroutinesPeak))
 			minima := make([]string, 0, len(bff.GoroutineMinima))
 			for _, minimum := range bff.GoroutineMinima {
@@ -520,7 +520,7 @@ func (r report) markdown() string {
 		if r := o.Realtime; r != nil {
 			b.WriteString("\n## Realtime\n\n")
 			b.WriteString("| What | Value |\n| --- | --- |\n")
-			memoryRows(&b, "realtime-service", r.memoryOutcome)
+			memoryRows(&b, "realtime-service", "Heap in use of realtime-service", r.memoryOutcome)
 			fmt.Fprintf(&b, "| Goroutines slope / peak | %s per min / %s |\n", number(r.GoroutinesSlopePerMin), number(r.GoroutinesPeak))
 			fmt.Fprintf(&b, "| Goroutines before the clients, once they had gone, excess | %s, %s, %s |\n",
 				number(r.GoroutinesBaseline), number(r.GoroutinesEnd), number(r.GoroutinesEndExcess))
@@ -573,7 +573,7 @@ func (r report) markdown() string {
 			}
 			fmt.Fprintf(&b, "| Result to BetSettlementApplied p50 / p95 / p99 / worst, ms | %s / %s / %s / %s |\n",
 				number(st.LatencyMs.P50), number(st.LatencyMs.P95), number(st.LatencyMs.P99), number(st.LatencyMs.Worst))
-			memoryRows(&b, "settlement-service", st.memoryOutcome)
+			memoryRows(&b, "settlement-service", "Heap in use of settlement-service", st.memoryOutcome)
 			fmt.Fprintf(&b, "| Goroutines of settlement-service | slope %s per minute, peak %s |\n", number(st.GoroutinesSlopePerMin), number(st.GoroutinesPeak))
 			fmt.Fprintf(&b, "| Oldest event waiting in its outbox, worst sample | %s s |\n", number(st.OutboxAgeWorstS))
 			fmt.Fprintf(&b, "| Watchdog stalls of settlement-service | %s |\n", number(st.WatchdogStalls))
@@ -609,7 +609,7 @@ func (r report) markdown() string {
 			if pl.FirstProblem != "" {
 				fmt.Fprintf(&b, "| First problem of the players | %s |\n", pl.FirstProblem)
 			}
-			memoryRows(&b, "player-service", pl.memoryOutcome)
+			memoryRows(&b, "player-service", "Heap in use of player-service", pl.memoryOutcome)
 			fmt.Fprintf(&b, "| Goroutines of player-service | slope %s per minute, peak %s |\n", number(pl.GoroutinesSlopePerMin), number(pl.GoroutinesPeak))
 			fmt.Fprintf(&b, "| Oldest event waiting in its outbox, worst sample | %s s |\n", number(pl.OutboxAgeWorstS))
 			fmt.Fprintf(&b, "| Pool %s in use, highest share; acquires waited in all | %s%%; %s s |\n", playerPool, number(pl.PoolPeakShare*100), number(pl.PoolAcquireWaitS))
@@ -681,10 +681,10 @@ func (r report) markdown() string {
 			fmt.Fprintf(&b, "| Keys the run left in Redis, the names of the history | %s for %d selections of %d matches of the line: %s beyond one each |\n",
 				number(chain.RedisKeysAdded), chain.LineSelections.Selections, chain.LineSelections.Matches, number(chain.LineNamesKeysEnd))
 			fmt.Fprintf(&b, "| Selections and matches of the run without their names through BFF | %d |\n", chain.LineNamesMissing)
-			memoryRows(&b, "line-service", chain.LineMemory)
+			memoryRows(&b, "line-service", "Heap in use of line-service", chain.LineMemory)
 			fmt.Fprintf(&b, "| Goroutines of line-service | slope %s per minute, peak %s |\n",
 				number(chain.LineGoroutinesSlopePerMin), number(chain.LineGoroutinesPeak))
-			memoryRows(&b, "feed-simulator", chain.FeedMemory)
+			memoryRows(&b, "feed-simulator", "Heap in use of feed-simulator", chain.FeedMemory)
 			fmt.Fprintf(&b, "| Goroutines of feed-simulator | slope %s per minute, peak %s |\n",
 				number(chain.FeedGoroutinesSlopePerMin), number(chain.FeedGoroutinesPeak))
 			fmt.Fprintf(&b, "| Watchdog stalls of line-service, of feed-simulator | %s, %s |\n",
@@ -799,15 +799,16 @@ func rounded(value float64) float64 {
 // memoryRows writes the rows of the memory of a process in a table of two
 // columns: the memory judged, its physical footprint on macOS and its RSS on
 // Linux, its RSS beside it on macOS, which has no budget there, and the heap
-// in use of its Go runtime (PR-100308).
-func memoryRows(b *strings.Builder, process string, m memoryOutcome) {
+// in use of its Go runtime (PR-100308), or the live heap of V8 for the site,
+// under the label heap.
+func memoryRows(b *strings.Builder, process, heap string, m memoryOutcome) {
 	if footprintMeasured {
 		fmt.Fprintf(b, "| Physical footprint of %s | slope %s MiB/min, peak %s MiB |\n", process, number(m.MemorySlopeMiBPerMin), number(m.MemoryPeakMiB))
 		fmt.Fprintf(b, "| RSS of %s, no budget on macOS | slope %s MiB/min, peak %s MiB |\n", process, number(m.RSSSlopeMiBPerMin), number(m.RSSPeakMiB))
 	} else {
 		fmt.Fprintf(b, "| RSS of %s | slope %s MiB/min, peak %s MiB |\n", process, number(m.MemorySlopeMiBPerMin), number(m.MemoryPeakMiB))
 	}
-	fmt.Fprintf(b, "| Heap in use of %s | slope %s MiB/min, peak %s MiB |\n", process, number(m.HeapSlopeMiBPerMin), number(m.HeapPeakMiB))
+	fmt.Fprintf(b, "| %s | slope %s MiB/min, peak %s MiB |\n", heap, number(m.HeapSlopeMiBPerMin), number(m.HeapPeakMiB))
 	if m.MissingFootprints > 0 {
 		fmt.Fprintf(b, "| Samples of %s without a footprint | %d |\n", process, m.MissingFootprints)
 	}

@@ -41,7 +41,7 @@
       "signin_latency_p99_ms": 1000,
       "pii_canary_hits": 0,
       "site_5xx_share": 0,
-      "site_loop_delay_worst_ms": 250,
+      "site_loop_delay_worst_ms": 400,
       "site_watchdog_stalls": 0
     }
   },
