@@ -26,12 +26,15 @@ async function liveTotal(page: Page): Promise<{ event: CatalogEvent; selections:
   return found as { event: CatalogEvent; selections: string[] };
 }
 
-// quotedTotal tries the live matches of the catalog once, the youngest
-// first, and opens the first whose total has both sides quoted.
+// quotedTotal tries the live matches of the catalog once, the one that
+// started last first, and opens the first whose total has both sides
+// quoted. A match of the profile e2e is played for 45 s from its start, and
+// its minute in the catalog changes only with a period: a match that
+// started over 20 s ago may end, and close its total, while the test bets.
 async function quotedTotal(page: Page): Promise<{ event: CatalogEvent; selections: string[] } | undefined> {
   const candidates = (await catalogEvents(page.request))
-    .filter((event) => event.state === 'EVENT_STATE_LIVE')
-    .sort((a, b) => (a.minute ?? 0) - (b.minute ?? 0));
+    .filter((event) => event.state === 'EVENT_STATE_LIVE' && event.starts_at !== undefined && Date.parse(event.starts_at) >= Date.now() - 20_000)
+    .sort((a, b) => Date.parse(b.starts_at as string) - Date.parse(a.starts_at as string));
   for (const event of candidates) {
     const total = event.markets?.find((m) => m.kind === 'total' && m.status === 'MARKET_STATUS_OPEN' && (m.selections ?? []).length === 2);
     if (total === undefined) {
@@ -111,10 +114,16 @@ test('a player signs up, tops up, bets from the slip and sees a bet won', async 
     await reached;
     await expect(headerBalance(page)).toContainText(usd('100'));
     release();
-    await expect(page.getByRole('status').filter({ hasText: 'Ставки приняты' })).toBeVisible({ timeout: 30_000 });
+    const accepted = page.getByRole('status').filter({ hasText: 'Ставки приняты' });
+    await expect(accepted).toBeVisible({ timeout: 30_000 });
     await expectAccessible(page, 'the bets accepted');
     expect(answers).toHaveLength(2);
-    await expect(headerBalance(page)).toContainText(usd(answers[1].available));
+    // The slip shows the two stakes it reserved and the balance of the last
+    // answer of BFF. The header is not asked for that balance: the match of
+    // the bets may end within seconds, and the header then shows the
+    // balance after the settlement.
+    await expect(accepted.getByText(usd('2'), { exact: true })).toBeVisible();
+    await expect(accepted.locator('[data-balance]')).toHaveText(usd(answers[1].available));
     await page.unroute('**/api/bets');
 
     // The match ends within a minute and settles one of the two won.
