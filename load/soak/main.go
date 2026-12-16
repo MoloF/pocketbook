@@ -27,6 +27,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 )
 
@@ -111,7 +112,14 @@ func realMain() int {
 	flag.StringVar(&cfg.CollectorHealthURL, "collector-health", "http://127.0.0.1:13133/", "health endpoint of the Collector of the stand")
 	flag.StringVar(&cfg.KafkaBroker, "kafka", "localhost:9092", "address of the Kafka of the stand")
 	flag.StringVar(&cfg.ReportsDir, "reports", "load/reports", "directory the report and the logs are written to")
+	flag.StringVar(&cfg.NodePath, "node", "node", "Node, which runs the server of the site")
+	flag.StringVar(&cfg.SitePath, "site", "web/site/server/main.ts", "server of the site, after `pnpm --dir web/site run build`")
+	flag.StringVar(&cfg.SiteAddr, "site-addr", "0.0.0.0:8090", "address the pages of the site are started on")
+	flag.StringVar(&cfg.SiteAdminAddr, "site-admin-addr", "0.0.0.0:8091", "address /healthz and /metrics of the site are started on")
+	flag.StringVar(&cfg.ProxyURL, "proxy", "http://127.0.0.1:8000", "web-proxy of the stand")
+	e2e := flag.String("e2e", "pnpm --dir web run e2e", "command of the end-to-end tests of a profile that has them")
 	flag.Parse()
+	cfg.E2ECommand = strings.Fields(*e2e)
 	if flag.NArg() > 0 {
 		logger.Printf("unexpected argument %q", flag.Arg(0))
 		return 1

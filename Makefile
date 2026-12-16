@@ -220,8 +220,12 @@ UUID_SQL_PATTERN            := gen_random_uuid|uuidv4|uuid_generate_v|uuid-ossp
 UUID_SQL_FIXTURE_LINES      := 4
 
 #
-# The web layer is linted by its packages, so far the type check of the
-# end-to-end tests.
+# The web layer is linted by its packages — the type check of each — then
+# by ESLint and stylelint over all of web/, and last by the fixtures of
+# web/lint/fixtures, which break each rule of the web layer and must be
+# rejected exactly as many times as they break it (web/lint/fixtures.ts):
+# a client of PostgreSQL, Kafka, Redis or gRPC, money as a float, a colour
+# outside the tokens (MEC-WEB).
 lint: gen-ready web-ready $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP)
 	$(GOLANGCI_LINT) run ./...
 	pnpm --dir web run lint
@@ -529,6 +533,13 @@ down: docker-ready
 # load/healthz.budgets.json, writes the report to load/reports/ and stops
 # what it started. The exit code is non-zero when a budget is exceeded.
 #
+# With the bets runs the server of the site (MEC-WEB, «Выдержка»): the
+# command builds it first (`pnpm --dir web/site run build`), the harness
+# starts it with Node on every interface, where web-proxy reaches it, and
+# k6 asks its pages through the proxy with the hosts of both brands
+# (load/site.js); its memory, the heap of V8, the delay of its event loop,
+# its watchdog and the memory of web-proxy are judged with the rest.
+#
 # The services and the harness all import the generated code of the
 # contracts and of the queries, so the command starts with the generation.
 #
@@ -586,7 +597,9 @@ load: export PLAYER_POSTGRES_DSN := $(PLAYER_POSTGRES_DSN)
 load: export PLAYER_MASTER_KEY := $(PLAYER_MASTER_KEY)
 load: export PLAYER_BLIND_INDEX_KEY := $(PLAYER_BLIND_INDEX_KEY)
 load: export CANARY_POSTGRES_DSN := $(CANARY_POSTGRES_DSN)
-load: gen-ready $(K6_STAMP)
+load: export KEYCLOAK_TEST_USER_PASSWORD := $(KEYCLOAK_TEST_USER_PASSWORD)
+load: export WEB_PROXY_PORT := $(WEB_PROXY_PORT)
+load: gen-ready web-ready $(K6_STAMP)
 	@if [ -z "$(LINE_NAMES_TTL)" ]; then \
 		echo "load: LINE_NAMES_TTL is not set in .env: line-service would keep the names of every run thirty days in the Redis of the stand."; \
 		echo "Add LINE_NAMES_TTL=6h to .env, as .env.example has it (DEC-100174)."; \
@@ -600,6 +613,7 @@ load: gen-ready $(K6_STAMP)
 	go build -o $(BIN)/settlement ./cmd/settlement
 	go build -o $(BIN)/player ./cmd/player
 	go build -o $(BIN)/soak ./load/soak
+	pnpm --dir web/site run build
 	$(BIN)/soak \
 		-profile $(PROFILE) \
 		-budgets "$(BUDGETS)" \
@@ -628,41 +642,32 @@ load: gen-ready $(K6_STAMP)
 		-k6 $(K6) \
 		-traces-endpoint "$(OTEL_EXPORTER_OTLP_TRACES_ENDPOINT)" \
 		-collector-health "http://127.0.0.1:$(OTELCOL_HEALTH_PORT)/" \
-		-kafka "localhost:$(KAFKA_PORT)"
+		-kafka "localhost:$(KAFKA_PORT)" \
+		-node node \
+		-site web/site/server/main.ts \
+		-site-addr "0.0.0.0:8090" \
+		-site-admin-addr "0.0.0.0:8091" \
+		-proxy "http://127.0.0.1:$(WEB_PROXY_PORT)" \
+		-e2e "pnpm --dir web run e2e $(if $(E2E_GREP),--grep $(E2E_GREP))"
 
 # `make e2e` runs the end-to-end tests of the web layer in Chromium through
-# web-proxy of the stand, which `make up` starts (web/e2e). Playwright starts
-# wallet-service, player-service and BFF on the host for the run and stops
-# them at its end (web/e2e/playwright.config.ts): BFF on every interface, for
-# the proxy to reach, trusting the address of the proxy. The browser comes
-# from `pnpm --dir web/e2e exec playwright install chromium`, once.
+# web-proxy of the stand, which `make up` starts (web/e2e): it is the
+# profile e2e of the soak program, `make load PROFILE=e2e`. The harness
+# starts the whole chain as for a load run — the feed with matches of a
+# minute, the services, BFF trusting the proxy and the server of the site —
+# runs a light load beside it, and starts Playwright (`pnpm --dir web run
+# e2e`) as its child; it waits for the tests, then checks the money of every
+# operation and searches for the canary (MEC-WEB, «e2e»). The output of
+# Playwright is in load/reports/e2e-*-e2e.log, its traces in
+# web/e2e/test-results. The browser comes from `pnpm --dir web/e2e exec
+# playwright install chromium`, once. The tests sign the staff in with the
+# password of the users of the realm; they read the counters of Redis and
+# the log of the proxy through docker compose.
 #
-# The secrets reach the services through the environment, as for `make
-# load`: the three connection strings of wallet-service, the one of
-# player-service and the two secrets of its keys, and the password of Redis
-# of BFF, the key of the tickets and the secrets of the clients of BFF in the
-# realm. The tests sign the staff in with the password of the users of the
-# realm; they read the counters of Redis and the log of the proxy through
-# docker compose.
-e2e: export WALLET_POSTGRES_DSN := $(WALLET_POSTGRES_DSN)
-e2e: export WALLET_WORKER_POSTGRES_DSN := $(WALLET_WORKER_POSTGRES_DSN)
-e2e: export WALLET_SETTLEMENT_POSTGRES_DSN := $(WALLET_SETTLEMENT_POSTGRES_DSN)
-e2e: export PLAYER_POSTGRES_DSN := $(PLAYER_POSTGRES_DSN)
-e2e: export PLAYER_MASTER_KEY := $(PLAYER_MASTER_KEY)
-e2e: export PLAYER_BLIND_INDEX_KEY := $(PLAYER_BLIND_INDEX_KEY)
-e2e: export BFF_REDIS_PASSWORD := $(BFF_REDIS_PASSWORD)
-e2e: export REALTIME_TICKET_KEY := $(REALTIME_TICKET_KEY)
-e2e: export KEYCLOAK_BFF_ADMIN_CLIENT_SECRET := $(KEYCLOAK_BFF_ADMIN_CLIENT_SECRET)
-e2e: export KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET := $(KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET)
-e2e: export KEYCLOAK_BFF_STAFF_CLIENT_SECRET := $(KEYCLOAK_BFF_STAFF_CLIENT_SECRET)
-e2e: export BFF_TRUSTED_PROXIES := $(BFF_TRUSTED_PROXIES)
-e2e: export KEYCLOAK_TEST_USER_PASSWORD := $(KEYCLOAK_TEST_USER_PASSWORD)
-e2e: export WEB_PROXY_PORT := $(WEB_PROXY_PORT)
-e2e: docker-ready gen-ready web-ready
-	go build -o $(BIN)/wallet ./cmd/wallet
-	go build -o $(BIN)/player ./cmd/player
-	go build -o $(BIN)/bff ./cmd/bff
-	pnpm --dir web run e2e
+# `make e2e E2E_GREP=refused` runs only the tests whose names match the
+# pattern, which has no space in it.
+e2e:
+	@$(MAKE) --no-print-directory load PROFILE=e2e
 
 # `bin/dlq` lists the messages of a dead-letter topic without their bodies
 # and sends one of them, or all, back to the topic they came from, after the

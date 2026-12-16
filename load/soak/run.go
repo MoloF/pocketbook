@@ -112,6 +112,10 @@ type config struct {
 	RedisAddr     string
 	RedisUser     string
 	RedisPoolSize int
+	// RedisKeys counts the keys of the server, which RedisUser may not list:
+	// inside the container of Redis of the stand, as admin, when nil
+	// (adminCount); the tests give the count of their own server.
+	RedisKeys keyCounter
 	// The connection strings come from the environment, not from flags: a
 	// command line is printed by make and shown by ps.
 	//
@@ -209,6 +213,19 @@ type config struct {
 	// SpansDir is where the Collector writes every span, which the canary
 	// searches (deploy/compose/otel-collector.yaml).
 	SpansDir string
+	// NodePath runs the server of the site, SitePath, which a profile with
+	// bets starts after BFF; SiteAddr is the address of its pages and
+	// SiteAdminAddr of its /healthz and /metrics (MEC-WEB).
+	NodePath      string
+	SitePath      string
+	SiteAddr      string
+	SiteAdminAddr string
+	// ProxyURL is web-proxy of the stand, which k6 asks the pages of the
+	// site through and the end-to-end tests open them through.
+	ProxyURL string
+	// E2ECommand runs the end-to-end tests of the web layer, for a profile
+	// that has them (`make e2e`): a command and its arguments.
+	E2ECommand []string
 }
 
 // run does one load run: it starts the chain of the feed when the profile
@@ -411,6 +428,17 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		defer rt.halt()
 		rt.run()
 	}
+	// The site runs with BFF, which it reads its catalog and brands from,
+	// and its samples are taken with those of the chain (MEC-WEB).
+	var site *siteRun
+	if bets != nil {
+		if site, err = startSite(ctx, cfg, client, base, bets.bffURL, logger); err != nil {
+			return false, err
+		}
+		defer site.child.halt()
+		chain.siteMetricsURL = site.metricsURL
+		chain.readProxyMemory = func(ctx context.Context) (float64, error) { return proxyMemory(ctx, cfg) }
+	}
 
 	loadCtx, stopLoads := context.WithCancel(ctx)
 	var betsEnded chan struct{}
@@ -436,6 +464,33 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		return false, err
 	}
 	defer k6.halt()
+	// k6 asks the pages of the site through web-proxy, for as long as the
+	// load runs (load/site.js).
+	var siteK6 *child
+	siteK6Log, sitePagesPath := base+"-site-k6.log", base+"-site-k6.json"
+	if p.SiteRate > 0 {
+		if siteK6, err = startChild(siteK6Log, stopGrace, k6Env(os.Environ()), cfg.K6Path, siteK6Args(cfg, p, cfg.ProxyURL, sitePagesPath)...); err != nil {
+			return false, err
+		}
+		defer siteK6.halt()
+	}
+	// The end-to-end tests run against the services of the run while its
+	// load goes on (`make e2e`); the run waits for them before it stops
+	// anything.
+	var e2e *child
+	e2eLog := base + "-e2e.log"
+	if p.EndToEnd {
+		if len(cfg.E2ECommand) == 0 {
+			return false, errors.New("profile e2e runs the end-to-end tests and -e2e names no command")
+		}
+		// The tests reach the services through web-proxy only: none of the
+		// secrets of the services is theirs.
+		if e2e, err = startChild(e2eLog, stopGrace, withoutVariables(os.Environ(), secretVariables...), cfg.E2ECommand[0], cfg.E2ECommand[1:]...); err != nil {
+			return false, err
+		}
+		defer e2e.halt()
+		logger.Printf("the end-to-end tests run, their output is %s", e2eLog)
+	}
 
 	loadStarted := time.Now()
 	if pools != nil {
@@ -443,6 +498,23 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	}
 	seen := watch(ctx, client, cfg, p, service, k6, chain, pools, loadStarted, serviceStarted, serviceURL+"/metrics", logger)
 	samples, abandoned := seen.samples, seen.abandoned
+	e2eTimedOut := false
+	if e2e != nil && abandoned == "" {
+		select {
+		case <-e2e.exited:
+		case <-time.After(e2eTimeout - time.Since(loadStarted)):
+			e2eTimedOut = true
+			e2e.halt()
+		case <-ctx.Done():
+		}
+	}
+	if siteK6 != nil {
+		select {
+		case <-siteK6.exited:
+		case <-time.After(hangAfter):
+		case <-ctx.Done():
+		}
+	}
 	// Nothing has asked the service to stop yet: if it is gone, it crashed.
 	// This is checked here and not only inside watch, so that a crash in the
 	// last moment of the load, when k6 exits too, is not missed.
@@ -463,6 +535,19 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 		abandoned = "realtime-service exited during the run: " + rt.child.ending()
 	case settlement != nil && settlement.hasExited():
 		abandoned = "settlement-service exited during the run: " + settlement.ending()
+	case site != nil && site.child.hasExited():
+		abandoned = "the site exited during the run: " + site.child.ending()
+	}
+	// The site stops with the load. It reads the catalog from BFF every
+	// second, and every second of a client of BFF is a counter of its limit
+	// in Redis (MEC-BFF); an expired counter stays counted by INFO keyspace
+	// until Redis reclaims it, which among the names of the history takes
+	// minutes. Left running, the site would add its counters to the keys the
+	// run is judged by at its end (line_names_keys_end).
+	siteCrashed := site != nil && site.child.hasExited()
+	if site != nil {
+		site.child.halt()
+		chain.siteMetricsURL = ""
 	}
 
 	k6.halt()
@@ -517,7 +602,7 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	var betFailures []string
 	var playersMeasured *playerMeasured
 	if bets != nil && loadEnded {
-		measured, failures := bets.judge(ctx)
+		measured, failures := bets.judge(ctx, !p.EndToEnd)
 		betsMeasured, betFailures = &measured, failures
 		// The versions the calls of /me caused, in player.events and in the
 		// projection of wallet-service.
@@ -569,7 +654,10 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 			settlementFailures = append(settlementFailures, err.Error())
 		default:
 			settled = &measured
-			settlementFailures = append(measured.failures(), bets.voids.failures()...)
+			settlementFailures = bets.voids.failures()
+			if !p.EndToEnd {
+				settlementFailures = append(measured.failures(), settlementFailures...)
+			}
 			logger.Printf("the settlement: %d bets settled, %d settled again, %d voided before and %d after their settlement; %d unsettled, %d with wrong money",
 				measured.Settled, measured.Resettled, measured.VoidedBefore, measured.VoidedAfter, measured.UnsettledEnd, measured.MoneyMismatches)
 		}
@@ -700,9 +788,29 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	for _, failure := range settlementFailures {
 		fail("%s", failure)
 	}
+	switch {
+	case siteCrashed && !strings.HasPrefix(abandoned, "the site exited"):
+		fail("the site exited before the run asked it to stop: %s; its log is %s", site.child.ending(), site.log)
+	case site != nil && !siteCrashed && site.child.exitCode() != 0:
+		fail("the site did not stop cleanly within %s: %s; its log is %s", stopGrace, site.child.ending(), site.log)
+	}
+	if siteK6 != nil && siteK6.exitCode() != 0 {
+		fail("k6 of the pages of the site failed: %s; its log is %s", siteK6.ending(), siteK6Log)
+	}
+	switch {
+	case e2eTimedOut:
+		fail("the end-to-end tests did not end within %s; their output is %s", e2eTimeout, e2eLog)
+	case e2e != nil && e2e.exitCode() != 0:
+		fail("the end-to-end tests failed: %s; their output is %s", e2e.ending(), e2eLog)
+	}
 	if rt != nil && loadEnded {
-		for _, failure := range rt.realtimeFailures() {
+		for _, failure := range rt.realtimeFailures(!p.EndToEnd) {
 			fail("%s", failure)
+		}
+		// A run of the end-to-end tests does not judge the probes of
+		// realtime-service; its report tells how they went.
+		if p.EndToEnd {
+			rep.Notes = append(rep.Notes, probeNotes(rt.realtimeFailures(true), rt.realtimeFailures(false))...)
 		}
 	}
 
@@ -737,6 +845,16 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 			err = measured.Player.fromSamples(chainSamples, time.Duration(p.Duration))
 		}
 		measured.Canary = searched
+		if err == nil && site != nil {
+			var pages *sitePages
+			if siteK6 != nil {
+				read, readErr := readSitePages(sitePagesPath)
+				pages, err = &read, readErr
+			}
+			if err == nil {
+				measured.Site, err = measureSite(chainSamples, time.Duration(p.Duration), pages)
+			}
+		}
 		if err != nil {
 			fail("%v", err)
 		} else {
@@ -1060,8 +1178,10 @@ func (b *betRun) bffFailures() []string {
 }
 
 // judge measures the bets once the load and the events have ended, and
-// checks the database.
-func (b *betRun) judge(ctx context.Context) (betsOutcome, []string) {
+// checks the database. coverage also fails the run for every rule of the
+// scenario no bet reached; a run of the end-to-end tests is too light and
+// short to reach them all, and judges the money only.
+func (b *betRun) judge(ctx context.Context, coverage bool) (betsOutcome, []string) {
 	accepted := b.load.tally.acceptedBets()
 	violations, first, err := checkBets(ctx, b.pool, b.load.brand, accepted)
 	if err != nil {
@@ -1069,6 +1189,9 @@ func (b *betRun) judge(ctx context.Context) (betsOutcome, []string) {
 	}
 	b.load.tally.violations(violations, first)
 	measured := b.load.outcome(b.events.judge(accepted, b.load.tally.depositCount()))
+	if !coverage {
+		return measured, nil
+	}
 	return measured, measured.failures()
 }
 

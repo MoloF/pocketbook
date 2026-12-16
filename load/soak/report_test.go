@@ -27,6 +27,7 @@ func soakReport(t *testing.T) report {
 		t.Fatalf("measurePgBouncer: %v", err)
 	}
 	measured.Player, measured.Canary = healthyPlayer(), healthyCanary()
+	measured.Site = healthySite()
 	checks := judge(p.Budgets, measured)
 	return report{
 		Profile:          p.Name,
@@ -526,6 +527,11 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"player_projection_mismatches": 0,
 				"signin_latency_p99_ms":        1000,
 				"pii_canary_hits":              0,
+				// The site, RM-100001: its errors, its watchdog and its
+				// worst stall of the event loop.
+				"site_5xx_share":           0,
+				"site_loop_delay_worst_ms": 1000,
+				"site_watchdog_stalls":     0,
 			},
 		},
 		{
@@ -646,6 +652,18 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"player_signup_retries":           3,
 				"player_erase_retries":            3,
 				"pii_canary_hits":                 0,
+				// The site and web-proxy, RM-100001 (MEC-WEB, «Выдержка»).
+				"site_ttfb_p50_ms":               50,
+				"site_ttfb_p95_ms":               150,
+				"site_ttfb_p99_ms":               300,
+				"site_5xx_share":                 0,
+				"site_memory_slope_mib_per_min":  1,
+				"site_heap_slope_mib_per_min":    1,
+				"site_memory_peak_mib":           400,
+				"site_loop_delay_p99_ms":         50,
+				"site_loop_delay_worst_ms":       1000,
+				"site_watchdog_stalls":           0,
+				"proxy_memory_slope_mib_per_min": 1,
 			},
 		},
 	}

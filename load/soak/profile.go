@@ -51,6 +51,17 @@ type profile struct {
 	// feed-simulator corrects with a version 2 after the first one, which
 	// settles their bets again (FEED_RESULT_CORRECTION_SHARE).
 	ResultCorrectionShare float64 `json:"result_correction_share,omitempty"`
+	// SiteRate is the number of pages of the site k6 asks per second
+	// through web-proxy, both brands in turn (load/site.js). The site runs
+	// in every run with bets; zero: no k6 asks its pages.
+	SiteRate int `json:"site_rate,omitempty"`
+	// EndToEnd runs the end-to-end tests of the web layer against the
+	// services of the run while its load goes on, and the run waits for
+	// them (`make e2e`).
+	EndToEnd bool `json:"e2e,omitempty"`
+	// EventLifetime is how long a match of feed-simulator lasts; zero: its
+	// default. The end-to-end tests wait for a match to end and settle.
+	EventLifetime duration `json:"event_lifetime,omitempty"`
 	// Duration is how long the load runs.
 	Duration duration `json:"duration"`
 	Budgets  budgets  `json:"budgets"`
@@ -69,8 +80,9 @@ type profile struct {
 // feed-simulator, line-service and the catalog in Redis — and are set only
 // by a profile with a feed. Fifteen are about realtime-service and its
 // clients, eleven about settlement-service and the settlement of the bets,
-// and the last ten about player-service, its players and the canary; the
-// three are set only by a profile that places bets.
+// ten about player-service, its players and the canary; the three are set
+// only by a profile that places bets. The last eleven are about the server
+// of the site and web-proxy, which run with the bets too.
 type budgets struct {
 	LatencyP50Ms   *float64 `json:"latency_p50_ms,omitempty"`
 	LatencyP95Ms   *float64 `json:"latency_p95_ms,omitempty"`
@@ -366,6 +378,24 @@ type budgets struct {
 	// of the personal data of the run in: the logs, the spans, Kafka and
 	// the tables (MEC-PII).
 	PIICanaryHits *float64 `json:"pii_canary_hits,omitempty"`
+
+	// The server of the site and web-proxy (MEC-WEB, «Выдержка»): the
+	// time to the first byte of a page and the share of 5xx, which need
+	// k6 to ask pages (site_rate); the memory of the process and the heap
+	// of V8, their slopes and peak; the delay of the event loop, its p99
+	// between two samples and its worst; the stalls of its watchdog; the
+	// slope of the memory of web-proxy. Set only by a profile with bets.
+	SiteTTFBP50Ms             *float64 `json:"site_ttfb_p50_ms,omitempty"`
+	SiteTTFBP95Ms             *float64 `json:"site_ttfb_p95_ms,omitempty"`
+	SiteTTFBP99Ms             *float64 `json:"site_ttfb_p99_ms,omitempty"`
+	SiteServerErrorShare      *float64 `json:"site_5xx_share,omitempty"`
+	SiteMemorySlopeMiBPerMin  *float64 `json:"site_memory_slope_mib_per_min,omitempty"`
+	SiteHeapSlopeMiBPerMin    *float64 `json:"site_heap_slope_mib_per_min,omitempty"`
+	SiteMemoryPeakMiB         *float64 `json:"site_memory_peak_mib,omitempty"`
+	SiteLoopDelayP99Ms        *float64 `json:"site_loop_delay_p99_ms,omitempty"`
+	SiteLoopDelayWorstMs      *float64 `json:"site_loop_delay_worst_ms,omitempty"`
+	SiteWatchdogStalls        *float64 `json:"site_watchdog_stalls,omitempty"`
+	ProxyMemorySlopeMiBPerMin *float64 `json:"proxy_memory_slope_mib_per_min,omitempty"`
 }
 
 // named lists the budgets with the names they have in the budgets file.
@@ -479,6 +509,41 @@ func (b budgets) named() []namedBudget {
 		{"player_signup_retries", b.PlayerSignupRetries},
 		{"player_erase_retries", b.PlayerEraseRetries},
 		{"pii_canary_hits", b.PIICanaryHits},
+		{"site_ttfb_p50_ms", b.SiteTTFBP50Ms},
+		{"site_ttfb_p95_ms", b.SiteTTFBP95Ms},
+		{"site_ttfb_p99_ms", b.SiteTTFBP99Ms},
+		{"site_5xx_share", b.SiteServerErrorShare},
+		{"site_memory_slope_mib_per_min", b.SiteMemorySlopeMiBPerMin},
+		{"site_heap_slope_mib_per_min", b.SiteHeapSlopeMiBPerMin},
+		{"site_memory_peak_mib", b.SiteMemoryPeakMiB},
+		{"site_loop_delay_p99_ms", b.SiteLoopDelayP99Ms},
+		{"site_loop_delay_worst_ms", b.SiteLoopDelayWorstMs},
+		{"site_watchdog_stalls", b.SiteWatchdogStalls},
+		{"proxy_memory_slope_mib_per_min", b.ProxyMemorySlopeMiBPerMin},
+	}
+}
+
+// ofSite lists the budgets of the site and of web-proxy: the site runs with
+// BFF, which runs with the bets.
+func (b budgets) ofSite() []namedBudget {
+	return append(b.ofSitePages(), []namedBudget{
+		{"site_memory_slope_mib_per_min", b.SiteMemorySlopeMiBPerMin},
+		{"site_heap_slope_mib_per_min", b.SiteHeapSlopeMiBPerMin},
+		{"site_memory_peak_mib", b.SiteMemoryPeakMiB},
+		{"site_loop_delay_p99_ms", b.SiteLoopDelayP99Ms},
+		{"site_loop_delay_worst_ms", b.SiteLoopDelayWorstMs},
+		{"site_watchdog_stalls", b.SiteWatchdogStalls},
+		{"proxy_memory_slope_mib_per_min", b.ProxyMemorySlopeMiBPerMin},
+	}...)
+}
+
+// ofSitePages lists the budgets of the pages k6 asks.
+func (b budgets) ofSitePages() []namedBudget {
+	return []namedBudget{
+		{"site_ttfb_p50_ms", b.SiteTTFBP50Ms},
+		{"site_ttfb_p95_ms", b.SiteTTFBP95Ms},
+		{"site_ttfb_p99_ms", b.SiteTTFBP99Ms},
+		{"site_5xx_share", b.SiteServerErrorShare},
 	}
 }
 
@@ -715,6 +780,7 @@ func (p profile) validate() error {
 		{"bet_rate_share", p.Budgets.BetRateShare},
 		{"pool_in_use_share", p.Budgets.PoolInUseShare},
 		{"feed_rate_share", p.Budgets.FeedRateShare},
+		{"site_5xx_share", p.Budgets.SiteServerErrorShare},
 	} {
 		if share.value != nil && *share.value > 1 {
 			return fmt.Errorf("budget %s is %v, want a share between 0 and 1", share.name, *share.value)
@@ -743,6 +809,22 @@ func (p profile) validate() error {
 			if budget.value != nil {
 				return fmt.Errorf("budget %s is set and bet_rate is not: player-service and its players run with the bets", budget.name)
 			}
+		}
+	}
+	if (p.SiteRate > 0 || p.EndToEnd) && !placesBets {
+		return errors.New("site_rate or e2e is set and bet_rate is not: the site runs with BFF, which runs with the bets")
+	}
+	if p.SiteRate < 0 || p.SiteRate > maxBetRate {
+		return fmt.Errorf("site_rate is %d, want a number per second from 0 to %d", p.SiteRate, maxBetRate)
+	}
+	for _, budget := range p.Budgets.ofSite() {
+		if budget.value != nil && !placesBets {
+			return fmt.Errorf("budget %s is set and bet_rate is not: the site runs with the bets", budget.name)
+		}
+	}
+	for _, budget := range p.Budgets.ofSitePages() {
+		if budget.value != nil && p.SiteRate == 0 {
+			return fmt.Errorf("budget %s is set and site_rate is not: no page of the site would be asked", budget.name)
 		}
 	}
 	if p.ResultCorrectionShare < 0 || p.ResultCorrectionShare > 1 {

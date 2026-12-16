@@ -53,14 +53,18 @@ const allBudgets = `{
 	"player_goroutines_slope_per_min": 1, "player_goroutines_peak": 300,
 	"player_latency_p99_ms": 200, "signin_latency_p99_ms": 1000, "player_outbox_age_worst_s": 1, "player_pool_acquire_wait_s": 1,
 	"player_events_lost": 0, "player_projection_mismatches": 0,
-	"player_signup_retries": 3, "player_erase_retries": 3, "pii_canary_hits": 0
+	"player_signup_retries": 3, "player_erase_retries": 3, "pii_canary_hits": 0,
+	"site_ttfb_p50_ms": 50, "site_ttfb_p95_ms": 150, "site_ttfb_p99_ms": 300, "site_5xx_share": 0,
+	"site_memory_slope_mib_per_min": 1, "site_heap_slope_mib_per_min": 1, "site_memory_peak_mib": 300,
+	"site_loop_delay_p99_ms": 50, "site_loop_delay_worst_ms": 1000, "site_watchdog_stalls": 0,
+	"proxy_memory_slope_mib_per_min": 1
 }`
 
 // smokeRates is the five rates of a smoke that places bets.
 const smokeRates = `"rate": 20, "bet_rate": 10, "read_rate": 4, "feed_rate": 20, "player_rate": 1`
 
 // soakRates is the five rates of the soak profile.
-const soakRates = `"rate": 100, "bet_rate": 50, "read_rate": 20, "feed_rate": 100, "player_rate": 1`
+const soakRates = `"rate": 100, "bet_rate": 50, "read_rate": 20, "feed_rate": 100, "player_rate": 1, "site_rate": 50`
 
 func writeBudgets(t *testing.T, content string) string {
 	t.Helper()
@@ -536,8 +540,20 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "player_signup_retries"},
 		{missing: "player_erase_retries"},
 		{missing: "pii_canary_hits"},
+		// The site and web-proxy, RM-100001.
+		{missing: "site_ttfb_p50_ms"},
+		{missing: "site_ttfb_p95_ms"},
+		{missing: "site_ttfb_p99_ms"},
+		{missing: "site_5xx_share"},
+		{missing: "site_memory_slope_mib_per_min"},
+		{missing: "site_heap_slope_mib_per_min"},
+		{missing: "site_memory_peak_mib"},
+		{missing: "site_loop_delay_p99_ms"},
+		{missing: "site_loop_delay_worst_ms"},
+		{missing: "site_watchdog_stalls"},
+		{missing: "proxy_memory_slope_mib_per_min"},
 	}
-	if len(tests) != len(limits) || len(tests) != 108 || len(tests) != len(budgets{}.named()) {
+	if len(tests) != len(limits) || len(tests) != 119 || len(tests) != len(budgets{}.named()) {
 		t.Fatalf("%d budgets are left out in turn, want each of the %d", len(tests), len(limits))
 	}
 

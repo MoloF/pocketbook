@@ -375,6 +375,7 @@ func newHarness(t *testing.T, profileName, profiles string) *harness {
 		KafkaBroker:       theStand.KafkaBrokers(t)[0],
 		RedisAddr:         theStand.RedisAddr(t),
 		RedisUser:         "line_load",
+		RedisKeys:         adminScan(t),
 		RedisPoolSize:     2,
 		RedisPassword:     theStand.RedisPassword(t, "line_load"),
 		LineRedisPassword: theStand.RedisPassword(t, "line"),

@@ -35,7 +35,10 @@ type report struct {
 	// service crashed, a sample got no answer, the load did not end, an
 	// answer of the scenario never came.
 	Failures []string `json:"failures"`
-	Checks   []check  `json:"checks"`
+	// Notes tell what a profile does not judge, for information: the
+	// probes of realtime-service in a run of the end-to-end tests.
+	Notes  []string `json:"notes,omitempty"`
+	Checks []check  `json:"checks"`
 	// Outcome is nil when the load did not run to its end.
 	Outcome *outcome `json:"outcome"`
 	Samples []sample `json:"samples"`
@@ -157,7 +160,10 @@ func (s chainSample) MarshalJSON() ([]byte, error) {
 		PlayerPoolInUse       *float64 `json:"player_pool_in_use,omitempty"`
 		PlayerPoolWaitSeconds *float64 `json:"player_pool_acquire_wait_seconds,omitempty"`
 		PlayerWatchdogStalls  *float64 `json:"player_watchdog_stalls,omitempty"`
+		// The site and web-proxy, once the site runs.
+		Site *siteScraped `json:"site,omitempty"`
 	}{
+		Site:                     s.Site,
 		AtSeconds:                rounded(s.At.Seconds()),
 		LineRSSMiB:               rounded(s.Line.RSSBytes / bytesInMiB),
 		LineFootprintMiB:         rounded(s.Line.FootprintBytes / bytesInMiB),
@@ -341,6 +347,12 @@ func (r report) markdown() string {
 			fmt.Fprintf(&b, "- %s\n", failure)
 		}
 	}
+	if len(r.Notes) > 0 {
+		b.WriteString("\n## Notes, not judged\n\n")
+		for _, note := range r.Notes {
+			fmt.Fprintf(&b, "- %s\n", note)
+		}
+	}
 
 	if o := r.Outcome; o != nil {
 		b.WriteString("\n## Measured\n\n")
@@ -423,6 +435,25 @@ func (r report) markdown() string {
 			b.WriteString("reads the currency of the brand, with two decimals and stakes of 1 to 1000.\n")
 			b.WriteString("A tenth of the bets refuse higher odds, half of them asking for odds a step\n")
 			b.WriteString("below the line, which must be answered ODDS_CHANGED.\n")
+		}
+
+		if site := o.Site; site != nil {
+			b.WriteString("\n## The site and web-proxy\n\n")
+			b.WriteString("| What | Value |\n| --- | --- |\n")
+			if site.Pages > 0 {
+				fmt.Fprintf(&b, "| Pages asked through web-proxy, both brands | %s |\n", number(site.Pages))
+				fmt.Fprintf(&b, "| Time to the first byte p50 / p95 / p99 / worst | %s / %s / %s / %s ms |\n",
+					number(site.TTFBMs.P50), number(site.TTFBMs.P95), number(site.TTFBMs.P99), number(site.TTFBMs.Worst))
+				fmt.Fprintf(&b, "| Pages answered 5xx | %s%% |\n", number(site.ServerErrorShare*100))
+			}
+			memoryRows(&b, "the site", site.memoryOutcome)
+			fmt.Fprintf(&b, "| Delay of the event loop over the run, p99 / worst, each at most | %s / %s ms |\n", number(site.LoopDelayP99Ms), number(site.LoopDelayWorstMs))
+			fmt.Fprintf(&b, "| Memory outside the heap of V8: external, malloc of V8 | slope %s and %s MiB/min, peak %s and %s MiB |\n",
+				number(site.ExternalSlopeMiBPerMin), number(site.MallocedSlopeMiBPerMin), number(site.ExternalPeakMiB), number(site.MallocedPeakMiB))
+			fmt.Fprintf(&b, "| Watchdog stalls | %s |\n", number(site.WatchdogStalls))
+			fmt.Fprintf(&b, "| Age of the catalog of the site, worst | %s s |\n", number(site.CatalogAgeWorstS))
+			fmt.Fprintf(&b, "| Memory of web-proxy | slope %s MiB/min, peak %s MiB |\n", number(site.ProxyMemorySlopeMiBPerMin), number(site.ProxyMemoryPeakMiB))
+			b.WriteString("\nThe heap of the site is that of V8, its limit --max-old-space-size 256 MiB.\n")
 		}
 
 		if bff := o.BFF; bff != nil {

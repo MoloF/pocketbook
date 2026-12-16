@@ -5,6 +5,7 @@
     "read_rate": 4,
     "feed_rate": 20,
     "player_rate": 1,
+    "site_rate": 10,
     "result_correction_share": 0.05,
     "duration": "30s",
     "budgets": {
@@ -38,7 +39,10 @@
       "player_events_lost": 0,
       "player_projection_mismatches": 0,
       "signin_latency_p99_ms": 1000,
-      "pii_canary_hits": 0
+      "pii_canary_hits": 0,
+      "site_5xx_share": 0,
+      "site_loop_delay_worst_ms": 1000,
+      "site_watchdog_stalls": 0
     }
   },
   "soak": {
@@ -47,6 +51,7 @@
     "read_rate": 20,
     "feed_rate": 100,
     "player_rate": 1,
+    "site_rate": 50,
     "result_correction_share": 0.05,
     "duration": "5m",
     "budgets": {
@@ -164,7 +169,38 @@
       "player_projection_mismatches": 0,
       "player_signup_retries": 3,
       "player_erase_retries": 3,
-      "pii_canary_hits": 0
+      "pii_canary_hits": 0,
+
+      "site_ttfb_p50_ms": 50,
+      "site_ttfb_p95_ms": 150,
+      "site_ttfb_p99_ms": 300,
+      "site_5xx_share": 0,
+      "site_memory_slope_mib_per_min": 1,
+      "site_heap_slope_mib_per_min": 1,
+      "site_memory_peak_mib": 400,
+      "site_loop_delay_p99_ms": 50,
+      "site_loop_delay_worst_ms": 1000,
+      "site_watchdog_stalls": 0,
+      "proxy_memory_slope_mib_per_min": 1
+    }
+  },
+  "e2e": {
+    "rate": 1,
+    "bet_rate": 1,
+    "read_rate": 1,
+    "feed_rate": 5,
+    "player_rate": 1,
+    "e2e": true,
+    "event_lifetime": "60s",
+    "duration": "30s",
+    "budgets": {
+      "bet_errors": 0,
+      "idempotency_violations": 0,
+      "ledger_invariant_violations": 0,
+      "settlement_money_mismatches": 0,
+      "settlement_stale_applied": 0,
+      "pii_canary_hits": 0,
+      "site_watchdog_stalls": 0
     }
   }
 }
