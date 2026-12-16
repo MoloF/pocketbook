@@ -70,12 +70,9 @@ for (const brand of brands) {
   });
 }
 
-// upcoming is the event of the catalog that starts last, at least 12 s
-// from now: it stays on the line, before its start, while a test reads it
-// twice, the page without scripts for 8 s at the most. A match of the
-// profile e2e is before its start for a quarter of its minute, 15 s, and
-// feed-simulator starts a new one every 1.2 s, so the catalog is asked
-// until there is one.
+// upcoming picks a prematch event at least 12 s from its start: the test
+// reads it twice, up to 8 s for the page without scripts, and it must not go
+// live meanwhile. Prematch lasts 15 s and a new event comes every 1.2 s.
 async function upcoming(request: APIRequestContext): Promise<{ event: string; startsAt: string }> {
   let found: { event: string; startsAt: string } | undefined;
   await expect
