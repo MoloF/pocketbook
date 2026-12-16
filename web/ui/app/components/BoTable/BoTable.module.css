@@ -1,0 +1,42 @@
+.card {
+  overflow-x: auto;
+  border: 1px solid var(--bo-line);
+  border-radius: var(--radius-lg);
+  background: var(--bo-surface);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  color: var(--bo-text);
+}
+
+.cell {
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--bo-line);
+  font: var(--type-body-sm);
+  text-align: left;
+  vertical-align: top;
+}
+
+.number {
+  composes: cell;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.head {
+  composes: cell;
+  background: var(--bo-head);
+  color: var(--bo-muted);
+  font: var(--type-label);
+}
+
+.headNumber {
+  composes: head;
+  text-align: right;
+}
+
+.selected {
+  background: var(--bo-row-selected);
+}

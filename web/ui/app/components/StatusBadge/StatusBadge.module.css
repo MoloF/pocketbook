@@ -1,0 +1,47 @@
+.badge {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  font: var(--type-label);
+  white-space: nowrap;
+}
+
+.outline {
+  composes: badge;
+  padding: 2px 9px;
+  border: 1px solid currentcolor;
+}
+
+.accepted {
+  composes: outline;
+  color: var(--accent);
+}
+
+.won {
+  composes: badge;
+  background: var(--won-bg);
+  color: var(--won-text);
+}
+
+.lost {
+  composes: badge;
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.voided {
+  composes: outline;
+  color: var(--muted);
+}
+
+.resettled {
+  composes: badge;
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.live {
+  composes: badge;
+  background: var(--live-bg);
+  color: var(--live-text);
+}

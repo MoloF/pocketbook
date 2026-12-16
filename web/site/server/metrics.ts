@@ -1,0 +1,117 @@
+// The metrics of the server of the site on /metrics, in the text format of
+// Prometheus (MEC-WEB, «Наблюдаемость»): the length of a request by route
+// and status, the delay of the event loop, the heap of V8, the memory of
+// the process outside it, its open handles, the age of the catalog and the
+// stalls the watchdog saw. Few and fixed, so they are written here by hand.
+// Nothing is reset by a scrape: Prometheus and the soak program read the
+// same counters, each its own window.
+
+import { getHeapStatistics } from 'node:v8';
+
+// The upper bounds of the buckets of the length of a request, in seconds.
+const buckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.15, 0.25, 0.3, 0.5, 1, 2.5, 5];
+
+// The delay of the event loop: a timer of the loop is due every delayTick
+// ms, and how late it runs is the delay, into buckets up to 30 s.
+const delayTick = 20;
+const delayBuckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30];
+
+type Histogram = { counts: number[]; sum: number; count: number };
+
+function observe(histogram: Histogram, bounds: number[], value: number): void {
+  bounds.forEach((bound, i) => {
+    if (value <= bound) {
+      histogram.counts[i]++;
+    }
+  });
+  histogram.sum += value;
+  histogram.count++;
+}
+
+function histogramLines(name: string, labels: string, histogram: Histogram, bounds: number[]): string[] {
+  const at = labels === '' ? '' : `${labels},`;
+  return [
+    ...bounds.map((bound, i) => `${name}_bucket{${at}le="${bound}"} ${histogram.counts[i]}`),
+    `${name}_bucket{${at}le="+Inf"} ${histogram.count}`,
+    `${name}_sum${labels === '' ? '' : `{${labels}}`} ${histogram.sum}`,
+    `${name}_count${labels === '' ? '' : `{${labels}}`} ${histogram.count}`,
+  ];
+}
+
+export class Metrics {
+  // site_request_duration_seconds by "route status".
+  private readonly requests = new Map<string, Histogram>();
+  private readonly delay: Histogram = { counts: delayBuckets.map(() => 0), sum: 0, count: 0 };
+  // Answers 503 because SITE_MAX_IN_FLIGHT renders were under way.
+  overloaded = 0;
+  // Renders under way now.
+  inFlight = 0;
+
+  // The age of the catalog the pages are rendered from, in seconds, and
+  // the stalls the watchdog saw, counted by its own thread.
+  private readonly catalogAge: () => number;
+  private readonly stalls: () => number;
+
+  constructor(catalogAge: () => number, stalls: () => number) {
+    this.catalogAge = catalogAge;
+    this.stalls = stalls;
+    let last = performance.now();
+    setInterval(() => {
+      const now = performance.now();
+      observe(this.delay, delayBuckets, Math.max(0, now - last - delayTick) / 1000);
+      last = now;
+    }, delayTick).unref();
+  }
+
+  observe(route: string, status: number, seconds: number): void {
+    const key = `${route} ${status}`;
+    let histogram = this.requests.get(key);
+    if (histogram === undefined) {
+      histogram = { counts: buckets.map(() => 0), sum: 0, count: 0 };
+      this.requests.set(key, histogram);
+    }
+    observe(histogram, buckets, seconds);
+  }
+
+  text(): string {
+    const lines: string[] = [];
+    const metric = (name: string, type: string, help: string) => lines.push(`# HELP ${name} ${help}`, `# TYPE ${name} ${type}`);
+
+    metric('site_request_duration_seconds', 'histogram', 'The length of a request to the site, by route and status.');
+    for (const [key, histogram] of this.requests) {
+      const [route, status] = key.split(' ');
+      lines.push(...histogramLines('site_request_duration_seconds', `route="${route}",status="${status}"`, histogram, buckets));
+    }
+
+    metric('site_event_loop_delay_seconds', 'histogram', `How late a timer of the event loop due every ${delayTick} ms runs.`);
+    lines.push(...histogramLines('site_event_loop_delay_seconds', '', this.delay, delayBuckets));
+
+    const memory = process.memoryUsage();
+    metric('site_heap_used_bytes', 'gauge', 'The heap of V8 in use.');
+    lines.push(`site_heap_used_bytes ${memory.heapUsed}`);
+    metric('site_heap_limit_bytes', 'gauge', 'The limit of the heap of V8, --max-old-space-size and the young space.');
+    lines.push(`site_heap_limit_bytes ${getHeapStatistics().heap_size_limit}`);
+    metric('site_resident_memory_bytes', 'gauge', 'The resident memory of the process.');
+    lines.push(`site_resident_memory_bytes ${memory.rss}`);
+    // Memory outside the heap of V8: of the objects of C++ bound to
+    // JavaScript, of the buffers among them, and what V8 itself took with
+    // malloc. A process that grows with a flat heap grows here.
+    metric('site_external_memory_bytes', 'gauge', 'The memory of the objects of C++ bound to JavaScript.');
+    lines.push(`site_external_memory_bytes ${memory.external}`);
+    metric('site_array_buffers_bytes', 'gauge', 'The memory of the ArrayBuffers and Buffers, part of the external memory.');
+    lines.push(`site_array_buffers_bytes ${memory.arrayBuffers}`);
+    metric('site_malloced_memory_bytes', 'gauge', 'The memory V8 took with malloc.');
+    lines.push(`site_malloced_memory_bytes ${getHeapStatistics().malloced_memory}`);
+    metric('site_active_handles', 'gauge', 'The handles that keep the event loop alive: sockets, timers, servers.');
+    lines.push(`site_active_handles ${process.getActiveResourcesInfo().length}`);
+    metric('site_requests_in_flight', 'gauge', 'The renders under way.');
+    lines.push(`site_requests_in_flight ${this.inFlight}`);
+    metric('site_overloaded_total', 'counter', 'Requests answered 503 above SITE_MAX_IN_FLIGHT.');
+    lines.push(`site_overloaded_total ${this.overloaded}`);
+    metric('site_catalog_age_seconds', 'gauge', 'The age of the catalog the pages are rendered from.');
+    lines.push(`site_catalog_age_seconds ${this.catalogAge()}`);
+    metric('web_watchdog_stalls_total', 'counter', 'Stalls of the event loop the watchdog saw.');
+    lines.push(`web_watchdog_stalls_total ${this.stalls()}`);
+    return `${lines.join('\n')}\n`;
+  }
+}

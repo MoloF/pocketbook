@@ -2,13 +2,21 @@
   "name": "pocketbook-web",
   "private": true,
   "description": "The web layer of Pocketbook: the site of the brands, the back-office and their end-to-end tests (MEC-WEB).",
+  "type": "module",
   "packageManager": "pnpm@12.29.0",
   "engines": {
     "node": ">=26.15.0 <27"
   },
   "scripts": {
-    "lint": "pnpm --recursive --if-present run lint",
+    "lint": "pnpm --recursive --if-present run lint && eslint . && stylelint \"**/*.css\" && node lint/fixtures.ts",
     "test": "pnpm --recursive --if-present run test",
     "e2e": "pnpm --filter @pocketbook/e2e run e2e"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "@typescript-eslint/parser": "8.76.0",
+    "eslint": "10.17.0",
+    "stylelint": "18.2.0",
+    "typescript": "6.0.3"
   }
 }

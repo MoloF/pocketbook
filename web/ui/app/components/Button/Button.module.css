@@ -1,0 +1,41 @@
+.base {
+  min-height: var(--control-h);
+  padding: 0 var(--space-5);
+  border-radius: var(--radius-lg);
+  font: var(--type-body);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.base:hover:not(:disabled),
+.base:active:not(:disabled) {
+  opacity: 0.85;
+}
+
+.base:disabled {
+  background: var(--surface-3);
+  border-color: var(--surface-3);
+  color: var(--muted);
+  cursor: default;
+}
+
+.primary {
+  composes: base;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.secondary {
+  composes: base;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+}
+
+.cta {
+  composes: primary;
+  width: 100%;
+  min-height: var(--cta-h);
+  font-size: 16px;
+}
