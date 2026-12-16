@@ -126,10 +126,18 @@ test('a player signs up, tops up, bets from the slip and sees a bet won', async 
     await expect(accepted.locator('[data-balance]')).toHaveText(usd(answers[1].available));
     await page.unroute('**/api/bets');
 
-    // The match ends within a minute and settles one of the two won.
+    // The match ends within a minute and settles both bets: one of the two
+    // won, or both returned when the result of the total is void, which
+    // feed-simulator gives 2 % of the markets.
     await page.getByRole('link', { name: 'Мои ставки' }).first().click();
-    await expect(page.locator('[data-status="won"]')).toHaveCount(1, { timeout: 4 * 60_000 });
-    await expect(page.locator('[data-status="won"]')).toContainText('Выиграла');
+    const settled = page.locator('[data-status="won"], [data-status="lost"], [data-status="voided"]');
+    await expect(settled).toHaveCount(2, { timeout: 4 * 60_000 });
+    if ((await page.locator('[data-status="voided"]').count()) === 2) {
+      await expect(page.locator('[data-status="voided"]').first()).toContainText('Возврат');
+    } else {
+      await expect(page.locator('[data-status="won"]')).toHaveCount(1);
+      await expect(page.locator('[data-status="won"]')).toContainText('Выиграла');
+    }
 
     // The entries of the placements move the stake from the cash of the
     // player to its hold: each such operation sums to zero.
