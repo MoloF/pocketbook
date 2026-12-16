@@ -1,0 +1,171 @@
+/* The frame of every page of the site (the design system, «Раскладка»): the
+   header across the page, then three columns — the sports, the content, the
+   bet slip — and the footer. On a narrow screen the sports and the slip go
+   under the content. */
+
+.page {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px var(--space-5);
+  padding: var(--space-3) var(--space-6);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-1);
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-h);
+  font: var(--type-brand);
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.sections {
+  display: flex;
+  gap: var(--space-5);
+}
+
+.section {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-h);
+  padding: 0 var(--space-1);
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.sectionActive {
+  composes: section;
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.liveCount {
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--live-bg);
+  color: var(--live-text);
+  font: var(--type-label);
+}
+
+.account {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-left: auto;
+}
+
+.action {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-h);
+  padding: 0 var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.primaryAction {
+  composes: action;
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.columns {
+  display: grid;
+  flex: 1;
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr) minmax(280px, var(--slip-w));
+  align-items: start;
+  gap: var(--space-6);
+  padding: var(--space-6);
+}
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.sports {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.sport {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: var(--control-h);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-md);
+  text-decoration: none;
+}
+
+.sport:hover {
+  background: var(--surface-2);
+}
+
+.count {
+  color: var(--muted);
+  font: var(--type-label);
+}
+
+.main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  min-width: 0;
+}
+
+.slip {
+  position: sticky;
+  top: var(--space-6);
+}
+
+.footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-6);
+  padding: var(--space-4) var(--space-6);
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font: var(--type-caption);
+}
+
+.footerLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-h);
+}
+
+.error {
+  padding: var(--space-8) var(--space-6);
+}
+
+@media (width < 1024px) {
+  .columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .main {
+    order: -1;
+  }
+
+  .slip {
+    position: static;
+  }
+}

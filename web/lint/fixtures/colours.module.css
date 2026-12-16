@@ -1,0 +1,11 @@
+/* A fixture of the lint (lint/fixtures.ts): colours outside the tokens.
+   Every colour below is refused. */
+.painted {
+  color: #5ee0b5;
+  background: rgb(13 15 18);
+  border-color: rgba(0, 0, 0, 0.5);
+  outline-color: white;
+  fill: hsl(0 0% 0%);
+  stroke: hsla(0, 0%, 0%, 0.5);
+  caret-color: #5ee0b5cc;
+}

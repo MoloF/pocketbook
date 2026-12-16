@@ -1,0 +1,229 @@
+/* The blocks of the pages of the site: a section with its title, the card
+   of a league with its rows, a row of live cards, the scoreboard of an
+   event, two columns of markets and the forms of the player. */
+
+.title {
+  margin: 0;
+  font: var(--type-title-lg);
+}
+
+.sectionHead {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.sectionTitle {
+  margin: 0;
+  font: var(--type-title-md);
+}
+
+.link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-h);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.league {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xl);
+  background: var(--surface-1);
+}
+
+.leagueTitle {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  font: var(--type-title-xs);
+}
+
+.liveRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+/* A live card in its row: the box whose place on the screen decides
+   whether its odds keep coming after a close 1013. */
+.live {
+  display: flex;
+  flex: 1 1 240px;
+}
+
+.muted {
+  margin: 0;
+  color: var(--muted);
+}
+
+.breadcrumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  color: var(--muted);
+  font: var(--type-caption);
+}
+
+.breadcrumbs a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-h);
+}
+
+.board {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-2xl);
+  background: var(--surface-1);
+}
+
+.boardHead {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  color: var(--muted);
+  font: var(--type-caption);
+}
+
+.teams {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: var(--space-4);
+  text-align: center;
+}
+
+.team {
+  margin: 0;
+  font: var(--type-display-title);
+}
+
+.score {
+  font: var(--type-display-score);
+  font-variant-numeric: tabular-nums;
+}
+
+.markets {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: var(--space-4);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-width: 420px;
+  padding: var(--space-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xl);
+  background: var(--surface-1);
+}
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--space-4);
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xl);
+  background: var(--surface-1);
+  color: var(--muted);
+  font: var(--type-caption);
+}
+
+.amount {
+  color: var(--text);
+  font: var(--type-amount);
+  font-variant-numeric: tabular-nums;
+}
+
+.table {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xl);
+  background: var(--surface-1);
+}
+
+.table table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table th,
+.table td {
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--line);
+  font: var(--type-body-sm);
+  text-align: left;
+  vertical-align: top;
+}
+
+.table thead th {
+  color: var(--muted);
+  font: var(--type-label);
+}
+
+.number {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.second {
+  color: var(--muted);
+  font: var(--type-caption);
+}
+
+.prose {
+  max-width: 720px;
+  line-height: 1.6;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.select {
+  min-height: 48px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  color: var(--text);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.summary {
+  display: flex;
+  align-items: center;
+  min-height: var(--control-h);
+  color: var(--muted);
+  font: var(--type-caption);
+  cursor: pointer;
+}
+
+/* The start of an event: the width of its time in UTC with its mark, so
+   the time of the browser, written after hydration, moves nothing. */
+.start {
+  display: inline-block;
+  min-width: 10em;
+  text-align: end;
+}

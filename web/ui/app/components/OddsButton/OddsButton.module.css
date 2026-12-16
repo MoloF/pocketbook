@@ -1,0 +1,83 @@
+.button {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: var(--odds-h);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--surface-3);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.event {
+  min-height: 52px;
+}
+
+.button[aria-pressed='true'] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.button:disabled {
+  cursor: default;
+}
+
+.label {
+  font: var(--type-micro);
+  opacity: 0.8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.price {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font: var(--type-odds);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.event .price {
+  font-size: 15px;
+}
+
+/* The blank of odds that have not arrived: the height of a number, so the
+   button keeps its size when they come. */
+.blank {
+  display: block;
+  width: 32px;
+  height: 17px;
+  border-radius: var(--radius-sm);
+  background: var(--line);
+}
+
+.icon,
+.up,
+.down {
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.up {
+  color: var(--up);
+}
+
+.down {
+  color: var(--down);
+}
+
+.button:has(.icon) {
+  border: 1px dashed var(--line);
+  color: var(--muted);
+}
