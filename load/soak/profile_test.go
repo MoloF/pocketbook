@@ -64,7 +64,7 @@ const allBudgets = `{
 const smokeRates = `"rate": 20, "bet_rate": 10, "read_rate": 4, "feed_rate": 20, "player_rate": 1`
 
 // soakRates is the five rates of the soak profile.
-const soakRates = `"rate": 100, "bet_rate": 50, "read_rate": 20, "feed_rate": 100, "player_rate": 1, "site_rate": 50`
+const soakRates = `"rate": 100, "bet_rate": 50, "read_rate": 20, "feed_rate": 100, "player_rate": 1, "site_rate": 20`
 
 func writeBudgets(t *testing.T, content string) string {
 	t.Helper()

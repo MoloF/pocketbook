@@ -19,7 +19,7 @@ func soakOfFiveMinutes() profile {
 		ReadRate:   20,
 		FeedRate:   100,
 		PlayerRate: 1,
-		SiteRate:   50,
+		SiteRate:   20,
 		Duration:   duration(5 * time.Minute),
 		Budgets: budgets{
 			LatencyP50Ms:             value(5),
