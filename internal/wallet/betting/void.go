@@ -75,7 +75,7 @@ func (s *Server) void(ctx context.Context, tx pgx.Tx, brandID uuid.UUID, player 
 	}
 	bet := betOf(row.ID, row.PlayerID, row.Currency, row.Stake, row.AcceptedAt, row.SettledAt, row.VoidedAt,
 		Selection{ID: row.SelectionID, Odds: row.Odds, OddsVersion: row.OddsVersion})
-	bet.Outcome, bet.Payout, bet.ResultVersion = Outcome(row.Outcome), row.Payout, row.ResultVersion
+	bet.Outcome, bet.Payout, bet.ResultVersion, bet.ManualAt = Outcome(row.Outcome), row.Payout, row.ResultVersion, row.ManualSettlementAt
 	if row.VoidedAt != nil {
 		return bet, nil
 	}

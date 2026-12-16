@@ -378,6 +378,17 @@ proto: gen-ready $(BUF_STAMP)
 # A tree with no migrations of a service has nothing to apply: the command
 # says so and succeeds without connecting to the database, because goose
 # itself fails on a missing directory.
+#
+# Last, after the migrations of this tree, the settings of Brand A and Brand
+# B of the stand (deploy/compose/wallet/brands.sql, DEC-100175): psql in the
+# container of PostgreSQL runs the file as the role wallet over TCP, one of
+# the two connections its migrations have, with the password the container
+# holds, which never reaches a command line of the host. A brand with
+# settings keeps them, so the step changes nothing when run again. The file
+# needs the tables of this tree, so it runs only when MIGRATIONS_ROOT is its
+# default: the migrations of another tree, those of main before a branch, are
+# applied without it, and the `make migrate` of this tree that follows them
+# applies the seed. A seed that fails fails the command.
 MIGRATIONS_ROOT ?= .
 
 migrate: export WALLET_POSTGRES_MIGRATE_DSN := $(WALLET_POSTGRES_MIGRATE_DSN)
@@ -417,6 +428,12 @@ migrate: $(GOOSE_STAMP)
 	done; \
 	if [ $$found -eq 0 ]; then \
 		echo "migrate: no migrations under $(MIGRATIONS_ROOT)/internal"; \
+	fi
+	@if [ "$(MIGRATIONS_ROOT)" = "." ]; then \
+		echo "migrate: the settings of the brands of the stand"; \
+		$(COMPOSE) exec --no-TTY postgres sh -c 'PGPASSWORD="$$WALLET_POSTGRES_PASSWORD" psql --set ON_ERROR_STOP=1 --quiet --host 127.0.0.1 --username wallet --dbname "$$POSTGRES_DB" --single-transaction' < deploy/compose/wallet/brands.sql; \
+	else \
+		echo "migrate: the migrations of $(MIGRATIONS_ROOT): the settings of the brands of the stand wait for the make migrate of this tree"; \
 	fi
 
 # ----------------------------------------------------------------- stand ---
@@ -462,8 +479,9 @@ SPANS_DIR := load/reports/spans
 # creates the ones in its list and fails the command when a topic is not as
 # the list declares it.
 #
-# The migrations come last, by the same `make migrate` a developer calls: a
-# stand that is up has its tables. Called again on a running stand, the
+# The migrations come last, by the same `make migrate` a developer calls,
+# with the settings of the brands of the stand after them: a stand that is
+# up has its tables and its brands. Called again on a running stand, the
 # command finds nothing to start, nothing to create and nothing to apply.
 up: docker-ready
 	@mkdir -p $(SPANS_DIR)

@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -74,11 +76,18 @@ const (
 )
 
 // The reader of the personal data in the journal: the player reads its own
-// profile, through BFF (DEC-100142).
+// profile, through BFF (DEC-100142), and a member of staff finds a player
+// by its email (DEC-100169).
 const (
-	actorRolePlayer = "player"
-	purposeSelfView = "self_view"
+	actorRolePlayer    = "player"
+	purposeSelfView    = "self_view"
+	purposeStaffSearch = "staff_search"
+	// maxActorBytes bounds the subject of a member of staff in the journal.
+	maxActorBytes = 255
 )
+
+// staffRoles are the roles of the staff a search may name.
+var staffRoles = []string{"support", "finance", "admin"}
 
 // indexConstraint is the unique index of the email in a brand.
 const indexConstraint = "player_index_brand_email_unique"
@@ -224,7 +233,7 @@ func (s *Service) Register(ctx context.Context, req *playerv1.RegisterRequest) (
 				return err
 			}
 			return q.InsertAudit(ctx, tx, playerdb.InsertAuditParams{
-				PlayerID: repeated, ActorID: repeated, ActorRole: actorRolePlayer, Purpose: purposeSelfView, TraceID: traceID(ctx),
+				PlayerID: repeated, ActorID: repeated.String(), ActorRole: actorRolePlayer, Purpose: purposeSelfView, TraceID: traceID(ctx),
 			})
 		case !holder.Finished && holder.Expired:
 			if err := s.eraseLive(ctx, tx, q, brandID, holder.PlayerID); err != nil {
@@ -440,7 +449,7 @@ func (s *Service) readProfile(ctx context.Context, brandID, playerID uuid.UUID) 
 		}
 		return q.InsertAudit(ctx, tx, playerdb.InsertAuditParams{
 			PlayerID:  playerID,
-			ActorID:   playerID,
+			ActorID:   playerID.String(),
 			ActorRole: actorRolePlayer,
 			Purpose:   purposeSelfView,
 			TraceID:   traceID(ctx),
@@ -646,30 +655,190 @@ func (s *Service) eraseLive(ctx context.Context, tx pgx.Tx, q *playerdb.Queries,
 }
 
 // FindPlayer finds the live player of an email in the brand, its
-// registration finished, for the sign-in of BFF (PR-100303), by the blind
-// index alone: nothing is decrypted, and
-// the email never leaves the service. A brand that is no UUID, an email that
-// is no address and an email of nobody are all NOT_FOUND, so that the
+// registration finished, by the blind index alone: nothing is decrypted,
+// and the email never leaves the service. A brand that is no UUID, an email
+// that is no address and an email of nobody are all NOT_FOUND, so that the
 // answer tells nothing of which.
+//
+// Without an actor it is the sign-in of BFF (PR-100303). With one it is the
+// search of a member of staff (DEC-100169): the player found is written to
+// the journal in the transaction of the search, with the subject and the
+// role of the member of staff, and the answer carries its summary, nothing
+// personal in it.
 func (s *Service) FindPlayer(ctx context.Context, req *playerv1.FindPlayerRequest) (*playerv1.FindPlayerResponse, error) {
 	brandID, err := uuid.Parse(req.GetBrandId())
 	email := pii.String(strings.TrimSpace(req.GetEmail()))
 	if err != nil || brandID == uuid.Nil || checkEmail(email) != nil {
 		return nil, status.Error(codes.NotFound, "no such player")
 	}
+	staff := req.GetActorId() != "" || req.GetActorRole() != ""
+	if staff {
+		actor := req.GetActorId()
+		if len(actor) > maxActorBytes || !utf8.ValidString(actor) || strings.ContainsRune(actor, 0) || actor == "" || actor == uuid.Nil.String() {
+			return nil, status.Errorf(codes.InvalidArgument, "actor_id: must be 1 to %d bytes of text", maxActorBytes)
+		}
+		if !slices.Contains(staffRoles, req.GetActorRole()) {
+			return nil, status.Errorf(codes.InvalidArgument, "actor_role: must be one of %s", strings.Join(staffRoles, ", "))
+		}
+	}
 	done, err := s.turn(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer done()
-	playerID, found, err := s.FindByEmail(ctx, brandID, email.Reveal())
-	switch {
-	case err != nil:
-		return nil, answer(err)
-	case !found:
-		return nil, status.Error(codes.NotFound, "no such player")
+	if !staff {
+		playerID, found, err := s.FindByEmail(ctx, brandID, email.Reveal())
+		switch {
+		case err != nil:
+			return nil, answer(err)
+		case !found:
+			return nil, status.Error(codes.NotFound, "no such player")
+		}
+		return &playerv1.FindPlayerResponse{PlayerId: playerID.String()}, nil
 	}
-	return &playerv1.FindPlayerResponse{PlayerId: playerID.String()}, nil
+
+	var row playerdb.GetSummaryRow
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := playerdb.New()
+		playerID, err := q.FindByEmailIndex(ctx, tx, playerdb.FindByEmailIndexParams{
+			BrandID: brandID, EmailHmac: s.keys.BlindIndex(brandID.String(), email.Reveal()),
+		})
+		if err != nil {
+			return err
+		}
+		if row, err = q.GetSummary(ctx, tx, playerdb.GetSummaryParams{PlayerID: playerID, BrandID: brandID}); err != nil {
+			return err
+		}
+		return q.InsertAudit(ctx, tx, playerdb.InsertAuditParams{
+			PlayerID:  playerID,
+			ActorID:   req.GetActorId(),
+			ActorRole: req.GetActorRole(),
+			Purpose:   purposeStaffSearch,
+			TraceID:   traceID(ctx),
+		})
+	})
+	if err != nil {
+		return nil, answer(err)
+	}
+	summary, err := summaryOf(playerdb.ListPlayersRow(row))
+	if err != nil {
+		return nil, internal(err)
+	}
+	return &playerv1.FindPlayerResponse{PlayerId: row.PlayerID.String(), Player: summary}, nil
+}
+
+// The size of a page of ListPlayers: what a request that names none gets,
+// and the most any request gets.
+const (
+	defaultPlayersPage = 20
+	maxPlayersPage     = 100
+)
+
+// ListPlayers lists the live players of the brand whose registration is
+// finished, the newest first, a page at a time, without personal data
+// (DEC-100169): nothing is decrypted, and the journal has no row for it. It
+// works on a turn, as every call that reads the database.
+func (s *Service) ListPlayers(ctx context.Context, req *playerv1.ListPlayersRequest) (*playerv1.ListPlayersResponse, error) {
+	brandID, err := uuid.Parse(req.GetBrandId())
+	if err != nil || brandID == uuid.Nil {
+		return nil, status.Error(codes.InvalidArgument, "brand_id: not a UUID")
+	}
+	size := req.GetPageSize()
+	switch {
+	case size < 0:
+		return nil, status.Error(codes.InvalidArgument, "page_size: negative")
+	case size == 0:
+		size = defaultPlayersPage
+	case size > maxPlayersPage:
+		size = maxPlayersPage
+	}
+	afterAt, afterID, err := readPlayersPage(req.GetPageToken())
+	if err != nil {
+		return nil, err
+	}
+	done, err := s.turn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := playerdb.New().ListPlayers(ctx, s.pool, playerdb.ListPlayersParams{
+		BrandID: brandID, AfterCreatedAt: afterAt, AfterPlayerID: afterID, PageSize: size + 1,
+	})
+	done()
+	if err != nil {
+		return nil, answer(err)
+	}
+	response := &playerv1.ListPlayersResponse{}
+	if len(rows) > int(size) {
+		rows = rows[:size]
+		last := rows[len(rows)-1]
+		response.NextPageToken = playersPage(last.CreatedAt, last.PlayerID)
+	}
+	for _, row := range rows {
+		summary, err := summaryOf(row)
+		if err != nil {
+			return nil, internal(err)
+		}
+		response.Players = append(response.Players, summary)
+	}
+	return response, nil
+}
+
+// summaryOf is a player as the back-office lists it: no personal data.
+func summaryOf(row playerdb.ListPlayersRow) (*playerv1.PlayerSummary, error) {
+	limit, err := limitOf(row.DailyStake)
+	if err != nil {
+		return nil, err
+	}
+	id := row.PlayerID.String()
+	return &playerv1.PlayerSummary{
+		PlayerId:  id,
+		MaskedId:  maskedID(id),
+		Status:    statusOf(row.Status),
+		Currency:  row.Currency,
+		KycStatus: kycOf(row.KycStatus),
+		Limits:    &playerv1.Limits{DailyStake: limit},
+		CreatedAt: timestamppb.New(row.CreatedAt),
+	}, nil
+}
+
+// maskedID is what a screen of the back-office shows of a player: "pl_" and
+// the last six characters of its id (MEC-WEB).
+func maskedID(playerID string) string {
+	return "pl_" + playerID[len(playerID)-6:]
+}
+
+// The first page of ListPlayers starts after every player.
+var firstPlayersPageAt = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+
+// playersPage is where the next page of ListPlayers starts: after the last
+// player of this one, by the moment of its registration, in microseconds
+// as the database keeps it, and its id.
+func playersPage(createdAt time.Time, playerID uuid.UUID) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatInt(createdAt.UnixMicro(), 10) + "_" + playerID.String()))
+}
+
+func readPlayersPage(token string) (time.Time, uuid.UUID, error) {
+	if token == "" {
+		return firstPlayersPageAt, uuid.Nil, nil
+	}
+	refused := status.Error(codes.InvalidArgument, "page_token: not one ListPlayers gave")
+	decoded, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		return time.Time{}, uuid.Nil, refused
+	}
+	micros, id, found := strings.Cut(string(decoded), "_")
+	if !found {
+		return time.Time{}, uuid.Nil, refused
+	}
+	at, err := strconv.ParseInt(micros, 10, 64)
+	if err != nil {
+		return time.Time{}, uuid.Nil, refused
+	}
+	playerID, err := uuid.Parse(id)
+	if err != nil {
+		return time.Time{}, uuid.Nil, refused
+	}
+	return time.UnixMicro(at).UTC(), playerID, nil
 }
 
 // FindByEmail returns the live player of the brand with this email whose

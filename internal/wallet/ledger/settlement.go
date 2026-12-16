@@ -46,9 +46,12 @@ func Lose(ctx context.Context, tx pgx.Tx, p LoseParams) (Operation, error) {
 	if p.Stake.Sign() <= 0 {
 		return Operation{}, fmt.Errorf("ledger: %s: the stake must be positive", op.kind)
 	}
+	return lose(ctx, tx, op, party{brandID: p.BrandID, playerID: p.PlayerID, currency: p.Currency}, p.Stake)
+}
 
+// lose is the work of Lose under the key of op, whatever made it.
+func lose(ctx context.Context, tx pgx.Tx, op operation, who party, stake money.Amount) (Operation, error) {
 	queries := ledgerdb.New()
-	who := party{brandID: p.BrandID, playerID: p.PlayerID, currency: p.Currency}
 	hold, found, err := findAccount(ctx, tx, queries, op.kind, who.account(accountHold))
 	if err != nil {
 		return Operation{}, err
@@ -56,7 +59,7 @@ func Lose(ctx context.Context, tx pgx.Tx, p LoseParams) (Operation, error) {
 	if !found {
 		return Operation{}, ErrNotHeld
 	}
-	if err := checkHeld(ctx, tx, queries, op, hold, p.Stake); err != nil {
+	if err := checkHeld(ctx, tx, queries, op, hold, stake); err != nil {
 		return Operation{}, err
 	}
 	house, err := openAccount(ctx, tx, queries, op.kind, who.house(accountHouseBets))
@@ -74,7 +77,7 @@ func Lose(ctx context.Context, tx pgx.Tx, p LoseParams) (Operation, error) {
 	if err != nil {
 		return Operation{}, err
 	}
-	return post(ctx, tx, queries, op, []transfer{{debit: hold, credit: house, amount: p.Stake}}, balances)
+	return post(ctx, tx, queries, op, []transfer{{debit: hold, credit: house, amount: stake}}, balances)
 }
 
 // WinParams are the arguments of Win.
@@ -108,9 +111,12 @@ func Win(ctx context.Context, tx pgx.Tx, p WinParams) (Operation, error) {
 	if p.Payout.Sign() <= 0 {
 		return Operation{}, fmt.Errorf("ledger: %s: the payout must be positive", op.kind)
 	}
+	return win(ctx, tx, op, party{brandID: p.BrandID, playerID: p.PlayerID, currency: p.Currency}, p.Stake, p.Payout)
+}
 
+// win is the work of Win under the key of op, whatever made it.
+func win(ctx context.Context, tx pgx.Tx, op operation, who party, stake, payout money.Amount) (Operation, error) {
 	queries := ledgerdb.New()
-	who := party{brandID: p.BrandID, playerID: p.PlayerID, currency: p.Currency}
 	hold, found, err := findAccount(ctx, tx, queries, op.kind, who.account(accountHold))
 	if err != nil {
 		return Operation{}, err
@@ -118,7 +124,7 @@ func Win(ctx context.Context, tx pgx.Tx, p WinParams) (Operation, error) {
 	if !found {
 		return Operation{}, ErrNotHeld
 	}
-	if err := checkHeld(ctx, tx, queries, op, hold, p.Stake); err != nil {
+	if err := checkHeld(ctx, tx, queries, op, hold, stake); err != nil {
 		return Operation{}, err
 	}
 	cash, err := openAccount(ctx, tx, queries, op.kind, who.account(accountCash))
@@ -135,8 +141,8 @@ func Win(ctx context.Context, tx pgx.Tx, p WinParams) (Operation, error) {
 		return Operation{}, err
 	}
 	return post(ctx, tx, queries, op, []transfer{
-		{debit: hold, credit: house, amount: p.Stake},
-		{debit: house, credit: cash, amount: p.Payout},
+		{debit: hold, credit: house, amount: stake},
+		{debit: house, credit: cash, amount: payout},
 	}, balances)
 }
 
@@ -188,6 +194,67 @@ func Resettle(ctx context.Context, tx pgx.Tx, p ResettleParams) (_ Operation, er
 	}
 	payout := p.Payout
 	return correct(ctx, tx, op, party{brandID: p.BrandID, playerID: p.PlayerID, currency: p.Currency}, &payout)
+}
+
+// ManualParams are the arguments of SettleManually.
+type ManualParams struct {
+	BrandID  uuid.UUID
+	PlayerID uuid.UUID
+	Currency string
+	// Stake is the amount held for the bet. It must be positive.
+	Stake money.Amount
+	// Payout is what the bet pays in all by the hand: zero for a loss, the
+	// stake for a void, the stake times the odds for a win. It must not be
+	// negative.
+	Payout money.Amount
+	// BetID is the bet, and the idempotency key of the settlement by hand:
+	// a bet is settled by hand once.
+	BetID uuid.UUID
+	// Settled tells whether the bet has its first settlement, by a result
+	// of the feed: the caller knows it, because it keeps the bet.
+	Settled bool
+}
+
+// SettleManually settles a bet by hand (DEC-100168), under the key
+// "manual:<bet_id>". A bet without a settlement gets its first one, a loss
+// for a payout of zero and a win for any other, as Lose and Win make it. A
+// settled bet gets a resettlement to the payout, the signed difference to
+// what the bet has paid, as Resettle makes it: what the cash does not hold of
+// the amount to take back goes to the debt. It refuses as those do: a first
+// settlement of a bet whose hold is closed is ErrHoldClosed, a resettlement
+// of a bet that has no settlement ErrNotSettled.
+//
+// A repeat gets the first operation back and moves nothing. A call with
+// another payout than the first is not compared with it, as for Resettle:
+// the bet keeps its outcome by hand, and the caller refuses another one
+// before it comes here.
+func SettleManually(ctx context.Context, tx pgx.Tx, p ManualParams) (_ Operation, err error) {
+	key := manualKeyPrefix + ":" + p.BetID.String()
+	betID := uuid.NullUUID{UUID: p.BetID, Valid: true}
+	if err := checkPlayer(p.BrandID, p.PlayerID, p.Currency); err != nil {
+		return Operation{}, fmt.Errorf("ledger: settlement by hand: %w", err)
+	}
+	switch {
+	case p.BetID == uuid.Nil:
+		return Operation{}, errors.New("ledger: settlement by hand: the bet is not set")
+	case p.Stake.Sign() <= 0:
+		return Operation{}, errors.New("ledger: settlement by hand: the stake must be positive")
+	case p.Payout.Sign() < 0:
+		return Operation{}, errors.New("ledger: settlement by hand: the payout must not be negative")
+	}
+	who := party{brandID: p.BrandID, playerID: p.PlayerID, currency: p.Currency}
+	if p.Settled {
+		op := operation{kind: kindResettlement, key: key, betID: betID}
+		// correct does not go through post, so the span starts here.
+		ctx, span := startSpan(ctx, op.kind)
+		defer func() { endSpan(span, err) }()
+		payout := p.Payout
+		return correct(ctx, tx, op, who, &payout)
+	}
+	if p.Payout.IsZero() {
+		return lose(ctx, tx, operation{kind: kindLoss, key: key, betID: betID}, who, p.Stake)
+	}
+	return win(ctx, tx, operation{kind: kindWin, key: key, betID: betID}, who, p.Stake, p.Payout)
 }
 
 // VoidParams are the arguments of Void.

@@ -79,7 +79,8 @@
 //     "settle:" with the bet and the version of the result for Lose, Win
 //     and Resettle alike. So a bet is held once, released once and voided
 //     once, and it is settled once by one version of the result, whatever
-//     the outcome.
+//     the outcome. A settlement by hand, a loss, a win or a resettlement,
+//     is stored under "manual:" and the bet: a bet is settled by hand once.
 //   - A bet has at most one operation among release, loss and win: the
 //     money held for it leaves the hold once.
 //
@@ -169,6 +170,10 @@ func (k operationKind) closesHold() bool {
 // The three share it, and not the name of their kind, so that the unique
 // key allows one settlement of a bet by one version of the result.
 const settlementKeyPrefix = "settle"
+
+// manualKeyPrefix starts the key of a settlement by hand, whichever of the
+// three kinds it is: a bet is settled by hand once (DEC-100168).
+const manualKeyPrefix = "manual"
 
 // accountKind is the kind of an account, the value of wallet.accounts.kind.
 // Plain text in the database and data, like operationKind.

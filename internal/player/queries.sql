@@ -178,3 +178,29 @@ FROM player.player_index AS i
 JOIN player.players AS p ON p.player_id = i.player_id
 WHERE i.brand_id = sqlc.arg(brand_id) AND i.email_hmac = sqlc.arg(email_hmac)
   AND p.login_made_at IS NOT NULL;
+
+-- A page of the live players of a brand whose registration is finished, the
+-- newest first, after the last player of the page before: by the index
+-- players_brand_newest_idx. Nothing personal is read.
+-- name: ListPlayers :many
+SELECT player_id, status, kyc_status, coalesce(currency, '')::text AS currency,
+       coalesce(daily_stake::text, '')::text AS daily_stake, created_at
+FROM player.players
+WHERE brand_id = sqlc.arg(brand_id)
+  AND erased_at IS NULL
+  AND login_made_at IS NOT NULL
+  AND (created_at < sqlc.arg(after_created_at)::timestamptz
+       OR (created_at = sqlc.arg(after_created_at)::timestamptz AND player_id > sqlc.arg(after_player_id)::uuid))
+ORDER BY created_at DESC, player_id
+LIMIT sqlc.arg(page_size);
+
+-- The summary of a live player of the brand whose registration is
+-- finished: nothing personal.
+-- name: GetSummary :one
+SELECT player_id, status, kyc_status, coalesce(currency, '')::text AS currency,
+       coalesce(daily_stake::text, '')::text AS daily_stake, created_at
+FROM player.players
+WHERE player_id = sqlc.arg(player_id)
+  AND brand_id = sqlc.arg(brand_id)
+  AND erased_at IS NULL
+  AND login_made_at IS NOT NULL;

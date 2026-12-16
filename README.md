@@ -147,12 +147,12 @@ something already answers there, so a service started by hand has to be stopped 
 
 | Command | What it does |
 | --- | --- |
-| `make up` | Starts the local stand, declares its Kafka topics, then applies the migrations with `make migrate`. Returns 0 only when all eleven containers are ready, web-proxy among them, the thirteen topics are as declared and the migrations of both services are applied. See [Topics](#topics) and [PgBouncer](#pgbouncer-and-the-limits-of-the-connections). |
+| `make up` | Starts the local stand, declares its Kafka topics, then applies the migrations and the settings of the brands of the stand with `make migrate`. Returns 0 only when all eleven containers are ready, web-proxy among them, the thirteen topics are as declared and the migrations of both services are applied. See [Topics](#topics) and [PgBouncer](#pgbouncer-and-the-limits-of-the-connections). |
 | `make down` | Removes the containers of the stand, their data and its network. |
 | `make test` | Generates the Go code of the contracts into `gen/` and the code of the SQL queries, then `go test -race ./...`, then the tests of the packages of `web/` (none needs the stand). Needs Docker, Node and pnpm. See [Tests](#tests). |
 | `make lint` | Generates the same code; then golangci-lint with the import boundaries, a proof that every fixture breaking a boundary is rejected, a proof that every call that builds money from a float or turns it into one is rejected, a proof that every generator of `github.com/google/uuid` but `uuid.NewV7` and `uuid.NewV7FromReader` is rejected (`testdata/uuidv7`, tests included in the rule), and a check that no `*.sql` or `*.go` file of the repository outside `testdata/` (tracked or new, as `git grep --untracked` reads them) makes a UUID with `gen_random_uuid`, `uuidv4`, `uuid_generate_v*` or the `uuid-ossp` extension, with its proof in `testdata/uuidsql` (identifiers are UUID v7: `uuidv7()` in SQL); then `terraform fmt -check`, `terraform validate` and tflint for `infra/`; then the linters of `web/`, so far the type check of its end-to-end tests. |
 | `make proto` | Generates the same code, then `buf lint` and `buf breaking` against the local branch `main`. See [Contracts](#contracts). |
-| `make migrate` | For every `internal/<service>/migrations/`: applies with goose the migrations of the shared packages the service uses, then those of the service, each as a history of its own in the schema of the service, by the connection string of the migrations, to PostgreSQL directly. With nothing new to apply it says so, once a history, and returns 0. Needs `make up`, which also calls it. See [Migrations](#migrations). |
+| `make migrate` | For every `internal/<service>/migrations/`: applies with goose the migrations of the shared packages the service uses, then those of the service, each as a history of its own in the schema of the service, by the connection string of the migrations, to PostgreSQL directly. With nothing new to apply it says so, once a history, and returns 0. Then it gives Brand A and Brand B of the stand their settings, `deploy/compose/wallet/brands.sql`, keeping a brand that has them; with `MIGRATIONS_ROOT` set to another tree, such as main before a branch, it applies the migrations of that tree and no seed, which the next plain `make migrate` applies. Needs `make up`, which also calls it. See [Migrations](#migrations). |
 | `make load` | Smoke profile: starts line-service, feed-simulator at 20 updates/s with 5 % of its results corrected by a second version, wallet-service, player-service, settlement-service and BFF, and makes the brand and the users of the run in Keycloak, whose players register through BFF; 30 s of `GET /catalog/events` through BFF at 20 requests/s and 10 bets a second as `POST /bets` through BFF against the line the harness reads from `line.odds`, five players erasing themselves halfway; then 6 s until the last sample, the end of the feed, the comparison of the catalog, the wait for an empty line and the canary of the personal data, about two minutes in all. Thirty-one budgets: no version of a player lost in `player.events`, no player the projection holds otherwise, no hit of the canary, zero errors of the requests and of the calls of the API, no key with two answers, no event lost or with a second effect, zero violations of the ledger invariants, a last successful check of them no older than 15 s, no stall of a watchdog, no message sent to a dead-letter topic by any consumer group, no client waiting over 100 ms for a server connection in any pool of PgBouncer, no update of the feed lost, no version of the line that goes back, no difference between the catalog and the line, the memory of Redis grown by at most 0.5 MiB over the run, at most 30 keys left in it at the end beyond the names of the history of the run, one a selection and one a match, and every one of those names readable through `GET /catalog/selections` of BFF, no 429 to a player of the scenario, no request the limit of BFF let through uncounted because Redis did not answer or no connection of its pool was free in time, no bet of a closed market left without its latest result or a void, no bet whose money differs from its target, no settlement applied over a newer one; and every rule of `PlaceBet` but `LINE_STALE` has to answer once, a bet has to be settled again by a correction and voided before and after its settlement, and BFF has to answer 401, 403 and 429 where the scenario asks for them. Generates the code first. Needs `make up`. |
 | `make load PROFILE=soak` | Soak run: the same chain, 5 minutes of 100 requests/s, 50 bets and 100 updates of the feed a second; a report in `load/reports/`, a non-zero exit code when one of the 108 budgets is exceeded. Needs `make up`. See [Soak numbers](#soak-numbers). |
 | `make e2e` | The end-to-end tests of the web layer in Chromium through `web-proxy` of the stand (`web/e2e`): Playwright starts wallet-service, player-service and BFF on the host, BFF on every interface for the proxy, and stops them at the end. A player signs in with cookies a script cannot read, renews and ends its session, and a request by the cookie that no page of the site sends is refused with no bet; a member of the staff signs in with a code and PKCE; the proxy replaces `X-Forwarded-For` and logs no ticket, query string, cookie or `Authorization`. Needs `make up`. |
@@ -939,6 +939,9 @@ the gRPC API, `WalletService` in `proto/pocketbook/wallet/v1/wallet_service.prot
 | `GetBalance` | The balance in the currency of the request, zero when the player never had money in it; without a currency, every balance of the player. |
 | `Deposit` | A test top-up: the key of the request, the deposit of the ledger, its `BalanceChanged` and the answer in one transaction. A repeat with the key gets the answer of the first request, moves no money and writes no event; the key errors are those of `PlaceBet` below. The keys of deposits are apart from those of bets. |
 | `VoidBet` | Returns a bet, for a member of staff of its brand (BFF `POST /admin/bets/{id}/void`, roles `finance` and `admin`): the latch `voided_at`, the money and the events `BetVoided` and `BalanceChanged` in one transaction. A bet that is not settled has its hold released; a settled one gets `Void`, which brings what it has paid to its stake. A repeat answers the voided bet and moves nothing; a bet of another brand or player is `NOT_FOUND`. |
+| `SettleBetManually` | Settles a bet by hand (BFF `POST /admin/bets/{id}/settle` with `{"outcome": "win"}`, `lose` or `void`, roles `finance` and `admin`; DEC-100168), under the lock of its row as `VoidBet`: the money to the payout of the outcome by the signed difference to what the bet has paid, under the key of the ledger `manual:<bet_id>`; the latches `manual_settlement_at` and, for a bet without a result, `settled_at`; `BetSettlementApplied` with `manual` and `BalanceChanged`. The bet keeps the version of the last result of the feed, 0 when it had none. A repeat with the same outcome moves nothing; another outcome is 409 `ALREADY_SETTLED_MANUALLY`, a voided bet 409 `BET_VOIDED`. |
+| `GetBrand`, `UpdateBrand`, `GetPublicBrand` | The settings of a brand (DEC-100166): name, domain, region, locale, theme, operator, licence, the default of the box "take the bet if the odds rose" and its currencies, each with its decimals, the bounds of a stake, at most `WALLET_STAKE_MAX`, enabled and one default. `UpdateBrand` with version 0 creates them (DEC-100175), with the version read changes them; a version that is gone is 409 `STALE_VERSION`. A brand without settings reads the configuration at version 0. `GetPublicBrand` finds a brand by its domain and gives what its site shows: no version, only the currencies it has enabled. |
+| `ListEntries` | The operations of the ledger of a bet, or of a player for a member of staff, newest first, with their entries on the cash, the hold and the debt of the player, never the house (BFF `GET /entries?bet_id=` or `?player_id=`); the owner of the house is no player, `INVALID_ARGUMENT`. A page of a player reads each of its accounts backwards from the index `ledger_entries_account_tx_idx`, up to the size of the page. |
 
 The transaction of `PlaceBet`, at READ COMMITTED:
 
@@ -948,23 +951,34 @@ The transaction of `PlaceBet`, at READ COMMITTED:
    (REST 422 `IDEMPOTENCY_KEY_REUSED`); taken by a request that still runs, `ABORTED`
    (REST 409) once the wait is over. A key whose bet exists while its row ran out is
    `FAILED_PRECONDITION` too: the unique index of `bet.bets` decides.
-2. The player, from `bet.player_projection`, without a lock and without a cache: missing,
-   deleted, not active or of another brand is `PLAYER_BLOCKED`. A stake outside
-   `WALLET_STAKE_MIN`…`WALLET_STAKE_MAX` is `LIMIT_EXCEEDED`.
-3. The line, from memory: a selection the copy does not have, or a market not open, is
+2. The currency of the brand, `wallet.brand_currencies` by its key, without a lock: a
+   currency the brand has not enabled, or a stake with more digits after the point than
+   the currency has, is `INVALID_ARGUMENT`, and the transaction rolls back with nothing
+   stored. A brand without settings takes the currencies and the bounds of the
+   configuration. `Deposit` checks the same, but not the bounds.
+3. The player, from `bet.player_projection`, without a lock and without a cache: missing,
+   deleted, not active or of another brand is `PLAYER_BLOCKED`. A stake outside the bounds
+   of the currency of the brand, or `WALLET_STAKE_MIN`…`WALLET_STAKE_MAX` for a brand
+   without settings, is `LIMIT_EXCEEDED`.
+4. The line, from memory: a selection the copy does not have, or a market not open, is
    `MARKET_SUSPENDED`; a partition of `line.odds` the reader is behind for more than
    `WALLET_LINE_STALE_AFTER` is `LINE_STALE`; odds below the requested ones are
    `ODDS_CHANGED` with the odds now. Equal or higher odds take the bet at the requested
-   ones.
-4. Lock 1, the row of the day of the player in the currency, `bet.player_daily_stakes`
+   ones; with `refuse_higher_odds` (DEC-100167) higher odds are `ODDS_CHANGED` too. The
+   flag is in the hash of the key only when it is set, so the keys stored before it
+   still answer their repeats.
+5. Lock 1, the row of the day of the player in the currency, `bet.player_daily_stakes`
    (UTC): a stake over what the daily limit leaves is `LIMIT_EXCEEDED`.
-5. Lock 2, the accounts of the player, smaller id first, inside `ledger.Reserve`: cash
+6. Lock 2, the accounts of the player, smaller id first, inside `ledger.Reserve`: cash
    short of the stake is `INSUFFICIENT_FUNDS`.
-6. The stake onto the day, under its lock and within the limit; the bet with its latch
+7. The stake onto the day, under its lock and within the limit; the bet with its latch
    `accepted_at` and its selection; the two events; the answer under the key; commit.
 
 The rows are locked in that order in every transaction that takes more than one of them:
-the key, the day, the accounts. A deposit and the settlement do not lock the day. A
+the key, the day, the accounts. A deposit and the settlement do not lock the day.
+`make migrate`, and so `make up`, gives Brand A and Brand B of the realm their settings from
+`deploy/compose/wallet/brands.sql`, as the role `wallet` over a connection of its
+migrations; a brand that has settings keeps them. A
 request that cannot be read, a currency the service does not take included, is
 `INVALID_ARGUMENT` and nothing is stored. A bet is accepted at most once a key: the
 primary key of the keys and the unique index of the bets keep it, not a look in the code.
@@ -1002,7 +1016,7 @@ the tests of the module publish their own.
 | `bets_total{result}` | Bets placed, by `accepted` or the code of the refusal; a repeat of a key is not counted again. |
 | `projection_lag_seconds{projection="line"}` | How far the copy of the line is behind `line.odds`, the partition furthest behind. |
 | `line_selections` | Selections the copy of the line holds: bounded by the tombstones line-service writes. |
-| `settlement_skipped_total{reason}` | Settlements that moved nothing: `voided`, the bet was voided; `stale`, the bet has this version of its result or a newer one; `manual`, the bet was settled by hand, which also writes a `WARN` line and is for an alert. |
+| `settlement_skipped_total{reason}` | Settlements that moved nothing: `voided`, the bet was voided; `stale`, the bet has this version of its result or a newer one; `manual`, the bet was settled by hand, which also writes a `WARN` line and is expected, not alerted on (DEC-100168). |
 
 **The settlements.** The consumer group `wallet-settlement` of `settlement.events`
 applies a `BetSettled` on a pool of its own, three at once on its four connections, in one
@@ -1149,8 +1163,13 @@ holds the last two (`bff-no-kafka`, `bff-no-postgres` in `.golangci.yml`).
 | --- | --- | --- |
 | `GET /catalog/events`, `GET /catalog/events/{id}` | any valid token, or none | The catalog line-service keeps in Redis; without a token under the limits of the routes without one (DEC-100172) |
 | `GET /catalog/selections?ids=` | any valid token, or none | The names of up to 100 selections, UUIDs separated by commas, for the history of bets: `{"selections": {id: name}, "events": {id: name}}` from two `MGET`, a selection or a match whose name is gone left out; 400 with more ids, none, or one that is no UUID. Like the catalog, under the limits of the routes without a token when it has none, and `no-store` |
-| `POST /bets` | player | `PlaceBet`; the header `Idempotency-Key` is required |
-| `GET /bets`, `GET /bets/{id}` | player its own; support, finance and admin any of its brand (DEC-100173) | `ListBets`, `GetBet` |
+| `POST /bets` | player | `PlaceBet`; the header `Idempotency-Key` is required; `"refuse_higher_odds": true` refuses odds that rose (DEC-100167) |
+| `GET /bets`, `GET /bets/{id}` | player its own; support, finance and admin any of its brand (DEC-100173) | `ListBets`, `GetBet`; `?status=accepted`, `settled` or `voided`, `?from=` and `?to=` as RFC 3339 times (DEC-100169) |
+| `GET /entries?bet_id=`, `?player_id=` | player by `bet_id` of its own bet, `player_id` is 400; support, finance and admin either in its brand | `ListEntries`: the operations of the ledger with the entries on the accounts of the player |
+| `POST /admin/bets/{id}/settle` | finance, admin | `SettleBetManually`: `{"outcome": "win"}`, `lose` or `void`; 409 `BET_VOIDED` or `ALREADY_SETTLED_MANUALLY` |
+| `GET /admin/brand`, `PUT /admin/brand` | support, finance and admin read; admin changes | `GetBrand`, `UpdateBrand` of the brand of the token; the body of `PUT` is the settings with the `version` read, 0 for a brand without them; 409 `STALE_VERSION` or `DOMAIN_TAKEN` |
+| `GET /admin/players`, `POST /admin/players/search` | support, finance, admin | `ListPlayers` of player-service, without personal data: `masked_id`, status, currency, KYC, limits; the search `{"email"}` by `FindPlayer`, written to the journal of player-service with the member of staff |
+| `GET /brands/by-domain/{domain}` | anybody, no token | `GetPublicBrand`, passed on as it is: at most `BFF_OPEN_WALLET_MAX_IN_FLIGHT` (2) calls of wallet-service at once, 503 above them, counted by `bff_open_wallet_overloaded_total` (DEC-100172); 404 for a domain of no brand |
 | `GET /balance` | player | `GetBalance` |
 | `POST /deposits` | player, `BFF_PROFILE=dev` only | `Deposit`, the test top-up of the stand |
 | `POST /realtime/ticket` | player | A ticket of realtime-service for 30 s |
@@ -1389,8 +1408,9 @@ the player signs up: the player of the realm file never did, and its bets are re
   realm writes that scope too: Keycloak makes it after the clients of an import, and a
   client of the file could not name it otherwise. The service account of the load harness
   has `manage-users`, `view-users` and `manage-organizations` of `realm-management`, and
-  no more: it gives a role by the groups `players` and `supports`, because naming a role
-  takes `view-realm`.
+  no more: it gives a role by the groups `players`, `supports`, `finances` and `admins`,
+  because naming a role takes `view-realm`. The admin of a run, in `admins`, gives the brand
+  of the run its settings through `PUT /admin/brand`.
 - **The service account of BFF is narrowed by the fine-grained admin permissions of
   26.8** (v2, `adminPermissionsEnabled`; PR-100308). It has no `manage-users`: one
   permission of the client `admin-permissions` lets it `view`, `view-members`,

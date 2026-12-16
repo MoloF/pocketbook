@@ -149,7 +149,7 @@ func (w *eventWatch) note(record *kgo.Record, at time.Time) {
 			return
 		}
 		if event.GetEnvelope().GetBrandId() == w.brand {
-			w.applied = append(w.applied, appliedRecord{At: record.Timestamp, Bet: event.GetBetId(), ResultVersion: event.GetResultVersion()})
+			w.applied = append(w.applied, appliedRecord{At: record.Timestamp, Bet: event.GetBetId(), ResultVersion: event.GetResultVersion(), Manual: event.GetManual()})
 			w.settled[event.GetBetId()] = true
 		}
 	case "pocketbook.wallet.v1.BalanceChanged":

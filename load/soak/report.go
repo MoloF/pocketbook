@@ -388,6 +388,7 @@ func (r report) markdown() string {
 			for _, answer := range slices.Sorted(maps.Keys(bets.Answers)) {
 				fmt.Fprintf(&b, "| Answered %s | %d |\n", answer, bets.Answers[answer])
 			}
+			fmt.Fprintf(&b, "| Bets with refuse_higher_odds answered ODDS_CHANGED | %d |\n", bets.RefusedHigher)
 			fmt.Fprintf(&b, "| Keys sent again | %d |\n", bets.Repeats)
 			fmt.Fprintf(&b, "| Calls answered ABORTED while another call of their key ran | %d |\n", bets.Aborted)
 			fmt.Fprintf(&b, "| Bets the harness could not start | %d |\n", bets.Dropped)
@@ -417,7 +418,11 @@ func (r report) markdown() string {
 			b.WriteString("BetAccepted from bet.events. At the end the harness reads the bets of the run\n")
 			b.WriteString("from the database: one row, one hold and one key for every accepted bet,\n")
 			b.WriteString("and no other. LINE_STALE is not expected: a stand that works never falls\n")
-			b.WriteString("five seconds behind its line.\n")
+			b.WriteString("five seconds behind its line. The brand of the run has settings, which its\n")
+			b.WriteString("admin writes through PUT /admin/brand at the start: every bet and deposit\n")
+			b.WriteString("reads the currency of the brand, with two decimals and stakes of 1 to 1000.\n")
+			b.WriteString("A tenth of the bets refuse higher odds, half of them asking for odds a step\n")
+			b.WriteString("below the line, which must be answered ODDS_CHANGED.\n")
 		}
 
 		if bff := o.BFF; bff != nil {
@@ -493,6 +498,7 @@ func (r report) markdown() string {
 			fmt.Fprintf(&b, "| Versions of results read from feed.results | %d, %d of them corrections |\n", st.Results, st.Corrections)
 			fmt.Fprintf(&b, "| Bets settled by the latest version of their result | %d, %d of them settled again by a later version |\n", st.Settled, st.Resettled)
 			fmt.Fprintf(&b, "| Bets voided before and after their settlement | %d, %d |\n", st.VoidedBefore, st.VoidedAfter)
+			fmt.Fprintf(&b, "| Bets settled by hand before and after their result | %d, %d |\n", st.ManualBefore, st.ManualAfter)
 			fmt.Fprintf(&b, "| Bets neither at their latest version nor voided at the end | %d |\n", st.UnsettledEnd)
 			fmt.Fprintf(&b, "| Bets whose money or payout is not the target | %d |\n", st.MoneyMismatches)
 			fmt.Fprintf(&b, "| Versions applied after a newer one | %d |\n", st.StaleApplied)
@@ -511,13 +517,15 @@ func (r report) markdown() string {
 			b.WriteString("\nsettlement-service settles the bets of the run by the results of its feed,\n")
 			b.WriteString("and a share of the results is corrected by a version 2, which settles their\n")
 			b.WriteString("bets again. One bet in a hundred is voided by a member of staff through BFF\n")
-			b.WriteString("as soon as it is accepted, and one more once its settlement is applied. The\n")
+			b.WriteString("as soon as it is accepted, and one more once its settlement is applied; two\n")
+			b.WriteString("more are settled by hand the same way, whose later results are skipped. The\n")
 			b.WriteString("latency runs from the timestamp of a version of a result in feed.results to\n")
 			b.WriteString("that of the BetSettlementApplied of a bet by it. At the end, once the feed\n")
 			b.WriteString("has stopped and the markets are closed, every bet of the run has 30 s to be\n")
 			b.WriteString("settled by the latest version of its result or voided, and its money in the\n")
 			b.WriteString("ledger, on the cash and the debt of its player, must be the target of that\n")
-			b.WriteString("version: its payout, or its stake for a void.\n")
+			b.WriteString("version: its payout, or its stake for a void; a bet settled by hand keeps the\n")
+			b.WriteString("outcome of the hand and its payout.\n")
 		}
 
 		if pl := o.Player; pl != nil {

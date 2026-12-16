@@ -213,6 +213,7 @@ func healthyBets() *betsOutcome {
 	return &betsOutcome{
 		Bets:           15000,
 		Answers:        map[string]int{"accepted": 9000, "PLACE_BET_REJECTION_CODE_PLAYER_BLOCKED": 3000},
+		RefusedHigher:  60,
 		Repeats:        1500,
 		Aborted:        20,
 		LatencyMs:      latency{P50: 4, P95: 9, P99: 15, Worst: 60},

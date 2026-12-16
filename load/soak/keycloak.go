@@ -37,6 +37,7 @@ const (
 	playersGroup   = "/players"
 	supportsGroup  = "/supports"
 	financesGroup  = "/finances"
+	adminsGroup    = "/admins"
 	maxAnswerBytes = 1 << 20
 	// renewBefore is how long before its expiry a token is renewed.
 	renewBefore = 90 * time.Second
@@ -241,8 +242,8 @@ func (r *realm) create(ctx context.Context, bearer, resource string, body any) (
 
 // open makes the organization of the run and the users the harness makes
 // itself: strangers in the group of players and the staff in the groups of
-// support and of finance, every one a member of the organization, and signs
-// each of them in. It returns their ids, in the order of the groups given.
+// support, of finance and of admins, every one a member of the
+// organization, and signs each of them in. It returns their ids, in the order of the groups given.
 func (r *realm) open(ctx context.Context, name string, groups []userGroup) ([][]string, error) {
 	bearer, err := r.admin(ctx)
 	if err != nil {
@@ -346,7 +347,7 @@ func (r *realm) keepPlayer(playerID, email, password string, answer tokenAnswer)
 }
 
 // userGroup is a kind of user a run makes: how many, and the group of the
-// realm that gives them their role.
+// realm that gives them their role (DEC-100124: roles through groups).
 type userGroup struct {
 	count int
 	path  string

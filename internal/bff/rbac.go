@@ -33,6 +33,11 @@ const (
 	opSetLimits   operation = "set the limits"
 	opSubmitKyc   operation = "submit KYC"
 	opReadSession operation = "read the session"
+	opSettleBet   operation = "settle a bet by hand"
+	opReadEntries operation = "read the entries"
+	opReadPlayers operation = "read the players"
+	opReadBrand   operation = "read the brand"
+	opEditBrand   operation = "edit the brand"
 )
 
 // right is who may do an operation.
@@ -44,8 +49,8 @@ type right struct {
 }
 
 // rights is the table "role -> operations" of MEC-BFF, for the routes of
-// RM-0007, the void of RM-0009, the profile of RM-0010 and the session of
-// the browser of stage 11. A role that is not in the row of an operation is
+// RM-0007, the void of RM-0009, the profile of RM-0010, the session of the
+// browser and the back-office of stage 11. A role that is not in the row of an operation is
 // answered 403. The routes without a token are not in this table.
 var rights = map[operation]right{
 	opReadCatalog: {anyToken: true},
@@ -68,6 +73,15 @@ var rights = map[operation]right{
 	// Who the token is, for the page that cannot read it (DEC-100173):
 	// every valid token, a player's or the staff's.
 	opReadSession: {anyToken: true},
+	// The back-office of stage 11 (DEC-100168, DEC-100169, DEC-100173):
+	// every member of staff reads its brand, its bets, their entries and
+	// its players; finance and admin settle by hand, as they void; admin
+	// alone edits the brand. A player reads the entries of its own bets.
+	opSettleBet:   {roles: []role{roleFinance, roleAdmin}},
+	opReadEntries: {roles: []role{rolePlayer, roleSupport, roleFinance, roleAdmin}},
+	opReadPlayers: {roles: []role{roleSupport, roleFinance, roleAdmin}},
+	opReadBrand:   {roles: []role{roleSupport, roleFinance, roleAdmin}},
+	opEditBrand:   {roles: []role{roleAdmin}},
 }
 
 // allowed reports whether who may do op.
@@ -91,6 +105,17 @@ func allowed(who identity, op operation) bool {
 // even when it has a role of staff as well.
 func readsOwnOnly(who identity) bool {
 	return slices.Contains(who.roles, rolePlayer)
+}
+
+// staffRole is the strongest role of the staff who has: admin, finance or
+// support, empty for none. The journal of player-service names it.
+func staffRole(who identity) role {
+	for _, r := range []role{roleAdmin, roleFinance, roleSupport} {
+		if slices.Contains(who.roles, r) {
+			return r
+		}
+	}
+	return ""
 }
 
 // isStaff reports whether who has a role of the staff: support, finance or

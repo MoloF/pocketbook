@@ -51,4 +51,9 @@ message Bet {
   google.protobuf.Timestamp accepted_at = 10;
   google.protobuf.Timestamp settled_at = 11;
   google.protobuf.Timestamp voided_at = 12;
+  // The latch of a settlement by hand (DEC-100168): set together with
+  // settled_at, when that is not set yet. The bet then keeps the outcome and
+  // the payout of the hand, and result_version stays the version of the
+  // last result of the feed applied before it, 0 when there was none.
+  google.protobuf.Timestamp manual_settlement_at = 13;
 }

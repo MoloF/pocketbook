@@ -43,6 +43,9 @@ type Bet struct {
 	AcceptedAt time.Time
 	SettledAt  *time.Time
 	VoidedAt   *time.Time
+	// ManualAt is the latch of a settlement by hand (DEC-100168), set with
+	// settled_at when that was not set yet.
+	ManualAt *time.Time
 	// The latest version of the result applied to the bet: its outcome, what
 	// it pays in all and the version. Set with settled_at, and only read
 	// when it is set.
@@ -129,6 +132,9 @@ func (b Bet) proto() *betv1.Bet {
 	}
 	if b.VoidedAt != nil {
 		bet.VoidedAt = timestamppb.New(*b.VoidedAt)
+	}
+	if b.ManualAt != nil {
+		bet.ManualSettlementAt = timestamppb.New(*b.ManualAt)
 	}
 	return bet
 }

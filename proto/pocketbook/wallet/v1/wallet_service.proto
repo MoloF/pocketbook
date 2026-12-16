@@ -2,7 +2,9 @@ syntax = "proto3";
 
 package pocketbook.wallet.v1;
 
+import "google/protobuf/timestamp.proto";
 import "pocketbook/bet/v1/bet.proto";
+import "pocketbook/common/v1/outcome.proto";
 
 // Amounts and odds are decimal strings such as "12.50": the ledger keeps 18
 // fractional digits, and a float cannot carry them. Identifiers are UUIDs in
@@ -12,9 +14,17 @@ import "pocketbook/bet/v1/bet.proto";
 //
 // Every request names the brand and the player it is made for. The BFF takes
 // both from the token; the service filters by them and does not decide who
-// may see what. In GetBet, ListBets and VoidBet player_id is empty when the
-// BFF acts for a member of staff: the service then filters by the brand
-// alone. The trace context travels in the gRPC metadata.
+// may see what. In GetBet, ListBets, VoidBet, SettleBetManually and
+// ListEntries player_id is empty when the BFF acts for a member of staff: the
+// service then filters by the brand alone. GetBrand and UpdateBrand name no
+// player, and GetPublicBrand neither a player nor a brand: a page of the
+// site names its host. The trace context travels in the
+// gRPC metadata.
+//
+// A refusal that a client tells apart by its reason carries a
+// google.rpc.ErrorInfo of the domain wallet.pocketbook: STALE_VERSION and
+// DOMAIN_TAKEN of UpdateBrand, BET_VOIDED and ALREADY_SETTLED_MANUALLY of
+// SettleBetManually. The BFF answers them 409 with the reason as the code.
 //
 // Every call has a deadline: that of the caller, or 5 seconds when the caller
 // sets none (WALLET_GRPC_DEFAULT_TIMEOUT). A call still running at its
@@ -61,7 +71,51 @@ service WalletService {
   //
   // DEADLINE_EXCEEDED as for PlaceBet: the top-up may have been made at the
   // last moment, and a repeat with the same key gets its answer.
+  //
+  // A brand with settings takes a deposit only in a currency it has
+  // enabled, with no more decimals than the currency has: INVALID_ARGUMENT
+  // otherwise, as for PlaceBet.
   rpc Deposit(DepositRequest) returns (DepositResponse);
+  // REST: GET /admin/brand (DEC-100166).
+  //
+  // The settings of the brand, or, for a brand without them, those of the
+  // configuration of the service with version 0.
+  rpc GetBrand(GetBrandRequest) returns (GetBrandResponse);
+  // REST: GET /brands/by-domain/{domain}, without a token (DEC-100166,
+  // DEC-100172).
+  //
+  // What the site of a brand shows of its settings: the brand whose domain
+  // it is, the case aside, without the version and with only the
+  // currencies it has enabled. NOT_FOUND for a domain no brand has, a brand
+  // without settings among them.
+  rpc GetPublicBrand(GetPublicBrandRequest) returns (GetPublicBrandResponse);
+  // REST: PUT /admin/brand (DEC-100166, DEC-100175).
+  //
+  // version is the version of the settings the caller read: 0 creates the
+  // settings of a brand that has none, at version 1; another number changes
+  // the settings of that version into the next one. A version that is not
+  // the current one is ABORTED with the reason STALE_VERSION; a domain
+  // another brand has, ALREADY_EXISTS with the reason DOMAIN_TAKEN; settings
+  // that break a rule, INVALID_ARGUMENT.
+  rpc UpdateBrand(UpdateBrandRequest) returns (UpdateBrandResponse);
+  // REST: POST /admin/bets/{id}/settle (DEC-100168).
+  //
+  // Settles the bet by hand with the outcome: the latch
+  // manual_settlement_at, and the money moved to the payout of the outcome
+  // by the signed difference to what the bet has paid, in one transaction
+  // under the lock of the bet. The results of the feed that come later are
+  // not applied to it. A repeat with the same outcome answers the bet and
+  // moves nothing; FAILED_PRECONDITION with the reason
+  // ALREADY_SETTLED_MANUALLY for another outcome, and with the reason
+  // BET_VOIDED for a voided bet. NOT_FOUND as VoidBet.
+  rpc SettleBetManually(SettleBetManuallyRequest) returns (SettleBetManuallyResponse);
+  // REST: GET /entries (DEC-100169).
+  //
+  // The operations of the ledger of a bet, or of a player, with their
+  // entries on the accounts of the player: the newest first, a page at a
+  // time. NOT_FOUND for a bet the brand, or the player when one is named,
+  // does not have.
+  rpc ListEntries(ListEntriesRequest) returns (ListEntriesResponse);
 }
 
 // Balance is the money of a player in one currency. A player has a balance
@@ -87,7 +141,14 @@ message PlaceBetRequest {
   string stake = 5;
   // The currency of the stake: one of the currencies the service takes. The
   // BFF sets the active currency of the player when the client names none.
+  // A brand with settings takes it only enabled, and the stake with no more
+  // decimals than the currency has: INVALID_ARGUMENT otherwise.
   string currency = 6;
+  // True: odds of the line above the requested ones refuse the bet with
+  // ODDS_CHANGED too (DEC-100167). False, the default: the bet is taken at
+  // the requested odds whenever the line is not below them. It is part of
+  // the request the idempotency key is checked against only when true.
+  bool refuse_higher_odds = 7;
 }
 
 message PlaceBetResponse {
@@ -113,7 +174,8 @@ message PlaceBetRejected {
 // returns the same names without the PLACE_BET_REJECTION_CODE_ prefix.
 enum PlaceBetRejectionCode {
   PLACE_BET_REJECTION_CODE_UNSPECIFIED = 0;
-  // The current odds are lower than the requested ones.
+  // The current odds are lower than the requested ones, or higher with
+  // refuse_higher_odds.
   PLACE_BET_REJECTION_CODE_ODDS_CHANGED = 1;
   // The market is suspended or closed.
   PLACE_BET_REJECTION_CODE_MARKET_SUSPENDED = 2;
@@ -144,6 +206,12 @@ message ListBetsRequest {
   int32 page_size = 3;
   // next_page_token of the previous response; empty for the first page.
   string page_token = 4;
+  // Only the bets of this status; unspecified: every status.
+  pocketbook.bet.v1.BetStatus status = 5;
+  // Only the bets accepted at accepted_from or later, and before
+  // accepted_to; an unset one bounds nothing.
+  google.protobuf.Timestamp accepted_from = 6;
+  google.protobuf.Timestamp accepted_to = 7;
 }
 
 message ListBetsResponse {
@@ -196,4 +264,151 @@ message DepositRequest {
 message DepositResponse {
   // The balance after the deposit, in its currency.
   Balance balance = 1;
+}
+
+message GetBrandRequest {
+  string brand_id = 1;
+  // Empty: the BFF acts for a member of staff.
+  string player_id = 2;
+}
+
+message GetBrandResponse {
+  Brand brand = 1;
+}
+
+message GetPublicBrandRequest {
+  // Empty: a page of the site knows its host and no brand.
+  string brand_id = 1;
+  // Empty: the BFF acts for a guest.
+  string player_id = 2;
+  // The host of the page, without a port.
+  string domain = 3;
+}
+
+message GetPublicBrandResponse {
+  PublicBrand brand = 1;
+}
+
+// PublicBrand is what a site shows of the settings of its brand: no
+// version, and only the currencies the brand has enabled.
+message PublicBrand {
+  string brand_id = 1;
+  string name = 2;
+  string domain = 3;
+  string region = 4;
+  string locale = 5;
+  string theme = 6;
+  string operator = 7;
+  string license = 8;
+  bool accept_higher_odds = 9;
+  repeated BrandCurrency currencies = 10;
+}
+
+// Brand is the settings of a brand the screens show and the bets of the
+// brand are checked against (DEC-100166).
+message Brand {
+  string brand_id = 1;
+  string name = 2;
+  // The host of the site of the brand, without a port.
+  string domain = 3;
+  string region = 4;
+  // How numbers and dates are written, such as "en-IE".
+  string locale = 5;
+  // The name of a palette of the design tokens, such as "nord".
+  string theme = 6;
+  // The operator and the license the footer of the site names.
+  string operator = 7;
+  string license = 8;
+  // Whether the box "take the bet if the odds rose" of the coupon is ticked
+  // to begin with.
+  bool accept_higher_odds = 9;
+  // Exactly one is the default.
+  repeated BrandCurrency currencies = 10;
+  // 0: the brand has no settings, and these are the configuration of the
+  // service.
+  int64 version = 11;
+}
+
+// BrandCurrency is a currency of a brand.
+message BrandCurrency {
+  string currency = 1;
+  // How many digits after the point an amount in it may have, 0 to 18.
+  int32 decimals = 2;
+  // The bounds of a stake, decimal strings: stake_min is above zero and not
+  // above stake_max.
+  string stake_min = 3;
+  string stake_max = 4;
+  bool enabled = 5;
+  bool is_default = 6;
+}
+
+message UpdateBrandRequest {
+  string brand_id = 1;
+  // Empty: the BFF acts for a member of staff.
+  string player_id = 2;
+  // The new settings; their brand_id and version are not read.
+  Brand brand = 3;
+  // The version the caller read: 0 for a brand without settings.
+  int64 version = 4;
+}
+
+message UpdateBrandResponse {
+  Brand brand = 1;
+}
+
+message SettleBetManuallyRequest {
+  string brand_id = 1;
+  string player_id = 2;
+  string bet_id = 3;
+  // WIN, LOSE or VOID.
+  pocketbook.common.v1.Outcome outcome = 4;
+}
+
+message SettleBetManuallyResponse {
+  pocketbook.bet.v1.Bet bet = 1;
+}
+
+message ListEntriesRequest {
+  string brand_id = 1;
+  // The player the BFF acts for, or the player whose operations a member
+  // of staff reads; empty with bet_id for a member of staff.
+  string player_id = 2;
+  // The operations of this bet; empty: those of player_id.
+  string bet_id = 3;
+  int32 page_size = 4;
+  // next_page_token of the previous response; empty for the first page.
+  string page_token = 5;
+}
+
+message ListEntriesResponse {
+  repeated LedgerOperation operations = 1;
+  // Empty when there are no more operations.
+  string next_page_token = 2;
+}
+
+// LedgerOperation is an operation of the ledger with its entries on the
+// accounts of the player: the entries on the accounts of the house, which
+// balance them, are left out.
+message LedgerOperation {
+  string operation_id = 1;
+  // deposit, hold, release, loss, win, resettlement or void (MEC-LEDGER).
+  string kind = 2;
+  // Empty for a deposit.
+  string bet_id = 3;
+  google.protobuf.Timestamp created_at = 4;
+  // The version of the result a settlement or a resettlement applied; 0
+  // for any other operation and for a settlement by hand.
+  int64 result_version = 5;
+  // A settlement by hand (SettleBetManually).
+  bool manual = 6;
+  string currency = 7;
+  repeated LedgerEntry entries = 8;
+}
+
+// LedgerEntry is an entry on an account of the player.
+message LedgerEntry {
+  // cash, hold or debt.
+  string account = 1;
+  // Positive for a credit, negative for a debit.
+  string amount = 2;
 }

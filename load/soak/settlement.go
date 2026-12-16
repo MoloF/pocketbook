@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -194,6 +195,9 @@ type appliedRecord struct {
 	At            time.Time
 	Bet           string
 	ResultVersion int64
+	// Manual marks a settlement by hand, which carries the version of the
+	// last result applied before it.
+	Manual bool
 }
 
 // betRow is a bet of the run as the database has it at the end: its status,
@@ -205,6 +209,10 @@ type betRow struct {
 	ResultVersion int64
 	Payout        string
 	Moved         string
+	// Manual is the latch of a settlement by hand, Outcome the outcome the
+	// bet keeps.
+	Manual  bool
+	Outcome string
 }
 
 // readBetRows reads the bets of the brand of the run, through the alias of
@@ -221,7 +229,8 @@ func readBetRows(ctx context.Context, pool *pgxpool.Pool, brand uuid.UUID) (map[
 		         JOIN wallet.ledger_entries AS e ON e.tx_id = t.id
 		         JOIN wallet.accounts AS a ON a.id = e.account_id
 		         WHERE t.bet_id = b.id AND t.kind <> 'hold' AND a.kind IN ('cash', 'debt')
-		       ), 0)::text
+		       ), 0)::text,
+		       b.manual_settlement_at IS NOT NULL, coalesce(b.outcome, '')
 		FROM bet.bets AS b
 		WHERE b.brand_id = $1`, brand)
 	if err != nil {
@@ -232,7 +241,7 @@ func readBetRows(ctx context.Context, pool *pgxpool.Pool, brand uuid.UUID) (map[
 	for rows.Next() {
 		var id string
 		var row betRow
-		if err := rows.Scan(&id, &row.Status, &row.Settled, &row.ResultVersion, &row.Payout, &row.Moved); err != nil {
+		if err := rows.Scan(&id, &row.Status, &row.Settled, &row.ResultVersion, &row.Payout, &row.Moved, &row.Manual, &row.Outcome); err != nil {
 			return nil, err
 		}
 		read[id] = row
@@ -266,6 +275,10 @@ type settlementMeasured struct {
 	Resettled    int `json:"resettled"`
 	VoidedBefore int `json:"voided_before_settlement"`
 	VoidedAfter  int `json:"voided_after_settlement"`
+	// ManualBefore and ManualAfter are the bets settled by hand before a
+	// result of the feed was applied to them, and after.
+	ManualBefore int `json:"manual_before_result"`
+	ManualAfter  int `json:"manual_after_result"`
 	// UnsettledEnd, MoneyMismatches and StaleApplied are the numbers of the
 	// budgets of the same names.
 	UnsettledEnd    int     `json:"unsettled_end"`
@@ -279,15 +292,18 @@ type settlementMeasured struct {
 // bets accepted with their selection, their stake and their odds; results
 // the versions of the results the harness read; rows the bets as the
 // database has them; applied the BetSettlementApplied the harness read, in
-// the order of their partition.
+// the order of their partition; manual the outcomes the bets settled by
+// hand through BFF were given.
 //
 // A bet is unsettled at the end when it is not voided and is not settled
-// by the latest version of the result of its selection. The money of a bet
-// is wrong when what the operations of the ledger of the bet moved on the
-// cash and the debt of its player, or the payout the bet keeps, is not the
-// target: the stake for a voided bet, the payout of the version applied for
-// a settled one, and nothing for a bet that is neither.
-func measureSettlement(placed map[string]acceptedBet, results []resultRecord, rows map[string]betRow, applied []appliedRecord) settlementMeasured {
+// by the latest version of the result of its selection, or, settled by
+// hand, does not keep the latch and the outcome of the hand. The money of a
+// bet is wrong when what the operations of the ledger of the bet moved on
+// the cash and the debt of its player, or the payout the bet keeps, is not
+// the target: the stake for a voided bet, the payout of the outcome of the
+// hand for a bet settled by hand, the payout of the version applied for a
+// settled one, and nothing for a bet that is neither.
+func measureSettlement(placed map[string]acceptedBet, results []resultRecord, rows map[string]betRow, applied []appliedRecord, manual map[string]commonv1.Outcome) settlementMeasured {
 	var m settlementMeasured
 	problem := func(format string, args ...any) {
 		if m.FirstProblem == "" {
@@ -325,6 +341,10 @@ func measureSettlement(placed map[string]acceptedBet, results []resultRecord, ro
 		}
 		result := selections[bet.selection]
 		voided := row.Status == "voided"
+		if outcome, byHand := manual[id]; byHand {
+			m.measureManual(id, bet, row, outcome, problem)
+			continue
+		}
 		switch {
 		case voided && row.Settled:
 			m.VoidedAfter++
@@ -371,7 +391,9 @@ func measureSettlement(placed map[string]acceptedBet, results []resultRecord, ro
 	var latencies []time.Duration
 	for _, a := range applied {
 		bet, ours := placed[a.Bet]
-		if !ours {
+		// A settlement by hand applies no result: it carries the version
+		// of the last one, and the order of the versions is not its own.
+		if !ours || a.Manual {
 			continue
 		}
 		if previous, seen := last[a.Bet]; seen && a.ResultVersion <= previous {
@@ -393,6 +415,34 @@ func measureSettlement(placed map[string]acceptedBet, results []resultRecord, ro
 	}
 	m.LatencyMs = percentiles(latencies)
 	return m
+}
+
+// measureManual judges a bet settled by hand through BFF with the outcome:
+// it keeps the latch, the outcome and its payout, whatever result came
+// after, and the ledger moved that payout for it on the cash and the debt
+// of its player.
+func (m *settlementMeasured) measureManual(id string, bet acceptedBet, row betRow, outcome commonv1.Outcome, problem func(string, ...any)) {
+	want := strings.ToLower(strings.TrimPrefix(outcome.String(), "OUTCOME_"))
+	if !row.Manual || !row.Settled || row.Status != "settled" || row.Outcome != want {
+		m.UnsettledEnd++
+		problem("the bet %s, settled by hand %s, is %s with the outcome %q, by hand %t", id, want, row.Status, row.Outcome, row.Manual)
+		return
+	}
+	if row.ResultVersion == 0 {
+		m.ManualBefore++
+	} else {
+		m.ManualAfter++
+	}
+	payout, err := payoutOf(outcome, bet.stake, bet.odds)
+	if err != nil {
+		m.MoneyMismatches++
+		problem("the bet %s: %v", id, err)
+		return
+	}
+	if !sameAmount(row.Payout, payout.String()) || !sameAmount(row.Moved, payout.String()) {
+		m.MoneyMismatches++
+		problem("the bet %s, settled by hand %s, keeps the payout %s and the ledger moved %s, want %s", id, want, row.Payout, row.Moved, payout)
+	}
 }
 
 // settledPayout is what the bet pays by the version of its result.
@@ -456,6 +506,8 @@ func (m settlementMeasured) failures() []string {
 		{m.Resettled, "no bet was settled again by a later version of its result: the run did not reach a resettlement"},
 		{m.VoidedBefore, "no bet was voided before its settlement: the run did not reach a release"},
 		{m.VoidedAfter, "no bet was voided after its settlement: the run did not reach the operation void"},
+		{m.ManualBefore, "no bet was settled by hand before its result: the run did not reach a first settlement by hand"},
+		{m.ManualAfter, "no bet was settled by hand after its result: the run did not reach a resettlement by hand"},
 	} {
 		if reached.count == 0 {
 			failures = append(failures, reached.what)
@@ -468,12 +520,20 @@ func (m settlementMeasured) failures() []string {
 // member of staff with the role finance as soon as it is accepted, before
 // its result comes, and another once its settlement is applied. The run then
 // has releases of a hold and operations void of the ledger both, in a share
-// of the bets every profile reaches with its first few hundred bets.
+// of the bets every profile reaches with its first few hundred bets. Two
+// more of every voidEvery are settled by hand by the same member of staff
+// (DEC-100168), the same way: one as soon as it is accepted, a first
+// settlement by hand whose result of the feed is skipped when it comes, and
+// one once its settlement is applied, a resettlement by hand.
 const (
 	voidEvery = 100
 	// voidBefore and voidAfter are the places in voidEvery of the two.
 	voidBefore = voidEvery / 2
 	voidAfter  = 0
+	// manualBefore and manualAfter are the places of the settlements by
+	// hand.
+	manualBefore = voidEvery / 4
+	manualAfter  = 3 * voidEvery / 4
 	// voidTick is how often the voids look for new bets and for the
 	// settlements of the bets they wait for.
 	voidTick = 500 * time.Millisecond
@@ -487,15 +547,23 @@ type voids struct {
 	events *eventWatch
 
 	// counted is how many accepted bets the voids have looked at; waiting
-	// are the bets to void once their settlement is applied.
-	counted int
-	waiting []string
+	// are the bets to void once their settlement is applied, and
+	// waitingManual those to settle by hand then.
+	counted       int
+	waiting       []string
+	waitingManual []string
 
 	mu         sync.Mutex
 	made       int
 	errors     int
 	firstError string
+	// manual has the outcome of every bet settled by hand, once BFF
+	// answered 200.
+	manual map[string]commonv1.Outcome
 }
+
+// manualOutcomes are the outcomes the settlements by hand take in turn.
+var manualOutcomes = []commonv1.Outcome{commonv1.Outcome_OUTCOME_WIN, commonv1.Outcome_OUTCOME_LOSE, commonv1.Outcome_OUTCOME_VOID}
 
 // run voids until ctx is cancelled.
 func (v *voids) run(ctx context.Context) {
@@ -514,6 +582,10 @@ func (v *voids) run(ctx context.Context) {
 				v.void(ctx, betID)
 			case voidAfter:
 				v.waiting = append(v.waiting, betID)
+			case manualBefore:
+				v.settle(ctx, betID)
+			case manualAfter:
+				v.waitingManual = append(v.waitingManual, betID)
 			}
 		}
 		v.waiting = slices.DeleteFunc(v.waiting, func(betID string) bool {
@@ -523,7 +595,50 @@ func (v *voids) run(ctx context.Context) {
 			v.void(ctx, betID)
 			return true
 		})
+		v.waitingManual = slices.DeleteFunc(v.waitingManual, func(betID string) bool {
+			if !v.events.isSettled(betID) {
+				return false
+			}
+			v.settle(ctx, betID)
+			return true
+		})
 	}
+}
+
+// settle settles one bet by hand within hangAfter with the next outcome of
+// manualOutcomes, and counts what it got.
+func (v *voids) settle(ctx context.Context, betID string) {
+	v.mu.Lock()
+	outcome := manualOutcomes[len(v.manual)%len(manualOutcomes)]
+	v.mu.Unlock()
+	callCtx, cancel := context.WithTimeout(ctx, hangAfter)
+	defer cancel()
+	_, err := v.api.SettleBetManually(callCtx, &walletv1.SettleBetManuallyRequest{BrandId: v.brand, BetId: betID, Outcome: outcome})
+	if ctx.Err() != nil {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if err != nil {
+		v.errors++
+		if v.firstError == "" {
+			v.firstError = fmt.Sprintf("SettleBetManually %s: %v", betID, err)
+		}
+		return
+	}
+	if v.manual == nil {
+		v.manual = map[string]commonv1.Outcome{}
+	}
+	v.manual[betID] = outcome
+	v.made++
+}
+
+// settledByHand returns the bets settled by hand so far, with their
+// outcomes.
+func (v *voids) settledByHand() map[string]commonv1.Outcome {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return maps.Clone(v.manual)
 }
 
 // void voids one bet within hangAfter and counts what it got.
@@ -553,7 +668,7 @@ func (v *voids) failures() []string {
 	if v.errors == 0 {
 		return nil
 	}
-	return []string{fmt.Sprintf("%d of %d voids through BFF failed, the first: %s", v.errors, v.errors+v.made, v.firstError)}
+	return []string{fmt.Sprintf("%d of %d voids and settlements by hand through BFF failed, the first: %s", v.errors, v.errors+v.made, v.firstError)}
 }
 
 // judgeSettlement waits, settledWait at most, until every bet of the run is
@@ -566,7 +681,7 @@ func (b *betRun) judgeSettlement(ctx context.Context, results func() []resultRec
 	for {
 		rows, err := readBetRows(ctx, b.pool, b.load.brand)
 		if err == nil {
-			m := measureSettlement(placed, results(), rows, b.events.appliedSoFar())
+			m := measureSettlement(placed, results(), rows, b.events.appliedSoFar(), b.voids.settledByHand())
 			if m.UnsettledEnd == 0 && m.MoneyMismatches == 0 {
 				break
 			}
@@ -583,5 +698,5 @@ func (b *betRun) judgeSettlement(ctx context.Context, results func() []resultRec
 	if err != nil {
 		return settlementMeasured{}, err
 	}
-	return measureSettlement(placed, results(), rows, b.events.appliedSoFar()), nil
+	return measureSettlement(placed, results(), rows, b.events.appliedSoFar(), b.voids.settledByHand()), nil
 }
