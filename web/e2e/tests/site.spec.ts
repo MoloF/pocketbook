@@ -70,23 +70,24 @@ for (const brand of brands) {
   });
 }
 
-// upcoming is the event of the catalog that starts last, at least 10 s
+// upcoming is the event of the catalog that starts last, at least 12 s
 // from now: it stays on the line, before its start, while a test reads it
-// twice. A match of the profile e2e is before its start for a quarter of
-// its minute, 15 s, and feed-simulator starts a new one every 1.2 s, so the
-// catalog is asked until there is one.
+// twice, the page without scripts for 8 s at the most. A match of the
+// profile e2e is before its start for a quarter of its minute, 15 s, and
+// feed-simulator starts a new one every 1.2 s, so the catalog is asked
+// until there is one.
 async function upcoming(request: APIRequestContext): Promise<{ event: string; startsAt: string }> {
   let found: { event: string; startsAt: string } | undefined;
   await expect
     .poll(
       async () => {
         const last = (await catalogEvents(request))
-          .filter((e) => (e.state === undefined || e.state === 'EVENT_STATE_PREMATCH') && e.starts_at !== undefined && Date.parse(e.starts_at) >= Date.now() + 10_000)
+          .filter((e) => (e.state === undefined || e.state === 'EVENT_STATE_PREMATCH') && e.starts_at !== undefined && Date.parse(e.starts_at) >= Date.now() + 12_000)
           .sort((a, b) => Date.parse(b.starts_at as string) - Date.parse(a.starts_at as string))[0];
         found = last === undefined ? undefined : { event: last.event_id, startsAt: last.starts_at as string };
         return found !== undefined;
       },
-      { message: 'no event of the catalog starts in 10 s or later', timeout: 20_000, intervals: [500] },
+      { message: 'no event of the catalog starts in 12 s or later', timeout: 20_000, intervals: [500] },
     )
     .toBe(true);
   return found as { event: string; startsAt: string };
@@ -106,7 +107,7 @@ test('a start is UTC without scripts and in the zone of the browser after hydrat
   await expect(async () => {
     await plain.goto(`${brandA}/`);
     await expect(served).toContainText('UTC', { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  }).toPass({ timeout: 8_000 });
   const servedWidth = (await served.boundingBox())?.width;
 
   const hydrated = await browser.newContext({ timezoneId: zone });
@@ -136,7 +137,7 @@ test('the start on the page of an event keeps its width after hydration', async 
   await expect(async () => {
     await plain.goto(`${brandA}/event/${event}`);
     await expect(served).toContainText('UTC', { timeout: 1000 });
-  }).toPass({ timeout: 15_000 });
+  }).toPass({ timeout: 8_000 });
   const servedWidth = (await served.boundingBox())?.width;
 
   const hydrated = await browser.newContext({ timezoneId: zone });
