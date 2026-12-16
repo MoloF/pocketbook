@@ -122,13 +122,15 @@ const pendingKey = 'pocketbook.pending-bets';
 type StoredBet = PendingBet & { owner: string; at: number };
 
 // SessionPending keeps the requests of bets whose answer is not known in
-// the sessionStorage of the tab: a reload of the page repeats such a bet
-// with its key, and never makes a new one (MEC-IDEMPOTENCY). Every request
-// belongs to the player who sent it: a key names a bet of one player, and
-// another one signed in in the same tab never repeats it — the requests of
-// others are kept for them, unseen. A request lives the lifetime of its
-// key. A storage that fails — full, or refused by the browser — leaves the
-// requests in the memory of the tab, and the slip goes on.
+// the sessionStorage of the tab, so that they outlive a reload of the page,
+// which clears the slip. The next bet on the same selection repeats such a
+// request with its key first (placeOnce), and never makes a second bet of
+// it (MEC-IDEMPOTENCY). Every request belongs to the player who sent it: a
+// key names a bet of one player, and another one signed in in the same tab
+// never repeats it — the requests of others are kept for them, unseen. A
+// request lives the lifetime of its key. A storage that fails — full, or
+// refused by the browser — leaves the requests in the memory of the tab,
+// and the slip goes on.
 export class SessionPending implements PendingStore {
   private storage: TabStorage | null;
   private readonly owner: string;
