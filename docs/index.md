@@ -43,6 +43,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [docs/spec/platform/infrastructure.md](spec/platform/infrastructure.md) Стенды: docker-compose и Terraform ·  · tier 2
 - [docs/spec/platform/observability.md](spec/platform/observability.md) Observability ·  · tier 2
 - [docs/spec/platform/packages.md](spec/platform/packages.md) Общие пакеты ·  · tier 2
+- [docs/spec/platform/redis.md](spec/platform/redis.md) Redis стенда ·  · tier 2
 - [docs/spec/platform/repository.md](spec/platform/repository.md) Репозиторий ·  · tier 2
 - [docs/spec/player/README.md](spec/player/README.md) Игрок ·  · tier 1
 - [docs/spec/player/pii.md](spec/player/pii.md) PII ·  · tier 2
