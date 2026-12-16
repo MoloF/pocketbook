@@ -1,6 +1,6 @@
 ---
 id: MEC-BFF-REST
-rev: 3
+rev: 4
 class: canon
 tier: 2
 title: "REST BFF"
@@ -13,7 +13,7 @@ links:
 
 # REST BFF
 
-Маршруты BFF, кто может их вызывать, названия для истории ставок, маршруты игрока, сессия браузера и коды ответа. Как BFF проверяет токен, роль и бренд, в каком порядке идут проверки, что он держит в Redis, а также realm стенда и значения по умолчанию описывает MEC-BFF. Решения BFF и отвергнутые варианты записаны в ADR-100016.
+Маршруты BFF, кто может их вызывать, названия для истории ставок, маршруты игрока, сессия браузера, back-office и коды ответа. Как BFF проверяет токен, роль и бренд, в каком порядке идут проверки, что он держит в Redis, а также realm стенда и значения по умолчанию описывает MEC-BFF. Решения BFF и отвергнутые варианты записаны в ADR-100016.
 
 ## REST
 
@@ -21,8 +21,9 @@ links:
 | --- | --- | --- | --- |
 | `GET /catalog/events`, `GET /catalog/events/{id}` | Любой с токеном; без токена — с RM-100001 (DEC-100172) | Каталог событий и рынков из Redis | RM-0007 |
 | `GET /catalog/selections?ids=` | Как каталог: любой с токеном и без токена (DEC-100164, DEC-100172) | Названия исходов и их матчей для истории ставок, из словаря в Redis (раздел «Названия для истории») | RM-100001 |
-| `POST /bets` | player | Приём ставки; заголовок `Idempotency-Key` обязателен | RM-0007 |
-| `GET /bets`, `GET /bets/{id}` | player свои; support, finance и admin любые в бренде (DEC-100173) | История и статус ставки | RM-0007 |
+| `POST /bets` | player | Приём ставки; заголовок `Idempotency-Key` обязателен; `refuse_higher_odds` — отказ и при выросшем коэффициенте (DEC-100167) | RM-0007 |
+| `GET /bets`, `GET /bets/{id}` | player свои; support, finance и admin любые в бренде (DEC-100173) | История и статус ставки; фильтры статуса и периода с RM-100001 (DEC-100169) | RM-0007 |
+| `GET /entries?bet_id=`, `GET /entries?player_id=` | player — по `bet_id` своей ставки; support, finance и admin — любой ставки и любого игрока бренда (DEC-100169, DEC-100173) | Операции ledger с проводками на счетах игрока (`ListEntries`, раздел «Back-office») | RM-100001 |
 | `GET /balance` | player | Баланс из wallet-service | RM-0007 |
 | `POST /deposits` | player, только в dev-профиле (`BFF_PROFILE=dev`) | Тестовое пополнение; заголовок `Idempotency-Key` обязателен | RM-0007 |
 | `POST /realtime/ticket` | player | Билет на 30 секунд для realtime-service (MEC-REALTIME, «Билет») | RM-0007 |
@@ -32,13 +33,30 @@ links:
 | `PUT /me/limits` | player | Свои лимиты в player-service (`SetLimits`): дневной лимит ставок | RM-0010 |
 | `POST /me/kyc` | player | Заглушка KYC | RM-0010 |
 | `POST /admin/bets/{id}/void` | finance, admin | Возврат ставки своего бренда (`VoidBet`) | RM-0009 |
+| `POST /admin/bets/{id}/settle` | finance, admin (DEC-100168) | Ручной расчёт ставки своего бренда (`SettleBetManually`) | RM-100001 |
+| `GET /admin/players`, `POST /admin/players/search` | support, finance, admin (DEC-100173) | Игроки бренда без персональных данных (`ListPlayers`); поиск по почте в теле (`FindPlayer`) | RM-100001 |
+| `GET /admin/brand` | support, finance, admin (DEC-100166, DEC-100173) | Настройки своего бренда (`GetBrand`) | RM-100001 |
+| `PUT /admin/brand` | admin | Правка настроек своего бренда с прочитанной версией (`UpdateBrand`) | RM-100001 |
+| `GET /brands/by-domain/{domain}` | Без токена (DEC-100172) | Публичные настройки бренда по домену (`GetPublicBrand`) | RM-100001 |
 | `POST /session`, `POST /session/refresh`, `DELETE /session` | Без токена; проверка источника | Вход игрока, обновление токенов и выход с токенами в cookie (раздел «Сессия браузера») | RM-100001 |
 | `GET /session` | Любой с токеном | Бренд, роли и срок токена запроса | RM-100001 |
 | `GET /staff/login`, `GET /staff/callback` | Без токена | Вход сотрудника в back-office кодом с PKCE (раздел «Сессия браузера») | RM-100001 |
 
-Маршрут появляется в BFF на своём этапе. Маршруты BFF — таблица `routeTable` в его коде: метод, путь, вид — с токеном, без токена или с необязательным токеном, — операция таблицы прав и нужна ли проверка источника. Из неё строится маршрутизатор, и других маршрутов нет; тесты обходят её (stage-11-site-and-backoffice/AC-100011). `GET /bets` листает страницами, параметры `page_size` и `page_token`; `GET /balance` принимает `currency`, пустая — все балансы игрока. Вне dev-профиля маршрута `POST /deposits` нет; профиль по умолчанию — `prod`, и BFF, запущенный без `BFF_PROFILE`, денег не раздаёт. Методы gRPC, которые вызывает BFF, перечислены в MEC-CONTRACTS.
+Маршрут появляется в BFF на своём этапе. Маршруты BFF — таблица `routeTable` в его коде: метод, путь, вид — с токеном, без токена или с необязательным токеном, — операция таблицы прав и нужна ли проверка источника. Из неё строится маршрутизатор, и других маршрутов нет; тесты обходят её (stage-11-site-and-backoffice/AC-100011). `GET /bets` листает страницами, параметры `page_size` и `page_token`, и фильтрует: `status` — `accepted`, `settled` или `voided`; `from` и `to` — время RFC 3339, ставки, принятые с `from` включительно до `to` не включительно (DEC-100169). Другой статус, время не RFC 3339 или `page_size` не число — 400; `GET /balance` принимает `currency`, пустая — все балансы игрока. Вне dev-профиля маршрута `POST /deposits` нет; профиль по умолчанию — `prod`, и BFF, запущенный без `BFF_PROFILE`, денег не раздаёт. Методы gRPC, которые вызывает BFF, перечислены в MEC-CONTRACTS.
 
 Возврат ставки — `POST /admin/bets/{id}/void` без тела: BFF вызывает `VoidBet` с брендом сотрудника и пустым `player_id`, и кошелёк ищет ставку в этом бренде (MEC-CONTRACTS). Ответ — 200 и ставка после возврата; ставки нет или она другого бренда — 404, id не UUID — 400. Ключ `Idempotency-Key` возврату не нужен: защёлка `voided_at` ставится один раз, и повтор получает 200 со ставкой, какой её оставил первый возврат, а денег не двигает (MEC-BET-STATUS). Игроку и роли `support` маршрут отвечает 403.
+
+### Back-office
+
+Маршруты экранов back-office и настроек бренда (DEC-100166–DEC-100169, DEC-100173). BFF проверяет право и передаёт запрос сервису: правила живут в сервисах. Ответы `GET /admin/players`, `POST /admin/players/search`, `GET` и `PUT /admin/brand` и `GET /brands/by-domain/{domain}` несут `Cache-Control: no-store`.
+
+- **`POST /admin/bets/{id}/settle`**: тело `{outcome}` — `win`, `lose` или `void`, другое — 400. BFF вызывает `SettleBetManually` с брендом сотрудника и пустым `player_id` (MEC-SETTLEMENT). Ответ — 200 и ставка с `manual_settlement_at`. Повтор с тем же исходом — 200 и та же ставка, деньги не двигаются; другой исход — 409 `ALREADY_SETTLED_MANUALLY`; возвращённая ставка — 409 `BET_VOIDED`; ставки нет или она другого бренда — 404, id не UUID — 400. Ключ `Idempotency-Key` не нужен: защёлка `manual_settlement_at` ставится один раз. Игроку и роли `support` — 403.
+- **`GET /entries`**: ровно один из `bet_id` и `player_id`, иначе 400; `page_size` и `page_token` — как у `GET /bets`. Игрок называет только `bet_id` своей ставки — `player_id` от него 400, чужая ставка — 404. Сотрудник — любую ставку или любого игрока своего бренда; id владельца счетов дома — 400: дом не игрок (MEC-LEDGER). Ответ — 200 `{operations, next_page_token}`: операции новые первыми, у каждой вид, время, валюта, версия результата расчёта фида или 0, признак `manual` и проводки только на `cash`, `hold` и `debt` игрока.
+- **`GET /admin/players`**: `page_size` — по умолчанию 20, не больше 100 — и `page_token`. Ответ — 200 `{players, next_page_token}`: живые игроки бренда с завершённой регистрацией, новые первыми, без персональных данных — полный `player_id`, маска `masked_id`, статус, валюта, KYC, лимиты (MEC-PII, PR-100397).
+- **`POST /admin/players/search`**: тело `{email}` — почта только в теле, не в адресе, где её сохранил бы журнал прокси. player-service находит игрока по слепому индексу и пишет поиск в свой журнал с `sub` сотрудника и его сильнейшей ролью — `admin`, затем `finance`, затем `support` (PR-100397). Ответ — 200 `{player_id, player}` со сводкой игрока; никого — 404 `NOT_FOUND`.
+- **`GET /admin/brand`** — 200 и настройки бренда сотрудника; бренд без настроек получает настройки конфигурации с `version` 0 (MEC-CONTRACTS).
+- **`PUT /admin/brand`**: тело — настройки и `version`, которую сотрудник прочёл, 0 у бренда без настроек (DEC-100175). Ответ — 200 и настройки новой версии. Версия устарела — 409 `STALE_VERSION`, и экран перечитывает настройки; домен другого бренда — 409 `DOMAIN_TAKEN`; нарушенное правило — 400, в том числе `stake_max` выше `WALLET_STAKE_MAX` (PR-100398). Суммы — строки.
+- **`GET /brands/by-domain/{domain}`** — без токена: публичные настройки бренда домена, как их отдаёт `GetPublicBrand` — без версии и только включённые валюты; что видит гость, решает wallet-service, а BFF ответ не меняет. Домен без бренда или бренд без настроек — 404 `NOT_FOUND`. Маршрут идёт слоями маршрутов без токена и ещё под своим пределом вызовов кошелька, `BFF_OPEN_WALLET_MAX_IN_FLIGHT` (MEC-BFF).
 
 ### Названия для истории
 
@@ -88,9 +106,10 @@ links:
 | `FAILED_PRECONDITION` | 422 | `IDEMPOTENCY_KEY_REUSED` |
 | `ABORTED` | 409 | `IN_PROGRESS` |
 | `INVALID_ARGUMENT` | 400 | `BAD_REQUEST` |
+| `ABORTED`, `FAILED_PRECONDITION` или `ALREADY_EXISTS` с причиной в `ErrorInfo` домена `wallet.pocketbook` | 409 | Причина: `STALE_VERSION`, `DOMAIN_TAKEN`, `BET_VOIDED`, `ALREADY_SETTLED_MANUALLY` (MEC-CONTRACTS) |
 | `NOT_FOUND` | 404: ставки нет, или она другого игрока или бренда | `NOT_FOUND` |
 | `UNAVAILABLE`, в том числе кошелёк не отвечает | 503 | `UNAVAILABLE` |
 | `DEADLINE_EXCEEDED`, в том числе вышел срок вызова BFF | 504 | `DEADLINE_EXCEEDED` |
 | Любой другой статус | 500 | `INTERNAL` |
 
-На 409, 503 и 504 клиент повторяет запрос с тем же ключом и получает ответ первого (MEC-IDEMPOTENCY).
+На 409 `IN_PROGRESS`, 503 и 504 клиент повторяет запрос с тем же ключом и получает ответ первого (MEC-IDEMPOTENCY). 409 с причиной кошелька — другое: это окончательный конфликт с состоянием того, что меняет запрос, и повтор того же запроса получит его снова. Правку бренда клиент делает заново с прочитанной версией, а ставку, рассчитанную вручную или возвращённую, оставляет как есть.
