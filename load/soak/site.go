@@ -104,10 +104,13 @@ type siteScraped struct {
 	// LoopDelay is the histogram of the delay of the event loop since the
 	// start of the site: cumulative counts by upper bound, as /metrics
 	// gives them. Nothing resets it; a run takes its own window.
-	LoopDelay         []loopBucket `json:"loop_delay"`
-	WatchdogStalls    float64      `json:"watchdog_stalls"`
-	CatalogAgeSeconds float64      `json:"catalog_age_seconds"`
-	ProxyMemoryBytes  float64      `json:"proxy_memory_bytes"`
+	LoopDelay []loopBucket `json:"loop_delay"`
+	// LoopDelayMaxSeconds is the greatest delay of the loop since the start
+	// of the site, exact where a bucket only bounds it.
+	LoopDelayMaxSeconds float64 `json:"loop_delay_max_seconds"`
+	WatchdogStalls      float64 `json:"watchdog_stalls"`
+	CatalogAgeSeconds   float64 `json:"catalog_age_seconds"`
+	ProxyMemoryBytes    float64 `json:"proxy_memory_bytes"`
 }
 
 func scrapeSite(ctx context.Context, client *http.Client, metricsURL string) (siteScraped, error) {
@@ -137,6 +140,7 @@ func parseSiteMetrics(body io.Reader) (siteScraped, error) {
 		{"site_array_buffers_bytes", &state.ArrayBuffersBytes},
 		{"site_malloced_memory_bytes", &state.MallocedBytes},
 		{"site_catalog_age_seconds", &state.CatalogAgeSeconds},
+		{"site_event_loop_delay_max_seconds", &state.LoopDelayMaxSeconds},
 	} {
 		if *read.into, err = gauge(families, read.name); err != nil {
 			return siteScraped{}, err
@@ -291,8 +295,9 @@ type siteOutcome struct {
 	ServerErrorShare float64 `json:"server_error_share"`
 	Pages            float64 `json:"pages"`
 	// LoopDelayP99Ms and LoopDelayWorstMs are the p99 and the worst of the
-	// delay of the event loop over the samples of the run, each at most the
-	// bound of a bucket of its histogram.
+	// delay of the event loop over the samples of the run: the p99 at most
+	// the bound of a bucket of its histogram, the worst the lesser of that
+	// bound and the greatest delay of the site.
 	LoopDelayP99Ms   float64 `json:"loop_delay_p99_ms"`
 	LoopDelayWorstMs float64 `json:"loop_delay_worst_ms"`
 	WatchdogStalls   float64 `json:"watchdog_stalls"`
@@ -345,6 +350,12 @@ func measureSite(samples []chainSample, run time.Duration, pages *sitePages) (*s
 	o.MallocedSlopeMiBPerMin, _ = theilSen(lastTwoThirds(malloced, run))
 	if first != nil {
 		o.LoopDelayP99Ms, o.LoopDelayWorstMs = loopDelayOf(first.LoopDelay, last.LoopDelay)
+		// The bucket of the worst delay bounds it within three times. The
+		// greatest delay since the start of the site is exact, but counts
+		// the start too, before the first sample. The lesser of the two
+		// still bounds the worst of the run, and is it whenever the worst
+		// delay of the site came in the run.
+		o.LoopDelayWorstMs = min(o.LoopDelayWorstMs, last.LoopDelayMaxSeconds*1000)
 	}
 	if pages != nil {
 		o.Pages, o.TTFBMs = pages.Pages, pages.TTFBMs
