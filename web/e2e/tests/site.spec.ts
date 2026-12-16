@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import { bearerOf, brandA, brands, catalogEvents, erase, signInOnSite, signUp } from './stand.js';
 
 // The public site (stage 11d): the server renders the line of the brand of
@@ -70,17 +70,43 @@ for (const brand of brands) {
   });
 }
 
+// upcoming is the event of the catalog that starts last, at least 10 s
+// from now: it stays on the line, before its start, while a test reads it
+// twice. A match of the profile e2e is before its start for a quarter of
+// its minute, 15 s, and feed-simulator starts a new one every 1.2 s, so the
+// catalog is asked until there is one.
+async function upcoming(request: APIRequestContext): Promise<{ event: string; startsAt: string }> {
+  let found: { event: string; startsAt: string } | undefined;
+  await expect
+    .poll(
+      async () => {
+        const last = (await catalogEvents(request))
+          .filter((e) => (e.state === undefined || e.state === 'EVENT_STATE_PREMATCH') && e.starts_at !== undefined && Date.parse(e.starts_at) >= Date.now() + 10_000)
+          .sort((a, b) => Date.parse(b.starts_at as string) - Date.parse(a.starts_at as string))[0];
+        found = last === undefined ? undefined : { event: last.event_id, startsAt: last.starts_at as string };
+        return found !== undefined;
+      },
+      { message: 'no event of the catalog starts in 10 s or later', timeout: 20_000, intervals: [500] },
+    )
+    .toBe(true);
+  return found as { event: string; startsAt: string };
+}
+
 // DEC-100186: the server writes a start in UTC and says so; once hydrated,
 // the page writes it in the zone of the browser, with the locale of the
 // brand, without the mark, and in the same width.
-test('a start is UTC without scripts and in the zone of the browser after hydration', async ({ browser }) => {
+test('a start is UTC without scripts and in the zone of the browser after hydration', async ({ browser, request }) => {
   const zone = 'Asia/Tokyo';
+  const { startsAt } = await upcoming(request);
   const without = await browser.newContext({ javaScriptEnabled: false, timezoneId: zone });
   const plain = await without.newPage();
-  await plain.goto(`${brandA}/`);
-  const served = plain.locator('main time[datetime]').first();
-  await expect(served).toContainText('UTC');
-  const startsAt = (await served.getAttribute('datetime')) as string;
+  const served = plain.locator(`main time[datetime="${startsAt}"]`).first();
+  // The site keeps the catalog for a second: a page without scripts is
+  // asked again until it has the event.
+  await expect(async () => {
+    await plain.goto(`${brandA}/`);
+    await expect(served).toContainText('UTC', { timeout: 1000 });
+  }).toPass({ timeout: 15_000 });
   const servedWidth = (await served.boundingBox())?.width;
 
   const hydrated = await browser.newContext({ timezoneId: zone });
@@ -101,19 +127,21 @@ test('a start is UTC without scripts and in the zone of the browser after hydrat
 // the scoreboard, keeps its width when the browser writes it again.
 test('the start on the page of an event keeps its width after hydration', async ({ browser, request }) => {
   const zone = 'Asia/Tokyo';
-  const event = (await catalogEvents(request)).find((e) => e.state === undefined || e.state === 'EVENT_STATE_PREMATCH');
-  expect(event, 'the catalog has an event before its start').toBeDefined();
+  const { event, startsAt } = await upcoming(request);
   const without = await browser.newContext({ javaScriptEnabled: false, timezoneId: zone });
   const plain = await without.newPage();
-  await plain.goto(`${brandA}/event/${event?.event_id}`);
-  const served = plain.locator('main time[datetime]').first();
-  await expect(served).toContainText('UTC');
-  const startsAt = (await served.getAttribute('datetime')) as string;
+  const served = plain.locator(`main time[datetime="${startsAt}"]`).first();
+  // The site keeps the catalog for a second: a page without scripts is
+  // asked again until it has the event.
+  await expect(async () => {
+    await plain.goto(`${brandA}/event/${event}`);
+    await expect(served).toContainText('UTC', { timeout: 1000 });
+  }).toPass({ timeout: 15_000 });
   const servedWidth = (await served.boundingBox())?.width;
 
   const hydrated = await browser.newContext({ timezoneId: zone });
   const page = await hydrated.newPage();
-  await page.goto(`${brandA}/event/${event?.event_id}`);
+  await page.goto(`${brandA}/event/${event}`);
   await page.locator('html[data-visitor]').waitFor({ state: 'attached' });
   const shown = page.locator(`main time[datetime="${startsAt}"]`).first();
   await expect(shown).not.toContainText('UTC');

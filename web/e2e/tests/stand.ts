@@ -174,6 +174,7 @@ export type CatalogEvent = {
   away_team?: string;
   league?: string;
   state?: string;
+  starts_at?: string;
   minute?: number;
   markets?: { market_id: string; kind?: string; status?: string; selections?: { selection_id: string; kind?: string }[] }[];
 };
