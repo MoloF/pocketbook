@@ -852,7 +852,7 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 				pages, err = &read, readErr
 			}
 			if err == nil {
-				measured.Site, err = measureSite(chainSamples, time.Duration(p.Duration), pages)
+				measured.Site, err = measureSite(chainSamples, time.Duration(p.Duration), pages, p.Budgets.SiteHeapSlopeMiBPerMin != nil)
 			}
 		}
 		if err != nil {

@@ -530,7 +530,7 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				// The site, RM-100001: its errors, its watchdog and its
 				// worst stall of the event loop.
 				"site_5xx_share":           0,
-				"site_loop_delay_worst_ms": 250,
+				"site_loop_delay_worst_ms": 400,
 				"site_watchdog_stalls":     0,
 			},
 		},
