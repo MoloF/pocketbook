@@ -1,11 +1,13 @@
 // The metrics of the server of the site on /metrics, in the text format of
 // Prometheus (MEC-WEB, «Наблюдаемость»): the length of a request by route
-// and status, the delay of the event loop, the heap of V8, the memory of
-// the process outside it, its open handles, the age of the catalog and the
-// stalls the watchdog saw. Few and fixed, so they are written here by hand.
+// and status, the delay of the event loop, the heap of V8 and its live part,
+// the memory of the process outside it, its open handles, the age of the
+// catalog and the stalls the watchdog saw. Few and fixed, so they are
+// written here by hand.
 // Nothing is reset by a scrape: Prometheus and the soak program read the
 // same counters, each its own window.
 
+import { constants, PerformanceObserver } from 'node:perf_hooks';
 import { getHeapStatistics } from 'node:v8';
 
 // The upper bounds of the buckets of the length of a request, in seconds.
@@ -46,6 +48,10 @@ export class Metrics {
   private readonly delay: Histogram = { counts: delayBuckets.map(() => 0), sum: 0, count: 0 };
   // The greatest delay since the start of the process, in seconds.
   private delayMax = 0;
+  // The heap in use right after the last major GC, in bytes; 0 before the
+  // first. The heap in use at any other moment is a sawtooth of the young
+  // generation, 25 MiB deep under load, which hides a slow growth.
+  private heapAfterMajorGC = 0;
   // Answers 503 because SITE_MAX_IN_FLIGHT renders were under way.
   overloaded = 0;
   // Renders under way now.
@@ -67,6 +73,14 @@ export class Metrics {
       this.delayMax = Math.max(this.delayMax, late);
       last = now;
     }, delayTick).unref();
+    // The entries of the GCs come a moment after them, so the heap read
+    // here holds what was allocated since, a fraction of a MiB.
+    new PerformanceObserver((list) => {
+      const major = list.getEntries().some((entry) => (entry as PerformanceEntry & { detail: { kind: number } }).detail.kind === constants.NODE_PERFORMANCE_GC_MAJOR);
+      if (major) {
+        this.heapAfterMajorGC = getHeapStatistics().used_heap_size;
+      }
+    }).observe({ entryTypes: ['gc'] });
   }
 
   observe(route: string, status: number, seconds: number): void {
@@ -97,6 +111,8 @@ export class Metrics {
     const memory = process.memoryUsage();
     metric('site_heap_used_bytes', 'gauge', 'The heap of V8 in use.');
     lines.push(`site_heap_used_bytes ${memory.heapUsed}`);
+    metric('site_heap_used_after_major_gc_bytes', 'gauge', 'The heap of V8 in use right after the last major GC, the live heap; 0 before the first.');
+    lines.push(`site_heap_used_after_major_gc_bytes ${this.heapAfterMajorGC}`);
     metric('site_heap_limit_bytes', 'gauge', 'The limit of the heap of V8, --max-old-space-size and the young space.');
     lines.push(`site_heap_limit_bytes ${getHeapStatistics().heap_size_limit}`);
     metric('site_resident_memory_bytes', 'gauge', 'The resident memory of the process.');

@@ -27,6 +27,7 @@ func TestParseSiteMetrics(t *testing.T) {
 	text := strings.Join([]string{
 		"# TYPE site_resident_memory_bytes gauge", "site_resident_memory_bytes 104857600",
 		"# TYPE site_heap_used_bytes gauge", "site_heap_used_bytes 41943040",
+		"# TYPE site_heap_used_after_major_gc_bytes gauge", "site_heap_used_after_major_gc_bytes 16777216",
 		"# TYPE site_external_memory_bytes gauge", "site_external_memory_bytes 2097152",
 		"# TYPE site_array_buffers_bytes gauge", "site_array_buffers_bytes 1048576",
 		"# TYPE site_malloced_memory_bytes gauge", "site_malloced_memory_bytes 524288",
@@ -46,7 +47,7 @@ func TestParseSiteMetrics(t *testing.T) {
 		t.Fatalf("parseSiteMetrics: %v", err)
 	}
 	want := siteScraped{
-		RSSBytes: 104857600, HeapUsedBytes: 41943040, ExternalBytes: 2097152, ArrayBuffersBytes: 1048576, MallocedBytes: 524288,
+		RSSBytes: 104857600, HeapUsedBytes: 41943040, HeapAfterMajorGCBytes: 16777216, ExternalBytes: 2097152, ArrayBuffersBytes: 1048576, MallocedBytes: 524288,
 		WatchdogStalls: 1, CatalogAgeSeconds: 0.8,
 		LoopDelay: []loopBucket{{0.01, 90}, {0.05, 99}, {math.Inf(1), 100}}, LoopDelayMaxSeconds: 0.032,
 	}
@@ -86,7 +87,7 @@ func TestMeasureSiteJudgesALeak(t *testing.T) {
 	for at := time.Duration(0); at <= run; at += 5 * time.Second {
 		leaked := 2 * at.Minutes() * bytesInMiB
 		samples = append(samples, chainSample{At: at, Site: &siteScraped{
-			RSSBytes: 100*bytesInMiB + leaked, FootprintBytes: 100*bytesInMiB + leaked, HeapUsedBytes: 30*bytesInMiB + leaked,
+			RSSBytes: 100*bytesInMiB + leaked, FootprintBytes: 100*bytesInMiB + leaked, HeapUsedBytes: 30*bytesInMiB + leaked, HeapAfterMajorGCBytes: 16*bytesInMiB + leaked,
 			LoopDelay: []loopBucket{{0.01, at.Seconds() * 50}, {0.05, at.Seconds() * 50}, {math.Inf(1), at.Seconds() * 50}}, ProxyMemoryBytes: 12 * bytesInMiB,
 		}})
 	}
@@ -205,6 +206,61 @@ func TestMeasureSiteTakesTheWorstDelayOfTheLoop(t *testing.T) {
 		}
 		if site.LoopDelayWorstMs != tt.wantWorst {
 			t.Errorf("%s: worst %v ms, want %v", tt.name, site.LoopDelayWorstMs, tt.wantWorst)
+		}
+	}
+}
+
+// The heap slope of the site is judged on the live heap, read after the
+// major GCs. The heap in use at a sample is a sawtooth of 18 to 47 MiB
+// whose slope follows the phase the samples fall in (2.77 MiB/min in a CI
+// run with a flat live heap): it is shown and not judged.
+func TestMeasureSiteJudgesTheLiveHeap(t *testing.T) {
+	run := 5 * time.Minute
+	// The sawtooth of a run of CI, samples 5 s apart: its troughs are flat
+	// and its late samples fall high.
+	sawtooth := []float64{15.8, 32.1, 34.5, 28.6, 25.8, 40.8, 30.5, 40.4, 21.6, 34.3, 38.9, 33.1, 20.1, 25.2, 39.7, 23.9,
+		35.7, 31.0, 38.6, 45.6, 25.6, 31.5, 31.2, 22.1, 41.0, 33.2, 30.1, 38.0, 28.6, 23.8, 34.9, 29.2, 40.1, 21.1, 18.7,
+		25.9, 36.5, 30.7, 40.3, 32.3, 23.4, 36.6, 33.8, 37.9, 21.0, 18.6, 25.7, 42.6, 29.9, 42.5, 43.6, 30.9, 47.1, 42.7,
+		27.9, 43.3, 29.8, 37.8, 44.1, 25.9, 39.8}
+	tests := []struct {
+		name string
+		// leak is the growth of the live heap, MiB a minute.
+		leak     float64
+		wantPass bool
+	}{
+		{"a flat live heap under a sawtooth that rises", 0, true},
+		{"a live heap that grows by 1.2 MiB a minute", 1.2, false},
+	}
+	for _, tt := range tests {
+		var samples []chainSample
+		for i, used := range sawtooth {
+			at := time.Duration(i) * 5 * time.Second
+			// A new major GC every 5 s: its reading of 16 MiB, a few KiB
+			// apart, and the leak.
+			live := 16 + float64(i%7)*0.01 + tt.leak*at.Minutes()
+			samples = append(samples, chainSample{At: at, Site: &siteScraped{
+				RSSBytes: 200 * bytesInMiB, FootprintBytes: 200 * bytesInMiB,
+				HeapUsedBytes: used * bytesInMiB, HeapAfterMajorGCBytes: live * bytesInMiB,
+			}})
+		}
+		site, err := measureSite(samples, run, nil)
+		if err != nil {
+			t.Fatalf("%s: measureSite: %v", tt.name, err)
+		}
+		if site.HeapUsedSlopeMiBPerMin < 2 {
+			t.Errorf("%s: the sawtooth has a slope of %v MiB/min, want the 2.77 of CI", tt.name, site.HeapUsedSlopeMiBPerMin)
+		}
+		if site.LiveHeapReadings != 41 {
+			t.Errorf("%s: %d readings of the live heap in the last two thirds, want 41", tt.name, site.LiveHeapReadings)
+		}
+		passed := true
+		for _, c := range judge(soakOfFiveMinutes().Budgets, outcome{Site: site}) {
+			if c.Name == "site heap slope" {
+				passed = c.Pass
+			}
+		}
+		if passed != tt.wantPass {
+			t.Errorf("%s: site heap slope %v MiB/min passed %v, want %v", tt.name, site.HeapSlopeMiBPerMin, passed, tt.wantPass)
 		}
 	}
 }

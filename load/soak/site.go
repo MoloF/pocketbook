@@ -95,7 +95,11 @@ func startSite(ctx context.Context, cfg config, client *http.Client, base, bffUR
 type siteScraped struct {
 	RSSBytes       float64 `json:"rss_bytes"`
 	FootprintBytes float64 `json:"footprint_bytes"`
-	HeapUsedBytes  float64 `json:"heap_used_bytes"`
+	// HeapUsedBytes is the heap of V8 in use at the scrape, a sawtooth of
+	// its young generation; HeapAfterMajorGCBytes is the heap right after
+	// its last major GC, the live heap, 0 before the first.
+	HeapUsedBytes         float64 `json:"heap_used_bytes"`
+	HeapAfterMajorGCBytes float64 `json:"heap_after_major_gc_bytes"`
 	// The memory outside the heap of V8: external, the ArrayBuffers in it,
 	// and what V8 took with malloc.
 	ExternalBytes     float64 `json:"external_bytes"`
@@ -136,6 +140,7 @@ func parseSiteMetrics(body io.Reader) (siteScraped, error) {
 	}{
 		{"site_resident_memory_bytes", &state.RSSBytes},
 		{"site_heap_used_bytes", &state.HeapUsedBytes},
+		{"site_heap_used_after_major_gc_bytes", &state.HeapAfterMajorGCBytes},
 		{"site_external_memory_bytes", &state.ExternalBytes},
 		{"site_array_buffers_bytes", &state.ArrayBuffersBytes},
 		{"site_malloced_memory_bytes", &state.MallocedBytes},
@@ -287,10 +292,19 @@ func siteK6Args(cfg config, p profile, proxyURL, summaryPath string) []string {
 	}
 }
 
-// siteOutcome is what a run measured of the site and of web-proxy.
+// siteOutcome is what a run measured of the site and of web-proxy. Its
+// heap is the live heap, read after the major GCs of V8.
 type siteOutcome struct {
 	memoryOutcome
-	TTFBMs latency `json:"ttfb_ms"`
+	// The heap in use at the samples, a sawtooth of the young generation
+	// whose slope swings by a few MiB a minute with the phase the samples
+	// fall in: shown, not judged. LiveHeapReadings counts the samples of
+	// the last two thirds that bring a new reading of the live heap, one
+	// for each major GC between two samples at the most.
+	HeapUsedSlopeMiBPerMin float64 `json:"heap_used_slope_mib_per_min"`
+	HeapUsedPeakMiB        float64 `json:"heap_used_peak_mib"`
+	LiveHeapReadings       int     `json:"live_heap_readings"`
+	TTFBMs                 latency `json:"ttfb_ms"`
 	// ServerErrorShare is the share of the pages k6 got a 5xx for.
 	ServerErrorShare float64 `json:"server_error_share"`
 	Pages            float64 `json:"pages"`
@@ -319,17 +333,22 @@ type siteOutcome struct {
 func measureSite(samples []chainSample, run time.Duration, pages *sitePages) (*siteOutcome, error) {
 	var o siteOutcome
 	var memory memoryTrack
-	var proxy, external, malloced []point
+	var proxy, external, malloced, heapUsed []point
 	var first, last *siteScraped
 	for _, s := range samples {
 		if s.Site == nil {
 			continue
 		}
+		if s.At >= run/3 && last != nil && s.Site.HeapAfterMajorGCBytes != last.HeapAfterMajorGCBytes {
+			o.LiveHeapReadings++
+		}
 		if first == nil {
 			first = s.Site
 		}
 		last = s.Site
-		memory.add(s.At, memoryReading{rss: s.Site.RSSBytes, footprint: s.Site.FootprintBytes, heap: s.Site.HeapUsedBytes})
+		memory.add(s.At, memoryReading{rss: s.Site.RSSBytes, footprint: s.Site.FootprintBytes, heap: s.Site.HeapAfterMajorGCBytes})
+		heapUsed = append(heapUsed, point{at: s.At, value: s.Site.HeapUsedBytes / bytesInMiB})
+		o.HeapUsedPeakMiB = max(o.HeapUsedPeakMiB, s.Site.HeapUsedBytes/bytesInMiB)
 		external = append(external, point{at: s.At, value: s.Site.ExternalBytes / bytesInMiB})
 		malloced = append(malloced, point{at: s.At, value: s.Site.MallocedBytes / bytesInMiB})
 		o.ExternalPeakMiB = max(o.ExternalPeakMiB, s.Site.ExternalBytes/bytesInMiB)
@@ -348,6 +367,7 @@ func measureSite(samples []chainSample, run time.Duration, pages *sitePages) (*s
 	o.ProxyMemorySlopeMiBPerMin, _ = theilSen(lastTwoThirds(proxy, run))
 	o.ExternalSlopeMiBPerMin, _ = theilSen(lastTwoThirds(external, run))
 	o.MallocedSlopeMiBPerMin, _ = theilSen(lastTwoThirds(malloced, run))
+	o.HeapUsedSlopeMiBPerMin, _ = theilSen(lastTwoThirds(heapUsed, run))
 	if first != nil {
 		o.LoopDelayP99Ms, o.LoopDelayWorstMs = loopDelayOf(first.LoopDelay, last.LoopDelay)
 		// The bucket of the worst delay bounds it within three times. The
