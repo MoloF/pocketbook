@@ -226,13 +226,11 @@ type config struct {
 	// E2ECommand runs the end-to-end tests of the web layer, for a profile
 	// that has them (`make e2e`): a command and its arguments.
 	E2ECommand []string
-	// WithoutSite runs without the site and skips its budgets. The CI soak
-	// uses it: on a shared runner the site slows the chain, so the laptop
-	// soak judges the site.
+	// WithoutSite skips the site and its budgets.
 	WithoutSite bool
 }
 
-const withoutSiteNote = "The site did not run (SITE=off): it slows the chain on a shared CI runner, so the laptop soak judges it."
+const withoutSiteNote = "The site did not run (SITE=off); its budgets were not judged."
 
 // profileOf loads the profile, without the site if cfg says so. Validation
 // runs first, so a soak must still set every site budget.
@@ -874,7 +872,7 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 				pages, err = &read, readErr
 			}
 			if err == nil {
-				measured.Site, err = measureSite(chainSamples, time.Duration(p.Duration), pages, p.Budgets.SiteHeapSlopeMiBPerMin != nil)
+				measured.Site, err = measureSite(chainSamples, time.Duration(p.Duration), pages)
 			}
 		}
 		if err != nil {
