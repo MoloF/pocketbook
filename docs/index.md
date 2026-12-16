@@ -263,6 +263,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100184](records/DEC/DEC-100184.md) Группа admins в realm, как supports и finances · docs · accepted
 - [DEC-100185](records/DEC/DEC-100185.md) Пререндера на сборке нет. У страниц /rules и /responsible нет своего загрузчи… · docs · accepted
 - [DEC-100186](records/DEC/DEC-100186.md) Зона браузера после гидратации · docs · accepted
+- [DEC-100187](records/DEC/DEC-100187.md) Ключ живёт до окончательного ответа, текст честный · docs · accepted
 
 ## Specs
 
