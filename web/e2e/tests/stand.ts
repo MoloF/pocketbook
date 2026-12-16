@@ -33,15 +33,16 @@ export type Player = { email: string; password: string };
 const retryTries = 5;
 const retryFirst = 250;
 
-// retried503 sends the request again while BFF answers 503, retryTries at
-// the most, and gives back the last answer. Every try is the same request,
+// retried sends the request again while BFF answers 503, or 429 — a
+// player past its limit of this second, served in the next —, retryTries
+// at the most, and gives back the last answer. Every try is the same request,
 // with the Idempotency-Key of a sign-up among its headers: the repeat
 // finishes what the first try started.
-async function retried503<T>(send: () => Promise<T>, statusOf: (answer: T) => number): Promise<T> {
+async function retried<T>(send: () => Promise<T>, statusOf: (answer: T) => number): Promise<T> {
   let wait = retryFirst;
   for (let tries = 1; ; tries++) {
     const answer = await send();
-    if (statusOf(answer) !== 503 || tries === retryTries) {
+    if ((statusOf(answer) !== 503 && statusOf(answer) !== 429) || tries === retryTries) {
       return answer;
     }
     await new Promise((resume) => setTimeout(resume, wait));
@@ -49,9 +50,9 @@ async function retried503<T>(send: () => Promise<T>, statusOf: (answer: T) => nu
   }
 }
 
-// sendRetried is retried503 for a request of the client of the test.
+// sendRetried is retried for a request of the client of the test.
 function sendRetried(send: () => Promise<APIResponse>): Promise<APIResponse> {
-  return retried503(send, (answer) => answer.status());
+  return retried(send, (answer) => answer.status());
 }
 
 // signUp registers a new player of brand A through the proxy, as the form
@@ -115,7 +116,7 @@ export async function openPage(page: Page): Promise<void> {
 // that did not answer is 503, which the page repeats.
 export async function signInFromPage(page: Page, player: Player): Promise<Fetched> {
   const body = { brand_id: brandAID, ...player };
-  return retried503(
+  return retried(
     () => fetchFromPage(page, '/api/session', { method: 'POST', headers: pageHeader, body }),
     (answer) => answer.status,
   );
@@ -126,6 +127,8 @@ export function compose(...args: string[]): string {
   return execFileSync('docker', ['compose', '--env-file', '.env', '--file', 'deploy/compose/compose.yaml', ...args], {
     cwd: repoRoot,
     encoding: 'utf8',
+    // The log of the proxy of a stand that served load runs is long.
+    maxBuffer: 256 * 1024 * 1024,
   });
 }
 
@@ -141,7 +144,8 @@ export function rateLimitKeys(): string[] {
 
 // proxyLog is the access log of web-proxy so far.
 export function proxyLog(): string {
-  return compose('logs', '--no-color', '--no-log-prefix', 'web-proxy');
+  // The tests of a run read their own requests: the last half hour.
+  return compose('logs', '--no-color', '--no-log-prefix', '--since', '30m', 'web-proxy');
 }
 
 // clientInProxyLog is the address the proxy logged for the last request of
@@ -151,4 +155,63 @@ export function clientInProxyLog(log: string, path: string): string {
   const host = new URL(brandA).hostname;
   const line = log.split('\n').findLast((l) => l.includes(` ${host}${path} `));
   return line?.split(' ')[0] ?? '';
+}
+
+// The second brand of the stand, Brand B, with its palette solar
+// (deploy/compose/wallet/brands.sql).
+export const brandB = `http://brand-b.localhost:${port}`;
+
+// The settings of the brands of the stand, as the site must show them.
+export const brands = [
+  { url: brandA, id: brandAID, name: 'Brand A', theme: 'nord', operator: 'Brand A Operations Ltd', license: 'Stand licence A-0001' },
+  { url: brandB, id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', name: 'Brand B', theme: 'solar', operator: 'Brand B Gaming GmbH', license: 'Stand licence B-0001' },
+];
+
+// A selection of the catalog, and the event and market it belongs to.
+export type CatalogEvent = {
+  event_id: string;
+  home_team?: string;
+  away_team?: string;
+  league?: string;
+  state?: string;
+  minute?: number;
+  markets?: { market_id: string; kind?: string; status?: string; selections?: { selection_id: string; kind?: string }[] }[];
+};
+
+// catalogEvents reads the catalog of brand A through the proxy, as a guest.
+export async function catalogEvents(request: APIRequestContext): Promise<CatalogEvent[]> {
+  const response = await request.get(`${brandA}/api/catalog/events`);
+  expect(response.status()).toBe(200);
+  return ((await response.json()).events as CatalogEvent[]).filter((e) => e.home_team !== undefined);
+}
+
+// deposit tops the account of a player up by the demo deposit of BFF.
+export async function deposit(request: APIRequestContext, token: string, amount: string, currency = 'USD'): Promise<void> {
+  const response = await request.post(`${brandA}/api/deposits`, {
+    headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': randomUUID() },
+    data: { amount, currency },
+  });
+  expect(response.status(), await response.text()).toBe(200);
+}
+
+// signInOnSite signs the player in through the form of the site.
+export async function signInOnSite(page: Page, player: Player): Promise<void> {
+  await page.goto(`${brandA}/signin`);
+  await page.getByLabel('Почта').fill(player.email);
+  await page.getByLabel('Пароль').fill(player.password);
+  await page.getByRole('button', { name: 'Войти' }).click();
+  await expect(page.getByRole('link', { name: 'Профиль' })).toBeVisible({ timeout: 15_000 });
+}
+
+// sumOf adds decimal strings exactly, as the ledger does.
+export function sumOf(amounts: string[]): string {
+  const scale = 18;
+  let total = 0n;
+  for (const amount of amounts) {
+    const negative = amount.startsWith('-');
+    const [whole, fraction = ''] = amount.replace('-', '').split('.');
+    const units = BigInt(whole) * 10n ** BigInt(scale) + BigInt(fraction.padEnd(scale, '0'));
+    total += negative ? -units : units;
+  }
+  return total.toString();
 }
