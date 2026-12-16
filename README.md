@@ -154,7 +154,7 @@ something already answers there, so a service started by hand has to be stopped 
 | `make proto` | Generates the same code, then `buf lint` and `buf breaking` against the local branch `main`. See [Contracts](#contracts). |
 | `make migrate` | For every `internal/<service>/migrations/`: applies with goose the migrations of the shared packages the service uses, then those of the service, each as a history of its own in the schema of the service, by the connection string of the migrations, to PostgreSQL directly. With nothing new to apply it says so, once a history, and returns 0. Then it gives Brand A and Brand B of the stand their settings, `deploy/compose/wallet/brands.sql`, keeping a brand that has them; with `MIGRATIONS_ROOT` set to another tree, such as main before a branch, it applies the migrations of that tree and no seed, which the next plain `make migrate` applies. Needs `make up`, which also calls it. See [Migrations](#migrations). |
 | `make load` | Smoke profile: starts line-service, feed-simulator at 20 updates/s with 5 % of its results corrected by a second version, wallet-service, player-service, settlement-service and BFF, and makes the brand and the users of the run in Keycloak, whose players register through BFF; 30 s of `GET /catalog/events` through BFF at 20 requests/s and 10 bets a second as `POST /bets` through BFF against the line the harness reads from `line.odds`, five players erasing themselves halfway; then 6 s until the last sample, the end of the feed, the comparison of the catalog, the wait for an empty line and the canary of the personal data, about two minutes in all. Thirty-one budgets: no version of a player lost in `player.events`, no player the projection holds otherwise, no hit of the canary, zero errors of the requests and of the calls of the API, no key with two answers, no event lost or with a second effect, zero violations of the ledger invariants, a last successful check of them no older than 15 s, no stall of a watchdog, no message sent to a dead-letter topic by any consumer group, no client waiting over 100 ms for a server connection in any pool of PgBouncer, no update of the feed lost, no version of the line that goes back, no difference between the catalog and the line, the memory of Redis grown by at most 0.5 MiB over the run, at most 30 keys left in it at the end beyond the names of the history of the run, one a selection and one a match, and every one of those names readable through `GET /catalog/selections` of BFF, no 429 to a player of the scenario, no request the limit of BFF let through uncounted because Redis did not answer or no connection of its pool was free in time, no bet of a closed market left without its latest result or a void, no bet whose money differs from its target, no settlement applied over a newer one; and every rule of `PlaceBet` but `LINE_STALE` has to answer once, a bet has to be settled again by a correction and voided before and after its settlement, and BFF has to answer 401, 403 and 429 where the scenario asks for them. With the bets runs the server of the site: k6 asks 10 of its pages a second through `web-proxy`, with the hosts of both brands, and the smoke holds no 5xx, no stall of its watchdog and no delay of its event loop over a second; the site stops with the load. 34 budgets in all. Builds the site and generates the code first. Needs `make up`. |
-| `make load PROFILE=soak` | Soak run: the same chain, 5 minutes of 100 requests/s, 50 bets and 100 updates of the feed a second; a report in `load/reports/`, a non-zero exit code when one of the 119 budgets is exceeded. Needs `make up`. See [Soak numbers](#soak-numbers). |
+| `make load PROFILE=soak` | Soak run: the same chain, 5 minutes of 100 requests/s, 50 bets and 100 updates of the feed a second, and 20 pages of the site a second ([why 20](#the-site-in-the-soak)); a report in `load/reports/`, a non-zero exit code when one of the 119 budgets is exceeded. Needs `make up`. See [Soak numbers](#soak-numbers). |
 | `make e2e` | The end-to-end tests of the web layer in Chromium through `web-proxy` of the stand (`web/e2e`), as the profile `e2e` of the soak program, `make load PROFILE=e2e`: the harness starts the chain, the services and the server of the site (`web/site`) on the host, runs a light load beside them, starts Playwright as its child and waits for it, then checks the ledger and searches for the canary. The site shows each brand by its host without scripts and without odds, the same page with and without the cookies of a session, the odds of a guest after hydration; a player signs up, tops up, bets from the slip and sees a bet won; changed odds are refused with the money untouched; axe finds nothing serious on any screen in either palette, and every target is 44 × 44. The tests of stage 11a stay: cookies a script cannot read, CSRF, the sign-in of the staff with PKCE, the proxy that replaces `X-Forwarded-For`. The output of Playwright is `load/reports/e2e-*-e2e.log`. Needs `make up`. |
 | `make dlq` | Builds `bin/dlq`, which lists a dead-letter topic and sends its messages back to their topic (see [Settlement](#settlement)). |
 | `make infra-up` | Creates the kind cluster `pocketbook` through Terraform and returns 0 only when its node is Ready. |
@@ -2600,6 +2600,56 @@ The marker is the run token as it is, in lower-case hex and in the stable core o
 standard and URL, at each of its three places in a group of three bytes. The Collector
 wrote 4.8 MiB of compressed spans a run to `load/reports/spans/spans.json`; it renames a
 file of 100 MB and keeps ten such, and the harness deletes those at the start of a run.
+
+### The site in the soak
+
+Since stage 11 the server of the site runs in every run with bets, and k6 asks its pages
+through `web-proxy` beside the load of the chain (MEC-WEB, «Выдержка»). The soak asks 20
+pages a second. The first CI run of the site asked 50 and failed, on the budgets of BFF,
+not of the site.
+
+**What a page costs.** Two runs of two minutes at the rates of the soak on the laptop (14
+CPUs), the CPU time of every process read with `ps` every 5 seconds: the site used 0.175 of
+a CPU at 50 pages a second and 0.061 at 10, so about 2.9 ms of CPU a page and 0.03 of a CPU
+for its catalog and its timers. `web-proxy` used 0.3 % of a CPU at 10 pages a second. The
+services of the chain and k6 used about 1.3 CPUs beside it.
+
+**What it does to the others.** On the 4 CPUs of a runner of CI the catalog through BFF
+had p95 4.8 to 5.8 ms and p99 7.7 to 10.8 ms in the three green runs before the site, and
+24.7 and 84.8 ms with the site at 50 pages a second, over the budgets of 20 and 50. The
+site itself had a time to the first byte of 68.8 ms at p95, 273.6 ms at p99 and 2.6 s at
+worst there. The laptop with 10 of its 14 CPUs kept busy by `yes`, two runs of two
+minutes for each rate:
+
+| Pages a second | Catalog p95, ms | Catalog p99, ms | Site TTFB p95 / p99, ms | Delay of the loop p99 / worst, ms |
+| --- | --- | --- | --- | --- |
+| 50 | 10.0 and 9.7 | 18.5 and 20.0 | 17.3 / 34.9 and 16.9 / 38.4 | 25 / 63.6 and 25 / 137.7 |
+| 10 | 8.1 and 8.6 | 14.4 and 15.8 | 17.5 / 25.1 and 15.5 / 22.1 | 10 / 70.4 and 10 / 26.4 |
+
+**Why 20.** The rate is chosen for CPU. By the cost above, 20 pages a second take about
+0.09 of a CPU of the laptop, less than half of the 0.175 that 50 took, the rate that held
+the catalog of the CI runner over its budgets. 20 also asks twice the pages of 10, 6,000
+in five minutes, so a smaller leak per page shows in the slope: a leak of 0.9 KiB a page
+grows the memory by 1 MiB a minute and fails it. Three soak runs at 20 on the laptop had
+the catalog at p95 2.6, 2.6 and 2.5 ms and p99 4.0, 3.7 and 3.6 ms. That a runner of four
+CPUs keeps the catalog within its budgets at 20 is shown by the next CI run, not measured
+here.
+
+**What the memory verdict depends on.** The footprint of the site sometimes falls in a
+run, and the slope over the last two thirds depends on when. At 10 pages a second it fell
+by some 55 MiB in both soak runs, at the 100th and at the 135th second, grew back within
+half a minute and crept up by 4 to 5 MiB after it: the slopes were 2.2 and 1.0 MiB a
+minute against a budget of 1, and both runs failed. At 20 it fell by 11 MiB at the 215th
+second of one run and stayed down: the slope was -3.8 MiB a minute, and the run passed.
+The heap in use stayed in its band of about 16 to 47 MiB in all of them. The fall is not
+tied to the rate, and 20 does not avoid it. The heap slope is noisy too: in nine soak
+runs with the site it lay between -2.2 and 0.96 MiB a minute, at 0.9 and 0.96 against a
+budget of 1 in two of them. Both are tracked on card C-0019.
+
+**The worst delay of the loop.** The histogram of the delay of the event loop bounds a
+delay only within up to three times: its buckets go 0.5 s, 1 s, 2.5 s. The site also gives
+the greatest delay since its start, `site_event_loop_delay_max_seconds`, and the report
+takes the lesser of the two, so a worst delay of 734 ms reads 734 ms, not 1000.
 
 ### The laptop under the pipeline
 

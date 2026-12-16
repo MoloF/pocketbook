@@ -39,7 +39,7 @@ func (c *chainRun) askNames(ctx context.Context, client *http.Client, bffURL str
 		return
 	}
 	c.namesMissing = missing
-	logger.Printf("BFF gives the names of the %d selections of the run but %d of them and of their matches", asked, missing)
+	logger.Printf("BFF was asked the names of the %d selections of the run and of their matches: %d names missing", asked, missing)
 }
 
 // namesMissing asks BFF for the names of the selections the line published

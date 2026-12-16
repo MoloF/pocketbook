@@ -53,7 +53,14 @@ type profile struct {
 	ResultCorrectionShare float64 `json:"result_correction_share,omitempty"`
 	// SiteRate is the number of pages of the site k6 asks per second
 	// through web-proxy, both brands in turn (load/site.js). The site runs
-	// in every run with bets; zero: no k6 asks its pages.
+	// in every run with bets; zero: no k6 asks its pages. The soak asks 20,
+	// for CPU: a page costs the site about 3 ms of CPU on the laptop, so 20
+	// a second take less than half of what 50 took, the rate at which the 4
+	// CPUs of a runner of CI held the catalog of BFF over its budgets. 20
+	// also asks twice the pages of 10, so a leak of 0.9 KiB a page fails the
+	// slope. The memory verdict of the site still depends on when its
+	// footprint falls in the run (card C-0019; README, «The site in the
+	// soak»).
 	SiteRate int `json:"site_rate,omitempty"`
 	// EndToEnd runs the end-to-end tests of the web layer against the
 	// services of the run while its load goes on, and the run waits for
