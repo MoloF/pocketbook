@@ -588,8 +588,10 @@ jobs:
 
       # The soak run, on the stand the smoke profile has just used: the smoke
       # run ends with an empty line, so line-service reads back nothing but
-      # tombstones, and the feed of the soak has a seed of its own.
-      - run: make load PROFILE=soak
+      # tombstones, and the feed of the soak has a seed of its own. It runs
+      # without the site, which slows the chain on a shared runner; the
+      # laptop soak judges the site.
+      - run: make load PROFILE=soak SITE=off
 
       # Also after a failed load step: a run that broke a budget is the one
       # whose report is needed. The logs of the seven services and the

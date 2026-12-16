@@ -24,6 +24,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -35,6 +36,18 @@ func main() {
 	// os.Exit skips deferred calls, so everything that has to be undone is
 	// undone inside realMain.
 	os.Exit(realMain())
+}
+
+// onOff parses an on/off flag. Anything else is an error, so a typo cannot
+// flip the run.
+func onOff(name, value string) (bool, error) {
+	switch value {
+	case "on":
+		return true, nil
+	case "off":
+		return false, nil
+	}
+	return false, fmt.Errorf("-%s is %q, want on or off", name, value)
 }
 
 func realMain() int {
@@ -118,8 +131,15 @@ func realMain() int {
 	flag.StringVar(&cfg.SiteAdminAddr, "site-admin-addr", "0.0.0.0:8091", "address /healthz and /metrics of the site are started on")
 	flag.StringVar(&cfg.ProxyURL, "proxy", "http://127.0.0.1:8000", "web-proxy of the stand")
 	e2e := flag.String("e2e", "pnpm --dir web run e2e", "command of the end-to-end tests of a profile that has them")
+	withSite := flag.String("with-site", "on", "on: run the site and its page load with the bets; off: run neither and skip the site budgets")
 	flag.Parse()
 	cfg.E2ECommand = strings.Fields(*e2e)
+	on, err := onOff("with-site", *withSite)
+	if err != nil {
+		logger.Print(err)
+		return 1
+	}
+	cfg.WithoutSite = !on
 	if flag.NArg() > 0 {
 		logger.Printf("unexpected argument %q", flag.Arg(0))
 		return 1
