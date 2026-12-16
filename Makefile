@@ -85,8 +85,7 @@ UP_TIMEOUT := 300
 # ten minutes to tell a slow leak from the warm-up of a process.
 PROFILE ?= smoke
 BUDGETS ?= load/healthz.budgets.json
-# SITE=off runs the load without the site and skips its budgets: the CI soak,
-# where the site slows the chain.
+# SITE=off runs the load without the site and skips its budgets.
 SITE ?= on
 
 # The full stand is built in kind by Terraform, layer by layer. So far there

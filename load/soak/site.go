@@ -328,17 +328,13 @@ type siteOutcome struct {
 	MallocedPeakMiB        float64 `json:"malloced_peak_mib"`
 }
 
-// minLiveHeapReadings is the fewest fresh readings of the live heap in the
-// last two thirds of a run that tell its slope. A gauge that stopped — no
-// observer of the GCs, or a kind of GC a later Node names otherwise — gives
-// a flat series, whose slope of 0 would pass the budget unseen.
+// minLiveHeapReadings is the fewest live heap readings that judge its slope.
+// A stopped gauge reads flat, and a flat slope would pass.
 const minLiveHeapReadings = 10
 
 // measureSite takes the outcome of the site out of the samples of a run,
-// and the pages k6 asked when it asked some. judgeHeap is true when the
-// profile has a budget for the slope of the heap: the run then fails if
-// the live heap was read too few times to tell it.
-func measureSite(samples []chainSample, run time.Duration, pages *sitePages, judgeHeap bool) (*siteOutcome, error) {
+// and the pages k6 asked when it asked some.
+func measureSite(samples []chainSample, run time.Duration, pages *sitePages) (*siteOutcome, error) {
 	var o siteOutcome
 	var memory memoryTrack
 	var proxy, external, malloced, heapUsed []point
@@ -372,9 +368,6 @@ func measureSite(samples []chainSample, run time.Duration, pages *sitePages, jud
 	if o.memoryOutcome, ok = memory.result(run); !ok {
 		return nil, fmt.Errorf("%d samples of the memory of the site in a run of %s: too few in its last two thirds to tell a slope", memory.samplesWith(), run)
 	}
-	if judgeHeap && o.LiveHeapReadings < minLiveHeapReadings {
-		return nil, fmt.Errorf("%d fresh readings of the live heap of the site in the last two thirds of a run of %s, want at least %d to tell its slope: is site_heap_used_after_major_gc_bytes still updated after each major GC?", o.LiveHeapReadings, run, minLiveHeapReadings)
-	}
 	o.ProxyMemorySlopeMiBPerMin, _ = theilSen(lastTwoThirds(proxy, run))
 	o.ExternalSlopeMiBPerMin, _ = theilSen(lastTwoThirds(external, run))
 	o.MallocedSlopeMiBPerMin, _ = theilSen(lastTwoThirds(malloced, run))
@@ -387,8 +380,7 @@ func measureSite(samples []chainSample, run time.Duration, pages *sitePages, jud
 		// still bounds the worst of the run, and is it whenever the worst
 		// delay of the site came in the run.
 		o.LoopDelayWorstMs = min(o.LoopDelayWorstMs, last.LoopDelayMaxSeconds*1000)
-		// The bound of the bucket of the p99 may lie above the worst delay
-		// itself, which also bounds the p99.
+		// A p99 bucket bound can exceed the exact worst; cap it.
 		o.LoopDelayP99Ms = min(o.LoopDelayP99Ms, o.LoopDelayWorstMs)
 	}
 	if pages != nil {

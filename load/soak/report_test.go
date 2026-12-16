@@ -193,8 +193,9 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 		// by its wait, a budget of its own), the one of Redis of BFF and the
 		// one of settlement-service, two pools, three copies of the line and
 		// three services that open, six consumer groups, and the three
-		// groups of the settlement.
-		if want := len(soakOfFiveMinutes().Budgets.named()) - 7 + 4 + 2*2 + 3*2 + 6 + 3; len(checks) != want {
+		// groups of the settlement. The heap slope of the site adds the
+		// check of its live heap readings.
+		if want := len(soakOfFiveMinutes().Budgets.named()) - 7 + 4 + 2*2 + 3*2 + 6 + 3 + 1; len(checks) != want {
 			t.Fatalf("the report has %d checks, want %d", len(checks), want)
 		}
 		for _, entry := range checks {

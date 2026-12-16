@@ -796,11 +796,9 @@ func rounded(value float64) float64 {
 	return r
 }
 
-// memoryRows writes the rows of the memory of a process in a table of two
-// columns: the memory judged, its physical footprint on macOS and its RSS on
-// Linux, its RSS beside it on macOS, which has no budget there, and the heap
-// in use of its Go runtime (PR-100308), or the live heap of V8 for the site,
-// under the label heap.
+// memoryRows writes the memory rows of a process: the judged memory
+// (footprint on macOS, RSS on Linux), RSS on macOS without a budget, and the
+// heap row labelled heap (PR-100308).
 func memoryRows(b *strings.Builder, process, heap string, m memoryOutcome) {
 	if footprintMeasured {
 		fmt.Fprintf(b, "| Physical footprint of %s | slope %s MiB/min, peak %s MiB |\n", process, number(m.MemorySlopeMiBPerMin), number(m.MemoryPeakMiB))

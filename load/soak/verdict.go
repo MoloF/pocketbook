@@ -845,7 +845,17 @@ func judge(b budgets, o outcome) []check {
 		atMost("site TTFB p95", "ms", s.TTFBMs.P95, b.SiteTTFBP95Ms)
 		atMost("site TTFB p99", "ms", s.TTFBMs.P99, b.SiteTTFBP99Ms)
 		atMost("site 5xx share", "share", s.ServerErrorShare, b.SiteServerErrorShare)
-		memoryChecks("site ", s.memoryOutcome, b.SiteMemorySlopeMiBPerMin, b.SiteMemoryPeakMiB, b.SiteHeapSlopeMiBPerMin)
+		memoryChecks("site ", s.memoryOutcome, b.SiteMemorySlopeMiBPerMin, b.SiteMemoryPeakMiB, nil)
+		if b.SiteHeapSlopeMiBPerMin != nil {
+			enough := s.LiveHeapReadings >= minLiveHeapReadings
+			checks = append(checks, check{
+				Name: "site live heap readings", Unit: "readings", Value: float64(s.LiveHeapReadings), Budget: minLiveHeapReadings,
+				AtLeast: true, Pass: enough,
+			})
+			if enough {
+				atMost("site heap slope", "MiB/min", s.HeapSlopeMiBPerMin, b.SiteHeapSlopeMiBPerMin)
+			}
+		}
 		atMost("site event loop delay p99", "ms", s.LoopDelayP99Ms, b.SiteLoopDelayP99Ms)
 		atMost("site event loop delay worst", "ms", s.LoopDelayWorstMs, b.SiteLoopDelayWorstMs)
 		atMost("site watchdog stalls", "stalls", s.WatchdogStalls, b.SiteWatchdogStalls)

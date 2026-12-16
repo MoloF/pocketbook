@@ -1,8 +1,10 @@
 package main
 
 import (
+	"maps"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ func healthySite() *siteOutcome {
 		memoryOutcome:             memoryOutcome{MemorySlopeMiBPerMin: 0.1, MemoryPeakMiB: 120, HeapSlopeMiBPerMin: 0.05, HeapPeakMiB: 40},
 		TTFBMs:                    latency{P50: 8, P95: 20, P99: 40, Worst: 90},
 		Pages:                     15000,
+		LiveHeapReadings:          38,
 		LoopDelayP99Ms:            15,
 		LoopDelayWorstMs:          60,
 		CatalogAgeWorstS:          1.5,
@@ -91,7 +94,7 @@ func TestMeasureSiteJudgesALeak(t *testing.T) {
 			LoopDelay: []loopBucket{{0.01, at.Seconds() * 50}, {0.05, at.Seconds() * 50}, {math.Inf(1), at.Seconds() * 50}}, ProxyMemoryBytes: 12 * bytesInMiB,
 		}})
 	}
-	site, err := measureSite(samples, run, &sitePages{Pages: 1000, ServerErrs: 1, TTFBMs: latency{P50: 5}}, false)
+	site, err := measureSite(samples, run, &sitePages{Pages: 1000, ServerErrs: 1, TTFBMs: latency{P50: 5}})
 	if err != nil {
 		t.Fatalf("measureSite: %v", err)
 	}
@@ -206,7 +209,7 @@ func TestMeasureSiteTakesTheWorstDelayOfTheLoop(t *testing.T) {
 				LoopDelayMaxSeconds: tt.greatest,
 			}})
 		}
-		site, err := measureSite(samples, run, nil, false)
+		site, err := measureSite(samples, run, nil)
 		if err != nil {
 			t.Fatalf("%s: measureSite: %v", tt.name, err)
 		}
@@ -232,20 +235,24 @@ func TestMeasureSiteJudgesTheLiveHeap(t *testing.T) {
 		name string
 		// leak is the growth of the live heap, MiB a minute; majorEvery is
 		// the time between two major GCs, 0 for a gauge that stopped.
-		leak       float64
-		majorEvery time.Duration
-		judgeHeap  bool
-		// wantReadings is the count of fresh readings in the last two
-		// thirds; wantErr says the run cannot tell the slope.
+		leak         float64
+		majorEvery   time.Duration
+		budgeted     bool
 		wantReadings int
-		wantErr      bool
-		wantPass     bool
+		// The checks of the run by name and whether they pass; a check
+		// missing from the map must not be there.
+		want map[string]bool
 	}{
-		{"a flat live heap under a sawtooth that rises", 0, 5 * time.Second, true, 41, false, true},
-		{"a live heap that grows by 1.2 MiB a minute", 1.2, 5 * time.Second, true, 41, false, false},
-		{"a gauge that stopped", 0, 0, true, 0, true, false},
-		{"a major GC every 25 s, nine readings", 0, 25 * time.Second, true, 9, true, false},
-		{"a gauge that stopped in a profile without a budget of the heap", 0, 0, false, 0, false, true},
+		{"a flat live heap under a sawtooth that rises", 0, 5 * time.Second, true, 41,
+			map[string]bool{"site live heap readings": true, "site heap slope": true}},
+		{"a live heap that grows by 1.2 MiB a minute", 1.2, 5 * time.Second, true, 41,
+			map[string]bool{"site live heap readings": true, "site heap slope": false}},
+		{"a gauge that stopped", 0, 0, true, 0,
+			map[string]bool{"site live heap readings": false}},
+		{"a major GC every 25 s, nine readings", 0, 25 * time.Second, true, 9,
+			map[string]bool{"site live heap readings": false}},
+		{"a gauge that stopped, and no heap budget", 0, 0, false, 0,
+			map[string]bool{}},
 	}
 	for _, tt := range tests {
 		var samples []chainSample
@@ -262,13 +269,7 @@ func TestMeasureSiteJudgesTheLiveHeap(t *testing.T) {
 				HeapUsedBytes: used * bytesInMiB, HeapAfterMajorGCBytes: live * bytesInMiB,
 			}})
 		}
-		site, err := measureSite(samples, run, nil, tt.judgeHeap)
-		if tt.wantErr {
-			if err == nil || !strings.Contains(err.Error(), "fresh readings of the live heap") {
-				t.Errorf("%s: error %v, want too few fresh readings of the live heap", tt.name, err)
-			}
-			continue
-		}
+		site, err := measureSite(samples, run, nil)
 		if err != nil {
 			t.Fatalf("%s: measureSite: %v", tt.name, err)
 		}
@@ -276,16 +277,20 @@ func TestMeasureSiteJudgesTheLiveHeap(t *testing.T) {
 			t.Errorf("%s: the sawtooth has a slope of %v MiB/min, want the 2.77 of CI", tt.name, site.HeapUsedSlopeMiBPerMin)
 		}
 		if site.LiveHeapReadings != tt.wantReadings {
-			t.Errorf("%s: %d readings of the live heap in the last two thirds, want %d", tt.name, site.LiveHeapReadings, tt.wantReadings)
+			t.Errorf("%s: %d live heap readings in the last two thirds, want %d", tt.name, site.LiveHeapReadings, tt.wantReadings)
 		}
-		passed := true
-		for _, c := range judge(soakOfFiveMinutes().Budgets, outcome{Site: site}) {
-			if c.Name == "site heap slope" {
-				passed = c.Pass
+		b := soakOfFiveMinutes().Budgets
+		if !tt.budgeted {
+			b.SiteHeapSlopeMiBPerMin = nil
+		}
+		got := map[string]bool{}
+		for _, c := range judge(b, outcome{Site: site}) {
+			if c.Name == "site live heap readings" || c.Name == "site heap slope" {
+				got[c.Name] = c.Pass
 			}
 		}
-		if passed != tt.wantPass {
-			t.Errorf("%s: site heap slope %v MiB/min passed %v, want %v", tt.name, site.HeapSlopeMiBPerMin, passed, tt.wantPass)
+		if !maps.Equal(got, tt.want) {
+			t.Errorf("%s: checks %v, want %v", tt.name, got, tt.want)
 		}
 	}
 }
@@ -309,8 +314,7 @@ func TestOnOff(t *testing.T) {
 	}
 }
 
-// The soak of CI leaves the site out: the shipped soak loads without its
-// site budgets, and nothing of the site or web-proxy is judged.
+// SITE=off strips the site budgets without failing soak validation.
 func TestProfileWithoutSite(t *testing.T) {
 	with, err := profileOf(config{BudgetsPath: "../healthz.budgets.json", Profile: "soak"})
 	if err != nil {
@@ -331,8 +335,14 @@ func TestProfileWithoutSite(t *testing.T) {
 	if without.Budgets.LatencyP99Ms == nil || without.Budgets.MemorySlopeMiBPerMin == nil {
 		t.Error("the budgets of the chain were dropped with those of the site")
 	}
-	for _, c := range judge(without.Budgets, outcome{}) {
-		if strings.HasPrefix(c.Name, "site ") || strings.HasPrefix(c.Name, "web-proxy ") {
+	isSite := func(c check) bool {
+		return strings.HasPrefix(c.Name, "site ") || strings.HasPrefix(c.Name, "web-proxy ")
+	}
+	if !slices.ContainsFunc(judge(with.Budgets, outcome{Site: healthySite()}), isSite) {
+		t.Error("the soak with the site judges nothing of a measured site")
+	}
+	for _, c := range judge(without.Budgets, outcome{Site: healthySite()}) {
+		if isSite(c) {
 			t.Errorf("check %q is judged without the site", c.Name)
 		}
 	}
