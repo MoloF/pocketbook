@@ -54,9 +54,9 @@ const allBudgets = `{
 	"player_latency_p99_ms": 200, "signin_latency_p99_ms": 1000, "player_outbox_age_worst_s": 1, "player_pool_acquire_wait_s": 1,
 	"player_events_lost": 0, "player_projection_mismatches": 0,
 	"player_signup_retries": 3, "player_erase_retries": 3, "pii_canary_hits": 0,
-	"site_ttfb_p50_ms": 50, "site_ttfb_p95_ms": 150, "site_ttfb_p99_ms": 300, "site_5xx_share": 0,
-	"site_memory_slope_mib_per_min": 1, "site_heap_slope_mib_per_min": 1, "site_memory_peak_mib": 300,
-	"site_loop_delay_p99_ms": 50, "site_loop_delay_worst_ms": 1000, "site_watchdog_stalls": 0,
+	"site_ttfb_p50_ms": 25, "site_ttfb_p95_ms": 75, "site_ttfb_p99_ms": 175, "site_5xx_share": 0,
+	"site_memory_slope_mib_per_min": 1, "site_heap_slope_mib_per_min": 1, "site_memory_peak_mib": 500,
+	"site_loop_delay_p99_ms": 100, "site_loop_delay_worst_ms": 700, "site_watchdog_stalls": 0,
 	"proxy_memory_slope_mib_per_min": 1
 }`
 
