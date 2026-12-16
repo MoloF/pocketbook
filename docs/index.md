@@ -267,6 +267,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100185](records/DEC/DEC-100185.md) Пререндера на сборке нет. У страниц /rules и /responsible нет своего загрузчи… · docs · accepted
 - [DEC-100186](records/DEC/DEC-100186.md) Зона браузера после гидратации · docs · accepted
 - [DEC-100187](records/DEC/DEC-100187.md) Ключ живёт до окончательного ответа, текст честный · docs · accepted
+- [DEC-100188](records/DEC/DEC-100188.md) Вариант 3, «Сайт только на ноутбуке» — выбор владельца в чате 16.12.2026.… · docs · accepted
 
 ## Specs
 
