@@ -134,8 +134,11 @@ test('a player signs up, tops up, bets from the slip and sees a bet won', async 
     await expect(settled).toHaveCount(2, { timeout: 4 * 60_000 });
     if ((await page.locator('[data-status="voided"]').count()) === 2) {
       await expect(page.locator('[data-status="voided"]').first()).toContainText('Возврат');
+      // The payout cell follows the status: a void returns the stake.
+      await expect(page.locator('[data-status="voided"] + td')).toHaveText([usd('1'), usd('1')]);
     } else {
       await expect(page.locator('[data-status="won"]')).toHaveCount(1);
+      await expect(page.locator('[data-status="lost"]')).toHaveCount(1);
       await expect(page.locator('[data-status="won"]')).toContainText('Выиграла');
     }
 
