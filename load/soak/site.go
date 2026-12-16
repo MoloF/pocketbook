@@ -34,13 +34,6 @@ const (
 	siteStartTimeout = 30 * time.Second
 	// siteHeapLimitMiB is --max-old-space-size of the site (MEC-WEB).
 	siteHeapLimitMiB = 256
-	// siteNice is the niceness the site and the k6 of its pages run at. On
-	// the stand they share the CPUs with the chain, which would run on
-	// other machines in production: they take what the chain leaves idle,
-	// and their own budgets bear the contention (MEC-WEB, «Выдержка»).
-	// Plain nice, not SCHED_IDLE: under load the site still gets a share,
-	// and its watchdog does not starve.
-	siteNice = 10
 	// e2eTimeout is the longest the end-to-end tests may run: above the
 	// globalTimeout of Playwright, 15 minutes, so that Playwright reports
 	// its own timeout first, and within the 45 minutes of the job web-e2e.
@@ -86,7 +79,7 @@ func startSite(ctx context.Context, cfg config, client *http.Client, base, bffUR
 	}
 	s := &siteRun{log: base + "-site.log", metricsURL: adminURL + "/metrics"}
 	args := []string{"--max-old-space-size=" + strconv.Itoa(siteHeapLimitMiB), cfg.SitePath}
-	if s.child, err = startNiceChild(s.log, stopGrace, siteEnv(cfg, bffURL), cfg.NodePath, args...); err != nil {
+	if s.child, err = startChild(s.log, stopGrace, siteEnv(cfg, bffURL), cfg.NodePath, args...); err != nil {
 		return nil, err
 	}
 	if err := waitReady(ctx, client, s.child, siteProcess, adminURL+"/healthz", siteStartTimeout); err != nil {

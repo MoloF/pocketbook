@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"syscall"
 	"time"
 )
@@ -24,26 +23,13 @@ type child struct {
 // The process cannot outlive halt: it is asked to stop with SIGTERM and
 // killed if it is still there after grace.
 func startChild(logPath string, grace time.Duration, env []string, program string, args ...string) (*child, error) {
-	return start(logPath, grace, env, program, program, args...)
-}
-
-// startNiceChild starts program as startChild does, through nice -n
-// siteNice, so that every thread of it runs at the lower priority from its
-// first instruction. nice replaces itself with program under the same pid:
-// the footprint is read under the name of program, and SIGTERM reaches it.
-func startNiceChild(logPath string, grace time.Duration, env []string, program string, args ...string) (*child, error) {
-	return start(logPath, grace, env, program, "nice", append([]string{"-n", strconv.Itoa(siteNice), program}, args...)...)
-}
-
-// start runs command as the process of program.
-func start(logPath string, grace time.Duration, env []string, program, command string, args ...string) (*child, error) {
 	logFile, err := os.Create(logPath)
 	if err != nil {
 		return nil, fmt.Errorf("create the log of %s: %w", program, err)
 	}
 
 	ctx, stop := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, command, args...)
+	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Env = env
 	// Files, not pipes: nothing has to copy the output, so Wait returns as
 	// soon as the process has exited.

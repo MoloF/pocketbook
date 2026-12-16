@@ -289,3 +289,61 @@ func TestMeasureSiteJudgesTheLiveHeap(t *testing.T) {
 		}
 	}
 }
+
+func TestOnOff(t *testing.T) {
+	tests := []struct {
+		value   string
+		want    bool
+		wantErr bool
+	}{
+		{"on", true, false},
+		{"off", false, false},
+		{"of", false, true},
+		{"", false, true},
+	}
+	for _, tt := range tests {
+		got, err := onOff("with-site", tt.value)
+		if got != tt.want || (err != nil) != tt.wantErr {
+			t.Errorf("onOff(%q) = %v, %v; want %v, error %v", tt.value, got, err, tt.want, tt.wantErr)
+		}
+	}
+}
+
+// The soak of CI leaves the site out: the shipped soak loads without its
+// site budgets, and nothing of the site or web-proxy is judged.
+func TestProfileWithoutSite(t *testing.T) {
+	with, err := profileOf(config{BudgetsPath: "../healthz.budgets.json", Profile: "soak"})
+	if err != nil {
+		t.Fatalf("the soak with the site: %v", err)
+	}
+	without, err := profileOf(config{BudgetsPath: "../healthz.budgets.json", Profile: "soak", WithoutSite: true})
+	if err != nil {
+		t.Fatalf("the soak without the site: %v", err)
+	}
+	if with.SiteRate == 0 || without.SiteRate != 0 {
+		t.Errorf("site_rate is %d with the site and %d without, want it only with", with.SiteRate, without.SiteRate)
+	}
+	for _, budget := range without.Budgets.ofSite() {
+		if budget.value != nil {
+			t.Errorf("budget %s is still set without the site", budget.name)
+		}
+	}
+	if without.Budgets.LatencyP99Ms == nil || without.Budgets.MemorySlopeMiBPerMin == nil {
+		t.Error("the budgets of the chain were dropped with those of the site")
+	}
+	for _, c := range judge(without.Budgets, outcome{}) {
+		if strings.HasPrefix(c.Name, "site ") || strings.HasPrefix(c.Name, "web-proxy ") {
+			t.Errorf("check %q is judged without the site", c.Name)
+		}
+	}
+	if _, err := profileOf(config{BudgetsPath: "../healthz.budgets.json", Profile: "e2e", WithoutSite: true}); err == nil || !strings.Contains(err.Error(), "need the site") {
+		t.Errorf("the end-to-end tests without the site: error %v, want a refusal", err)
+	}
+}
+
+func TestReportSaysTheSiteDidNotRun(t *testing.T) {
+	md := report{Profile: "soak", Host: thisHost(), Notes: []string{withoutSiteNote}}.markdown()
+	if !strings.Contains(md, "The site did not run (SITE=off)") {
+		t.Errorf("the report has no line on the site that did not run:\n%s", md)
+	}
+}

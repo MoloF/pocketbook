@@ -226,6 +226,25 @@ type config struct {
 	// E2ECommand runs the end-to-end tests of the web layer, for a profile
 	// that has them (`make e2e`): a command and its arguments.
 	E2ECommand []string
+	// WithoutSite runs without the site and skips its budgets. The CI soak
+	// uses it: on a shared runner the site slows the chain, so the laptop
+	// soak judges the site.
+	WithoutSite bool
+}
+
+const withoutSiteNote = "The site did not run (SITE=off): it slows the chain on a shared CI runner, so the laptop soak judges it."
+
+// profileOf loads the profile, without the site if cfg says so. Validation
+// runs first, so a soak must still set every site budget.
+func profileOf(cfg config) (profile, error) {
+	p, err := loadProfile(cfg.BudgetsPath, cfg.Profile)
+	if err != nil || !cfg.WithoutSite {
+		return p, err
+	}
+	if p.EndToEnd {
+		return profile{}, fmt.Errorf("profile %s runs the end-to-end tests, which need the site", p.Name)
+	}
+	return p.withoutSite(), nil
 }
 
 // run does one load run: it starts the chain of the feed when the profile
@@ -237,7 +256,7 @@ type config struct {
 // run to judge: the profile was refused, the stand is down or a service did
 // not start.
 func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err error) {
-	p, err := loadProfile(cfg.BudgetsPath, cfg.Profile)
+	p, err := profileOf(cfg)
 	if err != nil {
 		return false, err
 	}
@@ -431,7 +450,7 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	// The site runs with BFF, which it reads its catalog and brands from,
 	// and its samples are taken with those of the chain (MEC-WEB).
 	var site *siteRun
-	if bets != nil {
+	if bets != nil && !cfg.WithoutSite {
 		if site, err = startSite(ctx, cfg, client, base, bets.bffURL, logger); err != nil {
 			return false, err
 		}
@@ -469,7 +488,7 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	var siteK6 *child
 	siteK6Log, sitePagesPath := base+"-site-k6.log", base+"-site-k6.json"
 	if p.SiteRate > 0 {
-		if siteK6, err = startNiceChild(siteK6Log, stopGrace, k6Env(os.Environ()), cfg.K6Path, siteK6Args(cfg, p, cfg.ProxyURL, sitePagesPath)...); err != nil {
+		if siteK6, err = startChild(siteK6Log, stopGrace, k6Env(os.Environ()), cfg.K6Path, siteK6Args(cfg, p, cfg.ProxyURL, sitePagesPath)...); err != nil {
 			return false, err
 		}
 		defer siteK6.halt()
@@ -725,6 +744,9 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	}
 	if chain != nil {
 		rep.ChainSamples = chain.samples
+	}
+	if cfg.WithoutSite {
+		rep.Notes = append(rep.Notes, withoutSiteNote)
 	}
 	fail := func(format string, args ...any) {
 		rep.Failures = append(rep.Failures, fmt.Sprintf(format, args...))

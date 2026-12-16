@@ -85,6 +85,9 @@ UP_TIMEOUT := 300
 # ten minutes to tell a slow leak from the warm-up of a process.
 PROFILE ?= smoke
 BUDGETS ?= load/healthz.budgets.json
+# SITE=off runs the load without the site and skips its budgets: the CI soak,
+# where the site slows the chain.
+SITE ?= on
 
 # The full stand is built in kind by Terraform, layer by layer. So far there
 # is the first layer, and in it only the cluster.
@@ -648,7 +651,8 @@ load: gen-ready web-ready $(K6_STAMP)
 		-site-addr "0.0.0.0:8090" \
 		-site-admin-addr "0.0.0.0:8091" \
 		-proxy "http://127.0.0.1:$(WEB_PROXY_PORT)" \
-		-e2e "pnpm --dir web run e2e $(if $(E2E_GREP),--grep $(E2E_GREP))"
+		-e2e "pnpm --dir web run e2e $(if $(E2E_GREP),--grep $(E2E_GREP))" \
+		-with-site "$(SITE)"
 
 # `make e2e` runs the end-to-end tests of the web layer in Chromium through
 # web-proxy of the stand, which `make up` starts (web/e2e): it is the

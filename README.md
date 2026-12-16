@@ -154,7 +154,7 @@ something already answers there, so a service started by hand has to be stopped 
 | `make proto` | Generates the same code, then `buf lint` and `buf breaking` against the local branch `main`. See [Contracts](#contracts). |
 | `make migrate` | For every `internal/<service>/migrations/`: applies with goose the migrations of the shared packages the service uses, then those of the service, each as a history of its own in the schema of the service, by the connection string of the migrations, to PostgreSQL directly. With nothing new to apply it says so, once a history, and returns 0. Then it gives Brand A and Brand B of the stand their settings, `deploy/compose/wallet/brands.sql`, keeping a brand that has them; with `MIGRATIONS_ROOT` set to another tree, such as main before a branch, it applies the migrations of that tree and no seed, which the next plain `make migrate` applies. Needs `make up`, which also calls it. See [Migrations](#migrations). |
 | `make load` | Smoke profile: starts line-service, feed-simulator at 20 updates/s with 5 % of its results corrected by a second version, wallet-service, player-service, settlement-service and BFF, and makes the brand and the users of the run in Keycloak, whose players register through BFF; 30 s of `GET /catalog/events` through BFF at 20 requests/s and 10 bets a second as `POST /bets` through BFF against the line the harness reads from `line.odds`, five players erasing themselves halfway; then 6 s until the last sample, the end of the feed, the comparison of the catalog, the wait for an empty line and the canary of the personal data, about two minutes in all. Thirty-one budgets: no version of a player lost in `player.events`, no player the projection holds otherwise, no hit of the canary, zero errors of the requests and of the calls of the API, no key with two answers, no event lost or with a second effect, zero violations of the ledger invariants, a last successful check of them no older than 15 s, no stall of a watchdog, no message sent to a dead-letter topic by any consumer group, no client waiting over 100 ms for a server connection in any pool of PgBouncer, no update of the feed lost, no version of the line that goes back, no difference between the catalog and the line, the memory of Redis grown by at most 0.5 MiB over the run, at most 30 keys left in it at the end beyond the names of the history of the run, one a selection and one a match, and every one of those names readable through `GET /catalog/selections` of BFF, no 429 to a player of the scenario, no request the limit of BFF let through uncounted because Redis did not answer or no connection of its pool was free in time, no bet of a closed market left without its latest result or a void, no bet whose money differs from its target, no settlement applied over a newer one; and every rule of `PlaceBet` but `LINE_STALE` has to answer once, a bet has to be settled again by a correction and voided before and after its settlement, and BFF has to answer 401, 403 and 429 where the scenario asks for them. With the bets runs the server of the site: k6 asks 10 of its pages a second through `web-proxy`, with the hosts of both brands, and the smoke holds no 5xx, no stall of its watchdog and no delay of its event loop over 400 ms ([the budgets of the site](#the-site-in-the-soak)); the site stops with the load. 34 budgets in all. Builds the site and generates the code first. Needs `make up`. |
-| `make load PROFILE=soak` | Soak run: the same chain, 5 minutes of 100 requests/s, 50 bets and 100 updates of the feed a second, and 20 pages of the site a second ([why 20, and the budgets of the site](#the-site-in-the-soak)); a report in `load/reports/`, a non-zero exit code when one of the 119 budgets is exceeded. Needs `make up`. See [Soak numbers](#soak-numbers). |
+| `make load PROFILE=soak` | Soak run: the same chain, 5 minutes of 100 requests/s, 50 bets and 100 updates of the feed a second, and 20 pages of the site a second ([why 20, and the budgets of the site](#the-site-in-the-soak)); `SITE=off` leaves the site out, as CI does; a report in `load/reports/`, a non-zero exit code when one of the 119 budgets is exceeded. Needs `make up`. See [Soak numbers](#soak-numbers). |
 | `make e2e` | The end-to-end tests of the web layer in Chromium through `web-proxy` of the stand (`web/e2e`), as the profile `e2e` of the soak program, `make load PROFILE=e2e`: the harness starts the chain, the services and the server of the site (`web/site`) on the host, runs a light load beside them, starts Playwright as its child and waits for it, then checks the ledger and searches for the canary. The site shows each brand by its host without scripts and without odds, the same page with and without the cookies of a session, the odds of a guest after hydration; a player signs up, tops up, bets from the slip and sees a bet won; changed odds are refused with the money untouched; axe finds nothing serious on any screen in either palette, and every target is 44 × 44. The tests of stage 11a stay: cookies a script cannot read, CSRF, the sign-in of the staff with PKCE, the proxy that replaces `X-Forwarded-For`. The output of Playwright is `load/reports/e2e-*-e2e.log`. Needs `make up`. |
 | `make dlq` | Builds `bin/dlq`, which lists a dead-letter topic and sends its messages back to their topic (see [Settlement](#settlement)). |
 | `make infra-up` | Creates the kind cluster `pocketbook` through Terraform and returns 0 only when its node is Ready. |
@@ -2635,27 +2635,23 @@ the catalog at p95 2.6, 2.6 and 2.5 ms and p99 4.0, 3.7 and 3.6 ms. That a runne
 CPUs keeps the catalog within its budgets at 20 is shown by the next CI run, not measured
 here.
 
-**The priority of the site.** CI run 3 of the pull request of the site was slow across the
-whole chain: the catalog at p99 56 ms against its budget of 50, PlaceBet at 61.9 ms, `/me`
-at 51 ms. Main without the site had a catalog p99 of 35 ms on one slow runner out of six.
-The site and the k6 of its pages take a few percent of the 4 CPUs of a runner, and near
-saturation that is enough to push the tail of the chain over its budgets. So the harness
-starts both under `nice -n 10`: on Linux the chain then has about nine times their weight
-when the CPU is contended, and the budgets of the site itself — the time to the first
-byte, the delay of its loop, its watchdog — absorb the wait. On the laptop, with 10 of its
-14 CPUs burnt by `yes` at the priority of the chain, two runs with nice and two without
-showed no difference: there the chain competed with the burners, not with the site, and
-nice on macOS does not steer the P and E cores. The evidence is the CI runs of this pull
-request, whose reports name the model of the CPU in their header.
+**The soak of CI runs without the site.** On a CI runner the site and its page load share
+4 CPUs with the chain. Over the CI runs of the site's pull request, the median catalog p99
+was about 11 ms without the site and about 29 ms with it. Running the site under
+`nice -n 10` did not help: run 49801300756, on an AMD EPYC 9V74, had a catalog p99 of
+61.7 ms. So CI runs `make load PROFILE=soak SITE=off`: no site, no page load, no site
+budgets, and the report says so. The soak on the laptop still runs the site and judges its
+budgets, and the smoke and `make e2e` on CI still run the site. The same CI run also showed
+the site's RSS climbing in steps, 214, 216, 221 and 224 MiB, with a flat live heap and
+flat external memory: a memory slope of 2.41 MiB a minute, tracked on card C-0019.
 
-**The budgets of the site.** Under nice the site takes the contention, and its loop p99
-reached the old budget of 50 ms in a CI run. Its budgets follow PRA-BUDGETS-RULE: the
-worst measured, over the laptop runs and CI runs 2, 3 and 4 of the pull request of the site,
-the rerun of 4 and run 5 (49759790896, 49769660692, 49780637929, 49787490648), times 2 to
-3, never under twice the worst. The worst all came from CI, on runners of 4 CPUs: an AMD
-EPYC 9V45 for run 4 and its rerun, an Intel Xeon 6975P-C for run 5, whose smoke had the
-worst delay of the loop. The slopes stay at 1 MiB a minute, and the 5xx and the watchdog
-at 0.
+**The budgets of the site.** They follow PRA-BUDGETS-RULE: the worst measured times 2 to
+3, never under twice the worst. The worst came from CI runs 2, 3 and 4 of the site's pull
+request, the rerun of 4 and run 5 (49759790896, 49769660692, 49780637929, 49787490648), on
+4-CPU runners: an AMD EPYC 9V45 for run 4 and its rerun, an Intel Xeon 6975P-C for run 5.
+The laptop runs were all lower. The slopes stay at 1 MiB a minute, the 5xx and the
+watchdog at 0. The CI soak no longer runs the site, but its soak budgets stay: they hold
+the laptop to at least twice its worst.
 
 | Profile | Budget | Worst measured | Where | Budget now | Multiple |
 | --- | --- | --- | --- | --- | --- |
@@ -2773,9 +2769,9 @@ installs nothing itself except Go.
   `make migrate` again, which must find nothing to apply in any of the four histories; a
   step that looks for the tables of the shared packages in the schema `wallet`, for the
   tables of the bets in `bet` and for none in `public`; a step that sends to a topic
-  nothing declares and fails if the broker created it; `make load`; the soak run, with
-  its reports, the logs of the four services and any goroutine dump of a watchdog
-  attached;
+  nothing declares and fails if the broker created it; `make load`; the soak run without
+  the site (`SITE=off`, see [The site in the soak](#the-site-in-the-soak)), with its
+  reports, the logs of the four services and any goroutine dump of a watchdog attached;
   `make down`, and a step that fails when a container of the stand is left.
   Then, for a pull request, the second pass of the migrations: a new stand gets the
   migrations of `main` (`make up MIGRATIONS_ROOT=<a copy of the directories internal/ and

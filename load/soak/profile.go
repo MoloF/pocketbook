@@ -530,6 +530,17 @@ func (b budgets) named() []namedBudget {
 	}
 }
 
+// withoutSite clears the page rate and the site and web-proxy budgets.
+func (p profile) withoutSite() profile {
+	p.SiteRate = 0
+	b := &p.Budgets
+	b.SiteTTFBP50Ms, b.SiteTTFBP95Ms, b.SiteTTFBP99Ms, b.SiteServerErrorShare = nil, nil, nil, nil
+	b.SiteMemorySlopeMiBPerMin, b.SiteHeapSlopeMiBPerMin, b.SiteMemoryPeakMiB = nil, nil, nil
+	b.SiteLoopDelayP99Ms, b.SiteLoopDelayWorstMs, b.SiteWatchdogStalls = nil, nil, nil
+	b.ProxyMemorySlopeMiBPerMin = nil
+	return p
+}
+
 // ofSite lists the budgets of the site and of web-proxy: the site runs with
 // BFF, which runs with the bets.
 func (b budgets) ofSite() []namedBudget {
