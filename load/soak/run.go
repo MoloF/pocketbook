@@ -469,7 +469,7 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	var siteK6 *child
 	siteK6Log, sitePagesPath := base+"-site-k6.log", base+"-site-k6.json"
 	if p.SiteRate > 0 {
-		if siteK6, err = startChild(siteK6Log, stopGrace, k6Env(os.Environ()), cfg.K6Path, siteK6Args(cfg, p, cfg.ProxyURL, sitePagesPath)...); err != nil {
+		if siteK6, err = startNiceChild(siteK6Log, stopGrace, k6Env(os.Environ()), cfg.K6Path, siteK6Args(cfg, p, cfg.ProxyURL, sitePagesPath)...); err != nil {
 			return false, err
 		}
 		defer siteK6.halt()

@@ -2635,6 +2635,19 @@ the catalog at p95 2.6, 2.6 and 2.5 ms and p99 4.0, 3.7 and 3.6 ms. That a runne
 CPUs keeps the catalog within its budgets at 20 is shown by the next CI run, not measured
 here.
 
+**The priority of the site.** CI run 3 of the pull request of the site was slow across the
+whole chain: the catalog at p99 56 ms against its budget of 50, PlaceBet at 61.9 ms, `/me`
+at 51 ms. Main without the site had a catalog p99 of 35 ms on one slow runner out of six.
+The site and the k6 of its pages take a few percent of the 4 CPUs of a runner, and near
+saturation that is enough to push the tail of the chain over its budgets. So the harness
+starts both under `nice -n 10`: on Linux the chain then has about nine times their weight
+when the CPU is contended, and the budgets of the site itself — the time to the first
+byte, the delay of its loop, its watchdog — absorb the wait. On the laptop, with 10 of its
+14 CPUs burnt by `yes` at the priority of the chain, two runs with nice and two without
+showed no difference: there the chain competed with the burners, not with the site, and
+nice on macOS does not steer the P and E cores. The evidence is the CI runs of this pull
+request, whose reports name the model of the CPU in their header.
+
 **What the memory verdict depends on.** The footprint of the site sometimes falls in a
 run, and the slope over the last two thirds depends on when. At 10 pages a second it fell
 by some 55 MiB in both soak runs, at the 100th and at the 135th second, grew back within
