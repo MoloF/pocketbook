@@ -59,7 +59,11 @@ type chainRun struct {
 	// settlementMetricsURL is set once settlement-service runs,
 	// playerMetricsURL once player-service does.
 	settlementMetricsURL string
-	playerMetricsURL     string
+	// siteMetricsURL is /metrics of the site once it runs, and
+	// readProxyMemory reads the memory of web-proxy beside it.
+	siteMetricsURL   string
+	readProxyMemory  func(context.Context) (float64, error)
+	playerMetricsURL string
 	// programs are the names the footprints of the processes are read
 	// under, the names of their programs.
 	programs programNames
@@ -211,12 +215,15 @@ func (c *chainRun) take(ctx context.Context, client *http.Client, loadStarted ti
 // the chain reads, under which their footprints are read.
 type programNames struct {
 	line, feed, bff, realtime, settlement, player string
+	// site is Node, which runs the server of the site.
+	site string
 }
 
 func programsOf(cfg config) programNames {
 	return programNames{
 		line: filepath.Base(cfg.LinePath), feed: filepath.Base(cfg.FeedPath), bff: filepath.Base(cfg.BFFPath),
 		realtime: filepath.Base(cfg.RealtimePath), settlement: filepath.Base(cfg.SettlementPath), player: filepath.Base(cfg.PlayerPath),
+		site: filepath.Base(cfg.NodePath),
 	}
 }
 
@@ -272,7 +279,20 @@ func (c *chainRun) read(ctx context.Context, client *http.Client, at time.Durati
 		scraped.FootprintBytes = processFootprints.of(c.programs.player)
 		player = &scraped
 	}
+	var site *siteScraped
+	if c.siteMetricsURL != "" {
+		scraped, err := scrapeSite(ctx, client, c.siteMetricsURL)
+		if err != nil {
+			return chainSample{}, fmt.Errorf("site: %w", err)
+		}
+		scraped.FootprintBytes = processFootprints.of(c.programs.site)
+		if scraped.ProxyMemoryBytes, err = c.readProxyMemory(ctx); err != nil {
+			return chainSample{}, fmt.Errorf("web-proxy: %w", err)
+		}
+		site = &scraped
+	}
 	return chainSample{
+		Site:       site,
 		Player:     player,
 		BFF:        bff,
 		Realtime:   realtime,
@@ -507,6 +527,18 @@ func feedEnv(cfg config, p profile, seed uint64) []string {
 		"FEED_RATE="+strconv.Itoa(p.FeedRate),
 		"FEED_RESULT_CORRECTION_SHARE="+strconv.FormatFloat(p.ResultCorrectionShare, 'f', -1, 64),
 		"FEED_RESULT_CORRECTION_DELAY="+resultCorrectionDelay.String(),
+		"FEED_EVENT_LIFETIME="+eventLifetime(p).String(),
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="+cfg.TracesEndpoint,
 	)
+}
+
+// defaultEventLifetime is FEED_EVENT_LIFETIME of feed-simulator, which a
+// profile without event_lifetime runs with.
+const defaultEventLifetime = 120 * time.Second
+
+func eventLifetime(p profile) time.Duration {
+	if p.EventLifetime > 0 {
+		return time.Duration(p.EventLifetime)
+	}
+	return defaultEventLifetime
 }

@@ -197,14 +197,22 @@ func (w *restWallet) ListBets(context.Context, *walletv1.ListBetsRequest, ...grp
 func (w *restWallet) VoidBet(ctx context.Context, in *walletv1.VoidBetRequest, _ ...grpc.CallOption) (*walletv1.VoidBetResponse, error) {
 	// A member of staff of the brand with the role finance voids it, as
 	// the harness voided it as staff over gRPC.
-	return answerOf(w, ctx, http.MethodPost, "/admin/bets/"+in.GetBetId()+"/void", w.finance, &walletv1.VoidBetResponse{})
+	status, answer, err := w.sendAsStaff(ctx, http.MethodPost, "/admin/bets/"+in.GetBetId()+"/void", w.finance, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, statusOf(status, answer)
+	}
+	response := &walletv1.VoidBetResponse{}
+	return response, protojson.Unmarshal(answer, response)
 }
 
 func (w *restWallet) SettleBetManually(ctx context.Context, in *walletv1.SettleBetManuallyRequest, _ ...grpc.CallOption) (*walletv1.SettleBetManuallyResponse, error) {
 	// A member of staff of the brand with the role finance settles it by
 	// hand, as it voids one (DEC-100168).
 	outcome := strings.ToLower(strings.TrimPrefix(in.GetOutcome().String(), "OUTCOME_"))
-	status, answer, err := w.send(ctx, http.MethodPost, "/admin/bets/"+in.GetBetId()+"/settle", w.finance, "", map[string]string{"outcome": outcome})
+	status, answer, err := w.sendAsStaff(ctx, http.MethodPost, "/admin/bets/"+in.GetBetId()+"/settle", w.finance, map[string]string{"outcome": outcome})
 	if err != nil {
 		return nil, err
 	}
@@ -295,9 +303,41 @@ func answerOf[T proto.Message](w *restWallet, ctx context.Context, method, path,
 	return into, protojson.Unmarshal(answer, into)
 }
 
+// The repeats of a call of the staff that BFF refused with 429: the limit of
+// a user counts its requests of a second (BFF_RATE_LIMIT_PER_SECOND), and
+// the voids and settlements by hand of the run come in bursts at the end of
+// the load. A client of the back-office tries again a moment later, and so
+// does the harness: staffTries tries, staffPause apart and twice as long
+// each time. Only a 429 that outlives them counts as unexpected.
+const (
+	staffTries = 4
+	staffPause = 250 * time.Millisecond
+)
+
+func (w *restWallet) sendAsStaff(ctx context.Context, method, path, user string, body any) (int, []byte, error) {
+	wait := staffPause
+	for try := 1; ; try++ {
+		status, answer, err := w.sendOnce(ctx, method, path, user, "", body, try == staffTries)
+		if err != nil || status != http.StatusTooManyRequests || try == staffTries {
+			return status, answer, err
+		}
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return status, answer, err
+		}
+		wait *= 2
+	}
+}
+
 // send sends one request to BFF as the user, with its key and its body
 // when they are given, and returns the status and the body of the answer.
+// A 429 counts as unexpected (rate_limited_unexpected).
 func (w *restWallet) send(ctx context.Context, method, path, user, key string, body any) (int, []byte, error) {
+	return w.sendOnce(ctx, method, path, user, key, body, true)
+}
+
+func (w *restWallet) sendOnce(ctx context.Context, method, path, user, key string, body any, countLimited bool) (int, []byte, error) {
 	var reader io.Reader
 	if body != nil {
 		payload, err := json.Marshal(body)
@@ -328,7 +368,7 @@ func (w *restWallet) send(ctx context.Context, method, path, user, key string, b
 	if err != nil {
 		return 0, nil, err
 	}
-	if response.StatusCode == http.StatusTooManyRequests {
+	if response.StatusCode == http.StatusTooManyRequests && countLimited {
 		w.mu.Lock()
 		w.unexpected++
 		w.mu.Unlock()

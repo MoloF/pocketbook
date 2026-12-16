@@ -19,6 +19,7 @@ func soakOfFiveMinutes() profile {
 		ReadRate:   20,
 		FeedRate:   100,
 		PlayerRate: 1,
+		SiteRate:   50,
 		Duration:   duration(5 * time.Minute),
 		Budgets: budgets{
 			LatencyP50Ms:             value(5),
@@ -132,6 +133,17 @@ func soakOfFiveMinutes() profile {
 			PlayerSignupRetries:             value(3),
 			PlayerEraseRetries:              value(3),
 			PIICanaryHits:                   value(0),
+			SiteTTFBP50Ms:                   value(50),
+			SiteTTFBP95Ms:                   value(150),
+			SiteTTFBP99Ms:                   value(300),
+			SiteServerErrorShare:            value(0),
+			SiteMemorySlopeMiBPerMin:        value(1),
+			SiteHeapSlopeMiBPerMin:          value(1),
+			SiteMemoryPeakMiB:               value(300),
+			SiteLoopDelayP99Ms:              value(50),
+			SiteLoopDelayWorstMs:            value(1000),
+			SiteWatchdogStalls:              value(0),
+			ProxyMemorySlopeMiBPerMin:       value(1),
 		},
 	}
 }

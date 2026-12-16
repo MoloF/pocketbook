@@ -103,6 +103,8 @@ type chainSample struct {
 	Settlement *settlementScraped
 	// Player is nil before player-service runs, and in a run without bets.
 	Player *playerScraped
+	// Site is nil before the site runs, and in a run without bets.
+	Site *siteScraped
 }
 
 // outcome is what a run measured, in the units of the budgets.
@@ -155,6 +157,9 @@ type outcome struct {
 	PgBouncer []poolOutcome `json:"pgbouncer"`
 	// BFF is nil when the profile places no bets, and BFF does not run.
 	BFF *bffOutcome `json:"bff"`
+	// Site is the server of the site and web-proxy; nil in a run without
+	// bets, which starts no site.
+	Site *siteOutcome `json:"site,omitempty"`
 	// Realtime is nil when the profile places no bets, and realtime-service
 	// does not run.
 	Realtime *realtimeOutcome `json:"realtime"`
@@ -334,11 +339,28 @@ type deltaKey struct {
 	version   int64
 }
 
+// probeNotes are what the probes of realtime-service gave in a run that does
+// not judge them: the failures they would have added, or that they all got
+// their closes.
+func probeNotes(withProbes, without []string) []string {
+	if len(withProbes) == len(without) {
+		return []string{"realtime-service: the probes got their closes, a slow client 1013 and an unknown command 1008"}
+	}
+	return withProbes[len(without):]
+}
+
 // realtimeFailures are the reasons realtime-service fails the run beyond
 // its budgets: a probe that never got its close or got another one, the end
 // of the run, and its stop.
-func (rt *realtimeRun) realtimeFailures() []string {
+//
+// probes also fails the run for a probe of the scenario — a slow client, an
+// unknown command — that never got its close; a run of the end-to-end tests
+// is too light and short for them, and judges the money only.
+func (rt *realtimeRun) realtimeFailures(probes bool) []string {
 	failures := append([]string{}, rt.failures...)
+	if !probes {
+		return failures
+	}
 	t := rt.tally
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -816,6 +838,18 @@ func judge(b budgets, o outcome) []check {
 		atMost("BFF goroutines peak", "goroutines", bff.GoroutinesPeak, b.BFFGoroutinesPeak)
 		atMost("BFF rate limit failures", "requests", bff.RateLimitFailures, b.BFFRateLimitFailures)
 		atMost("BFF Redis pool timeouts", "requests", bff.RedisPoolTimeouts, b.BFFRedisPoolTimeouts)
+	}
+
+	if s := o.Site; s != nil {
+		atMost("site TTFB p50", "ms", s.TTFBMs.P50, b.SiteTTFBP50Ms)
+		atMost("site TTFB p95", "ms", s.TTFBMs.P95, b.SiteTTFBP95Ms)
+		atMost("site TTFB p99", "ms", s.TTFBMs.P99, b.SiteTTFBP99Ms)
+		atMost("site 5xx share", "share", s.ServerErrorShare, b.SiteServerErrorShare)
+		memoryChecks("site ", s.memoryOutcome, b.SiteMemorySlopeMiBPerMin, b.SiteMemoryPeakMiB, b.SiteHeapSlopeMiBPerMin)
+		atMost("site event loop delay p99", "ms", s.LoopDelayP99Ms, b.SiteLoopDelayP99Ms)
+		atMost("site event loop delay worst", "ms", s.LoopDelayWorstMs, b.SiteLoopDelayWorstMs)
+		atMost("site watchdog stalls", "stalls", s.WatchdogStalls, b.SiteWatchdogStalls)
+		atMost("web-proxy memory slope", "MiB/min", s.ProxyMemorySlopeMiBPerMin, b.ProxyMemorySlopeMiBPerMin)
 	}
 
 	if r := o.Realtime; r != nil {

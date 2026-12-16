@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +28,9 @@ const (
 // INFO, and nothing else (deploy/compose/redis/users.acl).
 type standRedis struct {
 	client *redis.Client
+	// count counts the keys of the server, which the user of the harness
+	// may not list.
+	count keyCounter
 }
 
 // openRedis connects the harness to the Redis of the stand and returns once
@@ -64,7 +68,11 @@ func openRedis(ctx context.Context, cfg config) (*standRedis, error) {
 		return nil, fmt.Errorf("the Redis of the stand at %s does not answer as the user %s: is %s the password of %s?",
 			cfg.RedisAddr, cfg.RedisUser, redisPasswordVariable, cfg.RedisUser)
 	}
-	return &standRedis{client: client}, nil
+	count := cfg.RedisKeys
+	if count == nil {
+		count = adminCount(cfg)
+	}
+	return &standRedis{client: client, count: count}, nil
 }
 
 func (r *standRedis) close() {
@@ -97,14 +105,52 @@ func usedMemoryOf(info string) (float64, error) {
 	return 0, errors.New("INFO memory says no used_memory")
 }
 
-// keys is the number of keys the server holds: the keys of every database
-// in INFO keyspace.
+// keys is the number of live keys the server holds (liveKeys).
 func (r *standRedis) keys(ctx context.Context) (float64, error) {
-	info, err := r.client.Info(ctx, "keyspace").Result()
-	if err != nil {
-		return 0, fmt.Errorf("ask the Redis of the stand for INFO keyspace: %w", err)
+	return liveKeys(ctx, r.count)
+}
+
+// keyCounter counts the live keys of the Redis of the stand where they are
+// and gives back only the number, as it printed it.
+type keyCounter func(ctx context.Context) ([]byte, error)
+
+// countLiveKeys is the count inside the container of Redis: SCAN, which
+// returns no expired key, and wc, so that no name of a key — some name a
+// player or the address of a client, ratelimit:ip:<address> — leaves Redis.
+const countLiveKeys = `redis-cli --no-auth-warning --user admin --scan --count 1000 | wc -l`
+
+// adminCount runs countLiveKeys as the user admin inside the container of
+// Redis of the stand, as the tests of the web layer and CI read the stand:
+// the password of admin stays in the environment of the container, and the
+// user of the harness, line_load, keeps its rights to the catalog alone.
+func adminCount(cfg config) keyCounter {
+	return func(ctx context.Context) ([]byte, error) {
+		script := `REDISCLI_AUTH="$ADMIN_REDIS_PASSWORD" ` + countLiveKeys
+		out, err := exec.CommandContext(ctx, "docker", "compose", "--env-file", cfg.EnvFile, "--file", cfg.ComposeFile, "exec", "-T", "redis", "sh", "-c", script).Output()
+		if err != nil {
+			return nil, fmt.Errorf("count the keys in the container of Redis: %w", err)
+		}
+		return out, nil
 	}
-	return keysOf(info)
+}
+
+// liveKeys is the number of live keys of the server, twice a run. INFO
+// keyspace would count an expired key until the server reclaims it, and the
+// server reclaims by sampling the keys that have a TTL: among the names of
+// the history of the stand, which live six hours, the counters of the
+// limits of BFF — a key per client and second, two seconds of life — stay
+// counted there for minutes after they expired, and the more names the
+// stand holds, the longer. SCAN returns no expired key.
+func liveKeys(ctx context.Context, count keyCounter) (float64, error) {
+	out, err := count(ctx)
+	if err != nil {
+		return 0, err
+	}
+	keys, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+	if err != nil {
+		return 0, fmt.Errorf("the count of the keys of Redis is %q, no number", strings.TrimSpace(string(out)))
+	}
+	return keys, nil
 }
 
 // keysBesideTheCatalog is how many keys the server holds outside the
@@ -129,35 +175,6 @@ func (r *standRedis) keysBesideTheCatalog(ctx context.Context) (float64, error) 
 		return 0, fmt.Errorf("%s is no CatalogIndex: %w", catalogIndexKey, err)
 	}
 	return all - 1 - float64(len(index.GetEventIds())), nil
-}
-
-// keysOf adds up the keys of the databases in the answer to INFO keyspace:
-// a line `db0:keys=12,expires=10,avg_ttl=0,...` for every database that has
-// a key, and none for an empty server.
-func keysOf(info string) (float64, error) {
-	var total float64
-	for line := range strings.Lines(info) {
-		name, fields, found := strings.Cut(strings.TrimSpace(line), ":")
-		if !found || !strings.HasPrefix(name, "db") {
-			continue
-		}
-		var counted bool
-		for field := range strings.SplitSeq(fields, ",") {
-			value, isKeys := strings.CutPrefix(field, "keys=")
-			if !isKeys {
-				continue
-			}
-			keys, err := strconv.ParseFloat(value, 64)
-			if err != nil {
-				return 0, fmt.Errorf("INFO keyspace says %s has %q keys", name, value)
-			}
-			total, counted = total+keys, true
-		}
-		if !counted {
-			return 0, fmt.Errorf("INFO keyspace says no keys of %s: %q", name, line)
-		}
-	}
-	return total, nil
 }
 
 // catalog reads the catalog of matches as Redis holds it: the index names

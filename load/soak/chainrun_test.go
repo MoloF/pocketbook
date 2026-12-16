@@ -191,7 +191,7 @@ func TestTheEndOfTheChain(t *testing.T) {
 			writeCatalog(t, tt.catalog)
 
 			harnessRedis, err := openRedis(ctx, config{
-				RedisAddr: theStand.RedisAddr(t), RedisUser: "line_load",
+				RedisAddr: theStand.RedisAddr(t), RedisUser: "line_load", RedisKeys: adminScan(t),
 				RedisPassword: theStand.RedisPassword(t, "line_load"), RedisPoolSize: 2,
 			})
 			if err != nil {
@@ -249,7 +249,7 @@ func TestReadTheCatalogOfTheStand(t *testing.T) {
 	theStand.FlushRedis(ctx, t)
 
 	harnessRedis, err := openRedis(ctx, config{
-		RedisAddr: theStand.RedisAddr(t), RedisUser: "line_load",
+		RedisAddr: theStand.RedisAddr(t), RedisUser: "line_load", RedisKeys: adminScan(t),
 		RedisPassword: theStand.RedisPassword(t, "line_load"), RedisPoolSize: 2,
 	})
 	if err != nil {
@@ -321,7 +321,7 @@ func TestOpenRedisRefuses(t *testing.T) {
 	defer cancel()
 
 	_, err := openRedis(ctx, config{
-		RedisAddr: theStand.RedisAddr(t), RedisUser: "line_load",
+		RedisAddr: theStand.RedisAddr(t), RedisUser: "line_load", RedisKeys: adminScan(t),
 		RedisPassword: passwordOfTheTest, RedisPoolSize: 2,
 	})
 	if err == nil {
@@ -332,34 +332,6 @@ func TestOpenRedisRefuses(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), redisPasswordVariable) {
 		t.Errorf("the error = %q, want it to name %s", err, redisPasswordVariable)
-	}
-}
-
-// The keys of the server are those of every database of INFO keyspace; an
-// empty server lists none.
-func TestKeysOf(t *testing.T) {
-	tests := []struct {
-		name    string
-		info    string
-		want    float64
-		wantErr bool
-	}{
-		{name: "one database", info: "# Keyspace\r\ndb0:keys=1250,expires=1240,avg_ttl=21599000,subexpiry=0\r\n", want: 1250},
-		{name: "two databases", info: "# Keyspace\r\ndb0:keys=10,expires=0,avg_ttl=0\r\ndb3:keys=5,expires=5,avg_ttl=9\r\n", want: 15},
-		{name: "an empty server", info: "# Keyspace\r\n", want: 0},
-		{name: "keys that are no number", info: "db0:keys=many,expires=0\r\n", wantErr: true},
-		{name: "a database without keys", info: "db0:expires=3,avg_ttl=0\r\n", wantErr: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := keysOf(tt.info)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("keysOf error = %v, want an error: %v", err, tt.wantErr)
-			}
-			if err == nil && got != tt.want {
-				t.Errorf("keysOf = %v, want %v", got, tt.want)
-			}
-		})
 	}
 }
 

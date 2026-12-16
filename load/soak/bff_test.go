@@ -210,3 +210,39 @@ bff_redis_pool_timeouts_total 2
 		}
 	}
 }
+
+// A call of the staff that BFF refuses with 429 is tried again a moment
+// later, as a client of the back-office does: the refusals it outlives are
+// no unexpected 429, one that outlives the tries is.
+func TestTheCallsOfTheStaffRepeatA429(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		limited    int
+		wantStatus int
+		unexpected int
+	}{
+		{"two refusals, then the answer", 2, http.StatusOK, 0},
+		{"refused every time", staffTries, http.StatusTooManyRequests, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			bff := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if calls <= tt.limited {
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				}
+				_, _ = w.Write([]byte(`{"bet":{}}`))
+			}))
+			defer bff.Close()
+			wallet := &restWallet{client: bff.Client(), url: bff.URL, realm: &realm{}}
+			status, _, err := wallet.sendAsStaff(context.Background(), http.MethodPost, "/admin/bets/b1/void", "finance", nil)
+			if err != nil || status != tt.wantStatus {
+				t.Fatalf("status %d, error %v; want %d", status, err, tt.wantStatus)
+			}
+			if wallet.rateLimitedUnexpected() != tt.unexpected {
+				t.Errorf("unexpected 429s = %d, want %d", wallet.rateLimitedUnexpected(), tt.unexpected)
+			}
+		})
+	}
+}
