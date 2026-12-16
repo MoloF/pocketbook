@@ -12,7 +12,9 @@ import { getHeapStatistics } from 'node:v8';
 const buckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.15, 0.25, 0.3, 0.5, 1, 2.5, 5];
 
 // The delay of the event loop: a timer of the loop is due every delayTick
-// ms, and how late it runs is the delay, into buckets up to 30 s.
+// ms, and how late it runs is the delay, into buckets up to 30 s. A bucket
+// only bounds a delay, within up to three times, so the greatest
+// delay is kept apart, exact.
 const delayTick = 20;
 const delayBuckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30];
 
@@ -42,6 +44,8 @@ export class Metrics {
   // site_request_duration_seconds by "route status".
   private readonly requests = new Map<string, Histogram>();
   private readonly delay: Histogram = { counts: delayBuckets.map(() => 0), sum: 0, count: 0 };
+  // The greatest delay since the start of the process, in seconds.
+  private delayMax = 0;
   // Answers 503 because SITE_MAX_IN_FLIGHT renders were under way.
   overloaded = 0;
   // Renders under way now.
@@ -58,7 +62,9 @@ export class Metrics {
     let last = performance.now();
     setInterval(() => {
       const now = performance.now();
-      observe(this.delay, delayBuckets, Math.max(0, now - last - delayTick) / 1000);
+      const late = Math.max(0, now - last - delayTick) / 1000;
+      observe(this.delay, delayBuckets, late);
+      this.delayMax = Math.max(this.delayMax, late);
       last = now;
     }, delayTick).unref();
   }
@@ -85,6 +91,8 @@ export class Metrics {
 
     metric('site_event_loop_delay_seconds', 'histogram', `How late a timer of the event loop due every ${delayTick} ms runs.`);
     lines.push(...histogramLines('site_event_loop_delay_seconds', '', this.delay, delayBuckets));
+    metric('site_event_loop_delay_max_seconds', 'gauge', 'The greatest delay of the event loop since the start of the process.');
+    lines.push(`site_event_loop_delay_max_seconds ${this.delayMax}`);
 
     const memory = process.memoryUsage();
     metric('site_heap_used_bytes', 'gauge', 'The heap of V8 in use.');

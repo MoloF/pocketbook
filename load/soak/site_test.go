@@ -36,6 +36,7 @@ func TestParseSiteMetrics(t *testing.T) {
 		`site_event_loop_delay_seconds_bucket{le="+Inf"} 100`,
 		"site_event_loop_delay_seconds_sum 1.5",
 		"site_event_loop_delay_seconds_count 100",
+		"# TYPE site_event_loop_delay_max_seconds gauge", "site_event_loop_delay_max_seconds 0.032",
 		"# TYPE web_watchdog_stalls_total counter", "web_watchdog_stalls_total 1",
 		"# TYPE site_catalog_age_seconds gauge", "site_catalog_age_seconds 0.8",
 		"",
@@ -47,7 +48,7 @@ func TestParseSiteMetrics(t *testing.T) {
 	want := siteScraped{
 		RSSBytes: 104857600, HeapUsedBytes: 41943040, ExternalBytes: 2097152, ArrayBuffersBytes: 1048576, MallocedBytes: 524288,
 		WatchdogStalls: 1, CatalogAgeSeconds: 0.8,
-		LoopDelay: []loopBucket{{0.01, 90}, {0.05, 99}, {math.Inf(1), 100}},
+		LoopDelay: []loopBucket{{0.01, 90}, {0.05, 99}, {math.Inf(1), 100}}, LoopDelayMaxSeconds: 0.032,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("parseSiteMetrics = %+v, want %+v", got, want)
@@ -164,6 +165,46 @@ func TestLoopDelayOf(t *testing.T) {
 		p99, worst := loopDelayOf(before, tt.last)
 		if p99 != tt.p99 || worst != tt.worstMs {
 			t.Errorf("%s: p99 %v, worst %v; want %v and %v", tt.name, p99, worst, tt.p99, tt.worstMs)
+		}
+	}
+}
+
+// The worst delay of a run is the greatest delay of the site where the
+// bucket of the run only bounds it, and the bucket where the greatest delay
+// came at the start, before the run.
+func TestMeasureSiteTakesTheWorstDelayOfTheLoop(t *testing.T) {
+	run := 5 * time.Minute
+	tests := []struct {
+		name string
+		// lastSlow is the count of the bucket up to 1 s at the end: one
+		// delay past 50 ms in the run when it is one above the others.
+		lastSlow  float64
+		greatest  float64
+		wantWorst float64
+	}{
+		{"a delay of 734 ms in the run", 2, 0.734, 734},
+		{"a slow start of 2 s, the run within 50 ms", 1, 2, 50},
+	}
+	for _, tt := range tests {
+		var samples []chainSample
+		for at := time.Duration(0); at <= run; at += 5 * time.Second {
+			fast := 1 + at.Seconds()*50
+			slow := fast
+			if at == run {
+				slow = fast - 1 + tt.lastSlow
+			}
+			samples = append(samples, chainSample{At: at, Site: &siteScraped{
+				RSSBytes: 100 * bytesInMiB, FootprintBytes: 100 * bytesInMiB, HeapUsedBytes: 30 * bytesInMiB,
+				LoopDelay:           []loopBucket{{0.05, fast}, {1, slow}, {math.Inf(1), slow}},
+				LoopDelayMaxSeconds: tt.greatest,
+			}})
+		}
+		site, err := measureSite(samples, run, nil)
+		if err != nil {
+			t.Fatalf("%s: measureSite: %v", tt.name, err)
+		}
+		if site.LoopDelayWorstMs != tt.wantWorst {
+			t.Errorf("%s: worst %v ms, want %v", tt.name, site.LoopDelayWorstMs, tt.wantWorst)
 		}
 	}
 }
