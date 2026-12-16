@@ -255,6 +255,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100179](records/DEC/DEC-100179.md) Отказ после обмена кода закрывает сессию · docs · accepted
 - [DEC-100180](records/DEC/DEC-100180.md) 1. Описание публикуется, когда матч входит в фид (PREMATCH), на стартовом с… · docs · accepted
 - [DEC-100181](records/DEC/DEC-100181.md) Записать договор как в коде · docs · accepted
+- [DEC-100182](records/DEC/DEC-100182.md) PlayerSummary несёт и `player_id` целиком, и `masked_id` (`pl_` + 6 последних знаков): экра… · docs · accepted
 
 ## Specs
 
