@@ -447,13 +447,16 @@ func (r report) markdown() string {
 				fmt.Fprintf(&b, "| Pages answered 5xx | %s%% |\n", number(site.ServerErrorShare*100))
 			}
 			memoryRows(&b, "the site", site.memoryOutcome)
+			fmt.Fprintf(&b, "| Heap of V8 in use at the samples, a sawtooth, no budget | slope %s MiB/min, peak %s MiB |\n", number(site.HeapUsedSlopeMiBPerMin), number(site.HeapUsedPeakMiB))
+			fmt.Fprintf(&b, "| Readings of the live heap in the last two thirds, one a major GC at most | %d |\n", site.LiveHeapReadings)
 			fmt.Fprintf(&b, "| Delay of the event loop over the run, p99 / worst, each at most | %s / %s ms |\n", number(site.LoopDelayP99Ms), number(site.LoopDelayWorstMs))
 			fmt.Fprintf(&b, "| Memory outside the heap of V8: external, malloc of V8 | slope %s and %s MiB/min, peak %s and %s MiB |\n",
 				number(site.ExternalSlopeMiBPerMin), number(site.MallocedSlopeMiBPerMin), number(site.ExternalPeakMiB), number(site.MallocedPeakMiB))
 			fmt.Fprintf(&b, "| Watchdog stalls | %s |\n", number(site.WatchdogStalls))
 			fmt.Fprintf(&b, "| Age of the catalog of the site, worst | %s s |\n", number(site.CatalogAgeWorstS))
 			fmt.Fprintf(&b, "| Memory of web-proxy | slope %s MiB/min, peak %s MiB |\n", number(site.ProxyMemorySlopeMiBPerMin), number(site.ProxyMemoryPeakMiB))
-			b.WriteString("\nThe heap of the site is that of V8, its limit --max-old-space-size 256 MiB.\n")
+			b.WriteString("\nThe heap in use of the site is the live heap of V8, read right after its last\n")
+			b.WriteString("major GC; its limit is --max-old-space-size 256 MiB.\n")
 		}
 
 		if bff := o.BFF; bff != nil {

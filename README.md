@@ -2641,10 +2641,21 @@ by some 55 MiB in both soak runs, at the 100th and at the 135th second, grew bac
 half a minute and crept up by 4 to 5 MiB after it: the slopes were 2.2 and 1.0 MiB a
 minute against a budget of 1, and both runs failed. At 20 it fell by 11 MiB at the 215th
 second of one run and stayed down: the slope was -3.8 MiB a minute, and the run passed.
-The heap in use stayed in its band of about 16 to 47 MiB in all of them. The fall is not
-tied to the rate, and 20 does not avoid it. The heap slope is noisy too: in nine soak
-runs with the site it lay between -2.2 and 0.96 MiB a minute, at 0.9 and 0.96 against a
-budget of 1 in two of them. Both are tracked on card C-0019.
+The fall is not tied to the rate, and 20 does not avoid it. This is tracked on card
+C-0019.
+
+**The heap slope.** The heap of V8 in use at a sample is a sawtooth of its young
+generation, 16 to 47 MiB under the soak, and samples 5 s apart fall in a random phase of
+it. Its slope lay between -2.2 and 1.77 MiB a minute in eleven clean runs on the laptop,
+and a CI run failed at 2.77 against the budget of 1 while the troughs of its sawtooth
+stayed flat from start to end. The budget therefore judges the live heap,
+`site_heap_used_after_major_gc_bytes`: the heap right after the last major GC. At 20
+pages a second the site made a minor GC every 0.8 s and a major one every 4.6 s, so the
+last two thirds hold 36 to 40 fresh readings, and the report counts them. The heap after
+any GC is no better: the old generation fills between two major GCs, and its slope was
+1.03. Two clean soak runs had a live heap slope of 0.088 and 0.091 MiB a minute, while
+their sawtooth had 1.77 and 1.28; a site that keeps 1 KiB of the heap for every page had
+1.33 and failed. The sawtooth stays in the report without a budget.
 
 **The worst delay of the loop.** The histogram of the delay of the event loop bounds a
 delay only within up to three times: its buckets go 0.5 s, 1 s, 2.5 s. The site also gives
