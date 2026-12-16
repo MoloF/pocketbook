@@ -73,6 +73,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [ADR-100020](adr/ADR-100020-pii-encryption-in-application-crypto-shredding-blind-index.md) PII: encryption in the application, a data key per player, erasure by crypto-shredding, a blind index for the email · player · accepted
 - [ADR-100021](adr/ADR-100021-web-layer-react-router-one-origin-cookies-from-bff.md) Web layer: React Router SSR site and SPA back-office, one origin per brand through a proxy, sign-in in cookies set by BFF · edge · accepted
 - [ADR-100022](adr/ADR-100022-line-match-descriptions-compacted-topic-names-ttl.md) Line: match descriptions from the feed in a compacted topic of their own, names for the history in Redis with a time to live · betting · accepted
+- [ADR-100023](adr/ADR-100023-wallet-brand-settings-and-settlement-by-hand.md) Wallet: brand settings read in the transaction of the bet, settlement by hand under the lock of the bet · betting · accepted
 - [DEC-0001](records/DEC/DEC-0001.md) Pocketbook ведётся через SpecEngine и его хаб · docs · accepted
 - [DEC-100001](records/DEC/DEC-100001.md) Первый слой Terraform уже сейчас · docs · accepted
 - [DEC-100002](records/DEC/DEC-100002.md) Пустой сервис — `cmd/wallet` (wallet-service): запуск и сборка HTTP-сервера в `internal/wa… · docs · accepted
