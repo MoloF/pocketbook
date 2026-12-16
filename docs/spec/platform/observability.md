@@ -1,6 +1,6 @@
 ---
 id: MEC-OBSERVABILITY
-rev: 13
+rev: 14
 class: canon
 tier: 2
 title: "Observability"
@@ -56,7 +56,7 @@ realtime-service в трейс ставки не входит: Kafka он чит
 | Outbox и Kafka | `outbox_pending_rows`, `outbox_oldest_age_seconds`, lag по consumer group, `inbox_duplicates_total`, `dlq_messages_total{group,topic}`, `projection_lag_seconds{projection}` |
 | Расчёт | `settlement_bets_settled_total`, `settlement_bets_left_out_total{reason}` у settlement-service; `settlement_skipped_total{reason}` у wallet-service |
 | Фид и линия в памяти | `feed_published_total{topic}`, `line_selections`, `line_stale_updates_total`, `line_late_updates_total`, `line_stale_descriptions_total`, `catalog_synced_timestamp_seconds` |
-| BFF | `bff_rate_limited_total`, `bff_rate_limit_failures_total`, `bff_requests_overloaded_total`, `bff_open_requests_overloaded_total`, `bff_requests_in_flight`, `bff_ip_rate_limited_total`, `bff_ip_rate_limit_failures_total`, `bff_signin_locked_total`, `bff_signin_lockout_failures_total`, `bff_redis_pool_in_use_connections`, `bff_redis_pool_max_connections`, `bff_redis_pool_timeouts_total`, `bff_jwks_loaded_timestamp_seconds`, `bff_jwks_refresh_failures_total` |
+| BFF | `bff_rate_limited_total`, `bff_rate_limit_failures_total`, `bff_requests_overloaded_total`, `bff_open_requests_overloaded_total`, `bff_open_wallet_overloaded_total`, `bff_requests_in_flight`, `bff_ip_rate_limited_total`, `bff_ip_rate_limit_failures_total`, `bff_signin_locked_total`, `bff_signin_lockout_failures_total`, `bff_redis_pool_in_use_connections`, `bff_redis_pool_max_connections`, `bff_redis_pool_timeouts_total`, `bff_jwks_loaded_timestamp_seconds`, `bff_jwks_refresh_failures_total` |
 | realtime-service | `realtime_connections{kind}`, `realtime_closes_total{code}`, `realtime_handshakes_refused_total{status}`, `realtime_messages_skipped_total{topic,reason}`; копия линии — `line_selections`, `projection_lag_seconds{projection="line"}` |
 | Рантайм и база | Горутины, паузы GC, heap; пул pgx: `db_pool_acquired_connections{pool}`, `db_pool_max_connections{pool}`, `db_pool_acquire_waits_total{pool}`, `db_pool_acquire_wait_seconds_total{pool}`; длительность запросов |
 
@@ -85,7 +85,7 @@ realtime-service в трейс ставки не входит: Kafka он чит
 
 - `bff_rate_limited_total` — запросы с ответом 429: игрок превысил свой лимит в секунду.
 - `bff_rate_limit_failures_total` — запросы, которые лимит пропустил несосчитанными, потому что Redis не ответил; запрос, брошенный самим клиентом, сюда не входит. `bff_redis_pool_timeouts_total` — сколько раз запрос ждал соединения пула Redis весь срок ожидания, половину `BFF_REDIS_TIMEOUT`, и не получил его; счётчик берётся из статистики пула клиента. В обоих случаях лимит открыт, а больше этого ничто не показывает. Выдержка судит оба счётчика бюджетом 0 (PRA-STAB-SOAK).
-- `bff_requests_overloaded_total` — запросы с ответом 503 сверх `BFF_MAX_IN_FLIGHT`; `bff_open_requests_overloaded_total` — то же у маршрутов без токена сверх `BFF_OPEN_MAX_IN_FLIGHT` (RM-0010).
+- `bff_requests_overloaded_total` — запросы с ответом 503 сверх `BFF_MAX_IN_FLIGHT`; `bff_open_requests_overloaded_total` — то же у маршрутов без токена сверх `BFF_OPEN_MAX_IN_FLIGHT` (RM-0010); `bff_open_wallet_overloaded_total` — запросы маршрутов без токена с ответом 503, потому что `BFF_OPEN_WALLET_MAX_IN_FLIGHT` из них уже вызывали wallet-service (RM-100001, DEC-100172).
 - `bff_requests_in_flight` — запросы в обработке: занятые места обоих пределов, `BFF_MAX_IN_FLIGHT` и `BFF_OPEN_MAX_IN_FLIGHT`. Выдержка вычитает его из горутин BFF, прежде чем судить их наклон (DEC-100152, PRA-STAB-SOAK).
 - `bff_ip_rate_limited_total` — запросы маршрутов без токена с ответом 429: адрес превысил свой лимит в секунду; `bff_ip_rate_limit_failures_total` — такие запросы, пропущенные несосчитанными, потому что Redis не ответил.
 - `bff_signin_locked_total` — входы, отвергнутые блокировкой без обращения к realm; `bff_signin_lockout_failures_total` — неверные пароли, не прочитанные или не записанные из-за Redis: тогда никто не заблокирован.
@@ -104,7 +104,7 @@ realtime-service в трейс ставки не входит: Kafka он чит
 
 - `settlement_bets_settled_total` у settlement-service — записанные `BetSettled`: заданиями результатов и обработчиком поздней ставки.
 - `settlement_bets_left_out_total{reason}` у settlement-service — ставки, которые версия результата оставила без расчёта; причина одна, `overflow`: выплата больше 18 знаков до запятой (DEC-100138). Серия есть с нуля, иначе `increase()` не увидел бы первую ставку. На каждую ставку — строка warn с `bet_id` и версией, без сумм. В DEC-100138 счётчик назван `settlement_skipped_total`; это имя уже у счётчика wallet-service ниже.
-- `settlement_skipped_total{reason}` у wallet-service — расчёты, которые не применены и денег не двинули: `voided` — ставка возвращена, `manual` — рассчитана вручную, `stale` — у ставки эта версия результата или новее. На `manual` — ещё строка warn и алерт.
+- `settlement_skipped_total{reason}` у wallet-service — расчёты, которые не применены и денег не двинули: `voided` — ставка возвращена, `manual` — рассчитана вручную, `stale` — у ставки эта версия результата или новее. На `manual` — ещё строка warn, а алерта нет: после ручного расчёта поздний результат ожидаем (DEC-100168).
 - `kafka_consumer_lag`, `dlq_messages_total` и `inbox_duplicates_total{consumer}` групп `settlement-results`, `settlement-bets` и `wallet-settlement`; outbox settlement-service — `outbox_pending_rows` и `outbox_oldest_age_seconds`; `watchdog_stalls_total{loop}` — его циклы `kafka-consumer`, `outbox-relay`, `outbox-cleanup` и `settlement-batch` (PRA-STAB-WATCHDOG).
 
 Метрики player-service (RM-0010, MEC-PII): пул — `db_pool_*{pool="player"}`; outbox — `outbox_pending_rows` и `outbox_oldest_age_seconds`; `watchdog_stalls_total{loop}` — его циклы `outbox-relay` и `outbox-cleanup` (PRA-STAB-WATCHDOG). Своих бизнес-метрик у него нет: регистрации, задержку `/me` и входа и судьбу событий игрока меряет выдержка (PRA-STAB-SOAK).
@@ -133,7 +133,6 @@ realtime-service в трейс ставки не входит: Kafka он чит
 | Отстаёт проекция линии | `projection_lag_seconds` линии в wallet-service выше порога дольше 1 минуты | Предупреждение |
 | Медленный приём | p99 приёма выше порога 10 минут | Предупреждение |
 | Пул соединений исчерпан | Занято больше 90% пула 5 минут | Предупреждение |
-| Результат для ставки, рассчитанной вручную | Прирост `settlement_skipped_total{reason="manual"}` | Предупреждение |
 
 Пороги в таблице стартовые, итоговые подбираются по нагрузочным тестам. У каждого алерта есть ссылка на дашборд и на runbook в репозитории. Уведомления идут через Alertmanager в Telegram. Алерт на устаревание `ledger_reconcile_last_success_timestamp_seconds` добавляется на RM-0011 вместе с остальными (DEC-100062).
 
