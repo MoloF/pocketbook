@@ -1,6 +1,6 @@
 ---
 id: MEC-SERVICES
-rev: 8
+rev: 9
 class: canon
 tier: 2
 title: "Сервисы и границы данных"
@@ -18,11 +18,11 @@ links:
 | Сервис | Владеет | Принимает | Публикует |
 | --- | --- | --- | --- |
 | bff | Ничем; в Redis читает индекс каталога и ведёт счётчики лимита запросов | REST от клиентов | gRPC-вызовы в доменные сервисы; билеты для realtime-service |
-| feed-simulator | Ничем | Конфигурацию сценария | `feed.odds`, `feed.results` |
-| line-service | Линия, в памяти | `feed.odds`, `feed.results` | `line.odds`; индекс каталога событий в Redis при синхронизации |
-| wallet-service | Два модуля в одном процессе. Ставки: ставки с защёлками, ключи идемпотентности, проекции линии (в памяти) и игрока (в таблице). Ledger: счета и проводки. Общие outbox и inbox | gRPC `PlaceBet`, `GetBet`, `ListBets`, `VoidBet`, `GetBalance` и тестовое пополнение `Deposit` от BFF; `settlement.events`, `line.odds`, `player.events` | `bet.events`, `wallet.events` |
+| feed-simulator | Ничем | Конфигурацию сценария | `feed.odds`, `feed.results`, `feed.events` |
+| line-service | Линия, в памяти | `feed.odds`, `feed.results`, `feed.events` | `line.odds`; индекс каталога событий в Redis при синхронизации |
+| wallet-service | Два модуля в одном процессе. Ставки: ставки с защёлками, ключи идемпотентности, настройки брендов, проекции линии (в памяти) и игрока (в таблице). Ledger: счета и проводки. Общие outbox и inbox | gRPC `PlaceBet`, `GetBet`, `ListBets`, `VoidBet`, `SettleBetManually`, `GetBalance`, `ListEntries`, `GetBrand`, `GetPublicBrand`, `UpdateBrand` и тестовое пополнение `Deposit` от BFF; `settlement.events`, `line.odds`, `player.events` | `bet.events`, `wallet.events` |
 | settlement-service | Результаты с версиями и задания их расчёта, расчёты, outbox, inbox. Проекция: принятые ставки по исходам | `feed.results`, `bet.events` | `settlement.events` |
-| player-service | Персональные данные, статус и лимиты игрока, ключи шифрования, журнал доступа | gRPC от BFF: регистрация, профиль, заглушка KYC | `player.events` без персональных данных |
+| player-service | Персональные данные, статус и лимиты игрока, ключи шифрования, журнал доступа | gRPC от BFF: регистрация, профиль, заглушка KYC, список и поиск игроков для back-office | `player.events` без персональных данных |
 | realtime-service | Ничем; соединения и копия линии в памяти | WebSocket-соединения клиентов по билету BFF и их команды подписки; `line.odds`, `bet.events`, `wallet.events` | Ничего в Kafka; только доставка клиентам |
 
 Каждый сервис работает под своей ролью PostgreSQL с правами только на свои схемы: у wallet-service это `bet` и `wallet`, у settlement-service `settlement`, у player-service `player`. У каждого свои миграции и свои строки подключения, поэтому вынос схем на отдельный инстанс сводится к смене строк подключения.
@@ -53,7 +53,7 @@ Redis на стенде один на все сервисы (DEC-100116). Каж
 
 | Схема | Владелец | Таблицы |
 | --- | --- | --- |
-| `wallet` | wallet-service | `accounts`, `ledger_tx`, `ledger_entries`, `outbox_events`, `outbox_relay_lease`, `inbox`, `idempotency_keys` |
+| `wallet` | wallet-service | `accounts`, `ledger_tx`, `ledger_entries`, `brands`, `brand_currencies`, `outbox_events`, `outbox_relay_lease`, `inbox`, `idempotency_keys` |
 | `bet` | wallet-service | `bets`, `bet_selections`, `player_projection`, `player_daily_stakes` |
 | `settlement` | settlement-service | `results`, `selections`, `bets`, `settlements`, `outbox_events`, `outbox_relay_lease`, `inbox` |
 | `player` | player-service | `players`, `player_keys`, `player_index`, `access_audit`, `player_logins`, `outbox_events`, `outbox_relay_lease` |
@@ -61,6 +61,7 @@ Redis на стенде один на все сервисы (DEC-100116). Каж
 - Таблицы `outbox_events` и `outbox_relay_lease`, `inbox` и `idempotency_keys` приходят из пакетов `pkg/outbox`, `pkg/inbox` и `pkg/idem` вместе с индексами; сервис их не описывает (MEC-PACKAGES). Они ложатся в схему, на которую указывает `search_path` роли: у wallet-service это `wallet`, поэтому ключи идемпотентности лежат там, а не рядом со ставками в `bet` (DEC-100111).
 - Таблицы схемы `bet` миграция wallet-service называет со схемой, `bet.`: `search_path` роли указывает на `wallet`.
 - `bet.player_daily_stakes` — строка-счётчик ставок игрока за сутки UTC в одной валюте; её держит дневной лимит (MEC-BET-PLACEMENT).
+- `wallet.brands` и `wallet.brand_currencies` — настройки бренда (DEC-100166): строка бренда с версией — `id` организации бренда в realm, название, домен, уникальный без учёта регистра, регион, локаль, тема, оператор, лицензия, рост коэффициента по умолчанию — и его валюты со знаками от 0 до 18, границами ставки, включением и одной валютой по умолчанию. Неверную строку не пускают `CHECK` и уникальные индексы. Событий и проекций у настроек нет: валюту и границы проверяет сам wallet-service, когда принимает ставку и пополнение (MEC-BET-PLACEMENT); бренд без строки берёт их из конфигурации. Настройки двух брендов стенда кладёт последний шаг `make migrate` (MEC-INFRA).
 - У wallet-service один outbox на обе схемы: ставка, холд и события пишутся одной транзакцией.
 - Линия в PostgreSQL не хранится: line-service держит её в памяти и восстанавливает из сжатого топика `line.odds`, каталог событий лежит в Redis.
 - У bff, line-service, realtime-service и feed-simulator своей схемы нет.
