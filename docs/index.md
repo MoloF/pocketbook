@@ -261,6 +261,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100182](records/DEC/DEC-100182.md) PlayerSummary несёт и `player_id` целиком, и `masked_id` (`pl_` + 6 последних знаков): экра… · docs · accepted
 - [DEC-100183](records/DEC/DEC-100183.md) Потолок — конфигурация сервиса · docs · accepted
 - [DEC-100184](records/DEC/DEC-100184.md) Группа admins в realm, как supports и finances · docs · accepted
+- [DEC-100185](records/DEC/DEC-100185.md) Пререндера на сборке нет. У страниц /rules и /responsible нет своего загрузчи… · docs · accepted
 
 ## Specs
 
