@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"maps"
 	"math"
 	"os"
+	"os/exec"
 	"runtime"
 	"slices"
 	"strconv"
@@ -51,15 +53,45 @@ type report struct {
 }
 
 // host is the machine of the run: latency budgets held on one machine say
-// little about another.
+// little about another. Runners of CI differ by their processor, and their
+// latencies by some three times.
 type host struct {
-	OS   string `json:"os"`
-	Arch string `json:"arch"`
-	CPUs int    `json:"cpus"`
+	OS       string `json:"os"`
+	Arch     string `json:"arch"`
+	CPUs     int    `json:"cpus"`
+	CPUModel string `json:"cpu_model"`
 }
 
 func thisHost() host {
-	return host{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU()}
+	return host{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU(), CPUModel: cpuModel()}
+}
+
+// cpuModel names the processor: the model name of /proc/cpuinfo on Linux,
+// machdep.cpu.brand_string on macOS, "unknown" where neither is read.
+func cpuModel() string {
+	switch runtime.GOOS {
+	case "linux":
+		if data, err := os.ReadFile("/proc/cpuinfo"); err == nil {
+			return modelName(string(data))
+		}
+	case "darwin":
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if out, err := exec.CommandContext(ctx, "sysctl", "-n", "machdep.cpu.brand_string").Output(); err == nil && strings.TrimSpace(string(out)) != "" {
+			return strings.TrimSpace(string(out))
+		}
+	}
+	return "unknown"
+}
+
+// modelName takes the first "model name" out of /proc/cpuinfo.
+func modelName(cpuinfo string) string {
+	for _, line := range strings.Split(cpuinfo, "\n") {
+		if key, value, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(key) == "model name" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return "unknown"
 }
 
 func (s sample) MarshalJSON() ([]byte, error) {
@@ -339,7 +371,7 @@ func (r report) markdown() string {
 	if r.Outcome != nil && r.Outcome.Settlement != nil {
 		b.WriteString("- Settlement: settlement-service settles the bets by the results of the feed; some results are corrected, some bets voided\n")
 	}
-	fmt.Fprintf(&b, "- Host: %s/%s, %d CPUs\n", r.Host.OS, r.Host.Arch, r.Host.CPUs)
+	fmt.Fprintf(&b, "- Host: %s/%s, %d CPUs, %s\n", r.Host.OS, r.Host.Arch, r.Host.CPUs, r.Host.CPUModel)
 
 	if len(r.Failures) > 0 {
 		b.WriteString("\n## Failures\n\n")
