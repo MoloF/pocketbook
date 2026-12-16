@@ -47,11 +47,19 @@ Table-driven, интеграционные на testcontainers, `-race` всег
 
 Пароля нет и среди значений по умолчанию: у строки подключения к базе значения по умолчанию в коде нет, даже с паролем локального стенда. Значение живёт только в `.env.example` и в окружении; без переменной сервис останавливается при старте с понятной ошибкой (DEC-100060).
 
-## Границы проверяет линтер {#PRA-ENG-BOUNDARIES rev=4}
+## Границы проверяет линтер {#PRA-ENG-BOUNDARIES rev=5}
 
 `pkg/` не импортирует `internal/`; сервис не импортирует `internal/` другого сервиса; `ledger` не импортирует `betting`; в BFF нет клиентов Kafka и PostgreSQL — ни драйвера, ни общих пакетов с таблицами `pkg/idem`, `pkg/inbox`, `pkg/outbox`; в realtime-service нет клиентов Redis, PostgreSQL и gRPC и этих общих пакетов (MEC-REALTIME); в settlement-service нет клиентов Redis и gRPC (MEC-SETTLEMENT). `internal/` импортирует только свой сервис и тесты `e2e/*_test.go`: они проводят запрос через два сервиса в одном процессе. Файл в `e2e/`, который не тест, держит правило, как любой другой. Нарушение роняет CI.
 
 Что линтер нарушение действительно ловит, доказывает фикстура в `testdata/boundaries`: пакет, который нарушает границу нарочно; `make lint` падает, если правило не отвергло свою фикстуру по имени. Фикстуры есть у одиннадцати правил, их список — `BOUNDARY_FIXTURE_RULES` в `Makefile`: `pkg-no-internal`, `ledger-no-betting`, `line-own-internal-only`, `feed-simulator-own-internal-only`, `bff-no-kafka`, `bff-no-postgres`, `realtime-own-internal-only`, `realtime-no-redis-postgres-grpc`, `settlement-own-internal-only`, `settlement-no-redis-grpc` и `internal-in-services-and-e2e-tests-only`. Фикстура правила, которое запрещает несколько пакетов, импортирует каждый из них, и `make lint` считает отказы — 23 на все фикстуры (`BOUNDARY_FIXTURE_IMPORTS`): пакет, выпавший из правила, оставил бы свой импорт непойманным, хотя имя правила среди отказов осталось бы.
+
+С RM-100001 те же границы держит линтер веб-слоя (MEC-WEB). ESLint по всему `web/` запрещает:
+
+- клиентов PostgreSQL, Kafka, Redis и gRPC — `pg`, `postgres`, `kafkajs`, `node-rdkafka`, `@confluentinc/kafka-javascript`, `ioredis`, `redis`, `grpc`, пути под ними и пакеты `@redis/*`, `@grpc/*`, `@connectrpc/*` — статическим импортом (`no-restricted-imports`), `import()` и `require` (`no-restricted-syntax`): сервер сайта ходит только в BFF (RULE-BFF-ONLY);
+- деньги числом с плавающей точкой: `parseFloat` и `Number.parseFloat`, вызов `Number(` и `new Number(`, и они же через `globalThis`, `window` и `self`;
+- цвет в строке и шаблоне кода: hex из 3, 4, 6 и 8 знаков, `rgb(`, `rgba(`, `hsl(`, `hsla(`.
+
+stylelint запрещает в CSS hex, именованные цвета и `rgb()`, `rgba()`, `hsl()`, `hsla()` везде, кроме `web/ui/tokens.css`, который пишется из `tokens.json`. Фикстуры лежат в `web/lint/fixtures`, и `make lint` краснеет, если отказов по правилу не ровно столько, сколько записано в `web/lint/fixtures.ts`: `imports.ts` — 17 `no-restricted-imports` и 3 `no-restricted-syntax`; `numbers.ts` — по одному `no-restricted-globals` и `no-restricted-properties` и 4 `no-restricted-syntax`; `colours.tsx` — 8 `no-restricted-syntax`; `colours.module.css` — 2 `color-no-hex`, 4 `function-disallowed-list` и 1 `color-named`. Каждый запрещённый пакет и каждая форма цвета стоят в фикстуре, поэтому правило, переставшее ловить одну из них, меняет счёт.
 
 ## Команды работают с первого этапа {#PRA-ENG-MAKE}
 
