@@ -74,14 +74,9 @@ func (s *Server) ListBets(ctx context.Context, req *walletv1.ListBetsRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	size := req.GetPageSize()
-	switch {
-	case size < 0:
-		return nil, invalid("page_size %d is negative", size)
-	case size == 0:
-		size = defaultPageSize
-	case size > maxPageSize:
-		size = maxPageSize
+	size, err := pageSizeOf(req.GetPageSize())
+	if err != nil {
+		return nil, err
 	}
 	filter, err := readBetFilter(req)
 	if err != nil {
@@ -238,6 +233,37 @@ func betOf(id, playerID uuid.UUID, currency string, stake money.Amount, accepted
 		SettledAt:  settledAt,
 		VoidedAt:   voidedAt,
 	}
+}
+
+// pageSizeOf is the size of a page: the default when the request names
+// none, and never above maxPageSize.
+func pageSizeOf(requested int32) (int32, error) {
+	switch {
+	case requested < 0:
+		return 0, invalid("page_size %d is negative", requested)
+	case requested == 0:
+		return defaultPageSize, nil
+	default:
+		return min(requested, maxPageSize), nil
+	}
+}
+
+// idToken is where the next page of a list ordered by id starts: after id.
+func idToken(id uuid.UUID) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(id.String()))
+}
+
+// readIDToken reads a token of idToken; the first page starts after start.
+func readIDToken(token string, start uuid.UUID) (uuid.UUID, bool) {
+	if token == "" {
+		return start, true
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		return uuid.Nil, false
+	}
+	id, err := uuid.ParseBytes(decoded)
+	return id, err == nil
 }
 
 // pageToken is where the next page starts: after the last bet of this one,

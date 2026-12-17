@@ -2,7 +2,6 @@ package betting
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 
 	"github.com/google/uuid"
@@ -32,24 +31,13 @@ func (s *Server) ListEntries(ctx context.Context, req *walletv1.ListEntriesReque
 	if err != nil {
 		return nil, err
 	}
-	size := req.GetPageSize()
-	switch {
-	case size < 0:
-		return nil, invalid("page_size %d is negative", size)
-	case size == 0:
-		size = defaultPageSize
-	case size > maxPageSize:
-		size = maxPageSize
+	size, err := pageSizeOf(req.GetPageSize())
+	if err != nil {
+		return nil, err
 	}
-	after := uuid.Max
-	if token := req.GetPageToken(); token != "" {
-		decoded, err := base64.RawURLEncoding.DecodeString(token)
-		if err != nil {
-			return nil, invalid("page_token %q is not one ListEntries gave", token)
-		}
-		if after, err = uuid.ParseBytes(decoded); err != nil {
-			return nil, invalid("page_token %q is not one ListEntries gave", token)
-		}
+	after, valid := readIDToken(req.GetPageToken(), uuid.Max)
+	if !valid {
+		return nil, invalid("page_token %q is not one ListEntries gave", req.GetPageToken())
 	}
 
 	params := ledger.OperationsParams{BrandID: brandID, After: after, Limit: size + 1}
@@ -83,7 +71,7 @@ func (s *Server) ListEntries(ctx context.Context, req *walletv1.ListEntriesReque
 	response := &walletv1.ListEntriesResponse{}
 	if len(operations) > int(size) {
 		operations = operations[:size]
-		response.NextPageToken = base64.RawURLEncoding.EncodeToString([]byte(operations[len(operations)-1].ID.String()))
+		response.NextPageToken = idToken(operations[len(operations)-1].ID)
 	}
 	for _, op := range operations {
 		view := &walletv1.LedgerOperation{

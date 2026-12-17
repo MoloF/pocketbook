@@ -18,8 +18,8 @@ import "pocketbook/common/v1/outcome.proto";
 // ListEntries player_id is empty when the BFF acts for a member of staff: the
 // service then filters by the brand alone. GetBrand and UpdateBrand name no
 // player, and GetPublicBrand neither a player nor a brand: a page of the
-// site names its host. The trace context travels in the
-// gRPC metadata.
+// site names its host. ListBrands names neither: root acts across brands.
+// The trace context travels in the gRPC metadata.
 //
 // A refusal that a client tells apart by its reason carries a
 // google.rpc.ErrorInfo of the domain wallet.pocketbook: STALE_VERSION and
@@ -116,6 +116,11 @@ service WalletService {
   // time. NOT_FOUND for a bet the brand, or the player when one is named,
   // does not have.
   rpc ListEntries(ListEntriesRequest) returns (ListEntriesResponse);
+  // REST: GET /admin/brands, for root.
+  //
+  // The brands with settings, by id, a page at a time: the brands root
+  // picks from. It names no brand and no player.
+  rpc ListBrands(ListBrandsRequest) returns (ListBrandsResponse);
 }
 
 // Balance is the money of a player in one currency. A player has a balance
@@ -411,4 +416,28 @@ message LedgerEntry {
   string account = 1;
   // Positive for a credit, negative for a debit.
   string amount = 2;
+}
+
+message ListBrandsRequest {
+  // Empty: root acts across brands.
+  string brand_id = 1;
+  // Empty: the BFF acts for root.
+  string player_id = 2;
+  // The largest number of brands to return.
+  int32 page_size = 3;
+  // next_page_token of the previous response; empty for the first page.
+  string page_token = 4;
+}
+
+message ListBrandsResponse {
+  repeated BrandSummary brands = 1;
+  // Empty when there are no more brands.
+  string next_page_token = 2;
+}
+
+// BrandSummary names a brand in the list root picks from.
+message BrandSummary {
+  string brand_id = 1;
+  string name = 2;
+  string domain = 3;
 }

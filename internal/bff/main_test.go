@@ -137,6 +137,9 @@ func player(now time.Time) tokenOf {
 
 func (o tokenOf) as(roles ...string) tokenOf { o.roles = roles; return o }
 
+// in sets the organizations of the token: alias -> id, nil for no claim.
+func (o tokenOf) in(brands map[string]string) tokenOf { o.brands = brands; return o }
+
 func (o tokenOf) sign(t testing.TB) string {
 	t.Helper()
 	key, keyID := o.key, o.keyID
@@ -423,6 +426,10 @@ func (f *fakeWallet) SettleBetManually(_ context.Context, in *walletv1.SettleBet
 
 func (f *fakeWallet) ListEntries(_ context.Context, in *walletv1.ListEntriesRequest, _ ...grpc.CallOption) (*walletv1.ListEntriesResponse, error) {
 	return call(f, "ListEntries", in, &walletv1.ListEntriesResponse{})
+}
+
+func (f *fakeWallet) ListBrands(_ context.Context, in *walletv1.ListBrandsRequest, _ ...grpc.CallOption) (*walletv1.ListBrandsResponse, error) {
+	return call(f, "ListBrands", in, &walletv1.ListBrandsResponse{})
 }
 
 // fakePlayer is player-service for the tests of BFF: it answers what a test
@@ -757,4 +764,8 @@ func (s walletServer) SettleBetManually(ctx context.Context, in *walletv1.Settle
 
 func (s walletServer) ListEntries(ctx context.Context, in *walletv1.ListEntriesRequest) (*walletv1.ListEntriesResponse, error) {
 	return s.fake.ListEntries(ctx, in)
+}
+
+func (s walletServer) ListBrands(ctx context.Context, in *walletv1.ListBrandsRequest) (*walletv1.ListBrandsResponse, error) {
+	return s.fake.ListBrands(ctx, in)
 }

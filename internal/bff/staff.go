@@ -111,7 +111,7 @@ func (a *api) staffCallback(w http.ResponseWriter, r *http.Request, _ identity) 
 		return
 	}
 	if !isStaff(who) {
-		refuse(http.StatusForbidden, codeForbidden, "the back-office is for the staff: support, finance or admin")
+		refuse(http.StatusForbidden, codeForbidden, "the back-office is for the staff: support, finance, admin or root")
 		return
 	}
 	setSessionCookies(w, tokens)

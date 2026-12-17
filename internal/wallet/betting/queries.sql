@@ -269,6 +269,15 @@ FROM wallet.brand_currencies
 WHERE brand_id = sqlc.arg(brand_id)
 ORDER BY currency;
 
+-- One page of the brands with settings after the last one of the page
+-- before, by the primary key.
+-- name: ListBrands :many
+SELECT id, name, domain
+FROM wallet.brands
+WHERE id > sqlc.arg(after_id)
+ORDER BY id
+LIMIT sqlc.arg(page_size);
+
 -- The first settings of a brand, at version 1. No row is inserted when the
 -- brand has settings already: the caller read a version that is gone. A
 -- domain another brand has is an error of the unique index of the domain.
