@@ -37,11 +37,11 @@ answer. What works:
   serves it as `/me`, signs a player up and in by its email, and keeps in Keycloak only an
   opaque login of its `player_id`, which it removes with the player (see
   [Player and PII](#player-and-pii));
-- settlement-service, `internal/settlement`: the results of the feed with their versions,
-  the projection of the accepted bets from `bet.events`, a job per version that settles
-  the bets of a market a page at a time, `BetSettled` through the outbox, a late bet
-  settled on arrival; `bin/dlq` lists a dead-letter topic and sends its messages back
-  (see [Settlement](#settlement));
+- settlement-service, `internal/settlement/{settle,app,store,events}`: the results of the
+  feed with their versions, the projection of the accepted bets from `bet.events`, a job
+  per version that settles the bets of a market a page at a time, `BetSettled` through the
+  outbox, a late bet settled on arrival; `bin/dlq` lists a dead-letter topic and sends its
+  messages back (see [Settlement](#settlement));
 - BFF, `internal/bff`: the REST API of the stage, tokens of Keycloak checked by keys
   held in memory, the table of the rights of the four roles, a limit of requests per
   player in Redis, the catalog from Redis, the calls of `wallet-service` and the tickets
@@ -588,7 +588,7 @@ both with values of its own (see [Soak numbers](#soak-numbers)).
 
 ### settlement-service
 
-The same way again: `Config` in `internal/settlement/config.go`, the defaults of
+The same way again: `Config` in `internal/settlement/service.go`, the defaults of
 `.env.example`, a `Validate()` that names the variable of a broken rule.
 
 ```bash
@@ -2956,7 +2956,11 @@ judges such a file by its modification time and a checkout makes it new.
 | `internal/wallet/ledger/` | The ledger: the seven operations, the balances, their SQL in `queries.sql`, the reconciliation. |
 | `cmd/player/`, `internal/player/` | player-service: `PlayerService`, the sealed fields, the index and the journal, the relay of `player.events`, `/healthz` and `/metrics`; its migrations and how sqlc turns its queries into Go code. |
 | `pkg/pii/` | The encryption, the blind index and the masks of personal data. |
-| `cmd/settlement/`, `internal/settlement/` | settlement-service: the results and their jobs, the projection of the accepted bets, the payout, the relay, `/healthz` and `/metrics`; its migrations and how sqlc turns its queries into Go code. |
+| `cmd/settlement/`, `internal/settlement/` | settlement-service: its configuration, `/healthz` and `/metrics`, the pool and the relay, wired and run; its migrations and how sqlc turns its queries into Go code. |
+| `internal/settlement/settle/` | The domain of the settlement: a result with its version, an accepted bet, the payout, and the events that can never be processed. |
+| `internal/settlement/app/` | The scenarios: a result kept and its job run a page at a time, the projection of the accepted bets, `BetSettled` through the outbox. |
+| `internal/settlement/store/` | The settlement's SQL in `queries.sql` and its rows turned into the domain's types. |
+| `internal/settlement/events/` | The transport: the consumers of `feed.results` and `bet.events`. |
 | `cmd/dlq/` | `bin/dlq`: the list of a dead-letter topic and the replay of its messages. |
 | `internal/wallet/migrations/`, `internal/wallet/sqlc.yaml` | The migrations of the service, and how sqlc turns its queries into Go code. |
 | `cmd/line/`, `internal/line/` | The `line` service: the line in memory and its rules, the reading back of `line.odds`, the consumer of the feed, the pass that suspends and forgets, the catalog in Redis. |
@@ -2977,7 +2981,7 @@ judges such a file by its modification time and a checkout makes it new.
 | `pkg/money/` | The money type. |
 | `pkg/obs/` | Logs, metrics and traces shared by all services, and the watchdog. |
 | `proto/` | The contracts, gRPC services and Kafka events, and the tests of the contracts. |
-| `gen/`, `internal/wallet/ledger/ledgerdb/`, `internal/wallet/store/betdb/`, `internal/settlement/settlementdb/`, `pkg/idem/idemdb/`, `pkg/outbox/outboxdb/`, `pkg/inbox/inboxdb/` | The Go code generated from the contracts and from the SQL queries. Not in the repository: `make proto`, `make test`, `make lint` and `make load` write it. |
+| `gen/`, `internal/wallet/ledger/ledgerdb/`, `internal/wallet/store/betdb/`, `internal/settlement/store/settlementdb/`, `pkg/idem/idemdb/`, `pkg/outbox/outboxdb/`, `pkg/inbox/inboxdb/` | The Go code generated from the contracts and from the SQL queries. Not in the repository: `make proto`, `make test`, `make lint` and `make load` write it. |
 | `buf.yaml`, `buf.gen.yaml` | The lint and breaking rules buf applies to the contracts, and how the Go code is generated. |
 | `deploy/compose/` | The local stand and the configuration of its containers; `postgres/init.sh` creates the roles and the schemas of the services, `pgbouncer/` holds the aliases and their limits, `kafka/topics.sh` declares the topics, `redis/` holds the limits and the users of Redis. |
 | `infra/` | Terraform: the full stand in kind. |
