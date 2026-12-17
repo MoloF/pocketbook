@@ -61,8 +61,8 @@ func TestConfigFromEnv(t *testing.T) {
 		{name: "no key of the index", environ: theSecrets[:2], wantInErr: `"PLAYER_BLIND_INDEX_KEY" should not be empty`},
 		{name: "a short master key", environ: with("PLAYER_MASTER_KEY=short"), wantInErr: "PLAYER_MASTER_KEY: must be 32 bytes at least"},
 		{name: "the same key twice", environ: with("PLAYER_BLIND_INDEX_KEY=" + masterOfTest), wantInErr: "must differ"},
-		// T-0015: the calls and the three connections of the outbox and of a
-		// scrape fit into the pool, or the service does not start.
+		// The calls and the outbox's and a scrape's three connections fit
+		// into the pool, or the service does not start.
 		{name: "calls that do not fit into the pool", environ: with("PLAYER_MAX_IN_FLIGHT=3"), wantInErr: "3 calls and 3 connections of the outbox and of a scrape do not fit into a pool of 5"},
 		{name: "a pool too small for the outbox", environ: with("PLAYER_POSTGRES_POOL_MAX_CONNS=3", "PLAYER_MAX_IN_FLIGHT=1"), wantInErr: "do not fit into a pool of 3"},
 		{name: "no calls at all", environ: with("PLAYER_MAX_IN_FLIGHT=0"), wantInErr: "PLAYER_MAX_IN_FLIGHT: must be at least 1"},
@@ -98,7 +98,7 @@ func TestConfigFromEnv(t *testing.T) {
 
 // The defaults in the code are the values .env.example writes down, and the
 // file sets every variable of the service.
-func TestDefaultsAreTheValuesOfEnvExample(t *testing.T) {
+func TestConfigFromEnv_envExample(t *testing.T) {
 	data, err := os.ReadFile("../../.env.example")
 	if err != nil {
 		t.Fatal(err)

@@ -1,5 +1,5 @@
-// Command player runs player-service, the one place of the personal data of
-// the players.
+// Command player runs player-service, the one place that keeps the players'
+// personal data.
 package main
 
 import (
