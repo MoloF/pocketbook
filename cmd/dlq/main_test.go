@@ -40,7 +40,6 @@ const (
 	// waitTimeout is how long a test waits for one thing to happen; a new
 	// group needs a rebalance first.
 	waitTimeout = 45 * time.Second
-	pollEvery   = 100 * time.Millisecond
 )
 
 var theStand *standtest.Stand
@@ -199,18 +198,6 @@ func recorded(ctx context.Context, t *testing.T, pool *pgxpool.Pool, consumer st
 	return n
 }
 
-// eventually polls the condition until it holds or the wait runs out.
-func eventually(t *testing.T, what string, condition func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(waitTimeout)
-	for !condition() {
-		if time.Now().After(deadline) {
-			t.Fatalf("waited %s for %s", waitTimeout, what)
-		}
-		time.Sleep(pollEvery)
-	}
-}
-
 func recordsIn(ctx context.Context, t *testing.T, topic string) int64 {
 	t.Helper()
 	client, err := kgo.NewClient(kgo.SeedBrokers(theStand.KafkaBrokers(t)...))
@@ -253,15 +240,6 @@ func readTopic(ctx context.Context, t *testing.T, topic string, want int) []*kgo
 	return records
 }
 
-func header(record *kgo.Record, name string) string {
-	for _, h := range record.Headers {
-		if h.Key == name {
-			return string(h.Value)
-		}
-	}
-	return ""
-}
-
 // AC-06 (RM-0009): a message one group could not process goes to the
 // dead-letter topic; `dlq replay` sends it back with its key and its
 // headers. The group it failed in applies it once, now that the cause is
@@ -272,11 +250,7 @@ func TestReplayIsAppliedOnceByTheGroupThatFailed(t *testing.T) {
 	theStand.CreateTopic(ctx, t, topic+kafkax.DLQSuffix, 2)
 	brokers := strings.Join(theStand.KafkaBrokers(t), ",")
 
-	pool, err := pgxpool.New(ctx, theStand.NewDatabase(ctx, t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
+	pool := theStand.NewPool(ctx, t, 10)
 
 	failed, other := uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String()
 	producer, err := kafkax.NewProducer(kafkax.ProducerConfig{Brokers: theStand.KafkaBrokers(t)})
@@ -302,7 +276,7 @@ func TestReplayIsAppliedOnceByTheGroupThatFailed(t *testing.T) {
 	a := startGroup(ctx, t, pool, topic, topic+"-a")
 	a.broken.Store(failed)
 	b := startGroup(ctx, t, pool, topic, topic+"-b")
-	eventually(t, "group a to dead-letter one event and process the other, group b to process both", func() bool {
+	standtest.Eventually(t, waitTimeout, "group a to dead-letter one event and process the other, group b to process both", func() bool {
 		return recordsIn(ctx, t, topic+kafkax.DLQSuffix) == 1 &&
 			recorded(ctx, t, pool, a.name) == 1 && recorded(ctx, t, pool, b.name) == 2
 	})
@@ -331,7 +305,7 @@ func TestReplayIsAppliedOnceByTheGroupThatFailed(t *testing.T) {
 	}
 
 	duplicatesOfB := b.inbox.Collectors()[0]
-	eventually(t, "group a to apply the replayed event and group b to drop its copy", func() bool {
+	standtest.Eventually(t, waitTimeout, "group a to apply the replayed event and group b to drop its copy", func() bool {
 		return recorded(ctx, t, pool, a.name) == 2 && testutil.ToFloat64(duplicatesOfB) == 1
 	})
 
@@ -365,7 +339,7 @@ func TestReplayIsAppliedOnceByTheGroupThatFailed(t *testing.T) {
 			if err := proto.Unmarshal(record.Value, &e); err != nil || e.GetValue() != failed {
 				continue
 			}
-			if header(record, kafkax.HeaderDLQReplayedFrom) == "" {
+			if kafkax.Header(record, kafkax.HeaderDLQReplayedFrom) == "" {
 				original = record
 			} else {
 				replayed = record
@@ -379,11 +353,11 @@ func TestReplayIsAppliedOnceByTheGroupThatFailed(t *testing.T) {
 				replayed.Key, replayed.Partition, original.Key, original.Partition)
 		}
 		for _, name := range []string{kafkax.HeaderEventType, kafkax.HeaderTraceParent} {
-			if header(replayed, name) != header(original, name) {
-				t.Errorf("header %s of the copy = %q, want %q", name, header(replayed, name), header(original, name))
+			if kafkax.Header(replayed, name) != kafkax.Header(original, name) {
+				t.Errorf("header %s of the copy = %q, want %q", name, kafkax.Header(replayed, name), kafkax.Header(original, name))
 			}
 		}
-		if got, want := header(replayed, kafkax.HeaderDLQReplayedFrom), topic+kafkax.DLQSuffix+"/"; !strings.HasPrefix(got, want) {
+		if got, want := kafkax.Header(replayed, kafkax.HeaderDLQReplayedFrom), topic+kafkax.DLQSuffix+"/"; !strings.HasPrefix(got, want) {
 			t.Errorf("dlq-replayed-from = %q, want it to start with %q", got, want)
 		}
 		for _, h := range replayed.Headers {
