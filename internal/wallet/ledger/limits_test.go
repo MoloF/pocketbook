@@ -28,7 +28,7 @@ const inFailedTransaction = "25P02"
 
 // Every operation moves the smallest unit and the largest amount exactly:
 // no digit is lost at either end of the column.
-func TestOperationsAtTheEndsOfTheColumn(t *testing.T) {
+func TestOperation_columnEnds(t *testing.T) {
 	p := newPlayer(t, 2)
 	small, large, again := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 
@@ -62,11 +62,10 @@ func TestOperationsAtTheEndsOfTheColumn(t *testing.T) {
 }
 
 // A balance that would pass the largest amount of the column: the amounts
-// are not checked against the range (DEC-100072), the column refuses the
-// sum. That is a failed command, not a refusal of the ledger: the
+// are not checked against the range, the column refuses the sum. That is a failed command, not a refusal of the ledger: the
 // transaction is aborted, and when it is rolled back nothing of the call is
 // left.
-func TestBalanceBeyondTheColumnFailsTheCall(t *testing.T) {
+func TestApply_beyondColumn(t *testing.T) {
 	p := newPlayer(t, 2)
 	bet := uuid.Must(uuid.NewV7())
 	p.do(p.deposit(largestAmount, "the largest"))
@@ -120,7 +119,7 @@ func TestBalanceBeyondTheColumnFailsTheCall(t *testing.T) {
 // are two currencies with balances of their own: the money of one does not
 // cover a hold in the other. A code that is too long is refused before the
 // first query, and the transaction of the caller goes on.
-func TestCurrencyCodesAreTakenAsWritten(t *testing.T) {
+func TestCheckPlayer_currencyAsWritten(t *testing.T) {
 	p := newPlayer(t, 2)
 	p.do(p.deposit("100", "top-up in EUR"))
 
@@ -186,7 +185,7 @@ func TestCurrencyCodesAreTakenAsWritten(t *testing.T) {
 // the caller. So the ledger has to refuse such a key itself, before the
 // first query, the way it refuses a key that is not text: a refused argument
 // leaves the transaction usable.
-func TestKeyTheIndexCannotHoldIsRefusedFirst(t *testing.T) {
+func TestMaxDepositKeyLength_index(t *testing.T) {
 	p := newPlayer(t, 2)
 
 	// 4000 hexadecimal digits that do not repeat: PostgreSQL compresses a
@@ -218,14 +217,13 @@ func TestKeyTheIndexCannotHoldIsRefusedFirst(t *testing.T) {
 	p.wantInvariants()
 }
 
-// The order of the versions of a result is not the ledger's to keep
-// (DEC-100089): a bet is settled once by one version, and that is all the
-// ledger knows about versions. A resettlement by a version older than the
+// Result versions' order is not the ledger's to keep: a bet is settled
+// once per version, and that is all the ledger knows about versions. A resettlement by a version older than the
 // last one applied, or older than the first settlement itself, is made like
 // any other: it moves the difference to what the bet has paid. The module
 // that calls the ledger drops a late version before it gets here; this test
 // pins what happens when it does not, so that a change of it is seen.
-func TestResettlementByAnOlderVersionIsMade(t *testing.T) {
+func TestResettle_olderVersion(t *testing.T) {
 	p := newPlayer(t, 2)
 	bet := uuid.Must(uuid.NewV7())
 	p.do(p.deposit("100", "hundred"))

@@ -140,10 +140,10 @@ func (tl tally) wantNoFailures(t *testing.T) {
 	}
 }
 
-// AC-02 of stage 3: a thousand holds at once on an account with money for a
-// hundred give exactly a hundred holds. The other nine hundred are refused
+// A thousand holds at once on an account with money for a hundred give
+// exactly a hundred holds. The other nine hundred are refused
 // for want of money, not failed by the database.
-func TestThousandParallelHolds(t *testing.T) {
+func TestReserve_thousandAtOnce(t *testing.T) {
 	const (
 		holds    = 1000
 		moneyFor = 100
@@ -187,11 +187,11 @@ func TestThousandParallelHolds(t *testing.T) {
 	p.wantInvariants()
 }
 
-// The concurrent half of AC-03: fifty calls with one key at once make one
-// operation, and each of the fifty gets it back. The call that inserts the
+// The concurrent half of TestEarlier_sameKey: fifty calls with one key at
+// once make one operation, and each of the fifty gets it back. The call that inserts the
 // operation is new; for the other forty-nine the insert runs into the
 // unique key, and that is how they learn they are repeats.
-func TestRepeatWithSameKeyAtOnce(t *testing.T) {
+func TestInsertOperation_sameKeyAtOnce(t *testing.T) {
 	const calls = 50
 	won := uuid.Must(uuid.NewV7())
 
@@ -271,7 +271,7 @@ func TestRepeatWithSameKeyAtOnce(t *testing.T) {
 // in common, so only the unique key stands between them. One deposit is
 // made; the others find the key taken by another operation and are refused,
 // without an error of the database and with their transactions intact.
-func TestOneKeyForManyPlayersAtOnce(t *testing.T) {
+func TestDeposit_oneKeyManyPlayers(t *testing.T) {
 	const players = 50
 	first := newPlayer(t, parallelConns)
 
@@ -307,7 +307,7 @@ func TestOneKeyForManyPlayersAtOnce(t *testing.T) {
 // there first and makes its operation, its own repeats get that operation
 // back, and the other kinds are refused. The hold account has the money of
 // a second bet, so an empty account is not what stops them.
-func TestHoldIsClosedOnceAtOnce(t *testing.T) {
+func TestErrHoldClosed_atOnce(t *testing.T) {
 	const each = 15
 	p := newPlayer(t, parallelConns)
 	betID := uuid.Must(uuid.NewV7())
@@ -357,7 +357,7 @@ func TestHoldIsClosedOnceAtOnce(t *testing.T) {
 // the bet has paid and moves the difference, so two of them must not read
 // the same sum. Whatever order they end up in, the bet has paid exactly the
 // payout of the one that came last.
-func TestResettlementsAtOnceLeaveOnePayout(t *testing.T) {
+func TestResettle_onePayoutAtOnce(t *testing.T) {
 	const versions = 40
 	p := newPlayer(t, parallelConns)
 	betID := uuid.Must(uuid.NewV7())
@@ -396,7 +396,7 @@ func TestResettlementsAtOnceLeaveOnePayout(t *testing.T) {
 // so no two of them wait for each other. Locked in the order of the
 // transfer, they would: PostgreSQL finds the deadlock within a second and
 // aborts one of the two with 40P01.
-func TestHoldsAndReleasesDoNotDeadlock(t *testing.T) {
+func TestLockAccounts_noDeadlock(t *testing.T) {
 	const (
 		goroutines = 50
 		rounds     = 10

@@ -288,7 +288,7 @@ func (p *player) wantInvariants() {
 
 // The arguments are checked before the first query, so these calls need no
 // transaction at all.
-func TestOperationsRejectBadArguments(t *testing.T) {
+func TestOperation_badArguments(t *testing.T) {
 	good := &player{t: t, ctx: context.Background(), brandID: uuid.Must(uuid.NewV7()), playerID: uuid.Must(uuid.NewV7()), currency: "EUR"}
 	betID := uuid.Must(uuid.NewV7())
 
@@ -368,9 +368,9 @@ func TestOperationsRejectBadArguments(t *testing.T) {
 	}
 }
 
-// Deposit, Reserve and Release move money the way the table of MEC-LEDGER
+// Deposit, Reserve and Release move money as the package doc's table
 // says. The three operations of a settlement are in settlement_test.go.
-func TestDepositHoldAndReleaseMoveMoney(t *testing.T) {
+func TestDeposit_holdAndRelease(t *testing.T) {
 	p := newPlayer(t, 2)
 	betID := uuid.Must(uuid.NewV7())
 
@@ -400,7 +400,7 @@ func TestDepositHoldAndReleaseMoveMoney(t *testing.T) {
 	}
 }
 
-func TestInsufficientFunds(t *testing.T) {
+func TestErrInsufficientFunds(t *testing.T) {
 	p := newPlayer(t, 2)
 	p.do(p.deposit("10", "ten"))
 	stranger := p.another()
@@ -425,7 +425,7 @@ func TestInsufficientFunds(t *testing.T) {
 // A refusal is an answer, not a failure: the caller goes on in the same
 // transaction and commits it. And the refusal is not stored: the same hold
 // succeeds once the money is there.
-func TestRefusalLeavesTransactionUsable(t *testing.T) {
+func TestIsRefusal_leavesTxUsable(t *testing.T) {
 	p := newPlayer(t, 2)
 	betID, settledBet := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	p.do(p.deposit("3", "three"))
@@ -471,7 +471,7 @@ func TestRefusalLeavesTransactionUsable(t *testing.T) {
 // aborts the transaction of the caller. The test shows both halves: the
 // database does refuse the text, and after the ledger refused it the
 // transaction goes on and commits.
-func TestTextTheDatabaseCannotStoreIsRefusedFirst(t *testing.T) {
+func TestStorable_refusedFirst(t *testing.T) {
 	p := newPlayer(t, 2)
 
 	texts := []struct {
@@ -513,7 +513,7 @@ func TestTextTheDatabaseCannotStoreIsRefusedFirst(t *testing.T) {
 // before the first query: the transaction of the caller goes on, and nothing
 // of the refused call is written. The length is counted in bytes, not in
 // characters.
-func TestDepositKeyAtItsLimit(t *testing.T) {
+func TestDeposit_keyAtLimit(t *testing.T) {
 	p := newPlayer(t, 2)
 
 	// Text that does not compress, the worst a key can be for the index.
@@ -571,10 +571,10 @@ func TestDepositKeyAtItsLimit(t *testing.T) {
 	p.wantInvariants()
 }
 
-// AC-03 of stage 3: a repeat with the same idempotency key returns the first
-// result and creates no entries, for each of the six operations. The
-// concurrent half of the criterion is in concurrency_test.go.
-func TestRepeatWithSameKey(t *testing.T) {
+// A repeat with the same idempotency key returns the first result and
+// creates no entries, for each of the six operations. The concurrent half
+// is TestInsertOperation_sameKeyAtOnce.
+func TestEarlier_sameKey(t *testing.T) {
 	p := newPlayer(t, 2)
 	released, lost, won := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 
@@ -611,7 +611,7 @@ func TestRepeatWithSameKey(t *testing.T) {
 // The hold and the release of one bet both have the bet as their key, and
 // they are two operations: the stored key starts with the kind. A key that
 // comes back with another amount or another account is refused.
-func TestKeysOfHoldAndReleaseDoNotCollide(t *testing.T) {
+func TestErrKeyReused_holdAndRelease(t *testing.T) {
 	p := newPlayer(t, 2)
 	other := p.another()
 	usdt := p.in("USDT")
@@ -665,7 +665,7 @@ func TestKeysOfHoldAndReleaseDoNotCollide(t *testing.T) {
 // and in the currency of the hold. The hold account is one for all the bets
 // of a player in a currency: without this check a wrong call would take the
 // money of the other bets, which the account does have here.
-func TestOnlyWhatWasHeldIsReleasedOrSettled(t *testing.T) {
+func TestCheckHeld(t *testing.T) {
 	p := newPlayer(t, 2)
 	other, usd := p.another(), p.in("USD")
 	betID, neverHeld := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
@@ -717,7 +717,7 @@ func TestOnlyWhatWasHeldIsReleasedOrSettled(t *testing.T) {
 // A player has a balance in every currency, and the balances do not touch
 // each other: whatever happens in EUR, to the player and to the house, the
 // accounts in USD and in USDT stay as they were. Nothing is converted.
-func TestCurrenciesAreIndependent(t *testing.T) {
+func TestParty_currenciesApart(t *testing.T) {
 	eur := newPlayer(t, 2)
 	usd, usdt := eur.in("USD"), eur.in("USDT")
 	usdBet := uuid.Must(uuid.NewV7())
@@ -784,7 +784,7 @@ func TestCurrenciesAreIndependent(t *testing.T) {
 // the currency is refused and leaves no row behind, even when the caller
 // commits after the refusal: a balance that was never touched reads as zero
 // because it has no accounts, not because it has empty ones.
-func TestBalanceInANewCurrencyAppearsWithMoney(t *testing.T) {
+func TestBalances_newCurrency(t *testing.T) {
 	eur := newPlayer(t, 2)
 	usdt := eur.in("USDT")
 	betID := uuid.Must(uuid.NewV7())

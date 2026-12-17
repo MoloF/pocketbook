@@ -22,10 +22,9 @@ import (
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
-// The entries of a player (DEC-100169): the operations a screen reads, with
-// the entries on the cash, the hold and the debt of the player, never the
-// house, and a page that reads no more of the history of the player than
-// the page holds.
+// A player's entries as a screen reads them: operations with their entries
+// on the player's cash, hold and debt, never the house's, and a page that
+// reads no more of the player's history than the page holds.
 
 // deposit puts the amount on the cash of the player in USD, a deposit of
 // its own.
@@ -56,7 +55,7 @@ func mustParse(t *testing.T, s string) money.Amount {
 // of the brand, and Operations refuses it, as it refuses the zero UUID. The
 // operations of a player carry its entries alone, none on an account of the
 // house.
-func TestOperationsAreThoseOfAPlayer(t *testing.T) {
+func TestOperations_playerEntriesOnly(t *testing.T) {
 	ctx := testContext(t)
 	pool := newDatabase(ctx, t, 2)
 	brand, player := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
@@ -106,9 +105,9 @@ func TestOperationsAreThoseOfAPlayer(t *testing.T) {
 // paramPattern is a parameter of a query of sqlc.
 var paramPattern = regexp.MustCompile(`sqlc\.n?arg\((\w+)\)`)
 
-// queryOf returns the query of queries.sql by its name, with its parameters
-// numbered in the order they first come, as sqlc numbers them, and the
-// values of args in that order, by the names of the parameters.
+// queryOf returns a queries.sql query by its name, its parameters numbered
+// in order of first use as sqlc numbers them, and args' values in that
+// order, by parameter name.
 func queryOf(t *testing.T, name string, args map[string]any) (string, []any) {
 	t.Helper()
 	data, err := os.ReadFile(queriesFile)
@@ -176,17 +175,17 @@ func entriesRead(ctx context.Context, t *testing.T, pool *pgxpool.Pool, query st
 	return read, root.Rows
 }
 
-// A page of the operations of a player with a long history reads the
-// entries of each of its accounts up to the size of the page from their
-// index, not the whole history: 3000 operations on two accounts, and 5000
-// operations of another player of the brand after them, a page of 21. It
+// A page of a long-standing player's operations reads each account's
+// entries from their index up to the page size, not the whole history:
+// 3000 operations on two accounts, then 5000 of another player in the
+// brand, and a page of 21. It
 // reads at most 2 × 21 entries and 21 operations, the first page and the
 // one after it alike. The query the listing replaced, which sorts the
 // history of the player or walks the operations of the brand backwards,
 // reads thousands, and the same measure says so: it is a measure that can
 // fail. The pages are the newest operations of the player, in order, none
 // twice.
-func TestAPageOfAPlayerReadsNoMoreThanThePage(t *testing.T) {
+func TestListOperations_readsOnlyThePage(t *testing.T) {
 	ctx := testContext(t)
 	pool := newDatabase(ctx, t, 2)
 	brand, player := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
@@ -353,16 +352,15 @@ func operationKinds(t *testing.T) []string {
 	return kinds
 }
 
-// The page of the operations of a player (ListPlayerOperations) takes the
-// newest entries of each account of the player and counts an operation
-// once: it holds as long as an operation writes one entry at the most on
-// each account of a player. Every operation of the ledger is made here, each
+// A player's page (ListPlayerOperations) takes the newest entries of each
+// of the player's accounts and counts an operation once: it holds as long
+// as an operation writes at most one entry on each player account. Every operation of the ledger is made here, each
 // way it moves money (a win, a loss, a release, a resettlement up, down and
 // into the debt, a void, a settlement by hand first and again), and none
 // writes two entries on one account of the player. Every kind of operation
 // ledger.go declares has to be among them: a new operation fails this test
 // until it is made here too, so that it cannot break the page in silence.
-func TestAnOperationWritesOneEntryAnAccountOfAPlayer(t *testing.T) {
+func TestOperations_oneEntryPerAccount(t *testing.T) {
 	ctx := testContext(t)
 	pool := newDatabase(ctx, t, 2)
 	brand, player := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())

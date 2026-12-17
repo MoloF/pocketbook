@@ -151,13 +151,37 @@ func (c *pendingCall) end(t *testing.T) (Operation, error) {
 	return op, err
 }
 
+// behindAnswer is what the second call of a behindCase must get, and what
+// the player holds once both transactions have ended.
+type behindAnswer struct {
+	// refusal is the ledger's error; nil: the call is accepted.
+	refusal error
+	// repeated: the call gets the first call's operation back.
+	repeated         bool
+	cash, hold, debt string
+}
+
+// behindCase is two calls about the same money or the same key, the second
+// made while the first's transaction is still open.
+type behindCase struct {
+	name   string
+	before func(p *player)
+	first  func(p *player) call
+	second func(p *player) call
+	// free: the second call needs no lock the first one holds and answers
+	// while the first transaction is still open.
+	free bool
+	// What the second call gets when the first transaction commits, and
+	// when it is rolled back.
+	afterCommit, afterRollback behindAnswer
+}
+
 // Two calls about the same money or the same key, the second made while the
-// transaction of the first is still open. Every case runs twice: the first
-// transaction commits, and the first transaction is rolled back. A call
-// whose first attempt was rolled back must be a new operation; a call behind
-// a committed one must answer as a repeat or with the refusal the committed
-// operation calls for.
-func TestCallBehindOneThatHasNotCommitted(t *testing.T) {
+// first's transaction is still open. Every case runs twice: the first
+// transaction commits, and it is rolled back. A call whose first attempt was
+// rolled back must be a new operation; a call behind a committed one must
+// answer as a repeat or with the refusal the committed operation calls for.
+func TestLockAccounts_behindUncommitted(t *testing.T) {
 	bet, other, spare := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 
 	// 100 in cash, and a hold account that exists: a call that has to wait
@@ -189,59 +213,38 @@ func TestCallBehindOneThatHasNotCommitted(t *testing.T) {
 		p.do(p.hold(other, "115"))
 	}
 
-	// answer is what the second call must get, and what the player holds
-	// when both transactions have ended.
-	type answer struct {
-		// refusal is the error of the ledger; nil: the call is accepted.
-		refusal error
-		// repeated: the call gets the operation of the first call back.
-		repeated         bool
-		cash, hold, debt string
-	}
-
-	tests := []struct {
-		name   string
-		before func(p *player)
-		first  func(p *player) call
-		second func(p *player) call
-		// free: the second call needs no lock the first one holds and
-		// answers while the first transaction is still open.
-		free bool
-		// What the second call gets when the first transaction commits,
-		// and when it is rolled back.
-		afterCommit, afterRollback answer
-	}{
+	tests := []behindCase{
 		{
 			name:          "the same deposit",
 			before:        func(p *player) { p.do(p.deposit("5", "another key")) },
 			first:         func(p *player) call { return p.deposit("30", "one key") },
 			second:        func(p *player) call { return p.deposit("30", "one key") },
-			afterCommit:   answer{repeated: true, cash: "35", hold: "0", debt: "0"},
-			afterRollback: answer{cash: "35", hold: "0", debt: "0"},
+			afterCommit:   behindAnswer{repeated: true, cash: "35", hold: "0", debt: "0"},
+			afterRollback: behindAnswer{cash: "35", hold: "0", debt: "0"},
 		},
 		{
 			name:          "a deposit with the key of the first and another amount",
 			before:        func(p *player) { p.do(p.deposit("5", "another key")) },
 			first:         func(p *player) call { return p.deposit("30", "one key") },
 			second:        func(p *player) call { return p.deposit("31", "one key") },
-			afterCommit:   answer{refusal: ErrKeyReused, cash: "35", hold: "0", debt: "0"},
-			afterRollback: answer{cash: "36", hold: "0", debt: "0"},
+			afterCommit:   behindAnswer{refusal: ErrKeyReused, cash: "35", hold: "0", debt: "0"},
+			afterRollback: behindAnswer{cash: "36", hold: "0", debt: "0"},
 		},
 		{
 			name:          "the same hold",
 			before:        funded,
 			first:         func(p *player) call { return p.hold(bet, "30") },
 			second:        func(p *player) call { return p.hold(bet, "30") },
-			afterCommit:   answer{repeated: true, cash: "70", hold: "31", debt: "0"},
-			afterRollback: answer{cash: "70", hold: "31", debt: "0"},
+			afterCommit:   behindAnswer{repeated: true, cash: "70", hold: "31", debt: "0"},
+			afterRollback: behindAnswer{cash: "70", hold: "31", debt: "0"},
 		},
 		{
 			name:          "a hold of all the cash behind a hold of all the cash",
 			before:        funded,
 			first:         func(p *player) call { return p.hold(bet, "100") },
 			second:        func(p *player) call { return p.hold(other, "100") },
-			afterCommit:   answer{refusal: ErrInsufficientFunds, cash: "0", hold: "101", debt: "0"},
-			afterRollback: answer{cash: "0", hold: "101", debt: "0"},
+			afterCommit:   behindAnswer{refusal: ErrInsufficientFunds, cash: "0", hold: "101", debt: "0"},
+			afterRollback: behindAnswer{cash: "0", hold: "101", debt: "0"},
 		},
 		{
 			// The hold account does not exist yet: the first call creates
@@ -250,64 +253,64 @@ func TestCallBehindOneThatHasNotCommitted(t *testing.T) {
 			before:        func(p *player) { p.do(p.deposit("100", "hundred")) },
 			first:         func(p *player) call { return p.hold(bet, "30") },
 			second:        func(p *player) call { return p.hold(other, "30") },
-			afterCommit:   answer{cash: "40", hold: "60", debt: "0"},
-			afterRollback: answer{cash: "70", hold: "30", debt: "0"},
+			afterCommit:   behindAnswer{cash: "40", hold: "60", debt: "0"},
+			afterRollback: behindAnswer{cash: "70", hold: "30", debt: "0"},
 		},
 		{
 			name:          "a hold behind a deposit",
 			before:        func(p *player) { p.do(p.deposit("6", "six")); p.do(p.hold(spare, "1")) },
 			first:         func(p *player) call { return p.deposit("100", "hundred") },
 			second:        func(p *player) call { return p.hold(bet, "50") },
-			afterCommit:   answer{cash: "55", hold: "51", debt: "0"},
-			afterRollback: answer{refusal: ErrInsufficientFunds, cash: "5", hold: "1", debt: "0"},
+			afterCommit:   behindAnswer{cash: "55", hold: "51", debt: "0"},
+			afterRollback: behindAnswer{refusal: ErrInsufficientFunds, cash: "5", hold: "1", debt: "0"},
 		},
 		{
 			name:          "a deposit behind a hold",
 			before:        funded,
 			first:         func(p *player) call { return p.hold(bet, "30") },
 			second:        func(p *player) call { return p.deposit("10", "ten") },
-			afterCommit:   answer{cash: "80", hold: "31", debt: "0"},
-			afterRollback: answer{cash: "110", hold: "1", debt: "0"},
+			afterCommit:   behindAnswer{cash: "80", hold: "31", debt: "0"},
+			afterRollback: behindAnswer{cash: "110", hold: "1", debt: "0"},
 		},
 		{
 			name:          "the same release",
 			before:        held,
 			first:         func(p *player) call { return p.release(bet, "10") },
 			second:        func(p *player) call { return p.release(bet, "10") },
-			afterCommit:   answer{repeated: true, cash: "90", hold: "10", debt: "0"},
-			afterRollback: answer{cash: "90", hold: "10", debt: "0"},
+			afterCommit:   behindAnswer{repeated: true, cash: "90", hold: "10", debt: "0"},
+			afterRollback: behindAnswer{cash: "90", hold: "10", debt: "0"},
 		},
 		{
 			name:          "a loss behind a release",
 			before:        held,
 			first:         func(p *player) call { return p.release(bet, "10") },
 			second:        func(p *player) call { return p.lose(bet, 1, "10") },
-			afterCommit:   answer{refusal: ErrHoldClosed, cash: "90", hold: "10", debt: "0"},
-			afterRollback: answer{cash: "80", hold: "10", debt: "0"},
+			afterCommit:   behindAnswer{refusal: ErrHoldClosed, cash: "90", hold: "10", debt: "0"},
+			afterRollback: behindAnswer{cash: "80", hold: "10", debt: "0"},
 		},
 		{
 			name:          "a release behind a win",
 			before:        held,
 			first:         func(p *player) call { return p.win(bet, 1, "10", "25") },
 			second:        func(p *player) call { return p.release(bet, "10") },
-			afterCommit:   answer{refusal: ErrHoldClosed, cash: "105", hold: "10", debt: "0"},
-			afterRollback: answer{cash: "90", hold: "10", debt: "0"},
+			afterCommit:   behindAnswer{refusal: ErrHoldClosed, cash: "105", hold: "10", debt: "0"},
+			afterRollback: behindAnswer{cash: "90", hold: "10", debt: "0"},
 		},
 		{
 			name:          "the same loss",
 			before:        held,
 			first:         func(p *player) call { return p.lose(bet, 1, "10") },
 			second:        func(p *player) call { return p.lose(bet, 1, "10") },
-			afterCommit:   answer{repeated: true, cash: "80", hold: "10", debt: "0"},
-			afterRollback: answer{cash: "80", hold: "10", debt: "0"},
+			afterCommit:   behindAnswer{repeated: true, cash: "80", hold: "10", debt: "0"},
+			afterRollback: behindAnswer{cash: "80", hold: "10", debt: "0"},
 		},
 		{
 			name:          "a win behind a loss by the same version",
 			before:        held,
 			first:         func(p *player) call { return p.lose(bet, 1, "10") },
 			second:        func(p *player) call { return p.win(bet, 1, "10", "25") },
-			afterCommit:   answer{refusal: ErrKeyReused, cash: "80", hold: "10", debt: "0"},
-			afterRollback: answer{cash: "105", hold: "10", debt: "0"},
+			afterCommit:   behindAnswer{refusal: ErrKeyReused, cash: "80", hold: "10", debt: "0"},
+			afterRollback: behindAnswer{cash: "105", hold: "10", debt: "0"},
 		},
 		{
 			// Another key, so only the index that lets a bet leave the
@@ -316,24 +319,24 @@ func TestCallBehindOneThatHasNotCommitted(t *testing.T) {
 			before:        held,
 			first:         func(p *player) call { return p.lose(bet, 1, "10") },
 			second:        func(p *player) call { return p.win(bet, 2, "10", "25") },
-			afterCommit:   answer{refusal: ErrHoldClosed, cash: "80", hold: "10", debt: "0"},
-			afterRollback: answer{cash: "105", hold: "10", debt: "0"},
+			afterCommit:   behindAnswer{refusal: ErrHoldClosed, cash: "80", hold: "10", debt: "0"},
+			afterRollback: behindAnswer{cash: "105", hold: "10", debt: "0"},
 		},
 		{
 			name:          "the same win",
 			before:        held,
 			first:         func(p *player) call { return p.win(bet, 1, "10", "25") },
 			second:        func(p *player) call { return p.win(bet, 1, "10", "25") },
-			afterCommit:   answer{repeated: true, cash: "105", hold: "10", debt: "0"},
-			afterRollback: answer{cash: "105", hold: "10", debt: "0"},
+			afterCommit:   behindAnswer{repeated: true, cash: "105", hold: "10", debt: "0"},
+			afterRollback: behindAnswer{cash: "105", hold: "10", debt: "0"},
 		},
 		{
 			name:          "a win by the same version with another payout",
 			before:        held,
 			first:         func(p *player) call { return p.win(bet, 1, "10", "25") },
 			second:        func(p *player) call { return p.win(bet, 1, "10", "30") },
-			afterCommit:   answer{refusal: ErrKeyReused, cash: "105", hold: "10", debt: "0"},
-			afterRollback: answer{cash: "110", hold: "10", debt: "0"},
+			afterCommit:   behindAnswer{refusal: ErrKeyReused, cash: "105", hold: "10", debt: "0"},
+			afterRollback: behindAnswer{cash: "110", hold: "10", debt: "0"},
 		},
 		{
 			// The resettlement waits for the cash the win has locked, and
@@ -342,57 +345,57 @@ func TestCallBehindOneThatHasNotCommitted(t *testing.T) {
 			before:        held,
 			first:         func(p *player) call { return p.win(bet, 1, "10", "25") },
 			second:        func(p *player) call { return p.resettle(bet, 2, "40") },
-			afterCommit:   answer{cash: "120", hold: "10", debt: "0"},
-			afterRollback: answer{refusal: ErrNotSettled, cash: "80", hold: "20", debt: "0"},
+			afterCommit:   behindAnswer{cash: "120", hold: "10", debt: "0"},
+			afterRollback: behindAnswer{refusal: ErrNotSettled, cash: "80", hold: "20", debt: "0"},
 		},
 		{
-			// Every operation locks the cash and the hold of the player
-			// (MEC-LEDGER, «Версия баланса»): the resettlement waits for
-			// the loss it corrects, and then reads it.
+			// Every operation locks the player's cash and hold: the
+			// resettlement waits for the loss it corrects, and then reads
+			// it.
 			name:          "a resettlement behind the loss it corrects",
 			before:        held,
 			first:         func(p *player) call { return p.lose(bet, 1, "10") },
 			second:        func(p *player) call { return p.resettle(bet, 2, "5") },
-			afterCommit:   answer{cash: "85", hold: "10", debt: "0"},
-			afterRollback: answer{refusal: ErrNotSettled, cash: "80", hold: "20", debt: "0"},
+			afterCommit:   behindAnswer{cash: "85", hold: "10", debt: "0"},
+			afterRollback: behindAnswer{refusal: ErrNotSettled, cash: "80", hold: "20", debt: "0"},
 		},
 		{
 			// A loss moves only the hold and a deposit only the cash, and
-			// each still locks both (MEC-LEDGER, «Версия баланса»): the
-			// balance is the two, and two operations that read one version
-			// of it would give two BalanceChanged of one version.
+			// each still locks both: the balance is the two, and two
+			// operations that read one version of it would give two
+			// BalanceChanged of one version.
 			name:          "a deposit behind a loss",
 			before:        held,
 			first:         func(p *player) call { return p.lose(bet, 1, "10") },
 			second:        func(p *player) call { return p.deposit("10", "late") },
-			afterCommit:   answer{cash: "90", hold: "10", debt: "0"},
-			afterRollback: answer{cash: "90", hold: "20", debt: "0"},
+			afterCommit:   behindAnswer{cash: "90", hold: "10", debt: "0"},
+			afterRollback: behindAnswer{cash: "90", hold: "20", debt: "0"},
 		},
 		{
 			name:          "a loss behind a deposit",
 			before:        held,
 			first:         func(p *player) call { return p.deposit("10", "late") },
 			second:        func(p *player) call { return p.lose(bet, 1, "10") },
-			afterCommit:   answer{cash: "90", hold: "10", debt: "0"},
-			afterRollback: answer{cash: "80", hold: "10", debt: "0"},
+			afterCommit:   behindAnswer{cash: "90", hold: "10", debt: "0"},
+			afterRollback: behindAnswer{cash: "80", hold: "10", debt: "0"},
 		},
 		{
 			name:          "the same resettlement",
 			before:        won,
 			first:         func(p *player) call { return p.resettle(bet, 2, "40") },
 			second:        func(p *player) call { return p.resettle(bet, 2, "40") },
-			afterCommit:   answer{repeated: true, cash: "120", hold: "10", debt: "0"},
-			afterRollback: answer{cash: "120", hold: "10", debt: "0"},
+			afterCommit:   behindAnswer{repeated: true, cash: "120", hold: "10", debt: "0"},
+			afterRollback: behindAnswer{cash: "120", hold: "10", debt: "0"},
 		},
 		{
 			// A repeat of a resettlement is known by the bet and the
-			// version alone (DEC-100069): the second payout moves nothing.
+			// version alone: the second payout moves nothing.
 			name:          "a resettlement by the same version with another payout",
 			before:        won,
 			first:         func(p *player) call { return p.resettle(bet, 2, "40") },
 			second:        func(p *player) call { return p.resettle(bet, 2, "60") },
-			afterCommit:   answer{repeated: true, cash: "120", hold: "10", debt: "0"},
-			afterRollback: answer{cash: "140", hold: "10", debt: "0"},
+			afterCommit:   behindAnswer{repeated: true, cash: "120", hold: "10", debt: "0"},
+			afterRollback: behindAnswer{cash: "140", hold: "10", debt: "0"},
 		},
 		{
 			// The second must move the difference to what the first has
@@ -401,8 +404,8 @@ func TestCallBehindOneThatHasNotCommitted(t *testing.T) {
 			before:        won,
 			first:         func(p *player) call { return p.resettle(bet, 2, "40") },
 			second:        func(p *player) call { return p.resettle(bet, 3, "60") },
-			afterCommit:   answer{cash: "140", hold: "10", debt: "0"},
-			afterRollback: answer{cash: "140", hold: "10", debt: "0"},
+			afterCommit:   behindAnswer{cash: "140", hold: "10", debt: "0"},
+			afterRollback: behindAnswer{cash: "140", hold: "10", debt: "0"},
 		},
 		{
 			// The winnings are being spent while they are taken back: the
@@ -415,8 +418,8 @@ func TestCallBehindOneThatHasNotCommitted(t *testing.T) {
 			},
 			first:         func(p *player) call { return p.hold(other, "115") },
 			second:        func(p *player) call { return p.resettle(bet, 2, "0") },
-			afterCommit:   answer{cash: "0", hold: "115", debt: "-25"},
-			afterRollback: answer{cash: "90", hold: "0", debt: "0"},
+			afterCommit:   behindAnswer{cash: "0", hold: "115", debt: "-25"},
+			afterRollback: behindAnswer{cash: "90", hold: "0", debt: "0"},
 		},
 		{
 			// Money comes in while the winnings are taken back. The debt is
@@ -426,19 +429,19 @@ func TestCallBehindOneThatHasNotCommitted(t *testing.T) {
 			before:        spent,
 			first:         func(p *player) call { return p.deposit("10", "late") },
 			second:        func(p *player) call { return p.resettle(bet, 2, "0") },
-			afterCommit:   answer{cash: "0", hold: "115", debt: "-15"},
-			afterRollback: answer{cash: "0", hold: "115", debt: "-25"},
+			afterCommit:   behindAnswer{cash: "0", hold: "115", debt: "-15"},
+			afterRollback: behindAnswer{cash: "0", hold: "115", debt: "-25"},
 		},
 		{
 			// The other way round: the deposit waits for the resettlement
 			// that found the cash empty. It goes to the cash whole, and the
-			// debt stays: nothing pays a debt off by itself (DEC-100066).
+			// debt stays: nothing pays a debt off by itself.
 			name:          "a deposit behind a resettlement down into debt",
 			before:        spent,
 			first:         func(p *player) call { return p.resettle(bet, 2, "0") },
 			second:        func(p *player) call { return p.deposit("10", "late") },
-			afterCommit:   answer{cash: "10", hold: "115", debt: "-25"},
-			afterRollback: answer{cash: "10", hold: "115", debt: "0"},
+			afterCommit:   behindAnswer{cash: "10", hold: "115", debt: "-25"},
+			afterRollback: behindAnswer{cash: "10", hold: "115", debt: "0"},
 		},
 	}
 
@@ -453,65 +456,83 @@ func TestCallBehindOneThatHasNotCommitted(t *testing.T) {
 	for _, tt := range tests {
 		for _, how := range ends {
 			t.Run(tt.name+"/"+how.name, func(t *testing.T) {
-				// The two transactions, the session that watches them and
-				// one more for the checks.
-				p := newPlayer(t, 4)
-				tt.before(p)
-				before := p.rows()
-				want := tt.afterRollback
-				if how.commit {
-					want = tt.afterCommit
-				}
-
-				first := startCall(t, p, tt.first)
-				firstOp, err := first.answer(t)
-				if err != nil {
-					t.Fatalf("the first call: %v", err)
-				}
-				if firstOp.Repeated {
-					t.Fatal("the first call is reported as a repeat")
-				}
-
-				second := startCall(t, p, tt.second)
-				if waits := second.waitsForLock(t, p); waits == tt.free {
-					t.Errorf("the second call waits for the first transaction: %v, want %v", waits, !tt.free)
-				}
-
-				made := before.operations
-				if how.commit {
-					if err := first.tx.Commit(first.ctx); err != nil {
-						t.Fatalf("commit the first transaction: %v", err)
-					}
-					made++
-				} else if err := first.tx.Rollback(first.ctx); err != nil {
-					t.Fatalf("roll the first transaction back: %v", err)
-				}
-
-				got, err := second.end(t)
-				switch {
-				case want.refusal != nil:
-					if !errors.Is(err, want.refusal) {
-						t.Errorf("the second call: error = %v, want %v", err, want.refusal)
-					}
-				case err != nil:
-					t.Errorf("the second call: %v, want it accepted", err)
-				case want.repeated:
-					if !got.Repeated || got.ID != firstOp.ID {
-						t.Errorf("the second call returned %+v, want the operation %s of the first call as a repeat", got, firstOp.ID)
-					}
-				default:
-					if got.Repeated || got.ID == uuid.Nil || got.ID == firstOp.ID {
-						t.Errorf("the second call returned %+v, want an operation of its own", got)
-					}
-					made++
-				}
-
-				if after := p.rows(); after.operations != made {
-					t.Errorf("the ledger holds %d operations, want %d", after.operations, made)
-				}
-				p.wantBalances(want.cash, want.hold, want.debt)
-				p.wantInvariants()
+				runBehind(t, tt, how.commit)
 			})
 		}
 	}
+}
+
+// runBehind makes the case's first call, then its second beside the open
+// first transaction, ends the first by commit or rollback, and checks what
+// the second answered and what the ledger holds.
+func runBehind(t *testing.T, tt behindCase, commit bool) {
+	t.Helper()
+	// The two transactions, the session that watches them and one more
+	// for the checks.
+	p := newPlayer(t, 4)
+	tt.before(p)
+	before := p.rows()
+	want := tt.afterRollback
+	if commit {
+		want = tt.afterCommit
+	}
+
+	first := startCall(t, p, tt.first)
+	firstOp, err := first.answer(t)
+	if err != nil {
+		t.Fatalf("the first call: %v", err)
+	}
+	if firstOp.Repeated {
+		t.Fatal("the first call is reported as a repeat")
+	}
+
+	second := startCall(t, p, tt.second)
+	if waits := second.waitsForLock(t, p); waits == tt.free {
+		t.Errorf("the second call waits for the first transaction: %v, want %v", waits, !tt.free)
+	}
+
+	made := before.operations
+	if commit {
+		if err := first.tx.Commit(first.ctx); err != nil {
+			t.Fatalf("commit the first transaction: %v", err)
+		}
+		made++
+	} else if err := first.tx.Rollback(first.ctx); err != nil {
+		t.Fatalf("roll the first transaction back: %v", err)
+	}
+
+	got, err := second.end(t)
+	if madeOwn := checkSecond(t, want, firstOp, got, err); madeOwn {
+		made++
+	}
+
+	if after := p.rows(); after.operations != made {
+		t.Errorf("the ledger holds %d operations, want %d", after.operations, made)
+	}
+	p.wantBalances(want.cash, want.hold, want.debt)
+	p.wantInvariants()
+}
+
+// checkSecond checks the second call's answer against want. madeOwn tells
+// whether the call was to make an operation of its own.
+func checkSecond(t *testing.T, want behindAnswer, firstOp, got Operation, err error) (madeOwn bool) {
+	t.Helper()
+	switch {
+	case want.refusal != nil:
+		if !errors.Is(err, want.refusal) {
+			t.Errorf("the second call: error = %v, want %v", err, want.refusal)
+		}
+	case err != nil:
+		t.Errorf("the second call: %v, want it accepted", err)
+	case want.repeated:
+		if !got.Repeated || got.ID != firstOp.ID {
+			t.Errorf("the second call returned %+v, want the operation %s of the first call as a repeat", got, firstOp.ID)
+		}
+	default:
+		if got.Repeated || got.ID == uuid.Nil || got.ID == firstOp.ID {
+			t.Errorf("the second call returned %+v, want an operation of its own", got)
+		}
+		return true
+	}
+	return false
 }

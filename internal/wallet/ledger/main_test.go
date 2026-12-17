@@ -45,9 +45,9 @@ func testContext(t *testing.T) context.Context {
 	return ctx
 }
 
-// newDatabase gives the test a database of its own and returns a pool of
-// conns connections to it under the role of the service, through PgBouncer
-// as the service connects. The pool is closed when the test ends.
+// newDatabase gives the test its own database and returns a pool of conns
+// connections to it under the service's role, through PgBouncer as the
+// service connects. The pool is closed when the test ends.
 //
 // All the connections are open when the function returns, and so are the
 // server connections PgBouncer lends them. A pool opens a connection only
