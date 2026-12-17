@@ -273,6 +273,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100191](records/DEC/DEC-100191.md) Показывать сумму ставки · docs · accepted
 - [DEC-100192](records/DEC/DEC-100192.md) Решение владельца в чате 17.12.2026, вариант «Да, частью 11f после 11e»: заво… · docs · accepted
 - [DEC-100193](records/DEC/DEC-100193.md) 1) Keycloak: роль realm root; учётка стенда root — только эта роль, без организац… · docs · accepted
+- [DEC-100194](records/DEC/DEC-100194.md) 1) Программы проверок — tools/codestyle (имена тестов, ID спеки в комментария… · docs · accepted
 
 ## Specs
 
