@@ -392,22 +392,8 @@ lint: gen-ready web-ready style $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLI
 # step.
 STYLE_EXCEPTIONS := \
 	cmd/bff \
-	cmd/dlq \
-	e2e \
 	internal/bff \
-	load/soak \
-	pkg/idem \
-	pkg/inbox \
-	pkg/kafkax \
-	pkg/latch \
-	pkg/money \
-	pkg/obs \
-	pkg/outbox \
-	pkg/outbox/outboxtest \
-	pkg/pii \
-	pkg/standtest \
-	pkg/ticket \
-	proto
+	load/soak
 
 STYLE_MAX_FILE_LINES := 600
 STYLE_CLONE_TOKENS   := 150
