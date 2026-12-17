@@ -271,6 +271,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100189](records/DEC/DEC-100189.md) Этап 12 целиком: семь PR 12a–12g, выдержка в этапе, пороги и стиль в CI, слои… · docs · accepted
 - [DEC-100190](records/DEC/DEC-100190.md) 1) Список маршрутов — файл internal/bff/testdata/routes.txt («МЕТОД /путь» на строку)… · docs · accepted
 - [DEC-100191](records/DEC/DEC-100191.md) Показывать сумму ставки · docs · accepted
+- [DEC-100192](records/DEC/DEC-100192.md) Решение владельца в чате 17.12.2026, вариант «Да, частью 11f после 11e»: заво… · docs · accepted
 
 ## Specs
 
