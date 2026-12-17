@@ -265,11 +265,11 @@ func deadLetterOf(record *kgo.Record) DeadLetter {
 		Partition:       record.Partition,
 		Offset:          record.Offset,
 		Key:             string(record.Key),
-		EventType:       header(record, HeaderEventType),
-		Reason:          header(record, HeaderDLQReason),
-		Group:           header(record, HeaderDLQGroup),
-		SourcePartition: header(record, HeaderDLQPartition),
-		SourceOffset:    header(record, HeaderDLQOffset),
+		EventType:       Header(record, HeaderEventType),
+		Reason:          Header(record, HeaderDLQReason),
+		Group:           Header(record, HeaderDLQGroup),
+		SourcePartition: Header(record, HeaderDLQPartition),
+		SourceOffset:    Header(record, HeaderDLQOffset),
 		record:          record,
 	}
 }

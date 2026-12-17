@@ -112,12 +112,12 @@ func TestSendWritesKeyHeadersAndOrder(t *testing.T) {
 		}
 		lastSeq[key] = got.seq
 
-		if got := header(record, HeaderEventType); got != stringEvent {
+		if got := Header(record, HeaderEventType); got != stringEvent {
 			t.Errorf("%s header of %s = %q, want %q", HeaderEventType, key, got, stringEvent)
 		}
 		// The header is the traceparent of the sender, and a consumer
 		// that reads it continues the same trace.
-		received := obs.ContextWithTraceParent(context.Background(), header(record, HeaderTraceParent))
+		received := obs.ContextWithTraceParent(context.Background(), Header(record, HeaderTraceParent))
 		if receivedTrace := trace.SpanContextFromContext(received).TraceID().String(); receivedTrace != traceID {
 			t.Errorf("trace of the message %s = %s, want %s", got, receivedTrace, traceID)
 		}
@@ -220,7 +220,7 @@ func TestSendWritesAMessageWithoutPayloadAsATombstone(t *testing.T) {
 	if string(record.Key) != "selection-1" {
 		t.Errorf("the key of the record is %q, want selection-1", record.Key)
 	}
-	if got := header(record, HeaderEventType); got != stringEvent {
+	if got := Header(record, HeaderEventType); got != stringEvent {
 		t.Errorf("%s header = %q, want %q", HeaderEventType, got, stringEvent)
 	}
 }
