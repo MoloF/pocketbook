@@ -45,3 +45,31 @@
   background: var(--live-bg);
   color: var(--live-text);
 }
+
+/* The back-office pairs of the design system: filled but for «Возврат». */
+.bo.accepted {
+  padding: 3px 10px;
+  border: 0;
+  background: var(--bo-accent-soft);
+  color: var(--bo-accent-ink);
+}
+
+.bo.won {
+  background: var(--bo-won-bg);
+  color: var(--bo-won-text);
+}
+
+.bo.lost {
+  background: var(--bo-neutral-bg);
+  color: var(--bo-text);
+}
+
+.bo.voided {
+  border-color: var(--bo-outline);
+  color: var(--bo-outline-text);
+}
+
+.bo.resettled {
+  background: var(--bo-warn-bg);
+  color: var(--bo-warn-text);
+}

@@ -46,10 +46,12 @@ node_modules/
 /web/e2e/test-results/
 /web/e2e/playwright-report/
 
-# The build of the site and the types React Router writes for its routes:
-# `pnpm --dir web/site run build` and `run lint` write them again
+# The builds of the site and the back-office and the types React Router
+# writes for their routes: `run build` and `run lint` write them again
 /web/site/build/
 /web/site/.react-router/
+/web/backoffice/build/
+/web/backoffice/.react-router/
 
 # Editors and OS
 .DS_Store

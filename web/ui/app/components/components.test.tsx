@@ -98,3 +98,31 @@ describe('CurrencySelect', () => {
     expect(trigger.textContent).toBe('Счёт и валюта: USD US$100.00');
   });
 });
+
+describe('StatusBadge in the back-office', () => {
+  test('keeps the words and takes the back-office palette', () => {
+    const { container } = render(<StatusBadge status="won" palette="bo" />);
+    const badge = container.firstElementChild as HTMLElement;
+    expect(badge.textContent).toBe('Выиграла');
+    expect(badge.className.split(' ')).toHaveLength(2);
+  });
+});
+
+describe('BoControls', () => {
+  test('a field with a hidden label is still named by it', async () => {
+    const { BoField } = await import('./BoControls/BoControls.tsx');
+    const onChange = vi.fn();
+    render(<BoField label="Мин. ставка, USD" hideLabel value="1" onChange={onChange} inputMode="decimal" />);
+    const input = screen.getByRole('textbox', { name: 'Мин. ставка, USD' });
+    fireEvent.change(input, { target: { value: '2' } });
+    expect(onChange).toHaveBeenCalledWith('2');
+  });
+
+  test('a radio of a group reports its choice', async () => {
+    const { BoCheck } = await import('./BoControls/BoControls.tsx');
+    const onChange = vi.fn();
+    render(<BoCheck type="radio" name="default" label="USD по умолчанию" checked={false} onChange={onChange} />);
+    fireEvent.click(screen.getByRole('radio', { name: 'USD по умолчанию' }));
+    expect(onChange).toHaveBeenCalledWith(true);
+  });
+});

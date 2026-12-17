@@ -41,3 +41,30 @@
   color: var(--bo-text);
   font: var(--type-body-sm);
 }
+
+.input:disabled {
+  background: var(--bo-head);
+  color: var(--bo-muted);
+}
+
+.button:disabled {
+  cursor: not-allowed;
+}
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: var(--control-h);
+  min-height: var(--control-h);
+  color: var(--bo-text);
+  font: var(--type-body-sm);
+  cursor: pointer;
+}
+
+.box {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--bo-accent);
+}

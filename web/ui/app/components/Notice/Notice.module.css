@@ -34,3 +34,19 @@
 .info .icon {
   color: var(--accent);
 }
+
+.bo.warning {
+  border-color: var(--bo-warn-text);
+  background: var(--bo-warn-bg);
+  color: var(--bo-warn-text);
+}
+
+.bo.info {
+  border-color: var(--bo-line);
+  background: var(--bo-surface);
+  color: var(--bo-text);
+}
+
+.bo.info .icon {
+  color: var(--bo-accent);
+}

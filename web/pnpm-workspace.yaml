@@ -1,9 +1,9 @@
 # The packages of the web layer (MEC-WEB): the shared design system, the
-# site of the brands and the end-to-end tests. The back-office comes with
-# stage 11e.
+# site of the brands, the back-office and the end-to-end tests.
 packages:
   - ui
   - site
+  - backoffice
   - e2e
 minimumReleaseAgeExclude:
   - '@types/react@19.3.4'

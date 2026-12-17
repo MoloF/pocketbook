@@ -13,5 +13,5 @@ export { MarketCard } from './MarketCard/MarketCard.tsx';
 export { BetSlip, type SlipPick } from './BetSlip/BetSlip.tsx';
 export { BoTable, type BoColumn, type BoRow } from './BoTable/BoTable.tsx';
 export { BoLatchTimeline, type Latch } from './BoLatchTimeline/BoLatchTimeline.tsx';
-export { BoButton, BoField, BoSelect } from './BoControls/BoControls.tsx';
+export { BoButton, BoCheck, BoField, BoSelect } from './BoControls/BoControls.tsx';
 export { type LinkComponent, type LinkProps } from './link.tsx';
