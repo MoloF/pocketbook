@@ -187,8 +187,10 @@ services:
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USER:?}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?}
-      # Serves /health/ready on the management port 9000.
+      # Serves /health/ready and /metrics, which the soak reads, on the
+      # management port 9000.
       KC_HEALTH_ENABLED: "true"
+      KC_METRICS_ENABLED: "true"
       KEYCLOAK_TEST_USER_PASSWORD: ${KEYCLOAK_TEST_USER_PASSWORD:?}
       KEYCLOAK_LOAD_CLIENT_SECRET: ${KEYCLOAK_LOAD_CLIENT_SECRET:?}
       KEYCLOAK_BFF_ADMIN_CLIENT_SECRET: ${KEYCLOAK_BFF_ADMIN_CLIENT_SECRET:?}
