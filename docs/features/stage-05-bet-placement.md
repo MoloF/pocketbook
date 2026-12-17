@@ -1,6 +1,6 @@
 ---
 id: RM-0005
-rev: 6
+rev: 7
 class: spec
 status: shipped
 shipped: "2026-12-11"
@@ -99,7 +99,7 @@ ADR в том же pull request (PRA-ENG-DOCS): ADR-100012 — горячий п
 - Конкуренция одного игрока: `TestLockDay_dailyLimitAtOnce`, `TestLockDay_allPassAtOnce` — ставки с разными ключами ждут друг друга без 409.
 - Пулы: `TestOpenPools_backgroundApart` в `internal/wallet`, `TestLimitsOfTheStand` в `pkg/standtest`.
 - Версии: `TestAddEvents_versions`, `TestBalance_versionPerChange`.
-- Вызов gRPC: `TestACallWithoutADeadlineGetsTheDefaultOne`, `TestOpen_defaultDeadline`, `TestTheSpanOfACallIsAnErrorOnlyWhenTheServerFailed`, `TestServe_callerTrace`.
+- Вызов gRPC: `TestUnaryInterceptor_deadline` и `TestUnaryInterceptor_spanStatus` в `pkg/grpcx`; `TestOpen_defaultDeadline`, `TestServe_callerTrace`.
 - `idemtest` идёт в тестах `pkg/idem` и на схеме wallet-service.
 
 ### Перенос из T-0009
