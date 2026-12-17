@@ -1,39 +1,35 @@
 package realtime
 
 import (
+	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/google/uuid"
-	"github.com/prometheus/client_golang/prometheus"
-	dto "github.com/prometheus/client_model/go"
 	"go.opentelemetry.io/otel/trace/noop"
 
+	betv1 "github.com/MoloF/pocketbook/gen/pocketbook/bet/v1"
+	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
+	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
+	"github.com/MoloF/pocketbook/internal/realtime/realtimetest"
 	"github.com/MoloF/pocketbook/pkg/obs"
 	"github.com/MoloF/pocketbook/pkg/standtest"
-	"github.com/MoloF/pocketbook/pkg/ticket"
 )
 
-// The tests of this package run the service against a Kafka of their own in
-// a container, with topics of their own for every test; the ones that need
-// no Kafka run the endpoint and the hub on an httptest server.
+// The tests here run the whole service against a Kafka of the package's own
+// in a container, with topics of their own for every test. The parts are
+// tested in their packages.
 
 const repoRoot = "../.."
 
-// theStand is the Kafka of the package, set by TestMain.
 var theStand *standtest.Stand
 
 func TestMain(m *testing.M) {
@@ -41,19 +37,21 @@ func TestMain(m *testing.M) {
 		func(stand *standtest.Stand) { theStand = stand }))
 }
 
-// testKey is the key of the tickets of the tests.
-const testKey = "0123456789abcdef0123456789abcdef"
+// The event types the tests write.
+var (
+	lineEventType      = realtimetest.EventType(&linev1.LineUpdated{})
+	betAcceptedType    = realtimetest.EventType(&betv1.BetAccepted{})
+	betVoidedType      = realtimetest.EventType(&betv1.BetVoided{})
+	balanceChangedType = realtimetest.EventType(&walletv1.BalanceChanged{})
+)
 
-// testOrigin is the one origin the tests allow.
-const testOrigin = "https://app.pocketbook.test"
-
-// baseConfig is the configuration of the service in the tests: the defaults,
-// the key of the tests and its origin, and the clock now.
+// baseConfig is the service's configuration in the tests: the defaults, the
+// tests' key and origin, no Kafka within reach, and the clock now.
 func baseConfig(now func() time.Time) Config {
 	return Config{
 		HTTPAddr: "127.0.0.1:0", AdminAddr: "127.0.0.1:0",
 		ShutdownTimeout: 10 * time.Second,
-		TicketKey:       testKey, AllowedOrigins: []string{testOrigin},
+		TicketKey:       realtimetest.Key, AllowedOrigins: []string{realtimetest.Origin},
 		MaxConnections: 1000, MaxGuestConnections: 500, MaxTopics: 200, MaxFrameBytes: 4096,
 		CommandsPerSecond: 10, CommandBurst: 20, QueueFrames: 256,
 		WriteTimeout: 5 * time.Second, PingInterval: 30 * time.Second,
@@ -63,225 +61,15 @@ func baseConfig(now func() time.Time) Config {
 	}
 }
 
-// fixedClock is a clock the test moves by hand.
-type fixedClock struct {
-	mu sync.Mutex
-	at time.Time
-}
-
-func newClock() *fixedClock {
-	return &fixedClock{at: time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)}
-}
-
-func (c *fixedClock) now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.at
-}
-
-func (c *fixedClock) add(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.at = c.at.Add(d)
-}
-
-// player is a player of the tests and the ticket BFF would give it.
-type player struct {
-	id, brand string
-}
-
-func newPlayer() player {
-	return player{id: uuid.Must(uuid.NewV7()).String(), brand: uuid.Must(uuid.NewV7()).String()}
-}
-
-// ticketOf signs a ticket of the player at now, whose session ends after
-// session.
-func ticketOf(t *testing.T, p player, now time.Time, session time.Duration) string {
+// kafkaConfig is the service's configuration against the package's Kafka,
+// with topics of the test.
+func kafkaConfig(t *testing.T) Config {
 	t.Helper()
-	signer, err := ticket.NewSigner([]byte(testKey))
-	if err != nil {
-		t.Fatal(err)
-	}
-	signed, err := signer.Sign(p.id, p.brand, now.Add(session), now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return signed
-}
-
-// bench is the endpoint and the hub of the service on an httptest server,
-// without Kafka: a test changes the line through the hub.
-type bench struct {
-	cfg      Config
-	clock    *fixedClock
-	hub      *hub
-	endpoint *endpoint
-	server   *httptest.Server
-	logs     *syncBuffer
-}
-
-func newBench(t *testing.T, change func(*Config)) *bench {
-	t.Helper()
-	return newBenchOf(t, change, true, true)
-}
-
-// newBenchOf is newBench with a line that is read back, or not yet, and the
-// ends of the personal events taken, or not yet.
-func newBenchOf(t *testing.T, change func(*Config), readBack, tookEnds bool) *bench {
-	t.Helper()
-	clock := newClock()
-	cfg := baseConfig(clock.now)
-	if change != nil {
-		change(&cfg)
-	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	signer, err := ticket.NewSigner([]byte(cfg.TicketKey))
-	if err != nil {
-		t.Fatal(err)
-	}
-	logs := &syncBuffer{}
-	telemetry := obs.New(logs, noop.NewTracerProvider())
-	line := NewLine(clock.now)
-	if readBack {
-		line.StartFrom(map[int32]int64{})
-	}
-	h := newHub(line, cfg.MaxConnections, cfg.MaxGuestConnections, cfg.MaxTopics)
-	events := newEventReader(nil, "bet.events", "wallet.events", h, telemetry.Logger, nil, newSkippedCounter(), leaveTimeout)
-	if tookEnds {
-		close(events.ready)
-	}
-	e := newEndpoint(cfg, signer, h, readiness{line: line, events: events}.ready, telemetry.Logger, telemetry.Tracer())
-	mux := http.NewServeMux()
-	mux.Handle("GET /ws", e)
-	server := httptest.NewServer(mux)
-	b := &bench{cfg: cfg, clock: clock, hub: h, endpoint: e, server: server, logs: logs}
-	t.Cleanup(func() {
-		// The connections first: httptest does not close the ones it
-		// handed over.
-		h.closeAll()
-		if !h.waitUntil(time.Now().Add(10 * time.Second)) {
-			h.dropAll()
-			h.waitUntil(time.Now().Add(5 * time.Second))
-		}
-		server.Close()
-	})
-	return b
-}
-
-// url is the address of the endpoint with the ticket.
-func (b *bench) url(signed string) string {
-	return "ws" + strings.TrimPrefix(b.server.URL, "http") + "/ws?ticket=" + signed
-}
-
-// connect opens a connection of the player with a ticket signed now.
-func (b *bench) connect(t *testing.T, p player) *testClient {
-	t.Helper()
-	return dial(t, b.url(ticketOf(t, p, b.clock.now(), 5*time.Minute)), nil)
-}
-
-// testClient is a client of the tests.
-type testClient struct {
-	t    *testing.T
-	conn *websocket.Conn
-}
-
-func dial(t *testing.T, url string, header http.Header) *testClient {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	conn, response, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: header})
-	if response != nil && response.Body != nil {
-		_ = response.Body.Close()
-	}
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	conn.SetReadLimit(1 << 20)
-	c := &testClient{t: t, conn: conn}
-	t.Cleanup(func() { _ = conn.CloseNow() })
-	return c
-}
-
-// refusal dials and returns the status of the refused handshake.
-func refusal(t *testing.T, url string, header http.Header) int {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	conn, response, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: header})
-	if err == nil {
-		_ = conn.CloseNow()
-		t.Fatal("the handshake was taken, want a refusal")
-	}
-	if response == nil {
-		t.Fatalf("no answer to the handshake: %v", err)
-	}
-	_ = response.Body.Close()
-	return response.StatusCode
-}
-
-func (c *testClient) send(text string) {
-	c.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := c.conn.Write(ctx, websocket.MessageText, []byte(text)); err != nil {
-		c.t.Fatalf("send %.60q: %v", text, err)
-	}
-}
-
-// message is a message of the server as a test reads it.
-type message struct {
-	ID    *int64          `json:"id"`
-	Type  string          `json:"type"`
-	Code  string          `json:"code"`
-	Topic string          `json:"topic"`
-	Seq   int64           `json:"seq"`
-	Data  json.RawMessage `json:"data"`
-}
-
-// next reads the next message within the wait, or fails the test.
-func (c *testClient) next(wait time.Duration) message {
-	c.t.Helper()
-	m, err := c.read(wait)
-	if err != nil {
-		c.t.Fatalf("read a message: %v", err)
-	}
-	return m
-}
-
-func (c *testClient) read(wait time.Duration) (message, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), wait)
-	defer cancel()
-	kind, data, err := c.conn.Read(ctx)
-	if err != nil {
-		return message{}, err
-	}
-	if kind != websocket.MessageText {
-		return message{}, errors.New("a binary message")
-	}
-	var m message
-	if err := json.Unmarshal(data, &m); err != nil {
-		return message{}, err
-	}
-	return m, nil
-}
-
-// closedWith reads until the connection closes and returns its code; -1
-// when it ended without a close frame.
-func (c *testClient) closedWith(wait time.Duration) websocket.StatusCode {
-	c.t.Helper()
-	deadline := time.Now().Add(wait)
-	for {
-		_, err := c.read(time.Until(deadline))
-		if err == nil {
-			continue
-		}
-		if time.Now().After(deadline) {
-			c.t.Fatalf("the connection was not closed within %s", wait)
-		}
-		return websocket.CloseStatus(err)
-	}
+	ctx := context.Background()
+	cfg := baseConfig(time.Now)
+	cfg.KafkaBrokers = theStand.KafkaBrokers(t)
+	cfg.topics = topics{line: theStand.NewTopic(ctx, t, 1), bets: theStand.NewTopic(ctx, t, 2), wallet: theStand.NewTopic(ctx, t, 2)}
+	return cfg
 }
 
 // syncBuffer is a buffer the logger and the test share.
@@ -302,49 +90,11 @@ func (s *syncBuffer) String() string {
 	return s.b.String()
 }
 
-// counterValue reads one series of a counter of the collectors.
-func counterValue(t *testing.T, collector prometheus.Collector, labels map[string]string) float64 {
-	t.Helper()
-	metrics := make(chan prometheus.Metric, 64)
-	go func() {
-		collector.Collect(metrics)
-		close(metrics)
-	}()
-	var total float64
-	for metric := range metrics {
-		var m dto.Metric
-		if err := metric.Write(&m); err != nil {
-			t.Fatal(err)
-		}
-		if matches(m.GetLabel(), labels) {
-			total += m.GetCounter().GetValue()
-		}
-	}
-	return total
-}
-
-func matches(pairs []*dto.LabelPair, want map[string]string) bool {
-	for name, value := range want {
-		found := false
-		for _, pair := range pairs {
-			if pair.GetName() == name && pair.GetValue() == value {
-				found = true
-			}
-		}
-		if !found {
-			return false
-		}
-	}
-	return true
-}
-
-// service is the whole service on free ports against the Kafka of the
-// package, with its log in logs.
+// service is the whole service on free ports.
 type service struct {
 	cfg       Config
 	apiAddr   string
 	adminAddr string
-	logs      *syncBuffer
 	cancel    context.CancelFunc
 	done      chan struct{}
 	err       error
@@ -357,13 +107,10 @@ type service struct {
 
 func startService(t *testing.T, cfg Config) *service {
 	t.Helper()
-	logs := &syncBuffer{}
-	s := startServiceWith(t, cfg, obs.New(logs, noop.NewTracerProvider()))
-	s.logs = logs
-	return s
+	return startServiceWith(t, cfg, obs.New(io.Discard, noop.NewTracerProvider()))
 }
 
-// startServiceWith runs the service with the telemetry of the test.
+// startServiceWith runs the service with the test's telemetry.
 func startServiceWith(t *testing.T, cfg Config, telemetry *obs.Telemetry) *service {
 	t.Helper()
 	listen := func() net.Listener {
@@ -408,7 +155,7 @@ func (s *service) stop() (time.Duration, error) {
 	return s.took, s.stopErr
 }
 
-// healthz returns the status of /healthz.
+// healthz returns /healthz's status, 0 when it does not answer.
 func (s *service) healthz(t *testing.T) int {
 	t.Helper()
 	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+s.adminAddr+"/healthz", nil)
@@ -424,7 +171,7 @@ func (s *service) healthz(t *testing.T) int {
 	return response.StatusCode
 }
 
-// metrics returns the text of /metrics.
+// metrics returns /metrics' text.
 func (s *service) metrics(t *testing.T) string {
 	t.Helper()
 	request, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+s.adminAddr+"/metrics", nil)
@@ -452,6 +199,83 @@ func (s *service) waitReady(t *testing.T) {
 	standtest.Eventually(t, 30*time.Second, "/healthz answers 200", func() bool { return s.healthz(t) == http.StatusOK })
 }
 
-// discardLogger is a logger for the parts of a test whose lines nobody
-// reads.
-var discardLogger = slog.New(slog.NewTextHandler(io.Discard, nil))
+// connectClients connects n clients, each subscribed to live.
+func connectClients(t *testing.T, s *service, n int) []*realtimetest.Client {
+	t.Helper()
+	var clients []*realtimetest.Client
+	for range n {
+		c := realtimetest.Dial(t, s.url(realtimetest.Ticket(t, realtimetest.NewPlayer(), time.Now(), time.Hour)), nil)
+		c.Send(`{"id":1,"op":"subscribe","topics":["live"]}`)
+		c.Next(10 * time.Second)
+		clients = append(clients, c)
+	}
+	return clients
+}
+
+// closeSeen is how a test's connection ended, and when.
+type closeSeen struct {
+	code websocket.StatusCode
+	at   time.Time
+}
+
+// watchCloses reads every client until its connection ends, and tells how.
+func watchCloses(clients []*realtimetest.Client) <-chan closeSeen {
+	closes := make(chan closeSeen, len(clients))
+	for _, c := range clients {
+		go func() {
+			for {
+				if _, err := c.Read(30 * time.Second); err != nil {
+					closes <- closeSeen{code: websocket.CloseStatus(err), at: time.Now()}
+					return
+				}
+			}
+		}()
+	}
+	return closes
+}
+
+// rawRequest sends text on a new TCP connection to addr.
+func rawRequest(t *testing.T, addr, text string) (net.Conn, *bufio.Reader) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if _, err := conn.Write([]byte(text)); err != nil {
+		t.Fatal(err)
+	}
+	return conn, bufio.NewReader(conn)
+}
+
+// closedWithin reads the connection until the server closes it, and tells
+// whether it did within wait.
+func closedWithin(t *testing.T, conn net.Conn, reader *bufio.Reader, wait time.Duration) bool {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(wait)); err != nil {
+		t.Fatal(err)
+	}
+	_, err := io.Copy(io.Discard, reader)
+	var timeout net.Error
+	return !errors.As(err, &timeout) || !timeout.Timeout()
+}
+
+// dialRaw opens a WebSocket by hand on a plain TCP connection, which then
+// reads nothing until the test does: a client that does not answer.
+func dialRaw(t *testing.T, addr, signed string) (net.Conn, *bufio.Reader) {
+	t.Helper()
+	conn, reader := rawRequest(t, addr, "GET /ws?ticket="+signed+" HTTP/1.1\r\nHost: "+addr+"\r\n"+
+		"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"+
+		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+	response, err := http.ReadResponse(reader, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("the handshake got %d, want 101", response.StatusCode)
+	}
+	return conn, reader
+}

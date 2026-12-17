@@ -11,12 +11,12 @@ import (
 	"github.com/MoloF/pocketbook/pkg/svc"
 )
 
-// theRequired set the two values that have no default: the key of the
-// tickets and the origins.
+// theRequired set the two values that have no default: the tickets' key and
+// the origins.
 var theRequired = []string{"REALTIME_TICKET_KEY=0123456789abcdef0123456789abcdef", "REALTIME_ALLOWED_ORIGINS=https://app.example.com"}
 
 // defaultConfig is what the service runs with when the required values are
-// the only variables set: the values of .env.example.
+// the only variables set: .env.example's values.
 var defaultConfig = realtime.Config{
 	HTTPAddr:            "127.0.0.1:8086",
 	AdminAddr:           "127.0.0.1:8087",
@@ -68,8 +68,8 @@ func TestConfigFromEnv(t *testing.T) {
 		// the library that takes it, or lets nothing through.
 		{name: "no limit of connections", environ: with("REALTIME_MAX_CONNECTIONS=0"), wantInErr: "REALTIME_MAX_CONNECTIONS: must be positive"},
 		{name: "no limit of guests", environ: with("REALTIME_MAX_GUEST_CONNECTIONS=0"), wantInErr: "REALTIME_MAX_GUEST_CONNECTIONS: must be positive"},
-		// DEC-100172: the guests never hold every connection; the players
-		// keep the rest.
+		// The guests never hold every connection; the players keep the
+		// rest.
 		{name: "guests as many as the connections", environ: with("REALTIME_MAX_GUEST_CONNECTIONS=1000"), wantInErr: "REALTIME_MAX_GUEST_CONNECTIONS: must be below REALTIME_MAX_CONNECTIONS"},
 		{name: "no limit of topics", environ: with("REALTIME_MAX_TOPICS=0"), wantInErr: "REALTIME_MAX_TOPICS: must be positive"},
 		{name: "no limit of a message", environ: with("REALTIME_MAX_FRAME_BYTES=0"), wantInErr: "REALTIME_MAX_FRAME_BYTES: must be positive"},
@@ -122,9 +122,9 @@ func TestConfigFromEnv(t *testing.T) {
 	}
 }
 
-// The configuration comes from the argument, never from the environment of
-// the process.
-func TestConfigFromEnvReadsOnlyItsArgument(t *testing.T) {
+// The configuration comes from the argument, never from the process's
+// environment.
+func TestConfigFromEnv_onlyItsArgument(t *testing.T) {
 	t.Setenv("REALTIME_MAX_CONNECTIONS", "7")
 	got, err := svc.ConfigFromEnv[realtime.Config](theRequired)
 	if err != nil {
@@ -135,10 +135,10 @@ func TestConfigFromEnvReadsOnlyItsArgument(t *testing.T) {
 	}
 }
 
-// The defaults of the service are the values of .env.example, and the file
-// sets every variable of the service; the two required values have no
-// default in the code.
-func TestDefaultsMatchEnvExample(t *testing.T) {
+// The service's defaults are .env.example's values, and the file sets every
+// variable of the service; the two required values have no default in the
+// code.
+func TestConfigFromEnv_envExample(t *testing.T) {
 	data, err := os.ReadFile("../../.env.example")
 	if err != nil {
 		t.Fatal(err)
