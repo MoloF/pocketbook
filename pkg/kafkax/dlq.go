@@ -13,16 +13,12 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
-// The way back out of a dead-letter topic (DEC-100135). A message lands there
-// when a group could never process it; once the cause is fixed, Replay sends
-// it back to its topic, and the group processes it then.
-//
-// Every group of the topic reads the copy, not only the one that failed. Each
-// of them drops what it has processed before, by its inbox or by a version,
-// and the group that failed has nothing of the message: it processes it as
-// new. A topic compacted by key is the exception, and Replay refuses it: the
-// copy would become the latest message of its key there, and an older state
-// would win over every state written after it.
+// A message lands in a dead-letter topic when a group can never process it;
+// once the cause is fixed, Replay sends it back. Every group of the topic
+// reads the copy and drops what it has processed before, by its inbox or by
+// a version, so only the group that failed processes it. Replay refuses a
+// topic compacted by key: there the copy would become its key's latest
+// state, over every state written after it.
 
 // DeadLetter is one message of a dead-letter topic as ListDeadLetters and
 // Replay report it: where it lies and what its headers say, without its body.
@@ -52,12 +48,12 @@ type ReplaySelection struct {
 	Offset    int64
 }
 
-// ListDeadLetters returns the messages of the dead-letter topic, partition
-// after partition, each in the order of its offsets. It reads from the start
-// of every partition up to the end the broker names at the call: a message
-// written later is not waited for. It joins no group and commits nothing.
+// ListDeadLetters returns the dead-letter topic's messages, partition after
+// partition, each in offset order. It reads every partition from its start
+// to the end the broker names at the call, so a later message is not waited
+// for, and it joins no group and commits nothing.
 //
-// ctx is the deadline of the whole read.
+// ctx bounds the whole read.
 func ListDeadLetters(ctx context.Context, brokers []string, topic string) ([]DeadLetter, error) {
 	if _, err := sourceTopic(topic); err != nil {
 		return nil, err
@@ -70,22 +66,20 @@ func ListDeadLetters(ctx context.Context, brokers []string, topic string) ([]Dea
 	return readDeadLetters(ctx, brokers, kadm.NewClient(client), topic)
 }
 
-// Replay sends messages of the dead-letter topic back to the topic they came
-// from, the name of the dead-letter topic without DLQSuffix, and returns what
-// it sent. A message goes back with its key, its value and its headers, but
-// for the headers of the dead-letter topic, which are taken off, and with
-// HeaderDLQReplayedFrom, which says where it was taken from. Its key puts it
-// into the partition of its key, behind every message of the key written
+// Replay sends dead-letter messages back to the topic they came from, the
+// dead-letter topic's name without DLQSuffix, and returns what it sent. A
+// message goes back with its key, value and headers, without the
+// dead-letter headers and with HeaderDLQReplayedFrom, which says where it
+// was taken from; its key puts it behind every message of the key written
 // since.
 //
-// It sends nothing, and says why, when the topic is compacted by key, when a
-// message has no key and so would land on any partition, when a message
-// would be too large to send, or when the selection names no message. A send
-// that failed in the middle may have written a part: Replay sends the
-// messages of a partition in their order, and a part is the first ones.
-// Sending them again writes copies, which the groups drop.
+// It sends nothing, and says why, when the topic is compacted by key, a
+// message has no key and would land on any partition, a message is too
+// large to send, or the selection names no message. A send that failed
+// midway may have written each partition's first messages; sending again
+// writes copies, which the groups drop.
 //
-// ctx is the deadline of the whole replay.
+// ctx bounds the whole replay.
 func Replay(ctx context.Context, brokers []string, topic string, selection ReplaySelection) ([]DeadLetter, error) {
 	source, err := sourceTopic(topic)
 	if err != nil {
@@ -152,16 +146,20 @@ func checkReplayable(ctx context.Context, admin *kadm.Client, source string) err
 	}
 	for _, setting := range config.Configs {
 		if setting.Key == "cleanup.policy" && setting.Value != nil && strings.Contains(*setting.Value, "compact") {
-			return fmt.Errorf("kafka dlq: %s is compacted by key (cleanup.policy=%s): a replayed message would become the latest state of its key, so it is not replayed", source, *setting.Value)
+			return fmt.Errorf(
+				"kafka dlq: %s is compacted by key (cleanup.policy=%s): a replayed message would become the latest state of its key, so it is not replayed",
+				source, *setting.Value)
 		}
 	}
 	return nil
 }
 
-// replayRecord is the message of a dead letter on its way back to its topic.
+// replayRecord builds the record that takes a dead letter back to its topic.
 func replayRecord(topic, source string, letter DeadLetter) (*kgo.Record, error) {
 	if letter.Key == "" {
-		return nil, fmt.Errorf("kafka dlq: the message at partition %d, offset %d has no key: it would land on any partition and lose its order", letter.Partition, letter.Offset)
+		return nil, fmt.Errorf(
+			"kafka dlq: the message at partition %d, offset %d has no key: it would land on any partition and lose its order",
+			letter.Partition, letter.Offset)
 	}
 	headers := make([]kgo.RecordHeader, 0, len(letter.record.Headers)+1)
 	for _, h := range letter.record.Headers {
@@ -181,15 +179,16 @@ func replayRecord(topic, source string, letter DeadLetter) (*kgo.Record, error) 
 	// batch is refused by the client alone, after the others are handed
 	// over.
 	if size > MaxMessageBytes {
-		return nil, fmt.Errorf("kafka dlq: the message at partition %d, offset %d is %d bytes, more than the %d a message may have", letter.Partition, letter.Offset, size, MaxMessageBytes)
+		return nil, fmt.Errorf("kafka dlq: the message at partition %d, offset %d is %d bytes, more than the %d a message may have",
+			letter.Partition, letter.Offset, size, MaxMessageBytes)
 	}
 	return record, nil
 }
 
-// readDeadLetters reads the topic from the start of every partition up to its
-// end at the call. The dead-letter topics are written without transactions,
-// so the offsets of a partition follow each other and the last one before
-// the end is a message.
+// readDeadLetters reads every partition of the topic from its start to its
+// end at the call. Dead-letter topics are written without transactions, so a
+// partition's offsets are consecutive and the last one before the end is a
+// message.
 func readDeadLetters(ctx context.Context, brokers []string, admin *kadm.Client, topic string) ([]DeadLetter, error) {
 	starts, err := admin.ListStartOffsets(ctx, topic)
 	if err != nil {
@@ -203,8 +202,8 @@ func readDeadLetters(ctx context.Context, brokers []string, admin *kadm.Client, 
 		return nil, fmt.Errorf("kafka dlq: the offsets of %s: %w", topic, err)
 	}
 
-	// next is the offset still to be read of every partition that has
-	// something to read; end is where its reading stops.
+	// next is the offset still to read in each partition with something to
+	// read; end is where its reading stops.
 	next, end := map[int32]int64{}, map[int32]int64{}
 	from := map[int32]kgo.Offset{}
 	ends.Each(func(o kadm.ListedOffset) {
@@ -221,8 +220,8 @@ func readDeadLetters(ctx context.Context, brokers []string, admin *kadm.Client, 
 	reader, err := kgo.NewClient(
 		kgo.SeedBrokers(brokers...),
 		kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{topic: from}),
-		// The bounds of the consumers of the package: a dead-letter topic
-		// holds messages of up to the same size.
+		// The consumer's fetch bounds: a dead-letter topic holds messages of
+		// the same sizes.
 		kgo.FetchMaxBytes(DefaultConsumerConfig().FetchMaxBytes),
 		kgo.FetchMaxPartitionBytes(DefaultConsumerConfig().FetchMaxPartitionBytes),
 	)

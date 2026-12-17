@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/proto"
 
@@ -22,23 +23,22 @@ import (
 
 var errInjected = errors.New("the test broke this send")
 
-// unreliable passes the batches of one relay on to Kafka and breaks some of
-// the sends on the way. Which send is broken, and how, is decided by its
-// number alone: the faults are the same in every run.
+// unreliable passes a relay's batches on to Kafka and breaks some sends on
+// the way. A send's number alone decides whether and how it breaks, so the
+// faults are the same in every run.
 type unreliable struct {
 	kafka *kafkax.Producer
-	// stallAt is the number, from zero, of the send that stands still with
-	// its batch until the test lets it go: long enough for the relay to
-	// lose its lease to the other one.
+	// stallAt numbers, from zero, the send that holds its batch until the
+	// test lets it go: long enough for the relay to lose its lease to the
+	// other one.
 	stallAt int
-	// stalled is closed when that send has arrived, released when the test
-	// lets it go.
+	// stalled is closed when that send arrives, released when the test lets
+	// it go.
 	stalled  chan struct{}
 	released chan struct{}
 	letGo    sync.Once
 
-	// calls is the number of sends so far. Only the goroutine of the relay
-	// reads and writes it.
+	// calls counts the sends so far; only the relay's goroutine touches it.
 	calls int
 	// whole counts the sends that went through untouched.
 	whole atomic.Int64
@@ -60,12 +60,11 @@ func (p *unreliable) Send(ctx context.Context, messages []kafkax.Message) (int, 
 
 	switch {
 	case call == p.stallAt:
-		// The relay holds a batch and does nothing, and its lease runs out.
-		// The other relay takes over and sends that batch and more. Then
-		// this one wakes up and writes what it holds: copies of events,
-		// behind later events of the same keys. The deadline of its
-		// iteration has long passed, which a send that was already on its
-		// way to the broker would not know of.
+		// The relay holds a batch while its lease runs out, and the other
+		// relay takes over and sends that batch and more. Then this one
+		// wakes and writes what it holds: copies of events behind later
+		// events of their keys. Its turn's deadline has long passed, which
+		// a send already on its way to the broker would not notice.
 		close(p.stalled)
 		<-p.released
 		return p.kafka.Send(context.WithoutCancel(ctx), messages)
@@ -97,13 +96,11 @@ func (p *unreliable) Send(ctx context.Context, messages []kafkax.Message) (int, 
 	return confirmed, err
 }
 
-// RM-0004 AC-02: the events of one key are published in the order they were
-// written in. Two relays work on one table, sends fail whole and in part,
-// and each relay in its turn stands still until the other has taken over
-// and then sends what it held: Kafka gets copies, but the first copy of
-// every event of a key comes after the first copies of all earlier events
-// of that key, and no event is missing.
-func TestOrderWithinKey(t *testing.T) {
+// Two relays work on one table, sends fail whole and in part, and each relay
+// in turn stalls until the other has taken over, then sends what it held.
+// Kafka gets copies, but each event's first copy comes after the first
+// copies of all earlier events of its key, and no event is missing.
+func TestRelay_orderWithinKey(t *testing.T) {
 	ctx := testContext(t)
 	pool := newPool(t)
 	const (
@@ -112,18 +109,16 @@ func TestOrderWithinKey(t *testing.T) {
 		perKey        = 200
 		keys          = writers * keysPerWriter
 		// stallAt lets a relay make several sends, broken ones among them,
-		// before it stands still. The send before it is one that goes
-		// through, so the batch the relay then holds is a whole one and not
-		// the single event it reads after a send that failed.
+		// before it stalls. The send before it goes through, so the stalled
+		// batch is a whole one, not the head a relay reads after a failure.
 		stallAt = 8
 	)
 	topic := theStand.NewTopic(ctx, t, 3)
 
-	// The lease is as short as the configuration takes, so that a relay
-	// standing still loses it within the test: a little longer than the
-	// iteration and the two seconds of the mark. An iteration that takes
-	// longer than its timeout on a slow machine fails and is tried again:
-	// that makes copies and breaks nothing the test checks.
+	// The lease is as short as the configuration allows, a little longer
+	// than a turn plus the mark's two seconds, so a stalled relay loses it
+	// within the test. A turn that overruns on a slow machine fails and is
+	// retried: that makes copies and breaks nothing the test checks.
 	cfg := relayConfig()
 	cfg.IterationTimeout = time.Second
 	cfg.LeaseTTL = 3100 * time.Millisecond
@@ -131,16 +126,15 @@ func TestOrderWithinKey(t *testing.T) {
 	b := newUnreliable(newProducer(t), stallAt)
 	relayA := startRelay(t, cfg, pool, a, io.Discard)
 	relayB := startRelay(t, cfg, pool, b, io.Discard)
-	// A relay still held at its stall when the test ends is let go, so that
-	// it can be stopped.
+	// A relay still stalled when the test ends is let go, so it can stop.
 	t.Cleanup(func() {
 		a.release()
 		b.release()
 	})
 
-	// A key belongs to one writer, and a writer commits one transaction
-	// after another: the events of a key are written in the order of their
-	// numbers, which is the caller's side of the contract.
+	// A key belongs to one writer, which commits one transaction after
+	// another: a key's events are written in number order, the caller's
+	// side of the contract.
 	written := make(chan error, writers)
 	for w := range writers {
 		go func() {
@@ -148,10 +142,9 @@ func TestOrderWithinKey(t *testing.T) {
 		}()
 	}
 
-	// Whichever relay has the lease reaches its stall first. The other one
-	// takes the lease when it has run out and sends on from the head of the
-	// queue, the batch the first one holds included; then the first one is
-	// let go and writes that batch behind it.
+	// The lease holder stalls first. The other relay takes the expired
+	// lease and sends on from the head of the queue, the stalled batch
+	// included; then the first is let go and writes that batch behind it.
 	var first, second *unreliable
 	select {
 	case <-a.stalled:
@@ -171,9 +164,7 @@ func TestOrderWithinKey(t *testing.T) {
 	second.release()
 
 	for range writers {
-		if err := receive(t, written, "the writers to finish"); err != nil {
-			t.Fatal(err)
-		}
+		succeeded(t, written, "the writers to finish")
 	}
 	eventually(t, "every event to be marked sent", func() bool {
 		return count(ctx, t, pool, "status = 'pending'") == 0
@@ -181,7 +172,7 @@ func TestOrderWithinKey(t *testing.T) {
 	relayA.stop(t)
 	relayB.stop(t)
 
-	// last is the number of the latest event of a key seen so far.
+	// last is the latest event number seen per key.
 	last := map[string]int64{}
 	copies := 0
 	for _, record := range readTopic(ctx, t, topic) {
@@ -213,11 +204,10 @@ func TestOrderWithinKey(t *testing.T) {
 	}
 }
 
-// writeEvents writes the events of the keys of one writer: number 1 of
-// every key in one transaction, then number 2 of every key in the next, and
-// so on. The events are made from the last number to the first, so that the
-// ids of a key fall as its numbers grow: a relay that sent by id would send
-// every key backwards.
+// writeEvents writes a writer's keys: number 1 of every key in one
+// transaction, number 2 in the next, and so on. The events are made from
+// the last number down, so a key's ids fall as its numbers grow: a relay
+// that sent by id would send every key backwards.
 func writeEvents(ctx context.Context, pool *pgxpool.Pool, topic string, writer, keys, perKey int) error {
 	made := make([][]outbox.Message, perKey+1)
 	for n := perKey; n >= 1; n-- {
@@ -249,7 +239,7 @@ func writeEvents(ctx context.Context, pool *pgxpool.Pool, topic string, writer, 
 }
 
 // toChannel stands in for Kafka and hands the test every message it
-// confirms, in the order it was given them.
+// confirms, in order.
 type toChannel chan kafkax.Message
 
 func (p toChannel) Send(_ context.Context, messages []kafkax.Message) (int, error) {
@@ -259,20 +249,17 @@ func (p toChannel) Send(_ context.Context, messages []kafkax.Message) (int, erro
 	return len(messages), nil
 }
 
-// The contract with the caller, from both sides. The relay sends in the
-// order of seq, and seq is taken at the insert, not at the commit. Two
-// transactions that write events of one key keep the two orders the same
-// only by taking one row lock before they write: without it the one that
-// wrote second can commit first, and its event is sent first.
-func TestOrderOfOneKeyNeedsTheLockOfTheCaller(t *testing.T) {
+// The relay sends in seq order, and seq is taken at the insert, not at the
+// commit: two transactions that write events of one key keep the two orders
+// the same only under a shared row lock. Without it the one that wrote
+// second can commit first, and its event leaves first.
+func TestAdd_orderNeedsCallerLock(t *testing.T) {
 	tests := []struct {
 		name string
-		// lock: both transactions lock the row of the entity before they
-		// write their event.
+		// lock: both transactions lock the entity's row before writing.
 		lock bool
-		// wantSent is the order Kafka gets the two events in, by their
-		// numbers. The first transaction writes number 1, the second
-		// number 2.
+		// wantSent is the order Kafka gets the events in, by number: the
+		// first transaction writes number 1, the second number 2.
 		wantSent []int64
 	}{
 		{
@@ -290,100 +277,11 @@ func TestOrderOfOneKeyNeedsTheLockOfTheCaller(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := testContext(t)
 			pool := newPool(t)
-			// What the service would lock: the row of the entity the events
-			// are about.
-			for _, statement := range []string{
-				`CREATE TABLE entities (key text PRIMARY KEY)`,
-				`INSERT INTO entities (key) VALUES ('player-1')`,
-			} {
-				if _, err := pool.Exec(ctx, statement); err != nil {
-					t.Fatal(err)
-				}
-			}
-
-			kafka := make(toChannel, 2)
-			startRelay(t, relayConfig(), pool, kafka, io.Discard)
-
-			// The first transaction writes its event and stays open.
-			first, err := pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = first.Rollback(ctx) }()
-			if tt.lock {
-				if _, err := first.Exec(ctx, `SELECT FROM entities WHERE key = 'player-1' FOR UPDATE`); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := outbox.Add(ctx, first, outbox.Event{Topic: "entities", Key: "player-1", Message: outboxtest.NewEvent(1)}); err != nil {
-				t.Fatal(err)
-			}
-
-			// The second one does the same and commits.
-			secondDone := make(chan error, 1)
-			go func() {
-				secondDone <- func() error {
-					second, err := pool.Begin(ctx)
-					if err != nil {
-						return err
-					}
-					defer func() { _ = second.Rollback(ctx) }()
-					if tt.lock {
-						if _, err := second.Exec(ctx, `SELECT FROM entities WHERE key = 'player-1' FOR UPDATE`); err != nil {
-							return err
-						}
-					}
-					if err := outbox.Add(ctx, second, outbox.Event{Topic: "entities", Key: "player-1", Message: outboxtest.NewEvent(2)}); err != nil {
-						return err
-					}
-					return second.Commit(ctx)
-				}()
-			}()
-
-			var sent []int64
-			if tt.lock {
-				// The second transaction waits for the row, with its event
-				// not written yet: it gets its seq after the first one has
-				// committed.
-				eventually(t, "the second transaction to wait for the row lock", func() bool {
-					var waiting int
-					err := pool.QueryRow(ctx,
-						`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
-					).Scan(&waiting)
-					if err != nil {
-						t.Fatal(err)
-					}
-					return waiting > 0
-				})
-			} else {
-				// Nothing holds the second transaction back: it commits
-				// while the first is open, and the relay sends its event.
-				// The relay cannot know that an event with a smaller seq is
-				// still to come.
-				if err := receive(t, secondDone, "the second transaction to commit"); err != nil {
-					t.Fatal(err)
-				}
-				secondDone = nil
-				sent = append(sent, versionOf(t, receive(t, kafka, "the relay to send the committed event")))
-			}
-
-			if err := first.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if secondDone != nil {
-				if err := receive(t, secondDone, "the second transaction to commit"); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for len(sent) < 2 {
-				sent = append(sent, versionOf(t, receive(t, kafka, "the relay to send the events")))
-			}
-
-			if !slices.Equal(sent, tt.wantSent) {
+			if sent := overlappingWrites(ctx, t, pool, tt.lock); !slices.Equal(sent, tt.wantSent) {
 				t.Errorf("Kafka got the events %v, want %v", sent, tt.wantSent)
 			}
-			// The first transaction wrote first both times: by seq its
-			// event is the earlier one, whichever was sent first.
+			// The first transaction wrote first both times: by seq its event
+			// is the earlier one, whichever was sent first.
 			if bySeq := versionsBySeq(ctx, t, pool); !slices.Equal(bySeq, []int64{1, 2}) {
 				t.Errorf("the events in the order of seq: %v, want [1 2]", bySeq)
 			}
@@ -391,7 +289,104 @@ func TestOrderOfOneKeyNeedsTheLockOfTheCaller(t *testing.T) {
 	}
 }
 
-// versionOf returns the number a test gave the event of the message.
+// overlappingWrites runs a relay and two transactions that each write an
+// event of one entity: the first writes event 1 and stays open while the
+// second writes event 2 and commits, then the first commits. It returns
+// the events' numbers in the order Kafka got them.
+func overlappingWrites(ctx context.Context, t *testing.T, pool *pgxpool.Pool, lock bool) []int64 {
+	t.Helper()
+	// The row a service would lock: the entity the events are about.
+	for _, statement := range []string{
+		`CREATE TABLE entities (key text PRIMARY KEY)`,
+		`INSERT INTO entities (key) VALUES ('player-1')`,
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kafka := make(toChannel, 2)
+	startRelay(t, relayConfig(), pool, kafka, io.Discard)
+
+	first, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Rollback(ctx) }()
+	if err := addEntityEvent(ctx, first, lock, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	secondDone := make(chan error, 1)
+	go func() { secondDone <- commitEntityEvent(ctx, pool, lock, 2) }()
+
+	var sent []int64
+	if lock {
+		// The second transaction waits for the row with its event not yet
+		// written, so it gets its seq after the first one commits.
+		waitForLockWaiter(ctx, t, pool)
+	} else {
+		// Nothing holds the second transaction back: it commits while the
+		// first is open, and the relay sends its event, unaware that an
+		// event with a smaller seq is still to come.
+		succeeded(t, secondDone, "the second transaction to commit")
+		secondDone = nil
+		sent = append(sent, versionOf(t, receive(t, kafka, "the relay to send the committed event")))
+	}
+
+	if err := first.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if secondDone != nil {
+		succeeded(t, secondDone, "the second transaction to commit")
+	}
+	for len(sent) < 2 {
+		sent = append(sent, versionOf(t, receive(t, kafka, "the relay to send the events")))
+	}
+	return sent
+}
+
+// addEntityEvent writes event n of the entity in tx, first locking the
+// entity's row when lock is set.
+func addEntityEvent(ctx context.Context, tx pgx.Tx, lock bool, n int64) error {
+	if lock {
+		if _, err := tx.Exec(ctx, `SELECT FROM entities WHERE key = 'player-1' FOR UPDATE`); err != nil {
+			return err
+		}
+	}
+	return outbox.Add(ctx, tx, outbox.Event{Topic: "entities", Key: "player-1", Message: outboxtest.NewEvent(n)})
+}
+
+// commitEntityEvent writes event n of the entity in a transaction of its own
+// and commits it.
+func commitEntityEvent(ctx context.Context, pool *pgxpool.Pool, lock bool, n int64) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := addEntityEvent(ctx, tx, lock, n); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// waitForLockWaiter returns once a session of the test's database waits for
+// a lock: only the database knows.
+func waitForLockWaiter(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	eventually(t, "the second transaction to wait for the row lock", func() bool {
+		var waiting int
+		err := pool.QueryRow(ctx,
+			`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+		).Scan(&waiting)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiting > 0
+	})
+}
+
+// versionOf returns the number a test gave the message's event.
 func versionOf(t *testing.T, message kafkax.Message) int64 {
 	t.Helper()
 	var envelope commonv1.Envelope
@@ -401,8 +396,7 @@ func versionOf(t *testing.T, message kafkax.Message) int64 {
 	return envelope.GetEntityVersion()
 }
 
-// versionsBySeq returns the numbers of the events of the outbox in the order
-// of their seq.
+// versionsBySeq returns the outbox events' numbers in seq order.
 func versionsBySeq(ctx context.Context, t *testing.T, pool *pgxpool.Pool) []int64 {
 	t.Helper()
 	rows, err := pool.Query(ctx, `SELECT payload FROM outbox_events ORDER BY seq`)

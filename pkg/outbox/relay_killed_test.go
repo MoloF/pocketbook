@@ -15,21 +15,21 @@ import (
 	"github.com/MoloF/pocketbook/pkg/outbox/outboxtest"
 )
 
-// diesAfterSend is the producer of a relay that is killed between the send
-// and the mark: it writes the messages to Kafka and then never returns, so
-// the relay never learns that they are written and never marks them.
+// diesAfterSend is the producer of a relay killed between the send and the
+// mark: it writes the messages to Kafka and never returns, so the relay
+// never learns they are written and never marks them.
 type diesAfterSend struct {
 	kafka *kafkax.Producer
 	// sent is closed once the messages are in Kafka.
 	sent chan struct{}
-	// buried lets the goroutine of the dead relay go when the test ends.
+	// buried lets the dead relay's goroutine go when the test ends.
 	buried chan struct{}
 	once   sync.Once
 }
 
 func (p *diesAfterSend) Send(_ context.Context, messages []kafkax.Message) (int, error) {
-	// The send is given all the time it needs: the relay is to die after a
-	// send that succeeded, whatever the deadline of its iteration was.
+	// The send gets all the time it needs: the relay is to die after a send
+	// that succeeded, whatever its turn's deadline.
 	confirmed, err := p.kafka.Send(context.Background(), messages)
 	if err != nil {
 		return confirmed, err
@@ -39,8 +39,7 @@ func (p *diesAfterSend) Send(_ context.Context, messages []kafkax.Message) (int,
 	return 0, errors.New("the relay of the test is dead")
 }
 
-// recorder passes the messages on to Kafka and keeps the ones Kafka has
-// confirmed.
+// recorder passes messages on to Kafka and keeps the confirmed ones.
 type recorder struct {
 	kafka *kafkax.Producer
 
@@ -62,11 +61,10 @@ func (p *recorder) sent() []kafkax.Message {
 	return append([]kafkax.Message(nil), p.confirmed...)
 }
 
-// RM-0004 AC-01: a relay is killed between the send and the mark, and the event is
-// not lost. The lease of the dead relay runs out, another relay takes it,
-// finds the event still pending and sends it again, under the same
-// event_id: a consumer can tell the copy.
-func TestRelayKilledAfterPublish(t *testing.T) {
+// A relay killed between the send and the mark loses no event: its lease
+// expires, another relay takes it, finds the event still pending and sends
+// it again under the same event_id, so a consumer can tell the copy.
+func TestRelay_killedAfterPublish(t *testing.T) {
 	ctx := testContext(t)
 	pool := newPool(t)
 	topic := theStand.NewTopic(ctx, t, 1)
@@ -76,17 +74,16 @@ func TestRelayKilledAfterPublish(t *testing.T) {
 	eventID := message.GetEnvelope().GetEventId()
 	add(ctx, t, pool, topic, "player-1", message)
 
-	// The one time of the test: how long the lease of the dead relay lasts.
-	// The second relay sends when it has run out, and not before. A lease
-	// cannot be shorter than the iteration and the two seconds of the mark.
+	// The test's one timing: the dead relay's lease. The second relay sends
+	// once it expires, not before. A lease cannot be shorter than a turn
+	// plus the mark's two seconds.
 	dying := relayConfig()
 	dying.IterationTimeout = 250 * time.Millisecond
 	dying.LeaseTTL = 2500 * time.Millisecond
 	dead := &diesAfterSend{kafka: kafka, sent: make(chan struct{}), buried: make(chan struct{})}
 	startRelay(t, dying, pool, dead, io.Discard)
-	// Registered after the stop of the relay, so it runs before it: the
-	// goroutine of the dead relay is let out of its send and can then be
-	// stopped like any other.
+	// Registered after the relay's stop, so it runs first: the dead relay's
+	// goroutine leaves its send and stops like any other.
 	t.Cleanup(func() { close(dead.buried) })
 
 	receive(t, dead.sent, "the first relay to write the event to Kafka")
@@ -119,16 +116,16 @@ func TestRelayKilledAfterPublish(t *testing.T) {
 	}
 }
 
-// failsFirst fails the first sends without writing anything, then holds the
-// next one at a gate until the test opens it, and passes everything on to
-// Kafka from there.
+// failsFirst fails the first sends without writing anything, holds the next
+// one at a gate until the test opens it, and passes everything on to Kafka
+// from there.
 type failsFirst struct {
 	kafka    *kafkax.Producer
 	failures int
 
 	mu    sync.Mutex
 	calls int
-	// atGate is closed when the first send that is not to fail has arrived.
+	// atGate is closed when the first send not meant to fail arrives.
 	atGate chan struct{}
 	gate   chan struct{}
 }
@@ -153,9 +150,9 @@ func (p *failsFirst) Send(ctx context.Context, messages []kafkax.Message) (int, 
 	return p.kafka.Send(ctx, messages)
 }
 
-// A send that failed leaves the event pending, however often it fails, and
-// the event is sent once Kafka is back.
-func TestFailedSendLeavesTheEventPending(t *testing.T) {
+// However often the send fails the event stays pending, and it is sent
+// once Kafka is back.
+func TestRelay_failedSendKeepsPending(t *testing.T) {
 	ctx := testContext(t)
 	pool := newPool(t)
 	topic := theStand.NewTopic(ctx, t, 1)

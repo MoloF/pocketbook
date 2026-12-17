@@ -1,13 +1,12 @@
-// Package outboxtest is the contract of package outbox written as tests. A
-// service that uses the outbox runs it against its own database: the one
-// built by its whole history of migrations, under its own role. What passes
-// here is then known to hold in the schema of that service and not only in
-// the one the package was written against.
+// Package outboxtest is package outbox's contract as a test set. A service
+// runs it on its own database, built by its full migration history under
+// its own role, so the contract is known to hold in that schema too.
 //
-// The set needs PostgreSQL and no Kafka: a producer of its own stands in
-// for the brokers. What takes a real Kafka is tested in package outbox.
+// The set needs PostgreSQL only: a fake producer stands in for Kafka, and
+// what takes a real broker is tested in package outbox. Only tests import
+// it.
 //
-// Only tests import it.
+// Test plumbing (MEC-PACKAGES, MEC-OUTBOX).
 package outboxtest
 
 import (
@@ -36,33 +35,29 @@ import (
 )
 
 const (
-	// testTimeout is the deadline of the context every test of the set
-	// works under.
 	testTimeout = 2 * time.Minute
-	// waitTimeout is how long a test waits for one thing to happen.
+	// waitTimeout bounds a single wait.
 	waitTimeout = 30 * time.Second
-	// pollInterval is how often a test looks at the database while it waits
-	// for the relay to have changed it.
+	// pollInterval is how often a test polls the database for the relay's
+	// change: the relay cannot tell it.
 	pollInterval = 5 * time.Millisecond
 
 	topic = "outboxtest.events"
 )
 
-// event is the smallest message Add takes: an envelope that is its own
-// event. The tests then need the contract of no domain.
+// event is the smallest message Add takes, an envelope that is its own
+// event, so the set needs no domain's contract.
 type event struct{ *commonv1.Envelope }
 
 func (e event) GetEnvelope() *commonv1.Envelope { return e.Envelope }
 
-// NewEvent returns an event for a test, with an event_id of its own.
-// entityVersion is the one thing a test can tell its events apart by once
-// they are in Kafka: the number of the event among the events of its key,
-// as a rule.
+// NewEvent returns an event with an event_id of its own. entityVersion is
+// how a test tells its events apart once they are in Kafka, usually the
+// event's number within its key.
 //
-// The id is a UUID v7, as the ids of real events are, and grows in the
-// order the events are made. A test of the order the relay sends in makes
-// its events in another order than it writes them: the relay can then have
-// the order of the writes from one place only, the seq of the outbox.
+// The id is a UUID v7, like a real event's, and grows in creation order.
+// Order tests create events in another order than they write them, so the
+// relay can learn the write order from the outbox's seq alone.
 func NewEvent(entityVersion int64) outbox.Message {
 	return event{&commonv1.Envelope{
 		EventId:       uuid.Must(uuid.NewV7()).String(),
@@ -70,10 +65,9 @@ func NewEvent(entityVersion int64) outbox.Message {
 	}}
 }
 
-// Run runs the set. newDatabase returns a pool, under the role of the
-// service, to a database that no other test uses: one built by the whole
-// history of the service and closed when its test ends. Every test of the
-// set asks for one.
+// Run runs the set. newDatabase returns a pool, under the service's role,
+// to a database no other test uses, built by the service's full migration
+// history and closed when its test ends. Each test asks for one.
 func Run(t *testing.T, newDatabase func(t *testing.T) *pgxpool.Pool) {
 	tests := []struct {
 		name string
@@ -126,7 +120,13 @@ func eventFollowsItsTransaction(t *testing.T, pool *pgxpool.Pool) {
 	if got := count(ctx, t, pool, "true"); got != 1 {
 		t.Fatalf("%d events in the outbox after the commit of the caller, want 1", got)
 	}
+	checkStoredRow(ctx, t, pool, message, traceParent)
+}
 
+// checkStoredRow checks the outbox's only row against the message Add was
+// given under traceParent.
+func checkStoredRow(ctx context.Context, t *testing.T, pool *pgxpool.Pool, message outbox.Message, traceParent string) {
+	t.Helper()
 	var (
 		id                    uuid.UUID
 		eventType, key, where string
@@ -134,7 +134,7 @@ func eventFollowsItsTransaction(t *testing.T, pool *pgxpool.Pool) {
 		headers, payload      []byte
 		published             bool
 	)
-	err = pool.QueryRow(ctx, `
+	err := pool.QueryRow(ctx, `
 		SELECT id, event_type, topic, partition_key, status, headers, payload, published_at IS NOT NULL
 		FROM outbox_events`).Scan(&id, &eventType, &where, &key, &status, &headers, &payload, &published)
 	if err != nil {
@@ -214,13 +214,12 @@ func unsendableEventIsRefused(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// withoutEnvelope is a message whose envelope is not set.
 type withoutEnvelope struct{ *commonv1.Envelope }
 
 func (withoutEnvelope) GetEnvelope() *commonv1.Envelope { return nil }
 
-// The statement of the lease, step by step, each step on what the one
-// before it left.
+// leaseHasOneHolder walks the lease statement through its states, each step
+// starting from what the previous one left.
 func leaseHasOneHolder(t *testing.T, pool *pgxpool.Pool) {
 	ctx := testContext(t)
 	queries := outboxdb.New()
@@ -242,11 +241,9 @@ func leaseHasOneHolder(t *testing.T, pool *pgxpool.Pool) {
 
 	steps := []struct {
 		name string
-		// prepare changes the lease before the relay of the step asks for
-		// it; nil: nothing changes.
+		// prepare changes the lease before the step's relay asks for it.
 		prepare func(t *testing.T)
-		// holder is the relay that asks for the lease, want whether it gets
-		// it.
+		// holder asks for the lease; want is whether it gets it.
 		holder uuid.UUID
 		want   bool
 	}{
@@ -352,27 +349,17 @@ func oldSentEventsAreDeleted(t *testing.T, pool *pgxpool.Pool) {
 		retention = 24 * time.Hour
 	)
 
-	// The key says what becomes of the event below.
-	for n := range oldSent {
-		add(ctx, t, pool, "old-sent", NewEvent(int64(n)))
-	}
-	for n := range freshSent {
-		add(ctx, t, pool, "fresh-sent", NewEvent(int64(n)))
-	}
-	for n := range pending {
-		add(ctx, t, pool, "old-pending", NewEvent(int64(n)))
-	}
-	add(ctx, t, pool, "old-failed", NewEvent(0))
-	for _, statement := range []string{
+	// The key says what becomes of the event.
+	addMany(ctx, t, pool, "old-sent", oldSent)
+	addMany(ctx, t, pool, "fresh-sent", freshSent)
+	addMany(ctx, t, pool, "old-pending", pending)
+	addMany(ctx, t, pool, "old-failed", 1)
+	exec(ctx, t, pool,
 		`UPDATE outbox_events SET status = 'sent', published_at = now() - interval '25 hours' WHERE partition_key = 'old-sent'`,
 		`UPDATE outbox_events SET status = 'sent', published_at = now() - interval '23 hours' WHERE partition_key = 'fresh-sent'`,
 		`UPDATE outbox_events SET created_at = now() - interval '3 days' WHERE partition_key IN ('old-pending', 'old-failed')`,
 		`UPDATE outbox_events SET status = 'failed' WHERE partition_key = 'old-failed'`,
-	} {
-		if _, err := pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
+	)
 	left := func(key string) int { return count(ctx, t, pool, "partition_key = '"+key+"'") }
 
 	// One statement deletes one batch.
@@ -448,9 +435,8 @@ func metricsShowTheQueue(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// queueMetrics reads the two metrics of the queue as a scrape would. They
-// must have no labels: an event has a key and an id, and neither may become
-// one.
+// queueMetrics reads the two queue metrics as a scrape would. They must
+// have no labels: an event's key and id must never become one.
 func queueMetrics(t *testing.T, registry *prometheus.Registry) (pending, oldestAge float64) {
 	t.Helper()
 	families, err := registry.Gather()
@@ -476,12 +462,12 @@ func queueMetrics(t *testing.T, registry *prometheus.Registry) (pending, oldestA
 	return values["outbox_pending_rows"], values["outbox_oldest_age_seconds"]
 }
 
-// producer stands in for Kafka. It keeps what it confirmed, in the order it
-// was given it, and every batch it was called with.
+// producer stands in for Kafka. It keeps what it confirmed, in order, and
+// every batch it was called with.
 type producer struct {
-	// confirmOf says, by the number of a call from zero, how many messages
-	// of its batch the call confirms before it fails on the next one. A
-	// call that is not named confirms its whole batch.
+	// confirmOf maps a call's number, from zero, to how many messages of its
+	// batch it confirms before failing on the next one. Other calls confirm
+	// the whole batch.
 	confirmOf map[int]int
 
 	mu        sync.Mutex
@@ -505,8 +491,7 @@ func (p *producer) Send(_ context.Context, messages []kafkax.Message) (int, erro
 	return confirm, errors.New("the broker of the test did not confirm the message")
 }
 
-// confirmedIDs returns the event_id of every message the producer
-// confirmed, in the order it confirmed them.
+// confirmedIDs returns the event_ids the producer confirmed, in order.
 func (p *producer) confirmedIDs(t *testing.T) []string {
 	t.Helper()
 	p.mu.Lock()
@@ -514,8 +499,7 @@ func (p *producer) confirmedIDs(t *testing.T) []string {
 	return idsOf(t, p.confirmed)
 }
 
-// callIDs returns, call by call, the event_id of every message the producer
-// was given.
+// callIDs returns the event_ids the producer was given, call by call.
 func (p *producer) callIDs(t *testing.T) [][]string {
 	t.Helper()
 	p.mu.Lock()
@@ -540,8 +524,8 @@ func idsOf(t *testing.T, messages []kafkax.Message) []string {
 	return ids
 }
 
-// relayConfig returns the configuration the relays of the set start from:
-// the defaults, with the pauses cut down to what a test can wait for.
+// relayConfig returns the defaults with the pauses cut down to what a test
+// can wait for.
 func relayConfig() outbox.RelayConfig {
 	cfg := outbox.DefaultRelayConfig()
 	cfg.IdleDelay = 5 * time.Millisecond
@@ -566,8 +550,8 @@ func newRelay(t *testing.T, cfg outbox.RelayConfig, pool *pgxpool.Pool, kafka ou
 	return relay
 }
 
-// run starts the relay and stops it when the test ends, before the pool of
-// the test is closed.
+// run starts the relay and stops it when the test ends, before the test's
+// pool is closed.
 func run(t *testing.T, relay *outbox.Relay) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -605,7 +589,25 @@ func add(ctx context.Context, t *testing.T, pool *pgxpool.Pool, key string, mess
 	}
 }
 
-// count returns how many events of the outbox match the condition.
+// addMany writes n events under key, numbered from zero.
+func addMany(ctx context.Context, t *testing.T, pool *pgxpool.Pool, key string, n int) {
+	t.Helper()
+	for i := range n {
+		add(ctx, t, pool, key, NewEvent(int64(i)))
+	}
+}
+
+// exec runs each statement on its own.
+func exec(ctx context.Context, t *testing.T, pool *pgxpool.Pool, statements ...string) {
+	t.Helper()
+	for _, statement := range statements {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+}
+
+// count returns how many outbox events match the condition.
 func count(ctx context.Context, t *testing.T, pool *pgxpool.Pool, condition string) int {
 	t.Helper()
 	var n int
@@ -615,9 +617,8 @@ func count(ctx context.Context, t *testing.T, pool *pgxpool.Pool, condition stri
 	return n
 }
 
-// eventually waits until the relay has brought the database to the state
-// reached reports. A test cannot be told by the relay that it has marked a
-// row, so it looks, often, until waitTimeout.
+// eventually polls until reached reports true and fails the test at
+// waitTimeout.
 func eventually(t *testing.T, what string, reached func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(waitTimeout)
@@ -636,8 +637,8 @@ func testContext(t *testing.T) context.Context {
 	return ctx
 }
 
-// contextWithTrace returns a context that carries a span of a trace made up
-// for the test, and the traceparent of that span.
+// contextWithTrace returns a context carrying a made-up span, and the
+// span's traceparent.
 func contextWithTrace(ctx context.Context, t *testing.T) (context.Context, string) {
 	t.Helper()
 	traceID, err := trace.TraceIDFromHex("0af7651916cd43dd8448eb211c80319c")

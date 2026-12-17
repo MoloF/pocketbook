@@ -11,17 +11,15 @@ import (
 	"github.com/MoloF/pocketbook/pkg/outbox"
 )
 
-// Check passes on the migrated schema (the contract set holds that) and
-// names what is missing from it: a service that is not to start has to say
-// why.
-func TestCheckNamesWhatIsMissing(t *testing.T) {
+// The contract set checks the migrated schema passes; here Check names what
+// is missing, since a service that refuses to start has to say why.
+func TestCheck_missing(t *testing.T) {
 	tests := []struct {
 		name string
-		// asAdmin: the statement needs more than the role of the service
-		// may do.
+		// asAdmin: the statement needs more than the service's role may do.
 		asAdmin   bool
 		statement string
-		// wantNamed are the tables and indexes the error has to name.
+		// wantNamed are the tables and indexes the error must name.
 		wantNamed []string
 	}{
 		{
@@ -45,8 +43,8 @@ func TestCheckNamesWhatIsMissing(t *testing.T) {
 			wantNamed: []string{"outbox_events", "outbox_pending_claim", "outbox_cleanup"},
 		},
 		{
-			// What a history applied under an account without the search
-			// path of the service leaves behind.
+			// What a history applied without the service's search path
+			// leaves behind.
 			name:      "the table of the events lies in public",
 			asAdmin:   true,
 			statement: `ALTER TABLE wallet.outbox_events SET SCHEMA public`,
@@ -83,9 +81,9 @@ func TestCheckNamesWhatIsMissing(t *testing.T) {
 	}
 }
 
-// The tables have to lie in the schema of the service, wherever else a
-// search path would find them.
-func TestCheckRefusesARoleWithoutASchemaOfItsOwn(t *testing.T) {
+// The tables must lie in the service's schema, wherever else a search path
+// would find them.
+func TestCheck_noOwnSchema(t *testing.T) {
 	tests := []struct {
 		name       string
 		searchPath string
@@ -110,10 +108,9 @@ func TestCheckRefusesARoleWithoutASchemaOfItsOwn(t *testing.T) {
 	}
 }
 
-// poolWithSearchPath returns a pool to a database of the test whose
-// sessions have the given search path instead of the one of the role. The
-// pool goes through PgBouncer, which keeps the value the client started
-// with and sets it on every server connection the client gets.
+// poolWithSearchPath returns a pool to a test database whose sessions use
+// searchPath instead of the role's. The pool goes through PgBouncer, which
+// sets the client's startup value on every server connection it lends.
 func poolWithSearchPath(ctx context.Context, t *testing.T, searchPath string) *pgxpool.Pool {
 	t.Helper()
 	config, err := pgxpool.ParseConfig(theStand.NewDatabase(ctx, t))

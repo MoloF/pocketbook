@@ -14,7 +14,7 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
-// handled is the outcome of one message in the tests of this file.
+// handled is one message's outcome in this file's tests.
 type handled struct {
 	item item
 	// deadLettered: the message was written to the dead-letter topic;
@@ -22,9 +22,8 @@ type handled struct {
 	deadLettered bool
 }
 
-// reportDeadLetters makes the consumer tell the test of every write to a
-// dead-letter topic that succeeded. The write itself is the one the consumer
-// does without the test.
+// reportDeadLetters makes the consumer tell the test of every successful
+// dead-letter write, which is otherwise the consumer's own.
 func reportDeadLetters(r *running, outcomes chan<- handled) {
 	r.consumer.sendToDLQ = func(ctx context.Context, record *kgo.Record) error {
 		if _, err := produce(ctx, r.consumer.client, []*kgo.Record{record}); err != nil {
@@ -35,265 +34,319 @@ func reportDeadLetters(r *running, outcomes chan<- handled) {
 	}
 }
 
-// What the consumer does with a message its handler cannot process.
-//
-// A temporary error is tried again in place until the handler succeeds, and
-// the later messages of the key wait for it. A permanent error, a message
-// without the event-type header and a value that cannot be decoded go to the
-// dead-letter topic with the reason and the headers they came with. An event
-// no handler is registered for is skipped. In every case the offset moves
-// on.
-func TestHandlerErrors(t *testing.T) {
-	ctx := testContext(t)
+// The messages of TestConsumer_handlerErrors, one for each way a handler
+// fails.
+var (
+	flakyItem     = item{"flaky", 1}     // fails twice, then succeeds
+	brokenItem    = item{"broken", 1}    // can never be processed
+	panickingItem = item{"panicking", 1} // its handler panics once
+	slowItem      = item{"slow", 1}      // its handler runs out of time once
+	noTypeItem    = item{"no-type", 1}   // has no event-type header
+)
+
+const (
+	garbageKey = "garbage" // the key of a value that is no event
+	unknownKey = "unknown" // the key of an event with no handler
+	sentTrace  = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+
+	// Seven messages succeed and three are dead-lettered; the skipped one
+	// has no outcome to wait for.
+	handlerErrorOutcomes = 10
+)
+
+// handlerErrors is what the consumer of TestConsumer_handlerErrors went
+// through: every handler attempt and every outcome.
+type handlerErrors struct {
+	cfg      ConsumerConfig
+	topic    string
+	records  []*kgo.Record
+	consumer *running
+	outcomes chan handled
+
+	mu          sync.Mutex
+	attempts    map[item]int
+	hadDeadline bool   // the slow message's timed-out attempt had a deadline
+	brokenTrace string // the trace the broken message's handler saw
+
+	succeeded    []item
+	deadLettered map[string]bool
+}
+
+// handlerErrorRecords returns the messages of TestConsumer_handlerErrors in
+// the order they are written.
+func handlerErrorRecords(t *testing.T, topic string) []*kgo.Record {
+	t.Helper()
+	unknownEvent, err := proto.Marshal(wrapperspb.Bool(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	brokenRecord := eventRecord(t, topic, 0, brokenItem)
+	brokenRecord.Headers = append(brokenRecord.Headers, kgo.RecordHeader{Key: HeaderTraceParent, Value: []byte(sentTrace)})
+	return []*kgo.Record{
+		eventRecord(t, topic, 0, flakyItem),
+		eventRecord(t, topic, 0, item{"flaky", 2}),
+		eventRecord(t, topic, 0, item{"flaky", 3}),
+		brokenRecord,
+		eventRecord(t, topic, 0, item{"broken", 2}),
+		{Topic: topic, Key: []byte(noTypeItem.key), Value: event(t, noTypeItem)},
+		{Topic: topic, Key: []byte(garbageKey), Value: []byte{0xff},
+			Headers: []kgo.RecordHeader{{Key: HeaderEventType, Value: []byte(stringEvent)}}},
+		{Topic: topic, Key: []byte(unknownKey), Value: unknownEvent,
+			Headers: []kgo.RecordHeader{{Key: HeaderEventType, Value: []byte(unhandledEvent)}}},
+		// The same worker has passed the event it does not know by the
+		// time it processes this one.
+		eventRecord(t, topic, 0, item{unknownKey, 2}),
+		eventRecord(t, topic, 0, panickingItem),
+		eventRecord(t, topic, 0, slowItem),
+	}
+}
+
+// runHandlerErrors writes the messages, runs a consumer over them until
+// every outcome is in, and stops it.
+func runHandlerErrors(ctx context.Context, t *testing.T) *handlerErrors {
+	t.Helper()
 	topic := theStand.NewTopic(ctx, t, 1)
 	theStand.CreateTopic(ctx, t, topic+DLQSuffix, 1)
 	cfg := testConfig(t, topic)
 	// Short: one handler below waits for its deadline.
 	cfg.HandlerTimeout = 100 * time.Millisecond
 
-	const sentTrace = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
-	var (
-		flaky     = item{"flaky", 1}     // fails twice, then succeeds
-		broken    = item{"broken", 1}    // can never be processed
-		panicking = item{"panicking", 1} // its handler panics once
-		slow      = item{"slow", 1}      // its handler runs out of time once
-		noType    = item{"no-type", 1}   // has no event-type header
-		garbage   = "garbage"            // the key of a value that is no event
-		unknown   = "unknown"            // the key of an event with no handler
-	)
-	unknownEvent, err := proto.Marshal(wrapperspb.Bool(true))
-	if err != nil {
-		t.Fatal(err)
+	h := &handlerErrors{
+		cfg:          cfg,
+		topic:        topic,
+		records:      handlerErrorRecords(t, topic),
+		outcomes:     make(chan handled, 2*handlerErrorOutcomes),
+		attempts:     map[item]int{},
+		deadLettered: map[string]bool{},
 	}
-	brokenRecord := eventRecord(t, topic, 0, broken)
-	brokenRecord.Headers = append(brokenRecord.Headers, kgo.RecordHeader{Key: HeaderTraceParent, Value: []byte(sentTrace)})
-	records := []*kgo.Record{
-		eventRecord(t, topic, 0, flaky),
-		eventRecord(t, topic, 0, item{"flaky", 2}),
-		eventRecord(t, topic, 0, item{"flaky", 3}),
-		brokenRecord,
-		eventRecord(t, topic, 0, item{"broken", 2}),
-		{Topic: topic, Key: []byte(noType.key), Value: event(t, noType)},
-		{Topic: topic, Key: []byte(garbage), Value: []byte{0xff},
-			Headers: []kgo.RecordHeader{{Key: HeaderEventType, Value: []byte(stringEvent)}}},
-		{Topic: topic, Key: []byte(unknown), Value: unknownEvent,
-			Headers: []kgo.RecordHeader{{Key: HeaderEventType, Value: []byte(unhandledEvent)}}},
-		// The same worker has passed the event it does not know by the
-		// time it processes this one.
-		eventRecord(t, topic, 0, item{unknown, 2}),
-		eventRecord(t, topic, 0, panicking),
-		eventRecord(t, topic, 0, slow),
-	}
-	newWriter(t).write(ctx, t, records...)
-	// Seven messages succeed and three are dead-lettered; the skipped one
-	// has no outcome to wait for.
-	const wantOutcomes = 10
+	newWriter(t).write(ctx, t, h.records...)
 
-	var (
-		mu       sync.Mutex
-		attempts = map[item]int{}
-		// hadDeadline: the attempt of the slow message that ran out of
-		// time was given a deadline.
-		hadDeadline bool
-		// brokenTrace is the trace the handler of the broken message saw.
-		brokenTrace string
-	)
-	outcomes := make(chan handled, 2*wantOutcomes)
-	consumer := prepare(t, cfg, func(ctx context.Context, e *wrapperspb.StringValue) error {
-		i := itemOf(e)
-		mu.Lock()
-		attempts[i]++
-		attempt := attempts[i]
-		mu.Unlock()
-
-		switch {
-		case i == flaky && attempt <= 2:
-			return errors.New("the database is away")
-		case i == broken:
-			mu.Lock()
-			brokenTrace = trace.SpanContextFromContext(ctx).TraceID().String()
-			mu.Unlock()
-			return Permanent(errors.New("stake is negative"))
-		case i == panicking && attempt == 1:
-			panic("nil map")
-		case i == slow && attempt == 1:
-			_, has := ctx.Deadline()
-			mu.Lock()
-			hadDeadline = has
-			mu.Unlock()
-			<-ctx.Done()
-			return ctx.Err()
-		}
-		outcomes <- handled{item: i}
-		return nil
-	})
-	reportDeadLetters(consumer, outcomes)
-	consumer.run(t)
-
-	var succeeded []item
-	deadLettered := map[string]bool{}
-	for range wantOutcomes {
-		outcome := receive(t, outcomes, "the outcome of every message")
+	h.consumer = prepare(t, cfg, h.handle)
+	reportDeadLetters(h.consumer, h.outcomes)
+	h.consumer.run(t)
+	for range handlerErrorOutcomes {
+		outcome := receive(t, h.outcomes, "the outcome of every message")
 		if outcome.deadLettered {
-			deadLettered[outcome.item.key] = true
+			h.deadLettered[outcome.item.key] = true
 		} else {
-			succeeded = append(succeeded, outcome.item)
+			h.succeeded = append(h.succeeded, outcome.item)
 		}
 	}
-	consumer.stop(t)
+	h.consumer.stop(t)
+	return h
+}
 
-	t.Run("a temporary error is tried again in place", func(t *testing.T) {
-		mu.Lock()
-		defer mu.Unlock()
-		if attempts[flaky] != 3 {
-			t.Errorf("the handler of %s was called %d times, want 3: two failures and a success", flaky, attempts[flaky])
-		}
-		// The order of the key is whole: its messages succeeded one after
-		// another, the first one first.
-		var ofTheKey []int
-		for _, i := range succeeded {
-			if i.key == flaky.key {
-				ofTheKey = append(ofTheKey, i.seq)
-			}
-		}
-		if len(ofTheKey) != 3 || ofTheKey[0] != 1 || ofTheKey[1] != 2 || ofTheKey[2] != 3 {
-			t.Errorf("the messages of the key %s succeeded in the order %v, want [1 2 3]", flaky.key, ofTheKey)
-		}
-		if deadLettered[flaky.key] {
-			t.Errorf("%s went to the dead-letter topic: its error was temporary", flaky)
-		}
-	})
-	t.Run("a panic and a deadline are temporary errors", func(t *testing.T) {
-		mu.Lock()
-		defer mu.Unlock()
-		for _, i := range []item{panicking, slow} {
-			if attempts[i] != 2 {
-				t.Errorf("the handler of %s was called %d times, want 2", i, attempts[i])
-			}
-			if deadLettered[i.key] {
-				t.Errorf("%s went to the dead-letter topic", i)
-			}
-		}
-		if !hadDeadline {
-			t.Error("the attempt of a handler had no deadline")
-		}
-		if log := consumer.log.String(); !strings.Contains(log, "kafka handler panicked") || !strings.Contains(log, "nil map") {
-			t.Errorf("the log does not tell of the panic of the handler:\n%s", log)
-		}
-	})
+// handle fails each message the way its item says.
+func (h *handlerErrors) handle(ctx context.Context, e *wrapperspb.StringValue) error {
+	i := itemOf(e)
+	h.mu.Lock()
+	h.attempts[i]++
+	attempt := h.attempts[i]
+	h.mu.Unlock()
+
+	switch {
+	case i == flakyItem && attempt <= 2:
+		return errors.New("the database is away")
+	case i == brokenItem:
+		h.mu.Lock()
+		h.brokenTrace = trace.SpanContextFromContext(ctx).TraceID().String()
+		h.mu.Unlock()
+		return Permanent(errors.New("stake is negative"))
+	case i == panickingItem && attempt == 1:
+		panic("nil map")
+	case i == slowItem && attempt == 1:
+		_, has := ctx.Deadline()
+		h.mu.Lock()
+		h.hadDeadline = has
+		h.mu.Unlock()
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	h.outcomes <- handled{item: i}
+	return nil
+}
+
+// What the consumer does with a message its handler cannot process.
+//
+// A temporary error is retried in place until the handler succeeds, while
+// the key's later messages wait. A permanent error, a message without the
+// event-type header and an undecodable value go to the dead-letter topic
+// with the reason and the headers they came with. An event with no handler
+// is skipped. In every case the offset moves on.
+func TestConsumer_handlerErrors(t *testing.T) {
+	ctx := testContext(t)
+	h := runHandlerErrors(ctx, t)
+
+	t.Run("a temporary error is tried again in place", h.checkRetriedInPlace)
+	t.Run("a panic and a deadline are temporary errors", h.checkPanicAndDeadline)
 	t.Run("what cannot be processed goes to the dead-letter topic", func(t *testing.T) {
-		mu.Lock()
-		if attempts[broken] != 1 {
-			t.Errorf("the handler of %s was called %d times, want once: no retry fixes a permanent error", broken, attempts[broken])
-		}
-		if brokenTrace != "0af7651916cd43dd8448eb211c80319c" {
-			t.Errorf("the handler saw the trace %s, want the one of the traceparent header", brokenTrace)
-		}
-		mu.Unlock()
-
-		if got := recordsIn(ctx, t, topic+DLQSuffix); got != 3 {
-			t.Fatalf("the dead-letter topic holds %d messages, want 3; dead-lettered keys: %v", got, deadLettered)
-		}
-		byKey := map[string]*kgo.Record{}
-		for _, record := range readAll(ctx, t, topic+DLQSuffix, 3) {
-			byKey[string(record.Key)] = record
-		}
-
-		tests := []struct {
-			key string
-			// wantValue is the value the message came with.
-			wantValue []byte
-			// wantReason is what the reason starts with.
-			wantReason string
-			// wantOffset is where the message lay in its topic.
-			wantOffset string
-			// wantHeaders are the headers the message came with.
-			wantHeaders map[string]string
-		}{
-			{
-				key:         broken.key,
-				wantValue:   event(t, broken),
-				wantReason:  "stake is negative",
-				wantOffset:  "3",
-				wantHeaders: map[string]string{HeaderEventType: stringEvent, HeaderTraceParent: sentTrace},
-			},
-			{
-				key:        noType.key,
-				wantValue:  event(t, noType),
-				wantReason: "the message has no event-type header",
-				wantOffset: "5",
-			},
-			{
-				key:         garbage,
-				wantValue:   []byte{0xff},
-				wantReason:  "decode " + stringEvent,
-				wantOffset:  "6",
-				wantHeaders: map[string]string{HeaderEventType: stringEvent},
-			},
-		}
-		for _, tt := range tests {
-			record := byKey[tt.key]
-			if record == nil {
-				t.Errorf("the dead-letter topic has no message of the key %s", tt.key)
-				continue
-			}
-			if string(record.Value) != string(tt.wantValue) {
-				t.Errorf("key %s: the value is %q, want it as it came, %q", tt.key, record.Value, tt.wantValue)
-			}
-			if reason := Header(record, HeaderDLQReason); !strings.HasPrefix(reason, tt.wantReason) {
-				t.Errorf("key %s: the reason is %q, want it to start with %q", tt.key, reason, tt.wantReason)
-			}
-			// Where it came from, for a replay: the group that could not
-			// process it, the partition and the offset in its topic.
-			for name, want := range map[string]string{HeaderDLQGroup: cfg.Group, HeaderDLQPartition: "0", HeaderDLQOffset: tt.wantOffset} {
-				if got := Header(record, name); got != want {
-					t.Errorf("key %s: header %s = %q, want %q", tt.key, name, got, want)
-				}
-			}
-			// The headers it came with and the four of the dead-letter
-			// topic, nothing else.
-			if len(record.Headers) != len(tt.wantHeaders)+4 {
-				t.Errorf("key %s: headers %v, want %v, the reason, the group, the partition and the offset", tt.key, record.Headers, tt.wantHeaders)
-			}
-			for name, want := range tt.wantHeaders {
-				if got := Header(record, name); got != want {
-					t.Errorf("key %s: header %s = %q, want %q", tt.key, name, got, want)
-				}
-			}
-		}
-
-		if got, _ := consumer.metric(t, "dlq_messages_total", map[string]string{"topic": topic}); got != 3 {
-			t.Errorf("dlq_messages_total = %v, want 3", got)
-		}
+		h.checkDeadLetters(ctx, t)
 	})
-	t.Run("an event without a handler is skipped", func(t *testing.T) {
-		if deadLettered[unknown] {
-			t.Error("the event went to the dead-letter topic")
-		}
-		// Its key went on: the message after it was processed.
-		processedAfter := false
-		for _, i := range succeeded {
-			processedAfter = processedAfter || i == item{unknown, 2}
-		}
-		if !processedAfter {
-			t.Errorf("the message after the skipped event was not processed: %v", succeeded)
-		}
-	})
+	t.Run("an event without a handler is skipped", h.checkSkipped)
 	t.Run("the offset moves on", func(t *testing.T) {
-		committed, _ := committedOffset(ctx, t, cfg.Group, topic, 0)
-		if committed != int64(len(records)) {
-			t.Errorf("the committed offset is %d, want %d: past every message, the skipped and the dead-lettered too", committed, len(records))
+		committed, _ := committedOffset(ctx, t, h.cfg.Group, h.topic, 0)
+		if committed != int64(len(h.records)) {
+			t.Errorf("the committed offset is %d, want %d: past every message, the skipped and the dead-lettered too", committed, len(h.records))
 		}
 	})
 }
 
-// A write to a dead-letter topic has a time of its own, not the time of a
-// handler. A handler here has a millisecond, which no write to Kafka fits
-// into: under that deadline every write would be cut off with its request on
-// the way and tried again, and the topic would fill with copies of a message
-// that is never reported as written. With its own time the message lands
-// there once, at the first attempt.
-func TestDeadLetterWriteHasATimeOfItsOwn(t *testing.T) {
+func (h *handlerErrors) checkRetriedInPlace(t *testing.T) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.attempts[flakyItem] != 3 {
+		t.Errorf("the handler of %s was called %d times, want 3: two failures and a success", flakyItem, h.attempts[flakyItem])
+	}
+	// The key's order is whole: its messages succeeded one after another,
+	// the first one first.
+	var ofTheKey []int
+	for _, i := range h.succeeded {
+		if i.key == flakyItem.key {
+			ofTheKey = append(ofTheKey, i.seq)
+		}
+	}
+	if len(ofTheKey) != 3 || ofTheKey[0] != 1 || ofTheKey[1] != 2 || ofTheKey[2] != 3 {
+		t.Errorf("the messages of the key %s succeeded in the order %v, want [1 2 3]", flakyItem.key, ofTheKey)
+	}
+	if h.deadLettered[flakyItem.key] {
+		t.Errorf("%s went to the dead-letter topic: its error was temporary", flakyItem)
+	}
+}
+
+func (h *handlerErrors) checkPanicAndDeadline(t *testing.T) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, i := range []item{panickingItem, slowItem} {
+		if h.attempts[i] != 2 {
+			t.Errorf("the handler of %s was called %d times, want 2", i, h.attempts[i])
+		}
+		if h.deadLettered[i.key] {
+			t.Errorf("%s went to the dead-letter topic", i)
+		}
+	}
+	if !h.hadDeadline {
+		t.Error("the attempt of a handler had no deadline")
+	}
+	if log := h.consumer.log.String(); !strings.Contains(log, "kafka handler panicked") || !strings.Contains(log, "nil map") {
+		t.Errorf("the log does not tell of the panic of the handler:\n%s", log)
+	}
+}
+
+// deadLetterCase is what one dead-lettered message of
+// TestConsumer_handlerErrors carries.
+type deadLetterCase struct {
+	key string
+	// wantValue is the value the message came with.
+	wantValue []byte
+	// wantReason is what the reason starts with.
+	wantReason string
+	// wantOffset is where the message lay in its topic.
+	wantOffset string
+	// wantHeaders are the headers the message came with.
+	wantHeaders map[string]string
+}
+
+func (h *handlerErrors) checkDeadLetters(ctx context.Context, t *testing.T) {
+	h.mu.Lock()
+	if h.attempts[brokenItem] != 1 {
+		t.Errorf("the handler of %s was called %d times, want once: no retry fixes a permanent error", brokenItem, h.attempts[brokenItem])
+	}
+	if h.brokenTrace != "0af7651916cd43dd8448eb211c80319c" {
+		t.Errorf("the handler saw the trace %s, want the one of the traceparent header", h.brokenTrace)
+	}
+	h.mu.Unlock()
+
+	if got := recordsIn(ctx, t, h.topic+DLQSuffix); got != 3 {
+		t.Fatalf("the dead-letter topic holds %d messages, want 3; dead-lettered keys: %v", got, h.deadLettered)
+	}
+	byKey := map[string]*kgo.Record{}
+	for _, record := range readAll(ctx, t, h.topic+DLQSuffix, 3) {
+		byKey[string(record.Key)] = record
+	}
+
+	tests := []deadLetterCase{
+		{
+			key:         brokenItem.key,
+			wantValue:   event(t, brokenItem),
+			wantReason:  "stake is negative",
+			wantOffset:  "3",
+			wantHeaders: map[string]string{HeaderEventType: stringEvent, HeaderTraceParent: sentTrace},
+		},
+		{
+			key:        noTypeItem.key,
+			wantValue:  event(t, noTypeItem),
+			wantReason: "the message has no event-type header",
+			wantOffset: "5",
+		},
+		{
+			key:         garbageKey,
+			wantValue:   []byte{0xff},
+			wantReason:  "decode " + stringEvent,
+			wantOffset:  "6",
+			wantHeaders: map[string]string{HeaderEventType: stringEvent},
+		},
+	}
+	for _, tt := range tests {
+		checkDeadLetter(t, byKey[tt.key], tt, h.cfg.Group)
+	}
+
+	if got, _ := h.consumer.metric(t, "dlq_messages_total", map[string]string{"topic": h.topic}); got != 3 {
+		t.Errorf("dlq_messages_total = %v, want 3", got)
+	}
+}
+
+// checkDeadLetter checks one dead-lettered record against what it came with.
+func checkDeadLetter(t *testing.T, record *kgo.Record, tt deadLetterCase, group string) {
+	t.Helper()
+	if record == nil {
+		t.Errorf("the dead-letter topic has no message of the key %s", tt.key)
+		return
+	}
+	if string(record.Value) != string(tt.wantValue) {
+		t.Errorf("key %s: the value is %q, want it as it came, %q", tt.key, record.Value, tt.wantValue)
+	}
+	if reason := Header(record, HeaderDLQReason); !strings.HasPrefix(reason, tt.wantReason) {
+		t.Errorf("key %s: the reason is %q, want it to start with %q", tt.key, reason, tt.wantReason)
+	}
+	// Where it came from, for a replay: the group that could not process
+	// it, the partition and the offset in its topic.
+	for name, want := range map[string]string{HeaderDLQGroup: group, HeaderDLQPartition: "0", HeaderDLQOffset: tt.wantOffset} {
+		if got := Header(record, name); got != want {
+			t.Errorf("key %s: header %s = %q, want %q", tt.key, name, got, want)
+		}
+	}
+	// The headers it came with and the four of the dead-letter topic,
+	// nothing else.
+	if len(record.Headers) != len(tt.wantHeaders)+4 {
+		t.Errorf("key %s: headers %v, want %v, the reason, the group, the partition and the offset", tt.key, record.Headers, tt.wantHeaders)
+	}
+	for name, want := range tt.wantHeaders {
+		if got := Header(record, name); got != want {
+			t.Errorf("key %s: header %s = %q, want %q", tt.key, name, got, want)
+		}
+	}
+}
+
+func (h *handlerErrors) checkSkipped(t *testing.T) {
+	if h.deadLettered[unknownKey] {
+		t.Error("the event went to the dead-letter topic")
+	}
+	// Its key went on: the message after it was processed.
+	processedAfter := false
+	for _, i := range h.succeeded {
+		processedAfter = processedAfter || i == item{unknownKey, 2}
+	}
+	if !processedAfter {
+		t.Errorf("the message after the skipped event was not processed: %v", h.succeeded)
+	}
+}
+
+// A dead-letter write has a time of its own, not the handler's. A handler
+// here has a millisecond, which no write to Kafka fits into: under that
+// deadline every write would be cut off with its request on the way and
+// retried, filling the topic with copies of a message never reported as
+// written. With its own time the message lands once, at the first attempt.
+func TestDeadLetter_ownDeadline(t *testing.T) {
 	ctx := testContext(t)
 	topic := theStand.NewTopic(ctx, t, 1)
 	theStand.CreateTopic(ctx, t, topic+DLQSuffix, 1)
@@ -323,10 +376,10 @@ func TestDeadLetterWriteHasATimeOfItsOwn(t *testing.T) {
 	}
 }
 
-// A message that could not be written to the dead-letter topic is not
-// dropped: the write is tried again, the handler is not called again, and
-// the next message of the key waits.
-func TestDeadLetterWriteThatFailsKeepsTheMessage(t *testing.T) {
+// A message whose dead-letter write failed is not dropped: the write is
+// retried, the handler is not called again, and the key's next message
+// waits.
+func TestDeadLetter_writeFails(t *testing.T) {
 	ctx := testContext(t)
 	topic := theStand.NewTopic(ctx, t, 1)
 	theStand.CreateTopic(ctx, t, topic+DLQSuffix, 1)

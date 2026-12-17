@@ -12,32 +12,29 @@ import (
 	"github.com/MoloF/pocketbook/pkg/inbox/inboxtest"
 )
 
-// RM-0004 AC-03: an event that is delivered again does not change the state. The
-// contract set delivers one event twice in a row and fifty times at once,
-// rolls a handler back and lets two consumers process the same event, here
-// on a database that holds nothing but the table of the package. A service
-// runs the same set on its own schema.
-func TestInboxDropsDuplicate(t *testing.T) {
+// An event delivered again changes nothing. The contract set delivers one
+// event twice in a row and fifty times at once, rolls a handler back and
+// lets two consumers process one event, here on a database holding nothing
+// but the package's table; a service runs the same set on its own schema.
+func TestInbox_contract(t *testing.T) {
 	inboxtest.Run(t, newPool)
 }
 
-func TestNewNeedsAConsumer(t *testing.T) {
+func TestNew_noConsumer(t *testing.T) {
 	if _, err := inbox.New(""); err == nil {
 		t.Error("New accepted an empty consumer, want an error: its events could not be told from those of another")
 	}
 }
 
-// Check passes on the migrated schema (the contract set holds that) and
-// names what is missing from it: a service that is not to start has to say
-// why.
-func TestCheckNamesWhatIsMissing(t *testing.T) {
+// Check names each missing table or index: a service it stops from starting
+// has to say why. The contract set covers the migrated schema.
+func TestCheck_missing(t *testing.T) {
 	tests := []struct {
 		name string
-		// asAdmin: the statement needs more than the role of the service
-		// may do.
+		// asAdmin: the statement needs more than the service's role may do.
 		asAdmin   bool
 		statement string
-		// wantNamed are the table and the index the error has to name.
+		// wantNamed are the table and index the error must name.
 		wantNamed []string
 	}{
 		{
@@ -51,8 +48,8 @@ func TestCheckNamesWhatIsMissing(t *testing.T) {
 			wantNamed: []string{"inbox_pkey"},
 		},
 		{
-			// What a history applied under an account without the search
-			// path of the service leaves behind.
+			// What a history applied without the service's search path
+			// leaves behind.
 			name:      "the table lies in public",
 			asAdmin:   true,
 			statement: `ALTER TABLE wallet.inbox SET SCHEMA public`,
@@ -75,9 +72,9 @@ func TestCheckNamesWhatIsMissing(t *testing.T) {
 			if err == nil {
 				t.Fatal("Check = nil, want an error")
 			}
-			// The error lists what is missing between "has no" and the
-			// colon that follows. The list is read as a list: the name of
-			// the table is a part of the name of its index.
+			// The error lists what is missing between "has no" and the next
+			// colon. It is parsed as a list because the table's name is part
+			// of its index's name.
 			_, list, _ := strings.Cut(err.Error(), "has no ")
 			list, _, _ = strings.Cut(list, ":")
 			if named := strings.Split(list, ", "); !slices.Equal(named, tt.wantNamed) {
@@ -87,9 +84,9 @@ func TestCheckNamesWhatIsMissing(t *testing.T) {
 	}
 }
 
-// The table has to lie in the schema of the service, wherever else a search
-// path would find it.
-func TestCheckRefusesARoleWithoutASchemaOfItsOwn(t *testing.T) {
+// The table must lie in the service's schema, wherever else a search path
+// would find it.
+func TestCheck_noOwnSchema(t *testing.T) {
 	tests := []struct {
 		name       string
 		searchPath string
@@ -105,9 +102,9 @@ func TestCheckRefusesARoleWithoutASchemaOfItsOwn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// In place of the search path of the role. The connection goes
-			// through PgBouncer, which keeps the value the client started
-			// with and sets it on every server connection the client gets.
+			// In place of the role's search path. The connection goes through
+			// PgBouncer, which sets the client's startup value on every
+			// server connection it lends.
 			config.ConnConfig.RuntimeParams["search_path"] = tt.searchPath
 			pool, err := pgxpool.NewWithConfig(ctx, config)
 			if err != nil {
@@ -126,10 +123,10 @@ func TestCheckRefusesARoleWithoutASchemaOfItsOwn(t *testing.T) {
 	}
 }
 
-// Without its primary key the table can drop nothing. The statement of
-// Record names the columns of the conflict, so on such a table it fails:
-// the event is not recorded as new and processed again.
-func TestRecordFailsOnATableWithoutItsPrimaryKey(t *testing.T) {
+// Without its primary key the table drops nothing. Record's statement names
+// the conflict columns, so on such a table it fails rather than record the
+// event as new and have it processed again.
+func TestRecord_noPrimaryKey(t *testing.T) {
 	ctx := testContext(t)
 	pool := newPool(t)
 	if _, err := pool.Exec(ctx, `ALTER TABLE inbox DROP CONSTRAINT inbox_pkey`); err != nil {
