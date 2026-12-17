@@ -1,6 +1,6 @@
 ---
 id: RM-0005
-rev: 5
+rev: 6
 class: spec
 status: shipped
 shipped: "2026-12-11"
@@ -88,18 +88,18 @@ ADR в том же pull request (PRA-ENG-DOCS): ADR-100012 — горячий п
 
 | Критерий | Тесты |
 | --- | --- |
-| AC-01 | `TestOneKeyOneBet` в `internal/wallet/betting`: одна ставка, один холд, одна строка ключа, одно `BetAccepted` в outbox; каждый ответ — та же ставка или `ABORTED` |
-| AC-02 | `TestEveryRefusalIsAnsweredAndStored`, `TestTheEdgesThatLetABetIn`, `TestErrorsThatAreNotStored` в `internal/wallet/betting` |
-| AC-03 | `TestPlacementIsOneTransaction` в `internal/wallet/betting`: транзакция обрывается после каждого шага с записью |
+| AC-01 | `TestPlaceBet_oneKeyOneBet` в `internal/wallet/app`: одна ставка, один холд, одна строка ключа, одно `BetAccepted` в outbox; каждый ответ — та же ставка или `ABORTED` |
+| AC-02 | `TestPlaceBet_refusalsStored`, `TestPlaceBet_edges`, `TestPlaceBet_errorsNotStored` в `internal/wallet/app` |
+| AC-03 | `TestPlaceBet_oneTransaction` в `internal/wallet/app`: транзакция обрывается после каждого шага с записью |
 
 Сверх критериев:
 
-- Схема: `TestTheDatabaseRefusesAWrongRow` — каждую неверную строку плана отвергает база, а не код.
-- Проекции и статус: `TestPlayerStatesInAnyOrderGiveOneProjection`, `TestLineStatesInAnyOrderGiveOneState`, `TestNoBetsBeforeTheLineIsReadUpToDate`, `TestLagOfTheLine`, `TestStatusOfABetComesFromItsLatches`; тесты `pkg/latch`.
-- Конкуренция одного игрока: `TestBetsOfOnePlayerAtOnceKeepTheDailyLimit`, `TestBetsOfOnePlayerAtOnceAllPass` — ставки с разными ключами ждут друг друга без 409.
-- Пулы: `TestBackgroundCannotTakeTheConnectionsOfBets` в `internal/wallet/app`, `TestLimitsOfTheStand` в `pkg/standtest`.
-- Версии: `TestEventsCarryTheirVersions`, `TestEveryChangeOfABalanceRaisesItsVersionByOne`.
-- Вызов gRPC: `TestACallWithoutADeadlineGetsTheDefaultOne`, `TestACallWaitingForAConnectionEndsByTheDefaultDeadline`, `TestTheSpanOfACallIsAnErrorOnlyWhenTheServerFailed`, `TestEveryCallIsASpanOfItsCaller`.
+- Схема: `TestInsertBet_wrongRows` — каждую неверную строку плана отвергает база, а не код.
+- Проекции и статус: `TestPlayers_anyOrder`, `TestLine_anyOrder`, `TestPlaceBet_lineNotRead`, `TestLag`, `TestStatus`; тесты `pkg/latch`.
+- Конкуренция одного игрока: `TestLockDay_dailyLimitAtOnce`, `TestLockDay_allPassAtOnce` — ставки с разными ключами ждут друг друга без 409.
+- Пулы: `TestOpenPools_backgroundApart` в `internal/wallet`, `TestLimitsOfTheStand` в `pkg/standtest`.
+- Версии: `TestAddEvents_versions`, `TestBalance_versionPerChange`.
+- Вызов gRPC: `TestACallWithoutADeadlineGetsTheDefaultOne`, `TestOpen_defaultDeadline`, `TestTheSpanOfACallIsAnErrorOnlyWhenTheServerFailed`, `TestServe_callerTrace`.
 - `idemtest` идёт в тестах `pkg/idem` и на схеме wallet-service.
 
 ### Перенос из T-0009
