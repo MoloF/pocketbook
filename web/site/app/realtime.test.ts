@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { OddsStore, pauseAfter, quietAfter1013, Realtime, trendFor, type ConnectionState, type PersonalEvent } from './realtime.ts';
+import { OddsStore, pauseAfter, quietAfter1013, Realtime, syncEvery, trendFor, type ConnectionState, type PersonalEvent } from './realtime.ts';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -36,11 +36,14 @@ class FakeSocket {
     this.url = url;
   }
   sent: unknown[] = [];
+  // When each command was sent, by the clock of the test.
+  sentAt: number[] = [];
   onopen: (() => void) | null = null;
   onmessage: ((message: { data: string }) => void) | null = null;
   onclose: ((event: { code: number }) => void) | null = null;
   send(text: string) {
     this.sent.push(JSON.parse(text));
+    this.sentAt.push(Date.now());
   }
   close() {}
   open() {
@@ -206,11 +209,13 @@ describe('the connection to realtime-service', () => {
     expect(subscribed(c.sockets[1])).toEqual(['event:0', 'event:1', 'live']);
     rows[2].show(true);
     rows[0].show(false);
+    await vi.advanceTimersByTimeAsync(syncEvery);
     expect(subscribed(c.sockets[1])).toEqual(['event:1', 'event:2', 'live']);
 
     await vi.advanceTimersByTimeAsync(quietAfter1013);
     expect(subscribed(c.sockets[1])).toEqual(['event:0', 'event:1', 'event:2', 'event:3', 'live']);
     rows[3].release();
+    await vi.advanceTimersByTimeAsync(syncEvery);
     expect(subscribed(c.sockets[1])).toEqual(['event:0', 'event:1', 'event:2', 'live']);
     c.realtime.stop();
   });
@@ -311,6 +316,79 @@ describe('the connection to realtime-service', () => {
     await vi.advanceTimersByTimeAsync(10);
     c.sockets[1].open();
     expect(c.resyncs()).toBe(1);
+    c.realtime.stop();
+  });
+});
+
+// serverCloses tells whether realtime-service would close the connection
+// with 1008: its bucket holds 20 commands and gains 10 a second
+// (REALTIME_COMMAND_BURST, REALTIME_COMMANDS_PER_SECOND).
+function serverCloses(sentAt: number[], openedAt: number): boolean {
+  let tokens = 20;
+  let at = openedAt;
+  for (const time of sentAt) {
+    tokens = Math.min(20, tokens + ((time - at) * 10) / 1000);
+    at = time;
+    if (tokens < 1) {
+      return true;
+    }
+    tokens -= 1;
+  }
+  return false;
+}
+
+describe('the commands a page sends', () => {
+  async function opened() {
+    vi.useFakeTimers();
+    const c = connection();
+    c.realtime.start();
+    await vi.advanceTimersByTimeAsync(0);
+    c.sockets[0].open();
+    return { c, socket: c.sockets[0], openedAt: Date.now() };
+  }
+
+  test('60 rows mounted at once are one sync: two subscribes, not 60', async () => {
+    const { c, socket } = await opened();
+    for (let i = 0; i < 60; i++) {
+      c.realtime.watch(`event:${i}`);
+    }
+    expect(socket.sent).toEqual([]);
+    await vi.advanceTimersByTimeAsync(syncEvery);
+    expect(socket.sent).toMatchObject([
+      { op: 'subscribe', topics: Array.from({ length: 40 }, (_, i) => `event:${i}`) },
+      { op: 'subscribe', topics: Array.from({ length: 20 }, (_, i) => `event:${40 + i}`) },
+    ]);
+    c.realtime.stop();
+  });
+
+  test('rows replaced again and again stay within the limit of the server', async () => {
+    const { c, socket, openedAt } = await opened();
+    let rows = Array.from({ length: 30 }, (_, i) => c.realtime.watch(`event:${i}`));
+    for (let tick = 0; tick < 500; tick++) {
+      // A catalog refresh replaces a row, and a row scrolls in or out.
+      rows[tick % rows.length].release();
+      rows[tick % rows.length] = c.realtime.watch(`event:${30 + tick}`);
+      rows[(tick * 7) % rows.length].show(tick % 2 === 0);
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    await vi.advanceTimersByTimeAsync(10_000);
+    const lastSecond = socket.sentAt.filter((time) => time > Date.now() - 1000).length;
+    expect(serverCloses(socket.sentAt, openedAt)).toBe(false);
+    expect(socket.sent.length / ((socket.sentAt.at(-1)! - openedAt) / 1000)).toBeLessThanOrEqual(10);
+    expect(lastSecond).toBeLessThanOrEqual(10);
+    rows.forEach((row) => row.release());
+    rows = [];
+    c.realtime.stop();
+  });
+
+  test('a page of a thousand rows is subscribed in time, never above the limit', async () => {
+    const { c, socket, openedAt } = await opened();
+    const topics = Array.from({ length: 1000 }, (_, i) => `event:${i}`);
+    topics.forEach((topic) => c.realtime.watch(topic));
+    await vi.advanceTimersByTimeAsync(10_000);
+    const subscribed = (socket.sent as { op: string; topics: string[] }[]).flatMap((command) => command.topics);
+    expect(subscribed.sort()).toEqual([...topics].sort());
+    expect(serverCloses(socket.sentAt, openedAt)).toBe(false);
     c.realtime.stop();
   });
 });
