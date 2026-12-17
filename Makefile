@@ -389,12 +389,10 @@ STYLE_EXCEPTIONS := \
 	cmd/dlq \
 	cmd/feed-simulator \
 	cmd/line \
-	cmd/realtime \
 	e2e \
 	internal/bff \
 	internal/feedsim \
 	internal/line \
-	internal/realtime \
 	load/soak \
 	pkg/idem \
 	pkg/inbox \

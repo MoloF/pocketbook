@@ -1,4 +1,4 @@
-package realtime
+package hub
 
 import (
 	"encoding/json"
@@ -9,15 +9,31 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/google/uuid"
+
+	commonv1 "github.com/MoloF/pocketbook/gen/pocketbook/common/v1"
+	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
+	"github.com/MoloF/pocketbook/internal/realtime/line"
+	"github.com/MoloF/pocketbook/internal/realtime/personal"
 )
 
-// drain returns the messages waiting for the client, decoded, and leaves
-// the queue empty.
-func drain(t *testing.T, c *client) []message {
+// message is a queued message, decoded.
+type message struct {
+	ID    *int64          `json:"id"`
+	Type  string          `json:"type"`
+	Code  string          `json:"code"`
+	Topic string          `json:"topic"`
+	Seq   int64           `json:"seq"`
+	Data  json.RawMessage `json:"data"`
+}
+
+// drain returns the messages waiting for the client, decoded, and leaves the
+// queue empty.
+func drain(t *testing.T, c *Client) []message {
 	t.Helper()
 	var messages []message
 	for {
-		frame, end := c.next()
+		frame, end := c.Next()
 		if end != nil || frame == nil {
 			return messages
 		}
@@ -29,17 +45,34 @@ func drain(t *testing.T, c *client) []message {
 	}
 }
 
-func testHub(t *testing.T, maxTopics int) *hub {
+func testHub(t *testing.T, maxTopics int) *Hub {
 	t.Helper()
-	line := NewLine(time.Now)
-	line.StartFrom(map[int32]int64{})
-	return newHub(line, 100, 50, maxTopics)
+	l := line.New(time.Now)
+	l.StartFrom(map[int32]int64{})
+	return New(l, Limits{Connections: 100, Guests: 50, Topics: maxTopics})
 }
 
-func connected(h *hub, p player, limit int) *client {
-	c := newClient(playerKey{player: p.id, brand: p.brand}, limit, time.Now().Add(time.Hour))
-	h.register(c)
+func newPlayer() personal.Player {
+	return personal.Player{ID: uuid.Must(uuid.NewV7()).String(), Brand: uuid.Must(uuid.NewV7()).String()}
+}
+
+func connected(h *Hub, p personal.Player, limit int) *Client {
+	c := NewClient(p, limit, time.Now().Add(time.Hour), nil)
+	h.Register(c)
 	return c
+}
+
+// openState is an open selection's state at the version.
+func openState(selection, event, market, odds string, version int64) *linev1.LineUpdated {
+	return &linev1.LineUpdated{
+		Envelope: &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: version},
+		EventId:  event, MarketId: market, SelectionId: selection, Odds: odds,
+		MarketStatus: linev1.MarketStatus_MARKET_STATUS_OPEN,
+	}
+}
+
+func position(offset int64) line.Position {
+	return line.Position{Offset: offset, Written: time.Now(), End: offset + 1}
 }
 
 // lineUpdate is a state of a selection of the market m1 of the event e1.
@@ -52,22 +85,22 @@ func update(selection, odds string, version int64) lineUpdate {
 	return lineUpdate{selection: selection, odds: odds, version: version}
 }
 
-func applyAll(t *testing.T, h *hub, updates ...lineUpdate) {
+func applyAll(t *testing.T, h *Hub, updates ...lineUpdate) {
 	t.Helper()
 	for i, u := range updates {
-		if err := h.applyState(state(u.selection, "e1", "m1", u.odds, statusOpen, u.version), at(int64(i))); err != nil {
+		if err := h.ApplyState(openState(u.selection, "e1", "m1", u.odds, u.version), position(int64(i))); err != nil {
 			t.Fatal(err)
 		}
 	}
 }
 
-// RM-0008 AC-01, the order: the subscription gets ack, then the snapshot of
-// the topic with its seq, then the deltas with a larger one.
-func TestASubscriptionGetsAckThenTheSnapshotThenDeltas(t *testing.T) {
+// The subscription gets ack, then the topic's snapshot with its seq, then the
+// deltas with a larger one.
+func TestSubscribe(t *testing.T) {
 	h := testHub(t, 200)
 	applyAll(t, h, update("s1", "1.85", 1))
 	c := connected(h, newPlayer(), 256)
-	h.subscribe(c, 7, []string{"event:e1"})
+	h.Subscribe(c, 7, []string{"event:e1"})
 	applyAll(t, h, update("s1", "1.90", 2))
 
 	got := drain(t, c)
@@ -77,30 +110,30 @@ func TestASubscriptionGetsAckThenTheSnapshotThenDeltas(t *testing.T) {
 	if got[1].Topic != "event:e1" || got[2].Topic != "event:e1" || got[2].Seq <= got[1].Seq {
 		t.Errorf("snapshot %s seq %d, delta %s seq %d: want the delta of the topic after the snapshot", got[1].Topic, got[1].Seq, got[2].Topic, got[2].Seq)
 	}
-	var snapshot eventSnapshot
+	var snapshot line.EventSnapshot
 	if err := json.Unmarshal(got[1].Data, &snapshot); err != nil {
 		t.Fatal(err)
 	}
 	if len(snapshot.Markets) != 1 || snapshot.Markets[0].Selections[0].Odds != "1.85" {
 		t.Errorf("the snapshot = %+v, want s1 at 1.85", snapshot)
 	}
-	var delta selectionsDelta
+	var delta line.SelectionsDelta
 	if err := json.Unmarshal(got[2].Data, &delta); err != nil {
 		t.Fatal(err)
 	}
-	if want := []selectionView{{SelectionID: "s1", MarketID: "m1", Odds: "1.90", Status: "open", Version: 2}}; !reflect.DeepEqual(delta.Selections, want) {
+	if want := []line.SelectionView{{SelectionID: "s1", MarketID: "m1", Odds: "1.90", Status: "open", Version: 2}}; !reflect.DeepEqual(delta.Selections, want) {
 		t.Errorf("the delta = %+v, want %+v", delta.Selections, want)
 	}
 }
 
-// DEC-100090 p.2: while the client is busy, a new delta of a selection
-// replaces the one still waiting in its queue; it goes to the end, and the
-// seq of the topic keeps growing in the order the client reads.
-func TestANewDeltaOfASelectionReplacesTheWaitingOne(t *testing.T) {
+// While the client is busy, a new delta of a selection replaces the one still
+// waiting in its queue; it goes to the end, and the topic's seq keeps growing
+// in the order the client reads.
+func TestApplyState_replacesWaiting(t *testing.T) {
 	h := testHub(t, 200)
 	applyAll(t, h, update("s1", "1.85", 1), update("s2", "2.10", 1))
 	c := connected(h, newPlayer(), 256)
-	h.subscribe(c, 1, []string{"market:m1"})
+	h.Subscribe(c, 1, []string{"market:m1"})
 	drain(t, c)
 
 	applyAll(t, h, update("s1", "1.86", 2), update("s2", "2.20", 2), update("s1", "1.87", 3))
@@ -111,7 +144,7 @@ func TestANewDeltaOfASelectionReplacesTheWaitingOne(t *testing.T) {
 	var seqs []int64
 	var odds []string
 	for _, m := range got {
-		var delta selectionsDelta
+		var delta line.SelectionsDelta
 		if err := json.Unmarshal(m.Data, &delta); err != nil {
 			t.Fatal(err)
 		}
@@ -123,32 +156,31 @@ func TestANewDeltaOfASelectionReplacesTheWaitingOne(t *testing.T) {
 	}
 }
 
-// DEC-100090 p.1: a delta is encoded once, and every subscriber gets the
-// same bytes.
-func TestADeltaIsEncodedOnceForEverySubscriber(t *testing.T) {
+// A delta is encoded once, and every subscriber gets the same bytes.
+func TestApplyState_encodedOnce(t *testing.T) {
 	h := testHub(t, 200)
 	applyAll(t, h, update("s1", "1.85", 1))
 	a, b := connected(h, newPlayer(), 256), connected(h, newPlayer(), 256)
-	for _, c := range []*client{a, b} {
-		h.subscribe(c, 1, []string{"market:m1"})
+	for _, c := range []*Client{a, b} {
+		h.Subscribe(c, 1, []string{"market:m1"})
 		drain(t, c)
 	}
 	applyAll(t, h, update("s1", "1.90", 2))
-	fa, _ := a.next()
-	fb, _ := b.next()
+	fa, _ := a.Next()
+	fb, _ := b.Next()
 	if fa == nil || fb == nil || &fa[0] != &fb[0] {
 		t.Errorf("the two subscribers got different bytes of one delta: %s and %s", fa, fb)
 	}
 }
 
-// RM-0008 AC-03, the hub: the queue of a client that does not read fills,
-// and the client is told to close with 1013; the client next to it gets
-// every delta, and the hub never waited for either.
-func TestAFullQueueEndsTheSlowClientAndNotTheOthers(t *testing.T) {
+// The queue of a client that does not read fills, and the client is told to
+// close with 1013; the client next to it gets every delta, and the hub never
+// waited for either.
+func TestApplyState_fullQueue(t *testing.T) {
 	h := testHub(t, 200)
 	slow, fast := connected(h, newPlayer(), 4), connected(h, newPlayer(), 256)
-	for _, c := range []*client{slow, fast} {
-		h.subscribe(c, 1, []string{"market:m1"})
+	for _, c := range []*Client{slow, fast} {
+		h.Subscribe(c, 1, []string{"market:m1"})
 	}
 	drain(t, fast)
 	var updates []lineUpdate
@@ -157,7 +189,7 @@ func TestAFullQueueEndsTheSlowClientAndNotTheOthers(t *testing.T) {
 	}
 	applyAll(t, h, updates...)
 
-	if end := slow.endingOf(); end == nil || end.code != websocket.StatusTryAgainLater {
+	if end := slow.Ended(); end == nil || end.Code != websocket.StatusTryAgainLater {
 		t.Fatalf("the slow client ends with %+v, want 1013", end)
 	}
 	if slow.pending() != 0 {
@@ -171,16 +203,16 @@ func TestAFullQueueEndsTheSlowClientAndNotTheOthers(t *testing.T) {
 // A personal event reaches the connections whose ticket has its player and
 // its brand, and no other: not those of the player under another brand, not
 // those of another player of the brand.
-func TestAPersonalEventReachesItsPlayerAndBrandOnly(t *testing.T) {
+func TestDeliver(t *testing.T) {
 	h := testHub(t, 200)
 	owner := newPlayer()
-	sameIDOtherBrand := player{id: owner.id, brand: newPlayerBrand()}
-	sameBrandOtherPlayer := player{id: newPlayer().id, brand: owner.brand}
+	sameIDOtherBrand := personal.Player{ID: owner.ID, Brand: newPlayer().Brand}
+	sameBrandOtherPlayer := personal.Player{ID: newPlayer().ID, Brand: owner.Brand}
 	first, second := connected(h, owner, 256), connected(h, owner, 256)
-	strangers := []*client{connected(h, sameIDOtherBrand, 256), connected(h, sameBrandOtherPlayer, 256)}
+	strangers := []*Client{connected(h, sameIDOtherBrand, 256), connected(h, sameBrandOtherPlayer, 256)}
 
-	h.deliver(playerKey{player: owner.id, brand: owner.brand}, eventFrame(betEvent{Kind: "bet", BetID: "b1", Status: "accepted"}))
-	for _, c := range []*client{first, second} {
+	h.Deliver(owner, personal.Bet{Kind: "bet", BetID: "b1", Status: "accepted"})
+	for _, c := range []*Client{first, second} {
 		if got := drain(t, c); len(got) != 1 || got[0].Type != "event" {
 			t.Errorf("a connection of the player got %+v, want the event", got)
 		}
@@ -192,17 +224,15 @@ func TestAPersonalEventReachesItsPlayerAndBrandOnly(t *testing.T) {
 	}
 }
 
-func newPlayerBrand() string { return newPlayer().brand }
-
 // A subscription that would go beyond the limit of topics is refused whole
 // with TOO_MANY_TOPICS and changes nothing; a topic named twice, or one the
 // connection has, counts once.
-func TestTooManyTopicsChangeNothing(t *testing.T) {
+func TestSubscribe_tooManyTopics(t *testing.T) {
 	h := testHub(t, 3)
 	c := connected(h, newPlayer(), 256)
-	h.subscribe(c, 1, []string{"market:a", "market:b"})
-	h.subscribe(c, 2, []string{"market:c", "market:d"})
-	h.subscribe(c, 3, []string{"market:b", "market:c", "market:c"})
+	h.Subscribe(c, 1, []string{"market:a", "market:b"})
+	h.Subscribe(c, 2, []string{"market:c", "market:d"})
+	h.Subscribe(c, 3, []string{"market:b", "market:c", "market:c"})
 
 	got := drain(t, c)
 	var replies []string
@@ -220,10 +250,10 @@ func TestTooManyTopicsChangeNothing(t *testing.T) {
 }
 
 // A subscription refused with TOO_MANY_TOPICS takes none of its topics, not
-// even those that would still fit under the limit: the client gets the
-// error and nothing else, the subscription stays as it was, and a delta of
-// a refused topic does not reach it.
-func TestARefusedSubscriptionTakesNoTopicOfIt(t *testing.T) {
+// even those that would still fit under the limit: the client gets the error
+// and nothing else, the subscription stays as it was, and a delta of a
+// refused topic does not reach it.
+func TestSubscribe_refusedTakesNone(t *testing.T) {
 	tests := []struct {
 		name string
 		have int
@@ -241,11 +271,11 @@ func TestARefusedSubscriptionTakesNoTopicOfIt(t *testing.T) {
 			for i := range tt.have {
 				have = append(have, fmt.Sprintf("market:%d", i))
 			}
-			h.subscribe(c, 1, have)
+			h.Subscribe(c, 1, have)
 			drain(t, c)
 			before := maps.Clone(c.topics)
 
-			h.subscribe(c, 2, tt.ask)
+			h.Subscribe(c, 2, tt.ask)
 			got := drain(t, c)
 			if len(got) != 1 || got[0].Type != "error" || got[0].Code != codeTooManyTopics || *got[0].ID != 2 {
 				t.Fatalf("the answer = %+v, want the error TOO_MANY_TOPICS of 2 and nothing else", got)
@@ -256,7 +286,7 @@ func TestARefusedSubscriptionTakesNoTopicOfIt(t *testing.T) {
 			if _, kept := h.topics["market:x"]; kept {
 				t.Error("the hub keeps the refused topic market:x")
 			}
-			if err := h.applyState(state("sx", "ex", "x", "1.85", statusOpen, 1), at(0)); err != nil {
+			if err := h.ApplyState(openState("sx", "ex", "x", "1.85", 1), position(0)); err != nil {
 				t.Fatal(err)
 			}
 			if got := drain(t, c); len(got) != 0 {
@@ -267,10 +297,10 @@ func TestARefusedSubscriptionTakesNoTopicOfIt(t *testing.T) {
 }
 
 // A topic the line does not know gets ack and an empty snapshot with seq 0.
-func TestAnUnknownTopicGetsAnEmptySnapshot(t *testing.T) {
+func TestSubscribe_unknownTopic(t *testing.T) {
 	h := testHub(t, 200)
 	c := connected(h, newPlayer(), 256)
-	h.subscribe(c, 1, []string{"event:nowhere", "market:nowhere", "live"})
+	h.Subscribe(c, 1, []string{"event:nowhere", "market:nowhere", "live"})
 	got := drain(t, c)
 	if len(got) != 4 {
 		t.Fatalf("%d messages, want ack and three snapshots", len(got))
@@ -293,16 +323,16 @@ func TestAnUnknownTopicGetsAnEmptySnapshot(t *testing.T) {
 
 // The topic live gets the events that come into the line and those that
 // leave it.
-func TestLiveFollowsTheEvents(t *testing.T) {
+func TestApplyTombstone_live(t *testing.T) {
 	h := testHub(t, 200)
 	c := connected(h, newPlayer(), 256)
-	h.subscribe(c, 1, []string{"live"})
+	h.Subscribe(c, 1, []string{"live"})
 	drain(t, c)
-	if err := h.applyState(state("s1", "e9", "m9", "1.85", statusOpen, 1), at(0)); err != nil {
+	if err := h.ApplyState(openState("s1", "e9", "m9", "1.85", 1), position(0)); err != nil {
 		t.Fatal(err)
 	}
 	added := drain(t, c)
-	if err := h.applyTombstone("s1", at(1)); err != nil {
+	if err := h.ApplyTombstone("s1", position(1)); err != nil {
 		t.Fatal(err)
 	}
 	removed := drain(t, c)
