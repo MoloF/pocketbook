@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/MoloF/pocketbook/pkg/grpcx"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -85,7 +86,7 @@ func writeCallError(ctx context.Context, w http.ResponseWriter, logger *slog.Log
 	if !found {
 		rest.status, rest.code, rest.message = http.StatusInternalServerError, codeInternal, "the request failed, try again"
 	}
-	if reason := reasonOf(s); reason != "" && conflicts[s.Code()] {
+	if reason := grpcx.Reason(s.Err()); reason != "" && conflicts[s.Code()] {
 		rest.status, rest.code, rest.message = http.StatusConflict, reason, conflictMessages[reason]
 		if rest.message == "" {
 			rest.message = "the request conflicts with the state of what it changes"

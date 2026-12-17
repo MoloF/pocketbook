@@ -9,11 +9,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	playerv1 "github.com/MoloF/pocketbook/gen/pocketbook/player/v1"
+	"github.com/MoloF/pocketbook/pkg/grpcx"
 	"github.com/MoloF/pocketbook/pkg/pii"
 )
 
@@ -351,7 +351,7 @@ func writePlayerError(ctx context.Context, w http.ResponseWriter, logger *slog.L
 	case codes.NotFound:
 		answer, code, message = http.StatusNotFound, codeNotFound, "no profile of this player"
 	case codes.AlreadyExists, codes.FailedPrecondition:
-		answer, code, message = http.StatusConflict, reasonOf(s), "the profile cannot be registered"
+		answer, code, message = http.StatusConflict, grpcx.Reason(s.Err()), "the profile cannot be registered"
 		switch code {
 		case codePlayerExists:
 			message = "the player is registered already"
@@ -373,14 +373,4 @@ func writePlayerError(ctx context.Context, w http.ResponseWriter, logger *slog.L
 		logger.InfoContext(ctx, "the call of player-service failed", "method", method, "code", s.Code().String())
 	}
 	writeProblem(w, answer, code, message)
-}
-
-// reasonOf is the reason in the ErrorInfo of a status, empty without one.
-func reasonOf(s *status.Status) string {
-	for _, detail := range s.Details() {
-		if info, ok := detail.(*errdetails.ErrorInfo); ok {
-			return info.GetReason()
-		}
-	}
-	return ""
 }

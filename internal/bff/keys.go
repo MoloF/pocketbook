@@ -98,22 +98,10 @@ func (k *keySet) Refresh(ctx context.Context) error {
 // Run reads the keys again every interval until ctx is cancelled. A read
 // that fails is counted and logged, and the keys held stay in use.
 func (k *keySet) Run(ctx context.Context, interval time.Duration, logger *slog.Logger, watchdog *obs.Watchdog) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ticker.C:
-		case <-ctx.Done():
-			return
-		}
-		end := watchdog.Begin(watchdogJWKS, k.timeout)
-		err := k.Refresh(ctx)
-		end()
-		if err != nil && ctx.Err() == nil {
-			k.failures.Inc()
-			logger.Warn("the keys of the realm are not read again, the ones held stay", "error", err.Error())
-		}
-	}
+	watchdog.Every(ctx, obs.Loop{Name: watchdogJWKS, Interval: interval, Timeout: k.timeout}, k.Refresh, func(err error) {
+		k.failures.Inc()
+		logger.Warn("the keys of the realm are not read again, the ones held stay", "error", err.Error())
+	})
 }
 
 // VerifySignature returns the payload of the token when it is signed with a

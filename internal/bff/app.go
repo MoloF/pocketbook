@@ -8,7 +8,6 @@ package bff
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -24,6 +23,7 @@ import (
 	playerv1 "github.com/MoloF/pocketbook/gen/pocketbook/player/v1"
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
 	"github.com/MoloF/pocketbook/pkg/obs"
+	"github.com/MoloF/pocketbook/pkg/svc"
 	"github.com/MoloF/pocketbook/pkg/ticket"
 )
 
@@ -32,23 +32,18 @@ const serviceName = "bff"
 
 // Run serves until ctx is cancelled, then stops within cfg.ShutdownTimeout.
 func Run(ctx context.Context, cfg Config) error {
-	var listenConfig net.ListenConfig
-	apiListener, err := listenConfig.Listen(ctx, "tcp", cfg.HTTPAddr)
+	listeners, err := svc.Listen(ctx, cfg.HTTPAddr, cfg.AdminAddr)
 	if err != nil {
-		return fmt.Errorf("listen on %q: %w", cfg.HTTPAddr, err)
-	}
-	adminListener, err := listenConfig.Listen(ctx, "tcp", cfg.AdminAddr)
-	if err != nil {
-		_ = apiListener.Close()
-		return fmt.Errorf("listen on %q: %w", cfg.AdminAddr, err)
+		return err
 	}
 	telemetry, stopTelemetry, err := obs.Setup(ctx, obs.Config{ServiceName: serviceName, TracesEndpoint: cfg.TracesEndpoint})
 	if err != nil {
-		_ = apiListener.Close()
-		_ = adminListener.Close()
+		for _, listener := range listeners {
+			_ = listener.Close()
+		}
 		return fmt.Errorf("set up telemetry: %w", err)
 	}
-	serveErr := Serve(ctx, cfg, telemetry, apiListener, adminListener)
+	serveErr := Serve(ctx, cfg, telemetry, listeners[0], listeners[1])
 
 	stopCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
@@ -71,7 +66,6 @@ func Serve(ctx context.Context, cfg Config, telemetry *obs.Telemetry, api, admin
 		_ = admin.Close()
 		return err
 	}
-	defer p.close()
 	return p.serve(ctx, cfg, telemetry, api, admin)
 }
 
@@ -203,10 +197,10 @@ func redisPoolMetrics(client *redis.Client, size int) []prometheus.Collector {
 }
 
 // serve runs the two servers and the loop of the keys until ctx is
-// cancelled, then stops them within cfg.ShutdownTimeout.
+// cancelled, then stops them within cfg.ShutdownTimeout and closes the
+// parts. The telemetry is the caller's to stop.
 func (p *parts) serve(ctx context.Context, cfg Config, telemetry *obs.Telemetry, apiListener, adminListener net.Listener) error {
-	logger := p.logger
-	errorLog := slog.NewLogLogger(logger.Handler(), slog.LevelWarn)
+	errorLog := slog.NewLogLogger(p.logger.Handler(), slog.LevelWarn)
 	apiServer := &http.Server{
 		Handler:           p.api.routes(telemetry),
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
@@ -216,15 +210,11 @@ func (p *parts) serve(ctx context.Context, cfg Config, telemetry *obs.Telemetry,
 		MaxHeaderBytes:    cfg.MaxHeaderBytes,
 		ErrorLog:          errorLog,
 	}
-	adminMux := http.NewServeMux()
-	adminMux.Handle("GET /healthz", telemetry.Middleware("GET /healthz", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		// The keys were read at the start, and BFF keeps nothing else it
-		// could lose: it is ready as long as it runs.
-		w.WriteHeader(http.StatusOK)
-	})))
-	adminMux.Handle("GET /metrics", telemetry.MetricsHandler())
+	// The admin server has the limits of the API, not those pkg/svc gives
+	// one of its own. The keys were read at the start, and BFF keeps
+	// nothing else it could lose: it is ready as long as it runs.
 	adminServer := &http.Server{
-		Handler:           adminMux,
+		Handler:           svc.AdminHandler(telemetry, nil),
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
 		ReadTimeout:       cfg.ReadTimeout,
 		WriteTimeout:      cfg.WriteTimeout,
@@ -232,57 +222,18 @@ func (p *parts) serve(ctx context.Context, cfg Config, telemetry *obs.Telemetry,
 		MaxHeaderBytes:    cfg.MaxHeaderBytes,
 		ErrorLog:          errorLog,
 	}
-
-	keysCtx, stopKeys := context.WithCancel(ctx)
-	keysDone := make(chan struct{})
-	go func() {
-		defer close(keysDone)
-		p.keys.Run(keysCtx, cfg.JWKSRefreshInterval, logger, p.watchdog)
-	}()
-
-	var apiErr, adminErr error
-	apiServed, adminServed := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(apiServed)
-		apiErr = apiServer.Serve(apiListener)
-	}()
-	go func() {
-		defer close(adminServed)
-		adminErr = adminServer.Serve(adminListener)
-	}()
-	logger.Info("bff started", "addr", apiListener.Addr().String(), "admin_addr", adminListener.Addr().String(), "profile", cfg.Profile)
-
-	select {
-	case <-ctx.Done():
-	case <-apiServed:
-	case <-adminServed:
-	}
-	logger.Info("bff stopping")
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
-	defer cancel()
-	apiShutdown := apiServer.Shutdown(shutdownCtx)
-	if apiShutdown != nil {
-		_ = apiServer.Close()
-	}
-	adminShutdown := adminServer.Shutdown(shutdownCtx)
-	if adminShutdown != nil {
-		_ = adminServer.Close()
-	}
-	<-apiServed
-	<-adminServed
-	stopKeys()
-	<-keysDone
-
-	for _, err := range []error{apiErr, adminErr} {
-		if !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("serve http: %w", err)
-		}
-	}
-	if err := errors.Join(apiShutdown, adminShutdown); err != nil {
-		return fmt.Errorf("stop http server: %w", err)
-	}
-	return nil
+	return svc.Serve(ctx, svc.Process{
+		Name:            "bff",
+		StartAttrs:      []any{"addr", apiListener.Addr().String(), "admin_addr", adminListener.Addr().String(), "profile", cfg.Profile},
+		Telemetry:       telemetry,
+		ShutdownTimeout: cfg.ShutdownTimeout,
+		Servers:         []svc.Server{svc.HTTPServer(apiServer, apiListener), svc.HTTPServer(adminServer, adminListener)},
+		Background: func(ctx context.Context) error {
+			p.keys.Run(ctx, cfg.JWKSRefreshInterval, p.logger, p.watchdog)
+			return nil
+		},
+		Close: func(context.Context) { p.close() },
+	})
 }
 
 // close closes what open opened; what was never opened is skipped.

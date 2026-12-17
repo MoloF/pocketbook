@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MoloF/pocketbook/internal/bff"
+	"github.com/MoloF/pocketbook/pkg/svc"
 )
 
 // theSecrets set the five values that have no default: nothing connects
@@ -155,10 +156,10 @@ func TestConfigFromEnv(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := configFromEnv(tt.environ)
+			got, err := svc.ConfigFromEnv[bff.Config](tt.environ)
 			if tt.wantInErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantInErr) {
-					t.Fatalf("configFromEnv = %v, want an error about %s", err, tt.wantInErr)
+					t.Fatalf("ConfigFromEnv = %v, want an error about %s", err, tt.wantInErr)
 				}
 				return
 			}
@@ -166,7 +167,7 @@ func TestConfigFromEnv(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("configFromEnv = %+v, want %+v", got, tt.want)
+				t.Errorf("ConfigFromEnv = %+v, want %+v", got, tt.want)
 			}
 		})
 	}
@@ -177,12 +178,12 @@ func TestConfigFromEnv(t *testing.T) {
 func TestConfigFromEnvReadsOnlyItsArgument(t *testing.T) {
 	t.Setenv("BFF_REDIS_PASSWORD", "from-the-process")
 	t.Setenv("BFF_PROFILE", "dev")
-	got, err := configFromEnv(theSecrets)
+	got, err := svc.ConfigFromEnv[bff.Config](theSecrets)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.RedisPassword != "secret" || got.Profile != "prod" {
-		t.Errorf("configFromEnv read the environment of the process: %+v", got)
+		t.Errorf("ConfigFromEnv read the environment of the process: %+v", got)
 	}
 }
 
@@ -203,7 +204,7 @@ func TestDefaultsMatchEnvExample(t *testing.T) {
 			environ = append(environ, l)
 		}
 	}
-	defaults, err := configFromEnv([]string{
+	defaults, err := svc.ConfigFromEnv[bff.Config]([]string{
 		"BFF_REDIS_PASSWORD=" + example["BFF_REDIS_PASSWORD"],
 		"REALTIME_TICKET_KEY=" + example["REALTIME_TICKET_KEY"],
 		"KEYCLOAK_BFF_ADMIN_CLIENT_SECRET=" + example["KEYCLOAK_BFF_ADMIN_CLIENT_SECRET"],
@@ -213,7 +214,7 @@ func TestDefaultsMatchEnvExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fromExample, err := configFromEnv(environ)
+	fromExample, err := svc.ConfigFromEnv[bff.Config](environ)
 	if err != nil {
 		t.Fatal(err)
 	}
