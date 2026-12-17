@@ -156,7 +156,8 @@ func (e *sendError) Unwrap() error { return e.err }
 // service cut off is not reported: nothing is wrong then.
 func (p *publisher) sendFailed(err error) {
 	attrs := []any{"error", err.Error()}
-	if send := (*sendError)(nil); errors.As(err, &send) {
+	var send *sendError
+	if errors.As(err, &send) {
 		attrs = append([]any{"sent", send.sent, "of", send.of}, attrs...)
 	}
 	p.logger.Error("feed messages not sent to Kafka", attrs...)

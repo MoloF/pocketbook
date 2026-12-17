@@ -44,10 +44,10 @@ func fullName(m proto.Message) string {
 // A player who is not connected to the instance at the moment misses the
 // event, and nothing waits for one.
 //
-// Where they ended is taken by offset, not by time (DEC-100132): every
-// message written after the ends were taken is read, however long the group
-// takes to join and whatever clock its producer has. A group that lost its
-// membership goes on where it stopped (DEC-100133).
+// Where they ended is taken by offset, not by time: every message written
+// after the ends were taken is read, however long the group takes to join
+// and whatever clock its producer has. A group that lost its membership goes
+// on where it stopped, so a player misses nothing written while it was out.
 type eventReader struct {
 	brokers  []string
 	bets     string

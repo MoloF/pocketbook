@@ -22,6 +22,7 @@ import (
 	commonv1 "github.com/MoloF/pocketbook/gen/pocketbook/common/v1"
 	"github.com/MoloF/pocketbook/pkg/money"
 	"github.com/MoloF/pocketbook/pkg/obs"
+	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
 const (
@@ -229,7 +230,12 @@ func TestPageThatFailsKeepsItsCursor(t *testing.T) {
 	event := m.result(1, win)
 	done := make(chan error, 1)
 	go func() { done <- f.results.Apply(f.ctx, event) }()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+	standtest.Eventually(t, 10*time.Second, "the second page to wait for the settlement the other transaction holds", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("the result was applied while a settlement of one of its bets was held: %v", err)
+		default:
+		}
 		var cancelled bool
 		err := f.pool.QueryRow(f.ctx, `
 			SELECT coalesce(bool_or(pg_cancel_backend(pid)), false) FROM pg_stat_activity
@@ -237,18 +243,8 @@ func TestPageThatFailsKeepsItsCursor(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if cancelled {
-			break
-		}
-		select {
-		case err := <-done:
-			t.Fatalf("the result was applied while a settlement of one of its bets was held: %v", err)
-		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the second page does not wait for the settlement the other transaction holds")
-		}
-	}
+		return cancelled
+	})
 	if err := <-done; err == nil || isInvalid(err) {
 		t.Fatalf("the delivery whose page was cancelled: %v, want an error that is not invalid", err)
 	}
@@ -369,21 +365,14 @@ func TestResultWaitsForABetThatReadItsSelection(t *testing.T) {
 	go func() { resultDone <- f.results.Apply(f.ctx, m.result(1, win, lose)) }()
 
 	// The wait shows in pg_stat_activity of the database of the test.
-	waited := false
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		if f.count(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) > 0 {
-			waited = true
-			break
-		}
+	standtest.Eventually(t, 10*time.Second, "the result to wait for the bet on the row of the selection", func() bool {
 		select {
 		case err := <-resultDone:
 			t.Fatalf("the result was applied while the bet held its selection: %v", err)
 		default:
 		}
-	}
-	if !waited {
-		t.Error("the result did not wait for the bet on the row of the selection")
-	}
+		return f.count(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) > 0
+	})
 
 	release()
 	if err := <-betDone; err != nil {
@@ -595,17 +584,15 @@ func TestBetWaitsForAResultThatWroteItsSelection(t *testing.T) {
 	go func() { betDone <- f.bets.Accepted(f.ctx, bet) }()
 
 	var waiting string
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	standtest.Eventually(t, 10*time.Second, "the bet to wait on a lock", func() bool {
 		err := f.pool.QueryRow(f.ctx, `
 			SELECT coalesce(min(query), '') FROM pg_stat_activity
 			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if waiting != "" {
-			break
-		}
-	}
+		return waiting != ""
+	})
 	if !strings.Contains(waiting, "settlement.selections") {
 		t.Fatalf("the bet waits on %q, want it to wait on the row of its selection", waiting)
 	}
@@ -674,11 +661,9 @@ func TestAHangingPageIsAStallOfItsLoop(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the page did not reach the hook within 10 s")
 	}
-	for deadline := time.Now().Add(10 * time.Second); testutil.ToFloat64(stalls) < 1; time.Sleep(50 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal(`watchdog_stalls_total{loop="settlement-batch"} did not count the hanging page within 10 s`)
-		}
-	}
+	standtest.Eventually(t, 10*time.Second, `watchdog_stalls_total{loop="settlement-batch"} to count the hanging page`, func() bool {
+		return testutil.ToFloat64(stalls) >= 1
+	})
 	release()
 	// The page outlived its context, and its transaction cannot commit.
 	if err := <-done; err == nil {
