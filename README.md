@@ -2751,9 +2751,12 @@ A soak budget already at twice the CI worst or more stays as it is. The worst is
 over every CI soak since CI dropped the site: runs 49808210275, 49867174114, 49880146905,
 49990211064, 50006407410, 50019691451, 50030815829 and 50033455104, with their second
 attempts, on an AMD EPYC 7763, 9V45 or 9V74 and an Intel Xeon 6973P-C, 6975P-C or
-Platinum 8573C. The first attempt of 49990211064 is left out: Keycloak answered 503 to
-sign-ins and 3,290 requests failed, so it measured a failing stand. `soak-ci` would still
-pass every latency that run measured; the closest is its `/signin` p99, 862 ms.
+Platinum 8573C. The second attempt of 50033455104, `soak-20261217T110501Z` on an Intel
+Xeon Platinum 8573C, changes no worst value: catalog p99 46.1 ms, bet p50 8.3 ms, delta
+p99 11.7 ms, event p99 101.2 ms. The first attempt of 49990211064 is left out: Keycloak
+answered 503 to sign-ins and 3,290 requests failed, so it measured a failing stand (card
+C-0026). `soak-ci` would still pass every latency that run measured; the closest is its
+`/signin` p99, 862 ms.
 
 | Budget | Worst on CI | Run | Processor | `soak` | `soak-ci` | Multiple |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -2761,28 +2764,29 @@ pass every latency that run measured; the closest is its `/signin` p99, 862 ms.
 | `latency_p95_ms` | 47.4 ms | 50030815829, attempt 1 | AMD EPYC 7763 | 20 | 140 | 2.95 |
 | `latency_p99_ms` | 262.8 ms | 50030815829, attempt 1 | AMD EPYC 7763 | 50 | 750 | 2.85 |
 | `latency_worst_ms` | 1635 ms | 50030815829, attempt 1 | AMD EPYC 7763 | 1000 | 4500 | 2.75 |
-| `bet_latency_p50_ms`, `POST /bets` | 12.1 ms | 50033455104 | AMD EPYC 7763 | 20 | 35 | 2.90 |
+| `bet_latency_p50_ms`, `POST /bets` | 12.1 ms | 50033455104, attempt 1 | AMD EPYC 7763 | 20 | 35 | 2.90 |
 | `bet_latency_p95_ms` | 59.4 ms | 50030815829, attempt 1 | AMD EPYC 7763 | 50 | 175 | 2.94 |
 | `bet_latency_p99_ms` | 218.4 ms | 50030815829, attempt 1 | AMD EPYC 7763 | 100 | 650 | 2.98 |
 | `bet_latency_worst_ms` | 1016 ms | 50030815829, attempt 1 | AMD EPYC 7763 | 2000 | 3000 | 2.95 |
 | `line_latency_p50_ms` | 2 ms | 50019691451, attempt 1 | AMD EPYC 7763 | 3 | 6 | 3.00 |
 | `line_latency_p99_ms` | 9 ms | 50019691451, attempt 1 | AMD EPYC 7763 | 9 | 25 | 2.78 |
 | `realtime_delta_latency_p50_ms` | 2.54 ms | 50019691451, attempt 1 | AMD EPYC 7763 | 5 | 7.5 | 2.95 |
-| `realtime_delta_latency_p99_ms` | 20.8 ms | 50033455104 | AMD EPYC 7763 | 15 | 60 | 2.88 |
+| `realtime_delta_latency_p99_ms` | 20.8 ms | 50033455104, attempt 1 | AMD EPYC 7763 | 15 | 60 | 2.88 |
 | `settlement_latency_p99_ms` | 4157 ms | 50030815829, attempt 1 | AMD EPYC 7763 | 8000 | 12000 | 2.89 |
 | `event_latency_p50_ms`, `BetAccepted` | 52.2 ms | 49808210275 | Intel Xeon 6975P-C | 150 | 150 | 2.88 |
-| `event_latency_p99_ms` | 103.0 ms | 50033455104 | AMD EPYC 7763 | 500 | 500 | 4.85 |
+| `event_latency_p99_ms` | 103.0 ms | 50033455104, attempt 1 | AMD EPYC 7763 | 500 | 500 | 4.85 |
 | `realtime_event_latency_p99_ms` | 105.7 ms | 50019691451, attempt 1 | AMD EPYC 7763 | 300 | 300 | 2.84 |
 | `settlement_latency_p50_ms` | 339 ms | 50019691451, attempt 1 | AMD EPYC 7763 | 750 | 750 | 2.21 |
 | `player_latency_p99_ms`, `/me` | 91.6 ms | 50019691451, attempt 1 | AMD EPYC 7763 | 200 | 200 | 2.18 |
 | `signin_latency_p99_ms` | 366.8 ms | 50030815829, attempt 1 | AMD EPYC 7763 | 1000 | 1000 | 2.73 |
 
 Two of the other budgets come close on CI. The Redis pool of BFF, 8 connections, was
-87.5 % in use at worst in two runs on an AMD EPYC 7763 and 100 % in 50033455104, against
-`pool_in_use_share` 0.9, which failed that run. The budget stays the soak's: a share cannot
-pass 1, so twice the worst of CI is no budget at all, and no request of any run waited out
-the pool timeout (`bff_redis_pool_timeouts` 0). The goroutine slope of BFF reached 0.67 to
-1 per minute in six runs on three processors, against 1.
+87.5 % in use at worst in two runs on an AMD EPYC 7763 and 100 % in the first attempt of
+50033455104, against `pool_in_use_share` 0.9, which failed that run. The budget stays the
+soak's: a share cannot pass 1, so twice the worst of CI is no budget at all, and no
+request of any run waited out the pool timeout (`bff_redis_pool_timeouts` 0). Judging
+that pool by its wait instead is card C-0027. The goroutine slope of BFF reached 0.67 to
+1 per minute in six runs on three processors, against 1: card C-0017.
 
 A test holds `soak-ci` to the soak: the same load without the site, every other budget
 equal, and no latency budget under the soak's. The harness refuses `soak-ci` without
