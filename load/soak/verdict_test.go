@@ -62,6 +62,7 @@ func soakOfFiveMinutes() profile {
 			BFFGoroutinesPeak:        value(300),
 			BFFRateLimitFailures:     value(0),
 			BFFRedisPoolTimeouts:     value(0),
+			BFFRedisPoolWaitS:        value(1),
 			PgBouncerWaitWorstMs:     value(100),
 			PgBouncerWaitPerXactMs:   value(5),
 
@@ -568,7 +569,9 @@ func TestJudge(t *testing.T) {
 		{name: "BFF over its goroutines", change: func(o *outcome) { o.BFF.GoroutinesPeak = 301 }, wantFailed: "BFF goroutines peak"},
 		{name: "BFF whose goroutines grow", change: func(o *outcome) { o.BFF.GoroutinesSlopePerMin = 2 }, wantFailed: "BFF goroutines slope"},
 		{name: "a stall of the watchdog of BFF", change: func(o *outcome) { o.BFF.WatchdogStalls = 1 }, wantFailed: "watchdog stalls"},
-		{name: "the pool of Redis of BFF over its share", change: func(o *outcome) { o.PoolInUsePeakShare[bffRedisPool] = 0.95 }, wantFailed: "pool in use peak bff redis"},
+		// BFF's Redis pool is judged by its wait, as the background is.
+		{name: "BFF's Redis pool full in a sample without a wait", change: func(o *outcome) { o.PoolInUsePeakShare[bffRedisPool] = 1 }},
+		{name: "BFF's Redis pool waited over its budget", change: func(o *outcome) { o.BFF.RedisPoolWaits, o.BFF.RedisPoolWaitS = 40, 1.5 }, wantFailed: "BFF Redis pool wait"},
 		{name: "a request the limit let through, Redis away", change: func(o *outcome) { o.BFF.RateLimitFailures = 1 }, wantFailed: "BFF rate limit failures"},
 		{name: "a request that found no connection of the pool in time", change: func(o *outcome) { o.BFF.RedisPoolTimeouts = 1 }, wantFailed: "BFF Redis pool timeouts"},
 		// realtime-service, RM-0008.
@@ -655,13 +658,43 @@ func TestJudge(t *testing.T) {
 			tt.change(&measured)
 			checks := judge(b, measured)
 			if len(checks) != 110 {
-				t.Fatalf("judge made %d checks, want 110: one for each of the 87 budgets that are one check, the wait of the background of wallet-service among them, and one each for the two other pools of wallet-service, the one of Redis of BFF and the one of settlement-service, the two pools of PgBouncer, the three copies of the line, the three services that read it back, the six consumer groups and the three groups of the settlement", len(checks))
+				t.Fatalf("judge made %d checks, want 110: 88 single-check budgets, the background's and BFF's Redis pool waits among them; "+
+					"3 pool shares, wallet-service's requests and settlement pools and settlement-service's; 2 for each PgBouncer pool; "+
+					"3 line copies; 3 services that read the line back; 6 consumer groups; 3 settlement groups", len(checks))
 			}
 			if got := failed(checks); got != tt.wantFailed {
 				t.Errorf("failed checks = %q, want %q", got, tt.wantFailed)
 			}
 			if allPass(checks) != (tt.wantFailed == "") {
 				t.Errorf("allPass = %v with failed checks %q", allPass(checks), failed(checks))
+			}
+		})
+	}
+}
+
+// pool_in_use_share skips the two pools judged by their wait, by name, and
+// still judges every other pool a run follows.
+func TestJudge_poolShare(t *testing.T) {
+	tests := []struct {
+		pool   string
+		judged bool
+	}{
+		{pool: "requests", judged: true},
+		{pool: "settlement", judged: true},
+		{pool: settlementPool, judged: true},
+		{pool: workerPool},
+		{pool: bffRedisPool},
+	}
+	for _, tt := range tests {
+		t.Run(tt.pool, func(t *testing.T) {
+			full := outcome{PoolInUsePeakShare: map[string]float64{tt.pool: 1}}
+			checks := judge(budgets{PoolInUseShare: value(0.9)}, full)
+			want := ""
+			if tt.judged {
+				want = "pool in use peak " + tt.pool
+			}
+			if got := failed(checks); got != want {
+				t.Errorf("failed checks = %q, want %q", got, want)
 			}
 		})
 	}

@@ -421,8 +421,7 @@ func (o *realtimeOutcome) fromSamples(samples []chainSample, run time.Duration) 
 
 // bffOutcome is what the samples of BFF showed: its process as that of the
 // service, the stalls of its watchdog, which watchdog_stalls counts with
-// the others, and the pool of its user of Redis, which pool_in_use_share
-// judges with the pools of the service.
+// the others, and its Redis pool, judged by its wait.
 type bffOutcome struct {
 	memoryOutcome
 	GoroutinesSlopePerMin float64 `json:"goroutines_slope_per_min"`
@@ -437,6 +436,11 @@ type bffOutcome struct {
 	// is a request the limit let through uncounted.
 	RateLimitFailures float64 `json:"rate_limit_failures"`
 	RedisPoolTimeouts float64 `json:"redis_pool_timeouts"`
+	// RedisPoolWaits and RedisPoolWaitS are the requests that waited for a
+	// Redis pool turn over the run and got it, and how long they waited in
+	// all, in seconds: the last sample less the first.
+	RedisPoolWaits float64 `json:"redis_pool_waits"`
+	RedisPoolWaitS float64 `json:"redis_pool_wait_s"`
 	// The load's Keycloak calls: how many waited for a connection, the wait
 	// at p99 and worst, each a histogram bound, so at most that; and the
 	// token-free requests refused at once, BFF_OPEN_MAX_IN_FLIGHT full.
@@ -451,8 +455,14 @@ type bffOutcome struct {
 // BFF's histogram, 2.5 s, which only a longer BFF_KEYCLOAK_TIMEOUT allows.
 const keycloakWaitBeyondMs = 5000
 
-// bffRedisPool is the name the pool of Redis of BFF is judged under.
+// bffRedisPool is the name BFF's Redis pool is reported under.
 const bffRedisPool = "bff redis"
+
+// poolsJudgedByWait are the pools pool_in_use_share skips: a full pool in a
+// sample is not starvation. The background's four loops may hold all four
+// connections at once, and BFF's Redis pool holds its connections longer on
+// a slow CPU. Starvation is a wait, and each of them has a wait budget.
+var poolsJudgedByWait = []string{workerPool, bffRedisPool}
 
 // measureBFF fills in what the samples of the chain say of BFF: the ones
 // taken while it ran.
@@ -483,6 +493,8 @@ func measureBFF(samples []chainSample, run time.Duration) (*bffOutcome, error) {
 		}
 	}
 	if first != nil {
+		b.RedisPoolWaits = last.RedisWaits - first.RedisWaits
+		b.RedisPoolWaitS = last.RedisWaitSeconds - first.RedisWaitSeconds
 		b.OpenOverloaded = last.OpenOverloaded - first.OpenOverloaded
 		b.KeycloakWaitP99Ms, b.KeycloakWaitWorstMs = boundsMs(first.KeycloakWaits, last.KeycloakWaits, keycloakWaitBeyondMs)
 		if n := len(last.KeycloakWaits); n > 0 && n == len(first.KeycloakWaits) {
@@ -823,11 +835,10 @@ func judge(b budgets, o outcome) []check {
 	atMost("invariant violations", "violations", o.InvariantViolations, b.InvariantViolations)
 	atMost("reconcile age worst", "s", o.ReconcileAgeWorstS, b.ReconcileAgeWorstS)
 	// One budget, a check for every pool: a pool that is full is not
-	// averaged away by one that is empty. The background is not judged by
-	// its share: it is judged by its wait, below.
+	// averaged away by one that is empty.
 	if b.PoolInUseShare != nil {
 		for _, name := range slices.Sorted(maps.Keys(o.PoolInUsePeakShare)) {
-			if name == workerPool {
+			if slices.Contains(poolsJudgedByWait, name) {
 				continue
 			}
 			share := o.PoolInUsePeakShare[name]
@@ -877,6 +888,7 @@ func judge(b budgets, o outcome) []check {
 		atMost("BFF goroutines peak", "goroutines", bff.GoroutinesPeak, b.BFFGoroutinesPeak)
 		atMost("BFF rate limit failures", "requests", bff.RateLimitFailures, b.BFFRateLimitFailures)
 		atMost("BFF Redis pool timeouts", "requests", bff.RedisPoolTimeouts, b.BFFRedisPoolTimeouts)
+		atMost("BFF Redis pool wait", "s", bff.RedisPoolWaitS, b.BFFRedisPoolWaitS)
 	}
 
 	if s := o.Site; s != nil {

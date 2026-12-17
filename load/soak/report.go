@@ -163,6 +163,8 @@ func (s chainSample) MarshalJSON() ([]byte, error) {
 		// The requests the limit let through uncounted, since BFF started.
 		BFFRateLimitFailures *float64 `json:"bff_rate_limit_failures,omitempty"`
 		BFFRedisPoolTimeouts *float64 `json:"bff_redis_pool_timeouts,omitempty"`
+		// The time requests waited for a Redis connection, since BFF started.
+		BFFRedisPoolWaitSeconds *float64 `json:"bff_redis_pool_wait_seconds,omitempty"`
 		// realtime-service, once it runs.
 		RealtimeFootprintMiB    *float64 `json:"realtime_footprint_mib,omitempty"`
 		RealtimeHeapInuseMiB    *float64 `json:"realtime_heap_inuse_mib,omitempty"`
@@ -223,6 +225,7 @@ func (s chainSample) MarshalJSON() ([]byte, error) {
 		BFFRedisInUse:            bffValue(s.BFF, func(b bffScraped) float64 { return b.RedisInUse }),
 		BFFRateLimitFailures:     bffValue(s.BFF, func(b bffScraped) float64 { return b.RateLimitFailures }),
 		BFFRedisPoolTimeouts:     bffValue(s.BFF, func(b bffScraped) float64 { return b.PoolTimeouts }),
+		BFFRedisPoolWaitSeconds:  bffValue(s.BFF, func(b bffScraped) float64 { return rounded(b.RedisWaitSeconds) }),
 		RealtimeRSSMiB:           realtimeValue(s.Realtime, func(r realtimeScraped) float64 { return rounded(r.RSSBytes / bytesInMiB) }),
 		RealtimeFootprintMiB:     measured(realtimeValue(s.Realtime, func(r realtimeScraped) float64 { return rounded(r.FootprintBytes / bytesInMiB) })),
 		RealtimeHeapInuseMiB:     realtimeValue(s.Realtime, func(r realtimeScraped) float64 { return rounded(r.HeapInuseBytes / bytesInMiB) }),
@@ -412,7 +415,11 @@ func (r report) markdown() string {
 			case settlementPool:
 				owner = "itself"
 			}
-			fmt.Fprintf(&b, "| Pool %s of %s in use, highest in a sample | %s%% |\n", name, owner, number(o.PoolInUsePeakShare[name]*100))
+			judged := ""
+			if slices.Contains(poolsJudgedByWait, name) {
+				judged = ", no budget"
+			}
+			fmt.Fprintf(&b, "| Pool %s of %s in use, highest in a sample%s | %s%% |\n", name, owner, judged, number(o.PoolInUsePeakShare[name]*100))
 		}
 		for _, name := range slices.Sorted(maps.Keys(o.PoolAcquireWaitS)) {
 			fmt.Fprintf(&b, "| Pool %s of wallet-service, acquires that waited for a connection over the run, time waited | %s, %s s |\n",
@@ -509,7 +516,8 @@ func (r report) markdown() string {
 			}
 			fmt.Fprintf(&b, "| Goroutines less the requests in flight, minimum of every 30 s of the last two thirds | %s |\n", strings.Join(minima, ", "))
 			fmt.Fprintf(&b, "| Watchdog stalls | %s |\n", number(bff.WatchdogStalls))
-			fmt.Fprintf(&b, "| Pool of Redis in use, highest share | %s%% |\n", number(bff.RedisPoolPeakShare*100))
+			fmt.Fprintf(&b, "| Requests that waited for a Redis pool turn over the run, time waited | %s, %s s |\n",
+				number(bff.RedisPoolWaits), number(bff.RedisPoolWaitS))
 			fmt.Fprintf(&b, "| Requests let through uncounted: Redis did not answer, no connection in time | %s, %s |\n",
 				number(bff.RateLimitFailures), number(bff.RedisPoolTimeouts))
 			b.WriteString("\nEvery request of the bets goes through BFF with the token of a player of the\n")

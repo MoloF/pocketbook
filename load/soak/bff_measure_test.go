@@ -82,3 +82,40 @@ func TestTheKeycloakWaitsOfBFFOverTheLoad(t *testing.T) {
 			outcome.KeycloakWaits, outcome.KeycloakWaitP99Ms, outcome.KeycloakWaitWorstMs)
 	}
 }
+
+// BFF's Redis pool wait is what its two counters gained over the load: the
+// waits before it, at the sign-ups, are left out.
+func TestMeasureBFF_redisPoolWait(t *testing.T) {
+	type counters struct{ waits, seconds float64 }
+	tests := []struct {
+		name string
+		// start is what the counters held at the first samples, end from
+		// the middle of the run on.
+		start, end       counters
+		wantWaits, wantS float64
+	}{
+		{name: "no wait"},
+		{name: "waits in the load", end: counters{40, 1.5}, wantWaits: 40, wantS: 1.5},
+		{name: "waits before the load", start: counters{10, 0.25}, end: counters{50, 1.75}, wantWaits: 40, wantS: 1.5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			flat := func(time.Duration) float64 { return 30 }
+			samples := fiveMinutesOfChainSamples(flat, flat)
+			for i, s := range samples {
+				held := tt.start
+				if i >= len(samples)/2 {
+					held = tt.end
+				}
+				s.BFF.RedisWaits, s.BFF.RedisWaitSeconds = held.waits, held.seconds
+			}
+			outcome, err := measureBFF(samples, 5*time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if outcome.RedisPoolWaits != tt.wantWaits || outcome.RedisPoolWaitS != tt.wantS {
+				t.Errorf("%v waits, %v s; want %v and %v", outcome.RedisPoolWaits, outcome.RedisPoolWaitS, tt.wantWaits, tt.wantS)
+			}
+		})
+	}
+}

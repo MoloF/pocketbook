@@ -196,6 +196,10 @@ watchdog_stalls_total{loop="jwks-refresh"} 0
 bff_rate_limit_failures_total 3
 # TYPE bff_redis_pool_timeouts_total counter
 bff_redis_pool_timeouts_total 2
+# TYPE bff_redis_pool_waits_total counter
+bff_redis_pool_waits_total 40
+# TYPE bff_redis_pool_wait_seconds_total counter
+bff_redis_pool_wait_seconds_total 0.75
 # TYPE bff_open_requests_overloaded_total counter
 bff_open_requests_overloaded_total 118
 # TYPE bff_keycloak_connection_wait_seconds histogram
@@ -211,7 +215,7 @@ bff_keycloak_connection_wait_seconds_count 1000
 	}
 	want := bffScraped{
 		RSSBytes: 31457280, HeapInuseBytes: 8 * bytesInMiB, Goroutines: 25, RequestsInFlight: 4, WatchdogStalls: 1, RedisInUse: 2, RedisMax: 8,
-		RateLimitFailures: 3, PoolTimeouts: 2, OpenOverloaded: 118,
+		RateLimitFailures: 3, PoolTimeouts: 2, RedisWaits: 40, RedisWaitSeconds: 0.75, OpenOverloaded: 118,
 		KeycloakWaits: []histogramBucket{{0.01, 900}, {0.75, 990}, {math.Inf(1), 1000}},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -221,6 +225,7 @@ bff_keycloak_connection_wait_seconds_count 1000
 	// or hide its row.
 	for _, gone := range []string{
 		"bff_redis_pool_max_connections 8", "bff_rate_limit_failures_total 3", "bff_redis_pool_timeouts_total 2",
+		"bff_redis_pool_waits_total 40", "bff_redis_pool_wait_seconds_total 0.75",
 		"bff_open_requests_overloaded_total 118", "# TYPE bff_keycloak_connection_wait_seconds histogram",
 	} {
 		if _, err := parseBFFMetrics(strings.NewReader(strings.Replace(text, gone, "", 1))); err == nil {
