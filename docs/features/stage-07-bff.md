@@ -1,6 +1,6 @@
 ---
 id: RM-0007
-rev: 2
+rev: 3
 class: spec
 status: shipped
 shipped: "2026-12-11"
@@ -93,7 +93,7 @@ ADR этапа (PRA-ENG-DOCS): ADR-100016 — BFF: REST на входе, gRPC в
 | Критерий | Тесты |
 | --- | --- |
 | AC-01 | `TestRefusalsOfAccessDiffer` в `internal/bff`: нет токена, чужая подпись, просроченный, чужая аудитория, неизвестный ключ — 401 без обращения к JWKS; роль без права — 403; 21-й запрос игрока за секунду — 429. `TestTheChecksRunInTheirOrder`, `TestEveryRoleGetsTheRightsOfItsRow`, `TestTheBrandIsTheOneOfTheToken`; в выдержке — `TestEveryAnswerOfAccessHasToCome` |
-| AC-02 | `TestABetIsOneTraceFromRESTToTheLedger` в `e2e`: серверный спан BFF, клиентский спан вызова, серверный спан кошелька и спан холда ledger — один `trace_id`, цепочка родителей не рвётся; `TestEveryOperationIsASpanOfItsCaller` в ledger, `TestEveryCallIsASpanOfItsCaller` в кошельке, `TestARequestStartsATraceOfItsOwn` в BFF |
+| AC-02 | `TestABetIsOneTraceFromRESTToTheLedger` в `e2e`: серверный спан BFF, клиентский спан вызова, серверный спан кошелька и спан холда ledger — один `trace_id`, цепочка родителей не рвётся; `TestStartSpan_childOfCaller` в ledger, `TestServe_callerTrace` в кошельке, `TestARequestStartsATraceOfItsOwn` в BFF |
 | AC-03 | `TestATicketIsSignedAndLivesThirtySeconds` в `pkg/ticket`: через 29,999 с билет принят, через 30 с — нет; изменённый payload, чужой ключ, обрезанная подпись — отказ. `TestASignerWantsALongKeyAndAPlayer`; `TestATicketIsForTheBrandOfItsToken` и `TestATicketNamesThePlayerAndTheBrandOfTheToken` в BFF |
 | AC-04 | `make lint`: фикстура `testdata/boundaries/internal/bff/kafka` импортирует franz-go и `pkg/kafkax`, правило `bff-no-kafka` отвергает оба; шаг считает отказы всех фикстур, 12 |
 
@@ -103,7 +103,7 @@ ADR этапа (PRA-ENG-DOCS): ADR-100016 — BFF: REST на входе, gRPC в
 - Ключи: `TestBFFIsNotServedBeforeItHasReadTheKeys`, `TestTheKeysAreReadAgainByTheirLoop`, `TestARealmWithoutKeysIsAnError`, `TestOnlyAKeyForSignaturesChecksAToken`, `TestAKeyTheRealmDroppedIsRefusedAfterTheNextRead`.
 - Redis: `TestTheCatalogIsReadFromRedis`, `TestWithoutRedisBetsPassAndTheCatalogIs503`, `TestAStarvedPoolIsCounted`, `TestARequestTheClientLeftIsNoFailureOfRedis`, `TestTheLimitOfOnePlayerLeavesTheOthersAlone`; `TestTheCatalogIsWrittenInsideThePoolOfTheService` в line-service.
 - Конфигурация: `TestConfigFromEnv` и `TestDefaultsMatchEnvExample` в `cmd/bff`.
-- Кошелёк: `TestTheServerRunsNoMoreCallsAtOnceThanItsLimit` — предел 2, третий вызов не доходит до обработчика, пока не отпущен один; нулевой предел отвергает `TestConfigValidate`.
+- Кошелёк: `TestNewGRPCServer_streamLimit` — предел 2, третий вызов не доходит до обработчика, пока не отпущен один; нулевой предел отвергает `TestValidate`.
 - Фид: `TestFeedHoldsItsRate` судит предел в секунду и итог ±2% (C-0009).
 - Стенд: `TestTheRealmHoldsNoSecret`, `TestRedisLimitsOfTheStand` с порчами для `bff`, `TestRedisOfTheStandGivesEachUserItsRights`.
 - Выдержка: `TestTheBetsGoThroughBFF`, `TestTheProbesOfAccess`, `TestParseBFFMetrics`.
