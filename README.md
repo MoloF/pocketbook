@@ -55,7 +55,7 @@ answer. What works:
 - the ledger, `internal/wallet/ledger`: double-entry accounts in `numeric(36,18)`, seven
   operations, each idempotent by its key, a balance per player and currency, and the
   money type `pkg/money` that has no float in it;
-- the bets, `internal/wallet/betting`: the gRPC API `PlaceBet`, `GetBet`, `ListBets`,
+- the bets, `internal/wallet/{betting,app,store,grpcapi,events}`: the gRPC API `PlaceBet`, `GetBet`, `ListBets`,
   `VoidBet`, `GetBalance` and `Deposit`, the rules of a bet with their six refusals, the
   copy of the line in memory read from `line.odds`, the projection of the players in
   `bet.player_projection` read from `player.events`, and the settlements of
@@ -307,7 +307,7 @@ fit into the user, the users into `max_client_conn`, or the limits into
 `max_connections`. Another starts two roles in front of a PostgreSQL that has no room to
 spare, lets one take every connection it may take, and requires a second client of the
 other to get a new server connection within 200 ms, and the other to be refused on an
-alias of the first. A test of `internal/wallet/app` starts the service behind the
+alias of the first. A test of `internal/wallet` starts the service behind the
 PgBouncer of the stand, holds the four server connections of `wallet_worker` in open
 transactions and requires a bet to pass within 200 ms without a wait in the pool of the
 requests, while the relay waits.
@@ -460,7 +460,7 @@ PGBOUNCER_PORT is missing a value`; on a stand that is already up, `make migrate
 with `migrate: WALLET_POSTGRES_MIGRATE_DSN is not set`.
 
 The rows down to `WALLET_IDEMPOTENCY_TTL` are the configuration of the service. It is one struct, `Config` in
-`internal/wallet/app/app.go`: the tag `env` of a field names its variable and the tag
+`internal/wallet/service.go`: the tag `env` of a field names its variable and the tag
 `envDefault` its default. The service fills the struct from its environment once, when it
 starts, with [caarlos0/env](https://github.com/caarlos0/env). The rules the configuration
 checks beyond the type of a field are in the method `Validate()` of the struct: the
@@ -959,7 +959,7 @@ service: see [Shared packages](#shared-packages).
 
 ## Bets
 
-`internal/wallet/betting` takes a bet in `wallet-service` (MEC-BET-PLACEMENT): the BFF calls
+`internal/wallet/app` takes a bet in `wallet-service` (MEC-BET-PLACEMENT): the BFF calls
 the gRPC API, `WalletService` in `proto/pocketbook/wallet/v1/wallet_service.proto`, on
 `WALLET_GRPC_ADDR`.
 
@@ -1979,9 +1979,9 @@ tests end:
 
 | Package | PostgreSQL | Kafka |
 | --- | --- | --- |
-| `internal/wallet/ledger`, `internal/wallet/betting` | yes | |
+| `internal/wallet/ledger`, `internal/wallet/app` | yes | |
 | `pkg/idem`, `pkg/inbox`, `pkg/latch` | yes | |
-| `internal/wallet/app`, `cmd/wallet`, `pkg/outbox`, `load/soak` | yes | yes |
+| `internal/wallet`, `internal/wallet/events`, `cmd/wallet`, `pkg/outbox`, `load/soak` | yes | yes |
 | `internal/player` | yes | yes |
 | `pkg/kafkax` | | yes |
 
@@ -2031,21 +2031,21 @@ sent once Kafka is back.
 
 `pkg/outbox/outboxtest`, `pkg/inbox/inboxtest` and `pkg/idem/idemtest` are the contracts
 of the three packages written as tests. A service runs them against its own schema, the
-one its whole history of migrations builds: `internal/wallet/app` does.
+one its whole history of migrations builds: `internal/wallet` does.
 
-The criteria of stage 5 are tests of `internal/wallet/betting`, over gRPC on an in-memory
-connection and PgBouncer: `TestOneKeyOneBet` sends 50 `PlaceBet` with one key at once and
+The criteria of stage 5 are tests of `internal/wallet/app`, over gRPC on an in-memory
+connection and PgBouncer: `TestPlaceBet_oneKeyOneBet` sends 50 `PlaceBet` with one key at once and
 requires one bet, one hold, one key and one `BetAccepted`, and turns red without the
-unique keys; `TestEveryRefusalIsAnsweredAndStored` gets every code of refusal and its
-stored answer; `TestPlacementIsOneTransaction` cuts the transaction after every step
+unique keys; `TestPlaceBet_refusalsStored` gets every code of refusal and its
+stored answer; `TestPlaceBet_oneTransaction` cuts the transaction after every step
 that writes, by an error and by its context, and finds nothing of it after the rollback;
-`TestTheDatabaseRefusesAWrongRow` inserts every wrong row of the schema.
+`TestInsertBet_wrongRows` inserts every wrong row of the schema.
 
 Without Docker the tests fail; they are never skipped. After the tests of a package its
 containers are removed, and the package then fails if a goroutine is left: an open pool,
 a relay or a consumer that did not stop, a check of the ledger that did not stop.
 
-`LEDGER_SEED=<seed> go test -race -run TestLedgerInvariants ./internal/wallet/ledger`
+`LEDGER_SEED=<seed> go test -race -run TestOperation_invariants ./internal/wallet/ledger`
 repeats one random sequence of the property test; a failure prints the seed.
 
 ## Migrations
@@ -2948,8 +2948,11 @@ judges such a file by its modification time and a checkout makes it new.
 
 | Path | What |
 | --- | --- |
-| `cmd/wallet/`, `internal/wallet/app/` | The `wallet` service: the gRPC API with the health service, an HTTP server with `/healthz` and `/metrics`, the three pools of PostgreSQL connections, the reader of `line.odds`, the relay, the consumers of `player.events` and `settlement.events`, the checks of the ledger and the cleanup of the keys. |
-| `internal/wallet/betting/` | The bets: `PlaceBet`, `VoidBet` and the other calls of `WalletService`, the copy of the line, the projection of the players, the settlements, their SQL in `queries.sql`. |
+| `cmd/wallet/`, `internal/wallet/` | The `wallet` service: its configuration, an HTTP server with `/healthz` and `/metrics`, the three pools of PostgreSQL connections, the relay, the checks of the ledger and the cleanup of the keys, wired and run. |
+| `internal/wallet/betting/` | The domain of the bets: a bet and its status, the copy of the line, the copy of the players, the brands' settings and the refusals. |
+| `internal/wallet/app/` | The scenarios: `PlaceBet`, `VoidBet` and the other calls of `WalletService`, each in one transaction, and the settlements and players' states from Kafka. |
+| `internal/wallet/store/` | The bets' SQL in `queries.sql` and its rows turned into the domain's types. |
+| `internal/wallet/grpcapi/`, `internal/wallet/events/` | The transport: the gRPC API with the health service, the reader of `line.odds` and the consumers of `player.events` and `settlement.events`. |
 | `internal/wallet/ledger/` | The ledger: the seven operations, the balances, their SQL in `queries.sql`, the reconciliation. |
 | `cmd/player/`, `internal/player/` | player-service: `PlayerService`, the sealed fields, the index and the journal, the relay of `player.events`, `/healthz` and `/metrics`; its migrations and how sqlc turns its queries into Go code. |
 | `pkg/pii/` | The encryption, the blind index and the masks of personal data. |
@@ -2974,7 +2977,7 @@ judges such a file by its modification time and a checkout makes it new.
 | `pkg/money/` | The money type. |
 | `pkg/obs/` | Logs, metrics and traces shared by all services, and the watchdog. |
 | `proto/` | The contracts, gRPC services and Kafka events, and the tests of the contracts. |
-| `gen/`, `internal/wallet/ledger/ledgerdb/`, `internal/wallet/betting/betdb/`, `internal/settlement/settlementdb/`, `pkg/idem/idemdb/`, `pkg/outbox/outboxdb/`, `pkg/inbox/inboxdb/` | The Go code generated from the contracts and from the SQL queries. Not in the repository: `make proto`, `make test`, `make lint` and `make load` write it. |
+| `gen/`, `internal/wallet/ledger/ledgerdb/`, `internal/wallet/store/betdb/`, `internal/settlement/settlementdb/`, `pkg/idem/idemdb/`, `pkg/outbox/outboxdb/`, `pkg/inbox/inboxdb/` | The Go code generated from the contracts and from the SQL queries. Not in the repository: `make proto`, `make test`, `make lint` and `make load` write it. |
 | `buf.yaml`, `buf.gen.yaml` | The lint and breaking rules buf applies to the contracts, and how the Go code is generated. |
 | `deploy/compose/` | The local stand and the configuration of its containers; `postgres/init.sh` creates the roles and the schemas of the services, `pgbouncer/` holds the aliases and their limits, `kafka/topics.sh` declares the topics, `redis/` holds the limits and the users of Redis. |
 | `infra/` | Terraform: the full stand in kind. |
