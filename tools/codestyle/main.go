@@ -38,9 +38,10 @@ var (
 	recordID = regexp.MustCompile(`\b(?:DEC|RM|AC)-[0-9]+\b`)
 
 	// leakRoots hold the code whose tests must fail on a goroutine left
-	// running: the services, the shared packages, the end-to-end tests and
-	// the contracts. tools/ holds the build's own helpers and stays outside.
-	leakRoots = []string{"cmd", "internal", "pkg", "e2e", "proto"}
+	// running: the services, the shared packages, the end-to-end tests, the
+	// contracts and the soak program. tools/ holds the build's own helpers
+	// and stays outside.
+	leakRoots = []string{"cmd", "internal", "pkg", "e2e", "proto", "load"}
 
 	// leakChecks are the calls that fail a test binary on a goroutine its
 	// tests left running, by import path: goleak's own, and standtest's for

@@ -183,6 +183,13 @@ func TestMain(m *testing.M) {
 			want: []string{"internal/wallet/main_test.go:10: package internal/wallet" + noLeakCheck},
 		},
 		{
+			name: "a soak program package without TestMain",
+			files: map[string]string{
+				"load/soak/verdict/judge_test.go": "package verdict\n\nimport \"testing\"\n\nfunc TestJudge(t *testing.T) {}\n",
+			},
+			want: []string{"load/soak/verdict/judge_test.go:1: package load/soak/verdict" + noLeakCheck},
+		},
+		{
 			name: "tests of the build's tools",
 			files: map[string]string{
 				"tools/app/app_test.go": "package main\n\nimport \"testing\"\n\nfunc TestApp(t *testing.T) {}\n",
