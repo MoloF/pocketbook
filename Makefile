@@ -212,11 +212,11 @@ test: docker-ready gen-ready web-ready $(BUF_STAMP)
 # forbidigo has to reject each of them. A function dropped from the rule in
 # .golangci.yml leaves one call accepted and fails the step.
 #
-# The step after the fixture of the player client proves that the plumbing
-# of a process is written once, in pkg/: the fixture in testdata/plumbing
-# makes a signal context, a pool, a gRPC server and an admin client of Kafka
-# by hand under internal/, and a signal context under cmd/,
-# PLUMBING_FIXTURE_CALLS calls in all, and forbidigo has to reject each.
+# The step after the fixture of the player client proves that a process's
+# plumbing is written once, in pkg/: the fixture in testdata/plumbing makes
+# a signal context, two pools, a gRPC server and a Kafka admin client by hand
+# under internal/, and a signal context under cmd/, PLUMBING_FIXTURE_CALLS
+# calls in all, and forbidigo has to reject each.
 #
 # Two steps after it prove that every
 # identifier is a UUID v7 (RULE-UUID-V7). In the first, the fixture in
@@ -246,7 +246,7 @@ BOUNDARY_FIXTURE_RULES   := pkg-no-internal ledger-no-betting line-own-internal-
 BOUNDARY_FIXTURE_IMPORTS := 31
 FLOAT_FIXTURE_CALLS      := 7
 PLAYER_CLIENT_FIXTURE_CALLS := 1
-PLUMBING_FIXTURE_CALLS      := 5
+PLUMBING_FIXTURE_CALLS      := 6
 UUID_FIXTURE_CALLS          := 12
 UUID_SQL_PATTERN            := gen_random_uuid|uuidv4|uuid_generate_v|uuid-ossp
 UUID_SQL_FIXTURE_LINES      := 4
