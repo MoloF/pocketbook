@@ -167,32 +167,6 @@ func produce(ctx context.Context, t *testing.T, records ...*kgo.Record) {
 	}
 }
 
-// readUntil reads the topic from its start until done says it has seen
-// enough, or fails the test after a deadline in seconds.
-func readUntil(ctx context.Context, t *testing.T, topic string, done func(records []*kgo.Record) bool) []*kgo.Record {
-	t.Helper()
-	client, err := kgo.NewClient(
-		kgo.SeedBrokers(theStand.KafkaBrokers(t)...),
-		kgo.ConsumeTopics(topic),
-		kgo.ConsumeStartOffset(kgo.NewOffset().AtStart()),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	var records []*kgo.Record
-	for !done(records) {
-		fetches := client.PollFetches(ctx)
-		if ctx.Err() != nil {
-			t.Fatalf("%s: %d records read before the deadline, not what the test waits for", topic, len(records))
-		}
-		records = append(records, fetches.Records()...)
-	}
-	return records
-}
-
 func header(r *kgo.Record, name string) string {
 	for _, h := range r.Headers {
 		if h.Key == name {
@@ -278,7 +252,7 @@ func TestServe_settlesFromKafka(t *testing.T) {
 		f.result(t, tops.results, 2, lose, win),
 	)
 
-	settled := readUntil(ctx, t, tops.settlements, func(records []*kgo.Record) bool { return len(records) >= 4 })
+	settled := theStand.ReadUntil(ctx, t, tops.settlements, func(records []*kgo.Record) bool { return len(records) >= 4 })
 	got := map[string]string{}
 	for _, r := range settled {
 		event := &settlementv1.BetSettled{}
@@ -300,7 +274,7 @@ func TestServe_settlesFromKafka(t *testing.T) {
 		}
 	}
 
-	dead := readUntil(ctx, t, tops.results+kafkax.DLQSuffix, func(records []*kgo.Record) bool { return len(records) >= 2 })
+	dead := theStand.ReadUntil(ctx, t, tops.results+kafkax.DLQSuffix, func(records []*kgo.Record) bool { return len(records) >= 2 })
 	reasons := []string{"comes again with", "decode pocketbook.feed.v1.ResultReported"}
 	for i, r := range dead {
 		if !strings.Contains(header(r, kafkax.HeaderDLQReason), reasons[i]) {
@@ -336,7 +310,7 @@ func TestServe_betEvents(t *testing.T) {
 	})
 
 	produce(ctx, t, f.result(t, tops.results, 1, win))
-	settled := readUntil(ctx, t, tops.settlements, func(records []*kgo.Record) bool { return len(records) >= 1 })
+	settled := theStand.ReadUntil(ctx, t, tops.settlements, func(records []*kgo.Record) bool { return len(records) >= 1 })
 	event := &settlementv1.BetSettled{}
 	if err := proto.Unmarshal(settled[0].Value, event); err != nil {
 		t.Fatal(err)
@@ -350,7 +324,7 @@ func TestServe_betEvents(t *testing.T) {
 		t.Errorf("the voided bet has %d settlements, want none", n)
 	}
 
-	dead := readUntil(ctx, t, tops.bets+kafkax.DLQSuffix, func(records []*kgo.Record) bool { return len(records) >= 1 })
+	dead := theStand.ReadUntil(ctx, t, tops.bets+kafkax.DLQSuffix, func(records []*kgo.Record) bool { return len(records) >= 1 })
 	if reason := header(dead[0], kafkax.HeaderDLQReason); !strings.Contains(reason, "has the odds") {
 		t.Errorf("the dead letter has the reason %q, want one about its odds", reason)
 	}
@@ -402,7 +376,7 @@ func TestServe_temporaryFailureRetried(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	settled := readUntil(ctx, t, tops.settlements, func(records []*kgo.Record) bool { return len(records) >= 1 })
+	settled := theStand.ReadUntil(ctx, t, tops.settlements, func(records []*kgo.Record) bool { return len(records) >= 1 })
 	event := &settlementv1.BetSettled{}
 	if err := proto.Unmarshal(settled[0].Value, event); err != nil {
 		t.Fatal(err)

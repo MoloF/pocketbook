@@ -43,7 +43,7 @@ func TestServe(t *testing.T) {
 		t.Fatalf("a request of 17 KiB = %v, want RESOURCE_EXHAUSTED", err)
 	}
 
-	records := readUntil(ctx, t, cfg.topic, func(records []*kgo.Record) bool { return len(records) >= 1 })
+	records := theStand.ReadUntil(ctx, t, cfg.topic, func(records []*kgo.Record) bool { return len(records) >= 1 })
 	record := records[0]
 	if string(record.Key) != player || header(record, kafkax.HeaderEventType) != "pocketbook.player.v1.PlayerUpdated" {
 		t.Fatalf("the record has the key %s and the type %q", record.Key, header(record, kafkax.HeaderEventType))
@@ -88,32 +88,6 @@ func scrape(ctx context.Context, t *testing.T, admin string) string {
 		t.Fatal(err)
 	}
 	return string(body)
-}
-
-// readUntil reads the topic from its start until done says it has seen
-// enough, or fails the test after a deadline.
-func readUntil(ctx context.Context, t *testing.T, topic string, done func(records []*kgo.Record) bool) []*kgo.Record {
-	t.Helper()
-	client, err := kgo.NewClient(
-		kgo.SeedBrokers(theStand.KafkaBrokers(t)...),
-		kgo.ConsumeTopics(topic),
-		kgo.ConsumeStartOffset(kgo.NewOffset().AtStart()),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	var records []*kgo.Record
-	for !done(records) {
-		fetches := client.PollFetches(ctx)
-		if ctx.Err() != nil {
-			t.Fatalf("%s: %d records read before the deadline, not what the test waits for", topic, len(records))
-		}
-		records = append(records, fetches.Records()...)
-	}
-	return records
 }
 
 func header(r *kgo.Record, name string) string {
