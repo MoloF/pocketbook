@@ -5,6 +5,7 @@ import { formatTime, isUuid, maskPlayer, moneyOf, shortBet } from '../format.ts'
 import { ru } from '../i18n/ru.ts';
 import { entryRows, operationName, type Operation } from '../ledger.ts';
 import { readPage, usePages } from '../read.ts';
+import { useLinked, useScoped } from '../scope.ts';
 import { useStaff } from '../session.tsx';
 import styles from '../backoffice.module.css';
 
@@ -37,7 +38,11 @@ function ChoosePlayer() {
     const trimmed = id.trim().toLowerCase();
     setWrong(!isUuid(trimmed));
     if (isUuid(trimmed)) {
-      setSearch({ player: trimmed });
+      setSearch((was) => {
+        const next = new URLSearchParams(was);
+        next.set('player', trimmed);
+        return next;
+      });
       setId('');
     }
   };
@@ -52,8 +57,10 @@ function ChoosePlayer() {
 
 function PlayerEntries({ playerId }: { playerId: string }) {
   const { brand } = useStaff();
+  const scoped = useScoped();
+  const linked = useLinked();
   const money = moneyOf(brand);
-  const path = `/entries?player_id=${playerId}&page_size=50`;
+  const path = scoped(`/entries?player_id=${playerId}&page_size=50`);
   const pages = usePages(path, (token, signal) => readPage(path, token, (body: { operations?: Operation[]; next_page_token?: string }) => body.operations, signal));
   const columns = ru.entries.columns;
   if (pages.items === null) {
@@ -90,7 +97,7 @@ function PlayerEntries({ playerId }: { playerId: string }) {
               row.operation.bet_id === undefined ? (
                 ''
               ) : (
-                <Link to={`/bets/${row.operation.bet_id}`} className={styles.cellLink}>
+                <Link to={linked(`/bets/${row.operation.bet_id}`)} className={styles.cellLink}>
                   {shortBet(row.operation.bet_id)}
                 </Link>
               ),

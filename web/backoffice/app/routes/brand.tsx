@@ -5,6 +5,7 @@ import { useState, type FormEvent } from 'react';
 import { bodyOf, saveOutcome } from '../brand-form.ts';
 import { ru } from '../i18n/ru.ts';
 import { get, useLoad } from '../read.ts';
+import { useScoped } from '../scope.ts';
 import { bff, may, useStaff } from '../session.tsx';
 import styles from '../backoffice.module.css';
 
@@ -18,7 +19,8 @@ export const meta = () => [{ title: ru.title(ru.brand.title) }];
 type Result = { kind: 'info' | 'warning'; text: string };
 
 export default function BrandSettings() {
-  const { brand, role, setBrand } = useStaff();
+  const { brand, role, brandChanged } = useStaff();
+  const scoped = useScoped();
   const [draft, setDraft] = useState<Brand>(brand);
   const [result, setResult] = useState<Result | null>(null);
   const [busy, setBusy] = useState(false);
@@ -30,9 +32,9 @@ export default function BrandSettings() {
     setDraft((was) => ({ ...was, currencies: (was.currencies ?? []).map((c) => ({ ...c, is_default: c.currency === code })) }));
 
   const reread = async () => {
-    const answer = await readAgain(() => bff.request<Brand>('/admin/brand'));
+    const answer = await readAgain(() => bff.request<Brand>(scoped('/admin/brand')));
     if (answer.status === 200 && answer.body !== null) {
-      setBrand(answer.body);
+      brandChanged(answer.body);
       setDraft(answer.body);
     }
   };
@@ -40,10 +42,10 @@ export default function BrandSettings() {
   const save = async (event: FormEvent) => {
     event.preventDefault();
     setBusy(true);
-    const answer = await bff.request<Brand & { code?: string }>('/admin/brand', { method: 'PUT', body: bodyOf(draft) });
+    const answer = await bff.request<Brand & { code?: string }>(scoped('/admin/brand'), { method: 'PUT', body: bodyOf(draft) });
     setBusy(false);
     if (answer.status === 200 && answer.body !== null) {
-      setBrand(answer.body);
+      brandChanged(answer.body);
       setDraft(answer.body);
       setResult({ kind: 'info', text: ru.brand.saved(answer.body.version ?? '0') });
       return;

@@ -19,6 +19,12 @@ export const ru = {
     role: 'Роль',
     brand: 'Бренд',
   },
+  root: {
+    pick: 'Выберите бренд',
+    open: 'Открыть бренд',
+    choose: 'Выберите бренд в меню слева',
+    unknown: 'Бренд не найден',
+  },
   broken: 'Экран не открылся из-за ошибки в back-office. Обновите страницу; если не поможет, сообщите разработчикам.',
   session: {
     title: 'Вход в back-office',
@@ -30,7 +36,7 @@ export const ru = {
     failed: 'Сервер не ответил. Попробуйте ещё раз через минуту.',
     retry: 'Повторить',
   },
-  roles: { support: 'support', finance: 'finance', admin: 'admin' } as Record<string, string>,
+  roles: { root: 'root', support: 'support', finance: 'finance', admin: 'admin' } as Record<string, string>,
   common: {
     loadFailed: 'Данные не загрузились. Обновите страницу.',
     more: 'Показать ещё',
@@ -59,7 +65,7 @@ export const ru = {
     caption: 'Ставки бренда',
     empty: 'Ставок с такими условиями нет.',
     notUuid: 'ID ставки — это UUID, например 019b2400-0000-7000-8000-00000000000a.',
-    columns: { bet: 'ID ставки', at: 'Принята', player: 'Игрок', what: 'Событие и исход', odds: 'Коэф.', stake: 'Сумма', status: 'Статус' },
+    columns: { bet: 'ID ставки', brand: 'Бренд', at: 'Принята', player: 'Игрок', what: 'Событие и исход', odds: 'Коэф.', stake: 'Сумма', status: 'Статус' },
   },
   bet: {
     title: (bet: string) => `Ставка ${bet}`,
@@ -171,7 +177,7 @@ export const ru = {
     found: 'Найден игрок',
     caption: 'Игроки бренда',
     empty: 'Игроков в бренде пока нет.',
-    columns: { player: 'Игрок', status: 'Статус', currency: 'Валюта', kyc: 'KYC', limit: 'Дневной лимит', since: 'Регистрация' },
+    columns: { player: 'Игрок', brand: 'Бренд', status: 'Статус', currency: 'Валюта', kyc: 'KYC', limit: 'Дневной лимит', since: 'Регистрация' },
     statuses: { PLAYER_STATUS_ACTIVE: 'Активен', PLAYER_STATUS_BLOCKED: 'Заблокирован' } as Record<string, string>,
     kyc: { KYC_STATUS_SUBMITTED: 'Документ подан', KYC_STATUS_NOT_SUBMITTED: 'Не подан' } as Record<string, string>,
   },

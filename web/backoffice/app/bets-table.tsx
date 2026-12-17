@@ -6,6 +6,7 @@ import { Link } from 'react-router';
 import { formatTime, maskPlayer, moneyOf, shortBet } from './format.ts';
 import { ru } from './i18n/ru.ts';
 import { get, readNames, type Page } from './read.ts';
+import { useLinked } from './scope.ts';
 import { useStaff } from './session.tsx';
 import styles from './backoffice.module.css';
 
@@ -50,17 +51,20 @@ export function SelectionCell({ name }: { name: SelectionName }) {
 }
 
 // BetsTable lists the brand's bets; a bet's id opens its card, a player's
-// mask its entries.
+// mask its entries. Root, who works across brands, sees the brand too.
 export function BetsTable({ rows, caption }: { rows: BetRow[]; caption: string }) {
-  const { brand } = useStaff();
+  const { brand, role } = useStaff();
+  const linked = useLinked();
   const money = moneyOf(brand);
   const columns = ru.bets.columns;
+  const brandColumn = role === 'root' ? [{ key: 'brand', label: columns.brand }] : [];
   return (
     <BoTable
       caption={caption}
       rowHeader="bet"
       columns={[
         { key: 'bet', label: columns.bet },
+        ...brandColumn,
         { key: 'at', label: columns.at },
         { key: 'player', label: columns.player },
         { key: 'what', label: columns.what },
@@ -74,16 +78,17 @@ export function BetsTable({ rows, caption }: { rows: BetRow[]; caption: string }
           key: bet.bet_id,
           cells: {
             bet: (
-              <Link to={`/bets/${bet.bet_id}`} className={styles.cellLink}>
+              <Link to={linked(`/bets/${bet.bet_id}`)} className={styles.cellLink}>
                 {shortBet(bet.bet_id)}
               </Link>
             ),
+            brand: brand.name ?? brand.brand_id,
             at: formatTime(bet.accepted_at),
             player:
               bet.player_id === undefined ? (
                 ''
               ) : (
-                <Link to={`/entries?player=${bet.player_id}`} className={styles.cellLink}>
+                <Link to={linked(`/entries?player=${bet.player_id}`)} className={styles.cellLink}>
                   {maskPlayer(bet.player_id)}
                 </Link>
               ),

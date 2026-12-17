@@ -10,6 +10,7 @@ import { formatTime, maskPlayer, moneyOf, shortBet } from '../format.ts';
 import { ru } from '../i18n/ru.ts';
 import { betTotal, entriesTotal, entryRows, latchesOf, oldestFirst, operationName, type Operation } from '../ledger.ts';
 import { get, readAll, readNames, useLoad } from '../read.ts';
+import { useLinked, useScoped } from '../scope.ts';
 import { may, useStaff } from '../session.tsx';
 import styles from '../backoffice.module.css';
 
@@ -23,13 +24,13 @@ type Card = { bet: Bet; operations: Operation[]; name: SelectionName };
 
 // readCard reads the bet, then all its entries, then its name. A bet that
 // is not there is its status; entries that did not come fail the card.
-async function readCard(id: string, signal: AbortSignal): Promise<Card | number> {
-  const answer = await get<{ bet?: Bet }>(`/bets/${id}`, signal);
+async function readCard(id: string, scoped: (path: string) => string, signal: AbortSignal): Promise<Card | number> {
+  const answer = await get<{ bet?: Bet }>(scoped(`/bets/${id}`), signal);
   const bet = answer.body?.bet;
   if (answer.status !== 200 || bet === undefined) {
     return answer.status;
   }
-  const operations = await readAll(`/entries?bet_id=${id}&page_size=100`, (body: { operations?: Operation[]; next_page_token?: string }) => body.operations, signal);
+  const operations = await readAll(scoped(`/entries?bet_id=${id}&page_size=100`), (body: { operations?: Operation[]; next_page_token?: string }) => body.operations, signal);
   if (operations === null) {
     return 0;
   }
@@ -40,19 +41,21 @@ async function readCard(id: string, signal: AbortSignal): Promise<Card | number>
 // loadCard reads the card, and once more when its entries do not add up to
 // the bet's total: a settlement may land between the read of the bet and
 // that of its entries. A mismatch that stays is shown.
-async function loadCard(id: string, signal: AbortSignal): Promise<Card | number> {
-  const card = await readCard(id, signal);
+async function loadCard(id: string, scoped: (path: string) => string, signal: AbortSignal): Promise<Card | number> {
+  const card = await readCard(id, scoped, signal);
   if (typeof card === 'number' || compare(entriesTotal(card.operations), betTotal(card.bet)) === 0) {
     return card;
   }
-  return readCard(id, signal);
+  return readCard(id, scoped, signal);
 }
 
 export default function BetCard() {
   const { id = '' } = useParams();
   const { brand, role } = useStaff();
+  const scoped = useScoped();
+  const linked = useLinked();
   const money = moneyOf(brand);
-  const card = useLoad(`/bets/${id}`, (signal) => loadCard(id, signal));
+  const card = useLoad(scoped(`/bets/${id}`), (signal) => loadCard(id, scoped, signal));
   const [result, setResult] = useState<ActionResult | null>(null);
 
   if (card.data === undefined) {
@@ -97,7 +100,7 @@ export default function BetCard() {
             <dt>{ru.bet.player}</dt>
             <dd>
               {bet.player_id !== undefined && (
-                <Link to={`/entries?player=${bet.player_id}`} className={styles.cellLink}>
+                <Link to={linked(`/entries?player=${bet.player_id}`)} className={styles.cellLink}>
                   {maskPlayer(bet.player_id)}
                 </Link>
               )}

@@ -2,10 +2,11 @@ import { BoButton, Notice } from '@pocketbook/ui/components';
 import { useState, type ReactNode } from 'react';
 import { NavLink } from 'react-router';
 import { ru } from './i18n/ru.ts';
-import { useStaff } from './session.tsx';
+import { useLinked } from './scope.ts';
+import type { Role } from './session.tsx';
 import styles from './backoffice.module.css';
 
-const sections = [
+export const sections = [
   { to: '/', label: ru.nav.overview, end: true },
   { to: '/bets', label: ru.nav.bets },
   { to: '/line', label: ru.nav.line },
@@ -16,9 +17,9 @@ const sections = [
 
 // Shell frames every screen: the menu on the left, with the staff member's
 // role and brand always in view (the design system), and the screen
-// beside it.
-export function Shell({ children }: { children: ReactNode }) {
-  const { role, brand, signOut } = useStaff();
+// beside it. brand is the brand's line, or root's choice of one.
+export function Shell({ role, brand, signOut, children }: { role: Role; brand: ReactNode; signOut: () => Promise<boolean>; children: ReactNode }) {
+  const linked = useLinked();
   const [signOutFailed, setSignOutFailed] = useState(false);
   return (
     <div className={styles.page}>
@@ -26,7 +27,7 @@ export function Shell({ children }: { children: ReactNode }) {
         <p className={styles.product}>{ru.product}</p>
         <nav aria-label={ru.nav.label} className={styles.nav}>
           {sections.map((section) => (
-            <NavLink key={section.to} to={section.to} end={section.end} className={({ isActive }) => (isActive ? styles.navActive : styles.navLink)}>
+            <NavLink key={section.to} to={linked(section.to)} end={section.end} className={({ isActive }) => (isActive ? styles.navActive : styles.navLink)}>
               {section.label}
             </NavLink>
           ))}
@@ -35,9 +36,7 @@ export function Shell({ children }: { children: ReactNode }) {
           <p>
             {ru.scope.role}: <strong data-role={role}>{ru.roles[role]}</strong>
           </p>
-          <p>
-            {ru.scope.brand}: <strong>{brand.name ?? brand.brand_id}</strong>
-          </p>
+          {brand}
           <BoButton onClick={() => void signOut().then((done) => setSignOutFailed(!done))}>{ru.session.signOut}</BoButton>
           {signOutFailed && <Notice kind="warning" palette="bo">{ru.session.signOutFailed}</Notice>}
         </div>

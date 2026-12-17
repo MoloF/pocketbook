@@ -4,6 +4,7 @@ import { Link } from 'react-router';
 import { BetsTable, readBetRows } from '../bets-table.tsx';
 import { ru } from '../i18n/ru.ts';
 import { get, useLoad } from '../read.ts';
+import { useLinked, useScoped } from '../scope.ts';
 import { useStaff } from '../session.tsx';
 import styles from '../backoffice.module.css';
 
@@ -15,8 +16,11 @@ export const meta = () => [{ title: ru.title(ru.overview.title) }];
 
 export default function Overview() {
   const { brand, role } = useStaff();
+  const scoped = useScoped();
+  const linked = useLinked();
+  const latestPath = scoped('/bets?page_size=20');
   const catalog = useLoad('/catalog/events', (signal) => get<{ events?: CatalogEvent[] }>('/catalog/events', signal));
-  const latest = useLoad('/bets?page_size=20', (signal) => readBetRows('/bets?page_size=20', signal));
+  const latest = useLoad(latestPath, (signal) => readBetRows(latestPath, signal));
   const events = catalog.data?.status === 200 ? (catalog.data.body?.events ?? []) : null;
   const rows = latest.data?.items;
 
@@ -50,7 +54,7 @@ export default function Overview() {
           <h2 id="overview-latest" className={styles.subtitle}>
             {ru.overview.latest}
           </h2>
-          <Link to="/bets" className={styles.cellLink}>
+          <Link to={linked('/bets')} className={styles.cellLink}>
             {ru.overview.allBets}
           </Link>
         </header>
