@@ -2,50 +2,52 @@ package standtest
 
 import (
 	"maps"
-	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// composeFile is the stand of `make up`, from the directory of this package.
-const composeFile = "../../deploy/compose/compose.yaml"
-
-func readCompose(t *testing.T) string {
+// startStand starts what cfg asks for and removes it when the test ends.
+func startStand(t *testing.T, cfg Config) *Stand {
 	t.Helper()
-	compose, err := os.ReadFile(composeFile)
+	stand, err := start(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(compose)
+	t.Cleanup(func() {
+		if err := stand.terminate(); err != nil {
+			t.Error(err)
+		}
+	})
+	return stand
 }
 
-func TestImagesAreTheOnesOfTheStand(t *testing.T) {
+// The tests run on the stand's images.
+func TestStand_images(t *testing.T) {
 	compose := readCompose(t)
 
 	tests := []struct {
 		name  string
 		image string
 	}{
-		{name: "PostgreSQL", image: PostgresImage},
-		{name: "PgBouncer", image: PgBouncerImage},
-		{name: "Kafka", image: KafkaImage},
-		{name: "Redis", image: RedisImage},
+		{name: "postgres", image: PostgresImage},
+		{name: "pgbouncer", image: PgBouncerImage},
+		{name: "kafka", image: KafkaImage},
+		{name: "redis", image: RedisImage},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			want := "    image: " + tt.image + "\n"
 			if !strings.Contains(compose, want) {
-				t.Errorf("%s has no line %q: the tests run on another %s than the stand", composeFile, strings.TrimSpace(want), tt.name)
+				t.Errorf("%s has no line %q: the tests run on another %s image than the stand", composeFile, strings.TrimSpace(want), tt.name)
 			}
 		})
 	}
 }
 
-// The PostgreSQL of the tests is started with the command of the stand: a
-// server setting given to one and not to the other fails here.
-func TestPostgresCommandIsTheOneOfTheStand(t *testing.T) {
+// The tests' PostgreSQL starts with the stand's command: a server setting
+// given to one and not the other fails here.
+func TestPostgresCommand(t *testing.T) {
 	ofTheStand, err := composeCommand(readCompose(t), "postgres")
 	if err != nil {
 		t.Fatalf("%s: %v", composeFile, err)
@@ -55,10 +57,10 @@ func TestPostgresCommandIsTheOneOfTheStand(t *testing.T) {
 	}
 }
 
-// The broker of the tests is configured as the broker of the stand is: a
-// variable added to one and not to the other fails here.
-func TestKafkaEnvironmentIsTheOneOfTheStand(t *testing.T) {
-	// The port of the stand is a variable of compose.
+// The tests' broker is configured as the stand's: a variable added to one
+// and not the other fails here.
+func TestKafkaEnvironment(t *testing.T) {
+	// The stand's port is a compose variable.
 	const port = "${KAFKA_PORT:?}"
 
 	ofTheStand := composeEnvironment(t, readCompose(t), "kafka")
@@ -80,9 +82,9 @@ func TestKafkaEnvironmentIsTheOneOfTheStand(t *testing.T) {
 	}
 }
 
-// composeEnvironment returns the `environment:` of one service of
-// compose.yaml. It reads the file as lines: the file is ours and keeps one
-// `NAME: value` pair on a line, six spaces in.
+// composeEnvironment returns a compose.yaml service's `environment:`. It
+// reads the file as lines: the file is ours and keeps one `NAME: value` pair
+// on a line, six spaces in.
 func composeEnvironment(t *testing.T, compose, service string) map[string]string {
 	t.Helper()
 
@@ -117,11 +119,10 @@ func composeEnvironment(t *testing.T, compose, service string) map[string]string
 	return environment
 }
 
-// A stand that cannot be prepared is an error for the package, never a
-// reason to skip its tests: Run prints the error and returns a failure. Here
-// the stand cannot be prepared because the files of the repository are not
-// where the package said they are.
-func TestStandThatCannotBePreparedIsAnError(t *testing.T) {
+// A stand that cannot be prepared fails the package, never skips its tests:
+// Run prints the error and returns a failure. Here the repository's files
+// are not where the package said.
+func TestStart_missingFiles(t *testing.T) {
 	stand, err := start(Config{
 		RepoRoot: t.TempDir(),
 		Postgres: &Postgres{Service: "wallet"},
@@ -138,16 +139,16 @@ func TestStandThatCannotBePreparedIsAnError(t *testing.T) {
 	}
 }
 
-// The containers of the tests give init.sh the password of every role it
-// creates, as compose.yaml gives them to the PostgreSQL of the stand: a
-// role init.sh gets without a list here stops the containers of every test
-// package, and a role listed here that init.sh does not create would be a
-// service the tests connect as and the stand does not have.
-func TestRolesOfTheTestsAreTheRolesOfInitScript(t *testing.T) {
+// The tests' containers give init.sh every role's password, as compose.yaml
+// gives them to the stand's PostgreSQL. A role init.sh creates that is not
+// listed here stops every test package's containers, and a listed role
+// init.sh does not create would be a service the tests connect as and the
+// stand lacks.
+func TestStandRoles(t *testing.T) {
 	script := readFile(t, initScriptFile)
 	var created []string
 	for _, role := range createRole.FindAllStringSubmatch(script, -1) {
-		if regexp.MustCompile(`\bLOGIN\b`).MatchString(role[2]) {
+		if logsIn.MatchString(role[2]) {
 			created = append(created, role[1])
 		}
 	}
@@ -170,7 +171,7 @@ func TestRolesOfTheTestsAreTheRolesOfInitScript(t *testing.T) {
 		t.Errorf("the PostgreSQL of the stand gets %v for init.sh, the one of the tests %v", have, want)
 	}
 
-	// A service without a role of its own is refused before a container
+	// A service without a role of its own is refused before any container
 	// starts.
 	stand, err := start(Config{RepoRoot: repoRoot, Postgres: &Postgres{Service: "nobody"}})
 	if err == nil {
@@ -182,11 +183,11 @@ func TestRolesOfTheTestsAreTheRolesOfInitScript(t *testing.T) {
 	}
 }
 
-// The PgBouncer of the tests is started as compose.yaml starts the one of
-// the stand: the same script with the same files where compose.yaml mounts
-// them, the passwords in the same variables and the same signal to stop. A
-// change to one and not to the other fails here.
-func TestPgBouncerIsStartedAsOnTheStand(t *testing.T) {
+// The tests' PgBouncer starts as compose.yaml starts the stand's: the same
+// script, the same files where compose.yaml mounts them, the passwords in
+// the same variables and the same stop signal. A change to one and not the
+// other fails here.
+func TestStartStandPgBouncer(t *testing.T) {
 	compose := readCompose(t)
 	_, service, found := strings.Cut(compose, "\n  pgbouncer:\n")
 	if !found {
@@ -211,8 +212,8 @@ func TestPgBouncerIsStartedAsOnTheStand(t *testing.T) {
 		t.Errorf("start.sh gets %v on the stand and %v in the tests", ofTheStand, ofTheTests)
 	}
 
-	// The file start.sh writes is the one PgBouncer reads, and so is the
-	// pg_hba.conf the tests copy where compose.yaml mounts it.
+	// PgBouncer reads the file start.sh writes, and the pg_hba.conf the tests
+	// copy where compose.yaml mounts it.
 	config := readFile(t, pgbouncerFile)
 	if !strings.Contains(config, "\nauth_file = "+pgbouncerAuthFilePath+"\n") {
 		t.Errorf("%s does not read its passwords from %s", pgbouncerFile, pgbouncerAuthFilePath)
@@ -225,12 +226,12 @@ func TestPgBouncerIsStartedAsOnTheStand(t *testing.T) {
 	}
 }
 
-// The configuration of the tests is the one of the stand with one line
-// more: the alias * of the databases of the tests; and so is pg_hba.conf,
-// with the line that lets the role of the service in to them.
-func TestPgBouncerConfigOfTheTestsIsTheOneOfTheStand(t *testing.T) {
-	// The line is written out here, not taken from the code that adds it:
-	// a weaker line, one that lets in every user or no password, fails.
+// The tests' configuration is the stand's plus one line, the alias * for
+// the test databases; their pg_hba.conf is the stand's plus the line that
+// lets the service's role into them.
+func TestPgBouncerConfig_forTests(t *testing.T) {
+	// The line is written out here, not taken from the code that adds it: a
+	// weaker line, one that lets in every user or no password, fails.
 	const testLine = "host all wallet all scram-sha-256\n"
 	hbaOfTheTests, err := testHBA(repoRoot, "wallet")
 	if err != nil {
@@ -249,7 +250,7 @@ func TestPgBouncerConfigOfTheTestsIsTheOneOfTheStand(t *testing.T) {
 	if strings.Replace(ofTheTests, line, "", 1) != ofTheStand {
 		t.Errorf("the configuration of the tests is not the one of the stand with %q", line)
 	}
-	// The alias has every limit an alias of the stand must have.
+	// The alias has every limit a stand alias must have.
 	ini, err := parsePgBouncerINI(ofTheTests)
 	if err != nil {
 		t.Fatal(err)

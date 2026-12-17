@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-// The loops run on the clock of synctest: three and a half seconds of passes
-// take no time, and every pass is where the clock says it is.
+// The loops run on synctest's clock: three and a half seconds of passes take
+// no time, and every pass is where the clock says it is.
 
 func TestEvery(t *testing.T) {
 	tests := []struct {

@@ -11,13 +11,13 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// WatchdogConfig is the configuration of a Watchdog.
+// WatchdogConfig configures a Watchdog.
 type WatchdogConfig struct {
 	// Grace is how long a piece of work may outlive its own time before
 	// the watchdog reports it.
 	Grace time.Duration
-	// DumpDir is the directory the goroutine dumps are written to. Empty:
-	// the directory for temporary files of the system.
+	// DumpDir receives the goroutine dumps; empty means the system's
+	// temporary directory.
 	DumpDir string
 }
 
@@ -26,8 +26,7 @@ func DefaultWatchdogConfig() WatchdogConfig {
 	return WatchdogConfig{Grace: 5 * time.Second}
 }
 
-// Validate checks the rules a value has to hold beyond having the type of
-// its field.
+// Validate checks what the field types alone do not.
 func (c WatchdogConfig) Validate() error {
 	// With no grace, work that ends exactly on its deadline, as work cut
 	// off by that deadline does, would be reported every time.
@@ -37,43 +36,40 @@ func (c WatchdogConfig) Validate() error {
 	return nil
 }
 
-// Watchdog reports the work of a long-lived loop that hangs: one iteration
-// of a relay, one attempt of a message handler, one pass of a background
-// check.
+// Watchdog reports hung work in a long-lived loop: a relay iteration, a
+// message handler attempt, a background check's pass.
 //
-// Every such piece of work has a time of its own to finish in, and is cut
-// off by its context when the time runs out. The watchdog is for what that
-// did not stop: work still running Grace after its time has passed. It then
-// writes one line of the level error, saves the stacks of all goroutines to
-// a file and counts the stall in watchdog_stalls_total.
+// Each piece of work has its own time and is cut off by its context when
+// the time runs out. The watchdog catches what that did not stop: work
+// still running Grace after its time. It then logs one error line, saves
+// every goroutine's stack to a file and counts the stall in
+// watchdog_stalls_total.
 //
-// It watches work, not waiting: a loop that sleeps until its next tick or
-// waits for a message is between two pieces of work, and nothing is watched
-// then.
+// It watches work, not waiting: a loop sleeping until its next tick or
+// waiting for a message is between two pieces of work, and nothing is
+// watched then.
 //
-// Every stall gets its line and is counted, but the stacks are saved at
-// most once in dumpInterval: a stall that falls within that time of the last
-// dump names the file of that dump in its line.
+// Every stall is logged and counted, but the stacks are saved at most once
+// per dumpInterval: a stall within that time of the last dump names that
+// dump's file in its line.
 type Watchdog struct {
 	logger  *slog.Logger
 	grace   time.Duration
 	dumpDir string
 	stalls  *prometheus.CounterVec
 
-	// mu guards the two fields below: the stalls are reported from the
-	// goroutines of their timers.
-	mu sync.Mutex
-	// lastDump is the file of the last dump that was written and lastDumpAt
-	// the moment it was; the zero time until the first one.
+	// mu guards the last dump's file and time, since stalls are reported
+	// from their timers' goroutines. lastDumpAt is zero until the first
+	// dump.
+	mu         sync.Mutex
 	lastDump   string
 	lastDumpAt time.Time
 }
 
 // dumpInterval is the shortest time between two goroutine dumps. A loop
-// whose every piece of work outlives its time stalls again and again, and a
-// file with the stacks of the whole process for each stall would fill the
-// directory. One dump shows what hangs; the next one is worth having when
-// things have had time to change.
+// whose every piece of work overruns stalls again and again, and a
+// whole-process dump per stall would fill the directory. One dump shows
+// what hangs; the next is worth having once things had time to change.
 const dumpInterval = time.Minute
 
 // NewWatchdog returns a watchdog that reports to logger.
@@ -92,23 +88,23 @@ func NewWatchdog(logger *slog.Logger, cfg WatchdogConfig) (*Watchdog, error) {
 	}, nil
 }
 
-// Collectors returns the metrics of the watchdog, for Telemetry.Register.
+// Collectors returns the watchdog's metrics, for Telemetry.Register.
 func (w *Watchdog) Collectors() []prometheus.Collector {
 	return []prometheus.Collector{w.stalls}
 }
 
-// Begin marks the start of one piece of work of the loop named loop, which
-// has timeout to finish in. The function it returns marks the end of the
-// work and must be called, whether the work succeeded or not.
+// Begin marks the start of a piece of work in the named loop, which has
+// timeout to finish. The returned function marks the end of the work and
+// must be called, whether the work succeeded or not.
 //
 // loop is a short name fixed in the code, such as "outbox-relay": it labels
-// the metric and is a part of the name of the dump file.
+// the metric and is part of the dump file's name.
 //
 // Work that has not ended after timeout and the grace is reported once,
 // however long it then goes on.
 func (w *Watchdog) Begin(loop string, timeout time.Duration) (end func()) {
-	// The series exists from the first piece of work on: zero stalls is
-	// then a value on /metrics and not an absent metric.
+	// The series exists from the first piece of work, so zero stalls shows
+	// on /metrics as a value rather than an absent metric.
 	stalls := w.stalls.WithLabelValues(loop)
 
 	timer := time.AfterFunc(timeout+w.grace, func() {
@@ -125,8 +121,8 @@ func (w *Watchdog) report(loop string, timeout time.Duration, stalls prometheus.
 		"timeout", timeout.String(),
 		"grace", w.grace.String(),
 	}
-	// The line is written also when the dump could not be: the stall is
-	// what must not go unnoticed.
+	// The line is written even when the dump fails: the stall must not go
+	// unnoticed.
 	if path, err := w.dump(loop); err != nil {
 		fields = append(fields, "goroutine_dump_error", err.Error())
 	} else {
@@ -135,10 +131,9 @@ func (w *Watchdog) report(loop string, timeout time.Duration, stalls prometheus.
 	w.logger.Error("watchdog: work is still running after its time", fields...)
 }
 
-// dump returns the file with the stacks that goes with a stall reported
-// now: a new one, or the last one written when that was less than
-// dumpInterval ago. A dump that could not be written is not remembered, and
-// the next stall tries again.
+// dump returns the stack file for a stall reported now: a new one, or the
+// last one when it is less than dumpInterval old. A failed dump is not
+// remembered, and the next stall tries again.
 func (w *Watchdog) dump(loop string) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -154,14 +149,14 @@ func (w *Watchdog) dump(loop string) (string, error) {
 	return path, nil
 }
 
-// dumpGoroutines writes the stacks of all goroutines to a new file and
-// returns its path.
+// dumpGoroutines writes every goroutine's stack to a new file and returns
+// its path.
 func (w *Watchdog) dumpGoroutines(loop string) (string, error) {
 	file, err := os.CreateTemp(w.dumpDir, "watchdog-"+loop+"-*.txt")
 	if err != nil {
 		return "", err
 	}
-	// 2: every goroutine with its whole stack, in the form of a panic.
+	// 2: every goroutine with its whole stack, formatted as in a panic.
 	err = pprof.Lookup("goroutine").WriteTo(file, 2)
 	return file.Name(), errors.Join(err, file.Close())
 }

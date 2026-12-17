@@ -57,8 +57,7 @@ func TestContextWithTraceParent(t *testing.T) {
 				t.Error("the span of the context is not marked as the span of another process")
 			}
 
-			// What the consumer of a message logs is found by the trace of
-			// its sender.
+			// A message consumer's lines are found by its sender's trace.
 			var out bytes.Buffer
 			newLogger(&out).InfoContext(ctx, "handled")
 			checkLogField(t, decodeLogLine(t, out.Bytes()), "trace_id", tt.wantTraceID)

@@ -16,21 +16,20 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
-// The topics of the stand exist because deploy/compose/kafka/topics.sh
-// declares them, and `make up` runs that script inside the container of the
-// broker. The tests below read its list and then run it the same way, on a
-// broker of the image of the stand.
+// The stand's topics exist because deploy/compose/kafka/topics.sh declares
+// them, and `make up` runs that script inside the broker's container. The
+// tests below read its list, then run it the same way on a broker of the
+// stand's image.
 
-// The script of the topics, from the directory of this package, and the path
+// The topics script, from this package's directory, and the path
 // compose.yaml mounts it at.
 const (
 	topicsScriptFile = "../../deploy/compose/kafka/topics.sh"
 	topicsScriptPath = "/opt/pocketbook/topics.sh"
 )
 
-// declaration is the list of the script read into the settings of every
-// topic: the name of a topic, and the settings it is created and checked
-// with, the cleanup policy among them.
+// declaration is the script's list: each topic's name and the settings it is
+// created and checked with, the cleanup policy among them.
 type declaration struct {
 	partitions int32
 	topics     map[string]map[string]string
@@ -41,9 +40,9 @@ var (
 	topicsPartition = regexp.MustCompile(`(?m)^partitions=(\d+)$`)
 )
 
-// readDeclaration reads the list of topics.sh: the entries of its variable
-// `topics`, each `name:policy` with the settings of its own after a second
-// colon, and the number of partitions every topic gets.
+// readDeclaration reads topics.sh's list: the entries of its `topics`
+// variable, each `name:policy` with its own settings after a second colon,
+// and the partitions every topic gets.
 func readDeclaration(t *testing.T) declaration {
 	t.Helper()
 	script := readFile(t, topicsScriptFile)
@@ -84,10 +83,9 @@ func readDeclaration(t *testing.T) declaration {
 	return declared
 }
 
-// T-0011: the list of the script is the table of topics of the spec. The
-// settings are written out here as the stage asks for them, so that a change
-// to the script is a change to this test as well.
-func TestTopicsOfTheStandAreDeclared(t *testing.T) {
+// The script's list is the spec's topic table. The settings are written out
+// here, so that a change to the script is a change to this test as well.
+func TestStand_topics(t *testing.T) {
 	declared := readDeclaration(t)
 
 	if !strings.Contains(readCompose(t), "      - ./kafka/topics.sh:"+topicsScriptPath+":ro\n") {
@@ -100,17 +98,17 @@ func TestTopicsOfTheStandAreDeclared(t *testing.T) {
 	}{
 		{topic: "feed.odds", settings: map[string]string{"cleanup.policy": "delete"}},
 		{topic: "feed.results", settings: map[string]string{"cleanup.policy": "delete"}},
-		// The descriptions of the matches: line-service reads them from the
-		// start as it reads line.odds, and on the same clock of compaction.
+		// The match descriptions: line-service reads them from the start as
+		// it reads line.odds, and they compact on the same clock.
 		{topic: "feed.events", settings: map[string]string{
 			"cleanup.policy":            "compact",
 			"segment.ms":                "600000",
 			"min.cleanable.dirty.ratio": "0.1",
 			"delete.retention.ms":       "3600000",
 		}},
-		// The copy of the line: every new consumer reads it from the start
-		// and only the latest message of a key matters to it. It is
-		// compacted on a clock of its own, which topics.sh writes down.
+		// The line's copy: every new consumer reads it from the start, and
+		// only a key's latest message matters to it. It compacts on a clock
+		// of its own, which topics.sh writes down.
 		{topic: "line.odds", settings: map[string]string{
 			"cleanup.policy":            "compact",
 			"segment.ms":                "600000",
@@ -121,13 +119,12 @@ func TestTopicsOfTheStandAreDeclared(t *testing.T) {
 		{topic: "bet.events", settings: map[string]string{"cleanup.policy": "delete"}},
 		{topic: "wallet.events", settings: map[string]string{"cleanup.policy": "delete"}},
 		{topic: "settlement.events", settings: map[string]string{"cleanup.policy": "delete"}},
-		// The dead-letter topic of every consumer that runs: those of
-		// wallet-service, which reads settlement.events too; those of
-		// line-service, which reads feed.odds, feed.results and
-		// feed.events; and those of settlement-service, which reads
-		// feed.results, sharing its dead-letter topic with line-service,
-		// and bet.events. None of them is compacted, whatever its source
-		// is: every message in it is an alert of its own.
+		// Every running consumer's dead-letter topic: wallet-service's, which
+		// reads settlement.events too; line-service's, which reads
+		// feed.odds, feed.results and feed.events; and settlement-service's,
+		// which reads bet.events and feed.results, sharing that dead-letter
+		// topic with line-service. None is compacted, whatever its source:
+		// every message in it is an alert of its own.
 		{topic: "player.events.dlq", settings: map[string]string{"cleanup.policy": "delete"}},
 		{topic: "line.odds.dlq", settings: map[string]string{"cleanup.policy": "delete"}},
 		{topic: "settlement.events.dlq", settings: map[string]string{"cleanup.policy": "delete"}},
@@ -158,22 +155,13 @@ func TestTopicsOfTheStandAreDeclared(t *testing.T) {
 	}
 }
 
-// T-0011: `make up` gets the topics of the stand from a broker that has
-// none, and fails when a topic of the broker is not as the list declares it.
-// The script is run here the way the Makefile runs it: inside the container
-// of the broker, with the address of the broker as its argument.
-func TestTopicsScriptDeclaresTheTopicsOnTheBroker(t *testing.T) {
+// `make up` gets the stand's topics from a broker that has none, and fails
+// when a broker's topic is not as the list declares it. The script runs here
+// as the Makefile runs it: inside the broker's container, with the broker's
+// address as its argument.
+func TestStand_topicsOnBroker(t *testing.T) {
 	declared := readDeclaration(t)
-
-	stand, err := start(Config{Kafka: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := stand.terminate(); err != nil {
-			t.Error(err)
-		}
-	})
+	stand := startStand(t, Config{Kafka: true})
 	ctx := context.Background()
 	broker := stand.KafkaBrokers(t)[0]
 
@@ -193,7 +181,7 @@ func TestTopicsScriptDeclaresTheTopicsOnTheBroker(t *testing.T) {
 		return code, string(text)
 	}
 
-	// A broker that has no topic at all gets every topic of the list.
+	// A broker without any topic gets every topic of the list.
 	code, output := runScript(t)
 	t.Log(output)
 	if code != 0 {
@@ -213,32 +201,7 @@ func TestTopicsScriptDeclaresTheTopicsOnTheBroker(t *testing.T) {
 	}
 	defer client.Close()
 	admin := kadm.NewClient(client)
-
-	topics, err := admin.ListTopics(ctx)
-	if err != nil {
-		t.Fatalf("ask the broker for its topics: %v", err)
-	}
-	configs, err := admin.DescribeTopicConfigs(ctx, slices.Sorted(maps.Keys(declared.topics))...)
-	if err != nil {
-		t.Fatalf("ask the broker for the settings of its topics: %v", err)
-	}
-	for _, topic := range slices.Sorted(maps.Keys(declared.topics)) {
-		detail, found := topics[topic]
-		switch {
-		case !found || detail.Err != nil:
-			t.Errorf("the broker does not serve the topic %s: %v", topic, detail.Err)
-			continue
-		case int32(len(detail.Partitions)) != declared.partitions:
-			t.Errorf("the topic %s has %d partitions, want %d", topic, len(detail.Partitions), declared.partitions)
-		}
-		settings := declared.topics[topic]
-		for _, setting := range slices.Sorted(maps.Keys(settings)) {
-			want := settings[setting]
-			if have := topicSetting(t, configs, topic, setting); have != want {
-				t.Errorf("the topic %s has %s=%s, want %s", topic, setting, have, want)
-			}
-		}
-	}
+	checkTopicsOnBroker(ctx, t, admin, declared)
 
 	// Run again, the script creates nothing and the check passes: that is
 	// what a `make up` on a stand that is already up does.
@@ -270,7 +233,38 @@ func TestTopicsScriptDeclaresTheTopicsOnTheBroker(t *testing.T) {
 	}
 }
 
-// topicSetting returns the value the broker has for one setting of a topic.
+// checkTopicsOnBroker wants every declared topic on the broker with its
+// partitions and settings.
+func checkTopicsOnBroker(ctx context.Context, t *testing.T, admin *kadm.Client, declared declaration) {
+	t.Helper()
+	topics, err := admin.ListTopics(ctx)
+	if err != nil {
+		t.Fatalf("ask the broker for its topics: %v", err)
+	}
+	configs, err := admin.DescribeTopicConfigs(ctx, slices.Sorted(maps.Keys(declared.topics))...)
+	if err != nil {
+		t.Fatalf("ask the broker for the settings of its topics: %v", err)
+	}
+	for _, topic := range slices.Sorted(maps.Keys(declared.topics)) {
+		detail, found := topics[topic]
+		switch {
+		case !found || detail.Err != nil:
+			t.Errorf("the broker does not serve the topic %s: %v", topic, detail.Err)
+			continue
+		case int32(len(detail.Partitions)) != declared.partitions:
+			t.Errorf("the topic %s has %d partitions, want %d", topic, len(detail.Partitions), declared.partitions)
+		}
+		settings := declared.topics[topic]
+		for _, setting := range slices.Sorted(maps.Keys(settings)) {
+			want := settings[setting]
+			if have := topicSetting(t, configs, topic, setting); have != want {
+				t.Errorf("the topic %s has %s=%s, want %s", topic, setting, have, want)
+			}
+		}
+	}
+}
+
+// topicSetting returns the broker's value for one of a topic's settings.
 func topicSetting(t *testing.T, configs []kadm.ResourceConfig, topic, setting string) string {
 	t.Helper()
 	for _, resource := range configs {

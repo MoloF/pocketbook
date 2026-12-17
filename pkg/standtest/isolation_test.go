@@ -19,57 +19,56 @@ import (
 	"github.com/testcontainers/testcontainers-go/network"
 )
 
-// T-0009 AC-01: a role that has taken every connection it may have does not
-// hold up another role. Two roles, a and b, share a PostgreSQL whose
-// max_connections leaves no room beyond their CONNECTION LIMITs, and a
-// PgBouncer with the global settings of the stand. Role a has two aliases,
-// like wallet; b has one.
+// A role that has taken every connection it may have does not hold up
+// another role. Roles a and b share a PostgreSQL whose max_connections
+// leaves no room beyond their CONNECTION LIMITs, and a PgBouncer with the
+// stand's global settings. Role a has two aliases, like wallet; b has one.
 //
-// The limits of a are set so that every layer is the one that stops a
-// somewhere: an alias lets in fewer server connections than a asks of it,
-// the user fewer than its two aliases together, PostgreSQL fewer than the
-// user and a few direct connections. On the stand the aliases of a user fit
-// into the user, and a test of this package holds that; here they do not,
-// so that the limit of the user is ever the one that stops a. Then a layer
-// taken away shows: the configurations below without a limit of a, with a
-// reserve pool or with an alias open to every user must break the
-// isolation the configuration with them keeps.
+// Role a's limits make every layer the one that stops a somewhere: an alias
+// lets in fewer server connections than a asks of it, the user fewer than
+// its two aliases together, PostgreSQL fewer than the user plus a few
+// direct connections. On the stand a user's aliases fit into the user, as
+// TestPgBouncerConfig_limits holds; here they do not, so that the user's
+// limit is the one that stops a. A layer taken away then shows: the
+// configurations below without a limit of a, with a reserve pool or with an
+// alias open to every user must break the isolation the full configuration
+// keeps.
 const (
 	isolationMaxConnections = 12 // 3 for the superuser, and 5 + 4 for the roles
 	isolationReserveTimeout = "1"
-	// The query_wait_timeout of the users, the one of the stand.
+	// The users' query_wait_timeout, the stand's.
 	isolationWaitTimeout = 5 * time.Second
 
-	// Of role a: the server connections of each of its two aliases, of its
-	// user and of the role in PostgreSQL.
+	// Role a's server connections: per alias, for its user and for the role
+	// in PostgreSQL.
 	aliasServerConns = 2
 	userServerConns  = 3
 	roleConnLimit    = userServerConns + migrationConns
-	// Clients of role a: three on its alias a, two on a_load, which is all
-	// its user lets in.
+	// Role a's clients: three on its alias a and two on a_load, all its
+	// user lets in.
 	userClients = 5
 
-	// isolationDatabases and isolationUsers are the sections of the
-	// configuration of the test.
+	// isolationDatabases and isolationUsers are the test configuration's
+	// sections.
 	isolationDatabases = `a = host=postgres port=5432 dbname=pocketbook pool_mode=transaction pool_size=2 max_db_connections=2 max_db_client_connections=4 reserve_pool_size=0 min_pool_size=0
 a_load = host=postgres port=5432 dbname=pocketbook pool_mode=transaction pool_size=2 max_db_connections=2 max_db_client_connections=3 reserve_pool_size=0 min_pool_size=0
 b = host=postgres port=5432 dbname=pocketbook pool_mode=transaction pool_size=2 max_db_connections=2 max_db_client_connections=2 reserve_pool_size=0 min_pool_size=0`
 	isolationUsers = `a = pool_mode=transaction max_user_connections=3 max_user_client_connections=5 reserve_pool_size=0 query_wait_timeout=5 idle_transaction_timeout=30
 b = pool_mode=transaction max_user_connections=2 max_user_client_connections=2 reserve_pool_size=0 query_wait_timeout=5 idle_transaction_timeout=30
 pgbouncer_stats = max_user_client_connections=5`
-	// isolationHBA binds every alias to its user, as pg_hba.conf of the
-	// stand does.
+	// isolationHBA binds every alias to its user, as the stand's
+	// pg_hba.conf does.
 	isolationHBA = `host a,a_load a all scram-sha-256
 host b b all scram-sha-256
 host pgbouncer pgbouncer_stats all scram-sha-256
 `
 )
 
-// bLatency is how fast a query of role b has to be answered while a holds
+// bLatency is how fast role b's query has to be answered while a holds
 // everything it may hold.
 const bLatency = 200 * time.Millisecond
 
-func TestRoleThatTookAllItsConnectionsDoesNotHoldUpAnother(t *testing.T) {
+func TestPgBouncerConfig_roleIsolation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	s := startIsolationStand(ctx, t)
@@ -79,8 +78,8 @@ func TestRoleThatTookAllItsConnectionsDoesNotHoldUpAnother(t *testing.T) {
 	if !found || strings.Contains(global, "\n[") {
 		t.Fatalf("%s: the section [pgbouncer] is not the last one, and the test takes it whole", pgbouncerFile)
 	}
-	// The settings of the stand; the reserve pool would be used after a
-	// second, so that the test does not wait the five of the default.
+	// The stand's settings, with the reserve pool used after a second
+	// rather than the default five, which the test would wait out.
 	base := "[databases]\n" + isolationDatabases + "\n\n[users]\n" + isolationUsers + "\n\n[pgbouncer]\n" + global +
 		"\nreserve_pool_timeout = " + isolationReserveTimeout + "\n"
 
@@ -93,7 +92,7 @@ func TestRoleThatTookAllItsConnectionsDoesNotHoldUpAnother(t *testing.T) {
 		name string
 		// config and hba change the configuration and pg_hba.conf.
 		config, hba func(string) string
-		// want is a part of a broken rule; empty: none is broken.
+		// want is part of a broken rule; empty when none breaks.
 		want string
 	}{
 		{name: "the limits written out", config: unchanged, hba: unchanged},
@@ -145,19 +144,18 @@ func TestRoleThatTookAllItsConnectionsDoesNotHoldUpAnother(t *testing.T) {
 	}
 }
 
-// isolationStand is the PostgreSQL of the test and the passwords of its
-// roles.
+// isolationStand is the test's PostgreSQL and its roles' passwords.
 type isolationStand struct {
 	network   *testcontainers.DockerNetwork
-	postgres  string // host:port as seen from the test
+	postgres  string // host:port as the test reaches it
 	passwords map[string]string
-	admin     string // connection string of the superuser
+	admin     string // the superuser's connection string
 }
 
 func startIsolationStand(ctx context.Context, t *testing.T) *isolationStand {
 	t.Helper()
-	// Passwords are secrets and not identifiers: random text from crypto/rand,
-	// as in postgres.go, not a UUID v7 whose first 48 bits are the clock.
+	// Passwords are secrets, not identifiers: crypto/rand text, as in
+	// postgres.go, not a UUID v7 whose first 48 bits are the clock.
 	s := &isolationStand{passwords: map[string]string{"a": rand.Text(), "b": rand.Text(), statsUser: rand.Text()}}
 	adminPassword := rand.Text()
 
@@ -168,7 +166,7 @@ func startIsolationStand(ctx context.Context, t *testing.T) *isolationStand {
 	}
 	t.Cleanup(func() { _ = s.network.Remove(context.Background()) })
 
-	// The command of the stand, with fewer connections.
+	// The stand's command, with fewer connections.
 	command := slices.Clone(postgresCommand)
 	i := slices.Index(command, "max_connections=100")
 	if i < 0 {
@@ -199,8 +197,8 @@ func startIsolationStand(ctx context.Context, t *testing.T) *isolationStand {
 	s.postgres = net.JoinHostPort(host, port.Port())
 	s.admin = connString(s.postgres, adminUser, adminPassword, templateDatabase)
 
-	// The passwords are made up for this container: they reach the
-	// statement as text of the test, not of a script of the stand.
+	// The passwords are made up for this container, so they reach the
+	// statement as the test's text, not a stand script's.
 	for _, role := range []struct {
 		name  string
 		limit int
@@ -223,7 +221,7 @@ func exec(ctx context.Context, dsn, statement string, args ...any) error {
 }
 
 // run starts a PgBouncer with config and hba, lets role a take everything it
-// may take, and returns the rules of the isolation that broke.
+// may take, and returns the isolation rules that broke.
 func (s *isolationStand) run(ctx context.Context, t *testing.T, config, hba string) []string {
 	t.Helper()
 	var authFile strings.Builder
@@ -238,219 +236,283 @@ func (s *isolationStand) run(ctx context.Context, t *testing.T, config, hba stri
 		if err := bouncer.terminate(); err != nil {
 			t.Error(err)
 		}
-		// The next configuration starts from a PostgreSQL that has no
-		// session of the roles left.
+		// The next configuration starts from a PostgreSQL with no session
+		// of the roles left.
 		s.waitForNoSessions(ctx, t)
 	}()
 
-	var broken []string
-	breaks := func(format string, args ...any) { broken = append(broken, fmt.Sprintf(format, args...)) }
-	through := func(user, alias string) string {
-		return connString(bouncer.address, user, s.passwords[user], alias)
-	}
-	// One connection to the console serves every look of the run.
-	console, err := pgx.Connect(ctx, through(statsUser, "pgbouncer"))
+	r := &isolationRun{ctx: ctx, t: t, stand: s, bouncer: bouncer.address, release: make(chan struct{})}
+	// One console connection serves every look of the run.
+	r.console, err = pgx.Connect(ctx, r.through(statsUser, consoleDatabase))
 	if err != nil {
 		t.Fatalf("connect to the console of PgBouncer: %v", err)
 	}
-	defer func() { _ = console.Close(context.Background()) }()
+	defer r.close()
 
-	// Role b has worked before a takes everything, as a service that runs
-	// has: its pool in PgBouncer has a server connection. The first login
-	// to a new pool waits for the first server connection of the pool,
-	// which is the cost of starting it and nothing a does.
-	warm, err := pgx.Connect(ctx, through("b", "b"))
+	r.warmUpB()
+	r.fillA()
+	r.sixthClientOfA()
+	r.directConnectionsOfA()
+	r.secondClientOfB()
+	r.bOnAliasOfA()
+	r.waitingClientsOfA()
+	r.limitsOfA()
+	return r.broken
+}
+
+// isolationRun is one configuration's run: the connections it holds and the
+// rules it saw broken.
+type isolationRun struct {
+	ctx     context.Context
+	t       *testing.T
+	stand   *isolationStand
+	bouncer string // PgBouncer's address
+	console *pgx.Conn
+	broken  []string
+
+	// release lets role a's clients go.
+	release chan struct{}
+	clients []*heldTransaction
+	direct  []*pgx.Conn
+	// holder keeps role b's warmed-up server connection in a transaction.
+	holder *pgx.Conn
+}
+
+func (r *isolationRun) breaks(format string, args ...any) {
+	r.broken = append(r.broken, fmt.Sprintf(format, args...))
+}
+
+// through returns the connection string to an alias as a user.
+func (r *isolationRun) through(user, alias string) string {
+	return connString(r.bouncer, user, r.stand.passwords[user], alias)
+}
+
+func (r *isolationRun) pools() map[poolName]poolState {
+	r.t.Helper()
+	pools, err := showPools(r.ctx, r.console)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return pools
+}
+
+// close lets go of what the run holds, latest first.
+func (r *isolationRun) close() {
+	if r.holder != nil {
+		_ = r.holder.Close(context.Background())
+	}
+	for _, conn := range r.direct {
+		_ = conn.Close(context.Background())
+	}
+	close(r.release)
+	for _, c := range r.clients {
+		<-c.done
+	}
+	_ = r.console.Close(context.Background())
+}
+
+// warmUpB has role b work before a takes everything, as a running service
+// has: b's pool in PgBouncer gets a server connection. The first login to a
+// new pool waits for the pool's first server connection, which costs the
+// start and is nothing a does.
+func (r *isolationRun) warmUpB() {
+	r.t.Helper()
+	warm, err := pgx.Connect(r.ctx, r.through("b", "b"))
 	if err == nil {
-		_, err = warm.Exec(ctx, "SELECT 1")
-		_ = warm.Close(ctx)
+		_, err = warm.Exec(r.ctx, "SELECT 1")
+		_ = warm.Close(r.ctx)
 	}
 	if err != nil {
-		t.Fatalf("role b before role a takes its connections: %v", err)
+		r.t.Fatalf("role b before role a takes its connections: %v", err)
 	}
+}
 
-	// Role a: three clients on its alias a and two on a_load, each in a
-	// transaction it keeps open. A client that gets no server connection
-	// waits for one, and is let go after query_wait_timeout.
-	release := make(chan struct{})
-	var clients []*heldTransaction
-	defer func() {
-		close(release)
-		for _, c := range clients {
-			<-c.done
-		}
-	}()
+// fillA opens role a's clients, three on its alias a and two on a_load,
+// each in a transaction it keeps open. A client that gets no server
+// connection waits for one and is let go after query_wait_timeout.
+func (r *isolationRun) fillA() {
+	r.t.Helper()
 	for _, alias := range []string{"a", "a", "a", "a_load", "a_load"} {
-		c := holdTransaction(ctx, through("a", alias), release)
+		c := holdTransaction(r.ctx, r.through("a", alias), r.release)
 		c.alias = alias
-		clients = append(clients, c)
-		// On to the next client once the pool has settled: every client of
-		// it is in a transaction or waits, and no server connection is on
-		// its way that a waiting one would get. A client waits for a moment
-		// too while PgBouncer opens the first server connection of a pool.
-		err := poll(ctx, func() (bool, error) {
-			pools, err := showPools(ctx, console)
+		r.clients = append(r.clients, c)
+		// On to the next client once the pool has settled: each of its
+		// clients is in a transaction or waits, and no server connection is
+		// on its way that a waiting one would get. A client also waits a
+		// moment while PgBouncer opens a pool's first server connection.
+		err := poll(r.ctx, func() (bool, error) {
+			pools, err := showPools(r.ctx, r.console)
 			if err != nil {
 				return false, err
 			}
 			pool := pools[poolName{alias, "a"}]
-			return pool.waiting == unanswered(clients, alias) && pool.loggingIn == 0, nil
+			return pool.waiting == unanswered(r.clients, alias) && pool.loggingIn == 0, nil
 		})
 		if err != nil {
-			t.Fatalf("a client of role a on %s: %v", alias, err)
+			r.t.Fatalf("a client of role a on %s: %v", alias, err)
 		}
 	}
+}
 
-	// One more client of role a, while all five are in. A machine so slow
-	// that a waiting client was let go before this point cannot tell, and
-	// says so rather than report a limit it did not test.
-	pools, err := showPools(ctx, console)
-	if err != nil {
-		t.Fatal(err)
-	}
+// sixthClientOfA tries one more client of role a while all five are in. A
+// machine so slow that a waiting client was let go before this point cannot
+// tell, and says so rather than report a limit it did not test.
+func (r *isolationRun) sixthClientOfA() {
+	r.t.Helper()
+	pools := r.pools()
 	if in := pools[poolName{"a", "a"}].clients + pools[poolName{"a_load", "a"}].clients; in != userClients {
-		t.Fatalf("role a has %d clients in PgBouncer (%+v), want all %d before the next one: a waiting client was let go before %s",
+		r.t.Fatalf("role a has %d clients in PgBouncer (%+v), want all %d before the next one: a waiting client was let go before %s",
 			in, pools, userClients, isolationWaitTimeout)
 	}
-	if extra, err := pgx.Connect(ctx, through("a", "a")); err == nil {
-		breaks("a sixth client of role a got in, its user allows %d", userClients)
-		_ = extra.Close(ctx)
+	if extra, err := pgx.Connect(r.ctx, r.through("a", "a")); err == nil {
+		r.breaks("a sixth client of role a got in, its user allows %d", userClients)
+		_ = extra.Close(r.ctx)
 	} else if !strings.Contains(err.Error(), "client connections exceeded") {
-		breaks("a sixth client of role a was refused with %v, want the limit of the clients", err)
+		r.breaks("a sixth client of role a was refused with %v, want the limit of the clients", err)
 	}
+}
 
-	// Role a takes what is left of its CONNECTION LIMIT around PgBouncer,
-	// and is refused the next connection.
-	var direct []*pgx.Conn
-	defer func() {
-		for _, conn := range direct {
-			_ = conn.Close(context.Background())
-		}
-	}()
+// directConnectionsOfA has role a take what is left of its CONNECTION LIMIT
+// around PgBouncer, and wants the next connection refused.
+func (r *isolationRun) directConnectionsOfA() {
+	r.t.Helper()
+	dsn := connString(r.stand.postgres, "a", r.stand.passwords["a"], templateDatabase)
 	for range roleConnLimit + 1 {
-		conn, err := pgx.Connect(ctx, connString(s.postgres, "a", s.passwords["a"], templateDatabase))
+		conn, err := pgx.Connect(r.ctx, dsn)
 		if err != nil {
-			// PostgreSQL refuses with 53300 for the limit of the role and
-			// for the slots of the superuser alike; only the first is the
-			// limit of a.
+			// PostgreSQL refuses with 53300 both for the role's limit and
+			// for the superuser's slots; only the first is a's limit.
 			var pgErr *pgconn.PgError
 			if !errors.As(err, &pgErr) || pgErr.Code != "53300" || !strings.Contains(pgErr.Message, "too many connections for role") {
-				breaks("a direct connection of role a was refused with %v, want too many connections for the role (53300)", err)
+				r.breaks("a direct connection of role a was refused with %v, want too many connections for the role (53300)", err)
 			}
 			break
 		}
-		direct = append(direct, conn)
+		r.direct = append(r.direct, conn)
 	}
-	if sessions := s.sessions(ctx, t, "a"); sessions > roleConnLimit {
-		breaks("PostgreSQL has %d sessions of role a, its CONNECTION LIMIT is %d", sessions, roleConnLimit)
+	if sessions := r.stand.sessions(r.ctx, r.t, "a"); sessions > roleConnLimit {
+		r.breaks("PostgreSQL has %d sessions of role a, its CONNECTION LIMIT is %d", sessions, roleConnLimit)
 	}
+}
 
-	// Role b holds the server connection it warmed up in a transaction, and
-	// a second client of b logs in and runs a query: PgBouncer has no idle
-	// server connection of b to lend it and opens a new one to PostgreSQL,
-	// while a holds every connection it may have there. The second client
-	// is answered at once: PostgreSQL has kept room for b, not only
-	// PgBouncer. It waits only for the login of that server connection,
-	// which PgBouncer adds to total_wait_time of the alias.
-	waitedBefore := waitedOn(ctx, t, console, "b")
-	holder, err := pgx.Connect(ctx, through("b", "b"))
+// secondClientOfB has role b hold its warmed-up server connection in a
+// transaction while a second client of b logs in and runs a query.
+// PgBouncer has no idle server connection of b to lend and opens one to
+// PostgreSQL while a holds everything it may have there. The second client
+// is answered at once, because PostgreSQL, not only PgBouncer, kept room for
+// b; it waits only for that server connection's login, which PgBouncer adds
+// to the alias's total_wait_time.
+func (r *isolationRun) secondClientOfB() {
+	r.t.Helper()
+	waitedBefore := waitedOn(r.ctx, r.t, r.console, "b")
+	holder, err := pgx.Connect(r.ctx, r.through("b", "b"))
 	if err == nil {
-		_, err = holder.Exec(ctx, "BEGIN")
+		r.holder = holder
+		_, err = holder.Exec(r.ctx, "BEGIN")
 	}
 	if err != nil {
-		breaks("the first client of role b cannot begin a transaction: %v", err)
-	} else {
-		defer func() { _ = holder.Close(context.Background()) }()
-		started := time.Now()
-		b, err := pgx.Connect(ctx, through("b", "b"))
-		if err != nil {
-			breaks("the second client of role b cannot connect: %v", err)
-		} else {
-			_, err := b.Exec(ctx, "SELECT 1")
-			took := time.Since(started)
-			waited := waitedOn(ctx, t, console, "b") - waitedBefore
-			_ = b.Close(ctx)
-			switch {
-			case err != nil:
-				breaks("the query of the second client of role b failed: %v", err)
-			case took >= bLatency:
-				breaks("the login and the query of the second client of role b took %s, want under %s", took, bLatency)
-			default:
-				t.Logf("the login and the query of the second client of role b took %s, of it %s waiting for the new server connection", took, waited)
-			}
-			if waited >= bLatency {
-				breaks("role b waited %s for a server connection, want under %s", waited, bLatency)
-			}
-		}
-		pools, err := showPools(ctx, console)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if servers := pools[poolName{"b", "b"}].servers; servers != 2 {
-			breaks("role b has %d server connections, want 2: the second client did not get a server connection of its own", servers)
-		}
+		r.breaks("the first client of role b cannot begin a transaction: %v", err)
+		return
 	}
+	r.queryOfB(waitedBefore)
+	if servers := r.pools()[poolName{"b", "b"}].servers; servers != 2 {
+		r.breaks("role b has %d server connections, want 2: the second client did not get a server connection of its own", servers)
+	}
+}
 
-	// An alias belongs to its user: role b, which has a password and room
-	// of its own, is refused on an alias of a before it logs in, as no
-	// line of pg_hba.conf names it there. A user that got past that would
-	// have a pool of its own on the alias, within the limits of the alias
-	// and not of its user; here it waits for a server connection of a.
-	if intruder, err := pgx.Connect(ctx, through("b", "a")); err == nil {
-		breaks("user b got in on alias a, which belongs to user a")
-		_ = intruder.Close(ctx)
+// queryOfB logs a second client of role b in, runs its query and wants
+// both, and the wait for a server connection, under bLatency.
+func (r *isolationRun) queryOfB(waitedBefore time.Duration) {
+	r.t.Helper()
+	started := time.Now()
+	b, err := pgx.Connect(r.ctx, r.through("b", "b"))
+	if err != nil {
+		r.breaks("the second client of role b cannot connect: %v", err)
+		return
+	}
+	_, err = b.Exec(r.ctx, "SELECT 1")
+	took := time.Since(started)
+	waited := waitedOn(r.ctx, r.t, r.console, "b") - waitedBefore
+	_ = b.Close(r.ctx)
+	switch {
+	case err != nil:
+		r.breaks("the query of the second client of role b failed: %v", err)
+	case took >= bLatency:
+		r.breaks("the login and the query of the second client of role b took %s, want under %s", took, bLatency)
+	default:
+		r.t.Logf("the login and the query of the second client of role b took %s, of it %s waiting for the new server connection", took, waited)
+	}
+	if waited >= bLatency {
+		r.breaks("role b waited %s for a server connection, want under %s", waited, bLatency)
+	}
+}
+
+// bOnAliasOfA wants role b, which has a password and room of its own,
+// refused on an alias of a before it logs in, as no pg_hba.conf line names
+// it there. A user that got past that would have a pool of its own on the
+// alias, within the alias's limits and not its user's; here it waits for a
+// server connection of a.
+func (r *isolationRun) bOnAliasOfA() {
+	if intruder, err := pgx.Connect(r.ctx, r.through("b", "a")); err == nil {
+		r.breaks("user b got in on alias a, which belongs to user a")
+		_ = intruder.Close(r.ctx)
 	} else if !strings.Contains(err.Error(), "no authentication method is found") {
-		breaks("user b got in on alias a, which belongs to user a, and was then told: %v", err)
+		r.breaks("user b got in on alias a, which belongs to user a, and was then told: %v", err)
 	}
+}
 
-	// The clients that got no server connection are let go, and the ones
-	// that have one still hold it, longer than the reserve pool waits.
+// waitingClientsOfA wants role a's clients that got no server connection
+// let go after query_wait_timeout.
+func (r *isolationRun) waitingClientsOfA() {
+	r.t.Helper()
 	timedOut := 0
-	for _, c := range clients {
+	for _, c := range r.clients {
 		select {
 		case <-c.began:
 		case <-time.After(isolationWaitTimeout + 10*time.Second):
-			t.Fatalf("a client of role a still waits %s after query_wait_timeout", 10*time.Second)
+			r.t.Fatalf("a client of role a still waits %s after query_wait_timeout", 10*time.Second)
 		}
-		if c.err != nil {
-			if !strings.Contains(c.err.Error(), "query_wait_timeout") {
-				breaks("a waiting client of role a failed with %v, want query_wait_timeout", c.err)
-			}
-			timedOut++
+		if c.err == nil {
+			continue
 		}
+		if !strings.Contains(c.err.Error(), "query_wait_timeout") {
+			r.breaks("a waiting client of role a failed with %v, want query_wait_timeout", c.err)
+		}
+		timedOut++
 	}
 	if want := userClients - userServerConns; timedOut != want {
-		breaks("%d clients of role a were let go after query_wait_timeout, want the %d its server connections leave", timedOut, want)
+		r.breaks("%d clients of role a were let go after query_wait_timeout, want the %d its server connections leave", timedOut, want)
 	}
+}
 
-	// What role a holds now, after the reserve pool would have been used.
-	pools, err = showPools(ctx, console)
-	if err != nil {
-		t.Fatal(err)
-	}
+// limitsOfA wants what role a holds, after the reserve pool would have been
+// used, within its alias and user limits, and no alias with a reserve pool.
+func (r *isolationRun) limitsOfA() {
+	r.t.Helper()
+	pools := r.pools()
 	total := 0
 	for _, alias := range []string{"a", "a_load"} {
 		servers := pools[poolName{alias, "a"}].servers
 		total += servers
 		if servers > aliasServerConns {
-			breaks("pool %s/a has %d server connections, its alias allows %d", alias, servers, aliasServerConns)
+			r.breaks("pool %s/a has %d server connections, its alias allows %d", alias, servers, aliasServerConns)
 		}
 	}
 	if total > userServerConns {
-		breaks("role a has %d server connections in PgBouncer, its user allows %d", total, userServerConns)
+		r.breaks("role a has %d server connections in PgBouncer, its user allows %d", total, userServerConns)
 	}
-	reserves, err := showReserves(ctx, console)
+	reserves, err := showReserves(r.ctx, r.console)
 	if err != nil {
-		t.Fatal(err)
+		r.t.Fatal(err)
 	}
 	for _, alias := range []string{"a", "a_load", "b"} {
 		if reserves[alias] != 0 {
-			breaks("alias %s has a reserve pool of %d", alias, reserves[alias])
+			r.breaks("alias %s has a reserve pool of %d", alias, reserves[alias])
 		}
 	}
-	return broken
 }
 
-// sessions counts the sessions of a role in PostgreSQL.
+// sessions counts a role's sessions in PostgreSQL.
 func (s *isolationStand) sessions(ctx context.Context, t *testing.T, role string) int {
 	t.Helper()
 	conn, err := pgx.Connect(ctx, s.admin)
@@ -545,17 +607,17 @@ func poll(ctx context.Context, done func() (bool, error)) error {
 type poolName struct{ database, user string }
 
 type poolState struct {
-	// clients are the clients of the pool, waiting or not.
+	// clients counts the pool's clients, waiting or not.
 	clients int
 	waiting int
-	// loggingIn are the server connections on their way.
+	// loggingIn counts the server connections on their way.
 	loggingIn int
-	// servers are the server connections of the pool, in use or not.
+	// servers counts the pool's server connections, in use or not.
 	servers int
 }
 
-// showPools reads SHOW POOLS from the console of PgBouncer, which answers
-// the simple protocol only.
+// showPools reads SHOW POOLS from PgBouncer's console, which speaks only
+// the simple protocol.
 func showPools(ctx context.Context, console *pgx.Conn) (map[poolName]poolState, error) {
 	rows, err := consoleRows(ctx, console, "SHOW POOLS")
 	if err != nil {
@@ -574,10 +636,11 @@ func showPools(ctx context.Context, console *pgx.Conn) (map[poolName]poolState, 
 	return pools, nil
 }
 
-// waitedOn reads how long the clients of an alias have waited for a server
-// connection in all, total_wait_time of SHOW STATS. SHOW STATS lists the
+// waitedOn reads how long an alias's clients have waited for a server
+// connection in all: SHOW STATS' total_wait_time. SHOW STATS lists the
 // aliases that have a pool, and every alias the test asks about has had a
-// client by then: a missing row fails the test, it is not read as no wait.
+// client by then, so a missing row fails the test rather than read as no
+// wait.
 func waitedOn(ctx context.Context, t *testing.T, console *pgx.Conn, alias string) time.Duration {
 	t.Helper()
 	rows, err := consoleRows(ctx, console, "SHOW STATS")
@@ -586,7 +649,7 @@ func waitedOn(ctx context.Context, t *testing.T, console *pgx.Conn, alias string
 	}
 	for _, row := range rows {
 		if row["database"] == alias {
-			// The totals of SHOW STATS are numeric.
+			// SHOW STATS' totals are numeric.
 			total, isNumeric := row["total_wait_time"].(pgtype.Numeric)
 			if !isNumeric {
 				t.Fatalf("total_wait_time of SHOW STATS is %T, want numeric", row["total_wait_time"])
@@ -602,8 +665,8 @@ func waitedOn(ctx context.Context, t *testing.T, console *pgx.Conn, alias string
 	return 0
 }
 
-// showReserves reads the reserve pool of every alias from SHOW DATABASES:
-// what PgBouncer has made of the configuration.
+// showReserves reads each alias's reserve pool from SHOW DATABASES: what
+// PgBouncer made of the configuration.
 func showReserves(ctx context.Context, console *pgx.Conn) (map[string]int, error) {
 	rows, err := consoleRows(ctx, console, "SHOW DATABASES")
 	if err != nil {
@@ -624,9 +687,8 @@ func consoleRows(ctx context.Context, console *pgx.Conn, command string) ([]map[
 	return pgx.CollectRows(rows, pgx.RowToMap)
 }
 
-// number reads an integer column of the console: int4 in PgBouncer 1.26.
-// Another type would read as zero and hide a connection, so it stops the
-// test.
+// number reads an integer console column, int4 in PgBouncer 1.26. Another
+// type would read as zero and hide a connection, so it stops the test.
 func number(value any) int {
 	n, isInt4 := value.(int32)
 	if !isInt4 {

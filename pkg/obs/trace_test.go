@@ -16,7 +16,7 @@ import (
 	"go.uber.org/goleak"
 )
 
-func TestSetupRejectsUnusableConfig(t *testing.T) {
+func TestSetup_invalidConfig(t *testing.T) {
 	tests := []struct {
 		name string
 		cfg  Config
@@ -43,7 +43,7 @@ func TestSetupRejectsUnusableConfig(t *testing.T) {
 	}
 }
 
-func TestEverySpanReachesTheCollector(t *testing.T) {
+func TestSetup_exportsEverySpan(t *testing.T) {
 	const (
 		service       = "obs-test"
 		callerTraceID = "0af7651916cd43dd8448eb211c80319c"
@@ -84,8 +84,7 @@ func TestEverySpanReachesTheCollector(t *testing.T) {
 		handler.ServeHTTP(httptest.NewRecorder(), request)
 	}
 
-	// Nothing has been exported yet or only a part: stopping must flush the
-	// rest.
+	// Little or nothing is exported yet: stopping must flush the rest.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := stop(ctx); err != nil {
@@ -117,10 +116,10 @@ func TestEverySpanReachesTheCollector(t *testing.T) {
 	}
 }
 
-// A Collector that is down must cost nothing but the spans: Setup succeeds,
-// requests are served and the stop function returns at once instead of
-// retrying until its deadline.
-func TestCollectorDown(t *testing.T) {
+// A Collector that is down costs nothing but the spans: Setup succeeds,
+// requests are served and the stop returns at once instead of retrying
+// until its deadline.
+func TestSetup_collectorDown(t *testing.T) {
 	telemetry, stop, err := Setup(context.Background(), Config{
 		ServiceName:    "obs-test",
 		TracesEndpoint: "http://" + closedAddr(t) + "/v1/traces",
@@ -150,9 +149,8 @@ func TestCollectorDown(t *testing.T) {
 }
 
 // A Collector that accepts the export but never answers must not hold the
-// stop function past its deadline, and the export must not go on behind its
-// back afterwards.
-func TestStopReturnsAtDeadline(t *testing.T) {
+// stop past its deadline, and the export must not go on behind its back.
+func TestSetup_stopAtDeadline(t *testing.T) {
 	// Slack for a loaded machine. The exporter's own timeout is 10 s, so a
 	// stop that waits for it is still told apart.
 	const slack = 3 * time.Second
@@ -168,27 +166,15 @@ func TestStopReturnsAtDeadline(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			release := make(chan struct{})
-			hung := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-				// The server notices a dropped connection only after the
-				// request body has been read.
-				_, _ = io.Copy(io.Discard, r.Body)
-				select {
-				case <-r.Context().Done():
-				case <-release:
-				}
-			}))
-			t.Cleanup(hung.Close)
-			t.Cleanup(func() { close(release) })
-
-			// Whatever runs from here on belongs to the telemetry or to the
+			endpoint := hungCollector(t)
+			// Whatever starts from here on is the telemetry's or the
 			// Collector's side of its connection, and must be gone after the
 			// stop.
 			startedBefore := goleak.IgnoreCurrent()
 
 			telemetry, stop, err := Setup(context.Background(), Config{
 				ServiceName:    "obs-test",
-				TracesEndpoint: hung.URL + "/v1/traces",
+				TracesEndpoint: endpoint,
 			})
 			if err != nil {
 				t.Fatalf("Setup: %v", err)
@@ -217,16 +203,15 @@ func TestStopReturnsAtDeadline(t *testing.T) {
 	}
 }
 
-// Nothing the telemetry has to say may be written after the stop function
-// has returned. The caller writes the last line of the process then, and when
-// the service failed that line is the one the log pipeline reads as the end
-// of it.
+// The telemetry writes nothing after its stop returns. The caller then
+// writes the process's last line, which the log pipeline reads as its end
+// when the service failed.
 //
 // The export below is given up on at a Collector that never answers.
-// Stopping the exporter cancels it, and the SDK reports that cancelled export
-// through the process-wide error handler, which writes a line of the
-// service's log: a line that would land after the last one.
-func TestNothingIsWrittenAfterStop(t *testing.T) {
+// Stopping the exporter cancels it, and the SDK reports the cancelled
+// export through the process-wide error handler, which writes a service log
+// line: one that would land after the last.
+func TestSetup_silentAfterStop(t *testing.T) {
 	tests := []struct {
 		name     string
 		deadline time.Duration
@@ -250,9 +235,9 @@ func TestNothingIsWrittenAfterStop(t *testing.T) {
 			}))
 			t.Cleanup(hung.Close)
 
-			// The export that is given up on, and the shutdown waiting for
-			// it, run on from here. Both must be gone before the test judges
-			// what was written.
+			// The abandoned export, and the shutdown waiting for it, run on
+			// from here. Both must be gone before the test judges what was
+			// written.
 			startedBefore := goleak.IgnoreCurrent()
 
 			stream := &sealedLog{}
@@ -275,12 +260,11 @@ func TestNothingIsWrittenAfterStop(t *testing.T) {
 			// The process writes its last line here.
 			stream.seal()
 
-			// Cancelling the export closed its connection on the client
-			// side, so it has already ended and reported the cancellation,
-			// without waiting for the Collector: releasing the Collector
-			// only lets its own handler goroutine end. Waiting for the
-			// goroutines of both sides to be gone waits for every line the
-			// telemetry still had to write.
+			// Cancelling the export closed its client side, so it has
+			// already ended and reported the cancellation without waiting
+			// for the Collector; releasing the Collector only ends its own
+			// handler goroutine. Waiting for both sides' goroutines to be
+			// gone waits for every line the telemetry still had to write.
 			close(release)
 			goleak.VerifyNone(t, startedBefore)
 
@@ -296,8 +280,8 @@ func TestNothingIsWrittenAfterStop(t *testing.T) {
 	}
 }
 
-// sealedLog is the log stream of a service that has written its last line:
-// it keeps what was written before that line and what after it apart.
+// sealedLog is a service's log stream around its last line: it keeps what
+// was written before and after that line apart.
 type sealedLog struct {
 	mu     sync.Mutex
 	before strings.Builder
@@ -314,8 +298,8 @@ func (l *sealedLog) Write(p []byte) (int, error) {
 	return l.before.Write(p)
 }
 
-// seal closes the stream: what is written from now on is a line after the
-// last line of the process.
+// seal marks the process's last line: what is written from now on comes
+// after it.
 func (l *sealedLog) seal() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -330,8 +314,8 @@ func (l *sealedLog) afterSeal() string {
 }
 
 // An error the SDK reports once the telemetry has stopped is dropped: the
-// lines of the process have ended.
-func TestErrorHandlerStopsWriting(t *testing.T) {
+// process's lines have ended.
+func TestErrorHandler_close(t *testing.T) {
 	var written strings.Builder
 	handler := &errorHandler{logger: newLogger(&written)}
 

@@ -13,9 +13,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// The watchdog is tested on the clock of synctest: a test "waits" fifteen
-// seconds without taking any, and a report that is due has been written by
-// the time synctest.Wait returns.
+// The watchdog is tested on synctest's clock: a test "waits" fifteen seconds
+// without taking any, and a due report is written by the time synctest.Wait
+// returns.
 
 const (
 	testLoop    = "test-loop"
@@ -23,8 +23,8 @@ const (
 	testGrace   = 5 * time.Second
 )
 
-// lockedBuffer is a log the watchdog writes to from the goroutine of its
-// timer while the test reads it.
+// lockedBuffer is a log the watchdog writes from its timer's goroutine
+// while the test reads it.
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -66,7 +66,7 @@ func newWatchedLoop(t *testing.T) *watchedLoop {
 	return loop
 }
 
-// stalls returns watchdog_stalls_total of the loop, and whether the series
+// stalls returns the loop's watchdog_stalls_total, and whether the series
 // exists at all.
 func (l *watchedLoop) stalls(t *testing.T, loop string) (float64, bool) {
 	t.Helper()
@@ -109,7 +109,7 @@ func (l *watchedLoop) checkSilent(t *testing.T) {
 	}
 }
 
-func TestWatchdogStaysSilent(t *testing.T) {
+func TestWatchdog_silent(t *testing.T) {
 	tests := []struct {
 		name string
 		// work is what the loop does between Begin and the end of the test.
@@ -163,10 +163,9 @@ func TestWatchdogStaysSilent(t *testing.T) {
 	}
 }
 
-// Work that outlived its time and the grace gives one line of the level
-// error with the name of the loop, a file with the stacks of the goroutines
-// and +1 to watchdog_stalls_total.
-func TestWatchdogReportsWorkThatOutlivedItsTime(t *testing.T) {
+// Work that outlives its time and the grace gives one error line naming the
+// loop, a goroutine stack file and +1 to watchdog_stalls_total.
+func TestWatchdog_overdue(t *testing.T) {
 	loop := newWatchedLoop(t)
 	synctest.Test(t, func(t *testing.T) {
 		end := loop.watchdog.Begin(testLoop, testTimeout)
@@ -195,7 +194,7 @@ func TestWatchdogReportsWorkThatOutlivedItsTime(t *testing.T) {
 }
 
 // checkOneReport fails the test unless the watchdog has reported exactly
-// one stall of the test loop.
+// one stall in the test loop.
 func checkOneReport(t *testing.T, loop *watchedLoop) {
 	t.Helper()
 
@@ -217,9 +216,9 @@ func checkOneReport(t *testing.T, loop *watchedLoop) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The stack of the work that hangs is what the dump is for: here the
-	// work is this test.
-	for _, want := range []string{"goroutine ", "TestWatchdogReportsWorkThatOutlivedItsTime"} {
+	// The dump is for the hung work's stack. The work is the closure the
+	// test hands synctest; the test's own frame would be there anyway.
+	for _, want := range []string{"goroutine ", "TestWatchdog_overdue.func1"} {
 		if !bytes.Contains(dump, []byte(want)) {
 			t.Errorf("the dump has no %q in it:\n%s", want, dump)
 		}
@@ -231,10 +230,9 @@ func checkOneReport(t *testing.T, loop *watchedLoop) {
 }
 
 // A loop that stalls again and again must not fill the directory with
-// dumps: every stall has its line and is counted, and the stalls that come
-// within dumpInterval of a dump share its file. A stall after that gets a
-// dump of its own.
-func TestWatchdogWritesOneDumpForStallsCloseTogether(t *testing.T) {
+// dumps: every stall is logged and counted, and stalls within dumpInterval
+// of a dump share its file. A later stall gets a dump of its own.
+func TestWatchdog_sharedDump(t *testing.T) {
 	loop := newWatchedLoop(t)
 	synctest.Test(t, func(t *testing.T) {
 		// Two pieces of work that start a second apart, and both hang.
@@ -300,9 +298,9 @@ func decodeLogLines(t *testing.T, out []byte) []map[string]any {
 	return lines
 }
 
-// Two loops watched by one watchdog are counted apart, and each piece of
-// work is watched on its own: the workers of a consumer run many at once.
-func TestWatchdogWatchesEveryPieceOfWorkOnItsOwn(t *testing.T) {
+// One watchdog counts two loops apart and watches each piece of work on its
+// own: a consumer's workers run many at once.
+func TestWatchdog_separateWork(t *testing.T) {
 	loop := newWatchedLoop(t)
 	synctest.Test(t, func(t *testing.T) {
 		const otherLoop = "other-loop"
@@ -327,10 +325,9 @@ func TestWatchdogWatchesEveryPieceOfWorkOnItsOwn(t *testing.T) {
 	})
 }
 
-// Without a directory in its configuration the watchdog writes to the
-// directory for temporary files, and a dump that cannot be written does not
-// cost the line in the log.
-func TestWatchdogDumpDirectory(t *testing.T) {
+// Without a configured directory the watchdog dumps into the temporary
+// directory, and a dump that cannot be written does not cost the log line.
+func TestWatchdog_dumpDir(t *testing.T) {
 	tests := []struct {
 		name string
 		// tmpDir is what TMPDIR is set to: os.TempDir returns it.

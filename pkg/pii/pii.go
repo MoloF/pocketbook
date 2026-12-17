@@ -1,29 +1,13 @@
-// Package pii keeps personal data unreadable outside the moments it is used
-// (MEC-PII): the fields of a player are encrypted in the application with a
-// data key of their own, the email is found by a blind index instead of a
-// decryption, and a value marked personal never reaches a log line.
+// Package pii keeps personal data unreadable outside the moments it is
+// used: a player's fields are sealed with AES-256-GCM under the player's
+// own data key, an email is found by a blind index rather than decrypted,
+// and a String value never reaches a log line.
 //
-// # Keys
+// The keys derive from two secrets in player-service's environment. The
+// package stores nothing and caches no key: the wrapped data keys live in
+// the service's database, so destroying one shreds every field it sealed.
 //
-// Two secrets come from the environment of player-service, each at least 32
-// bytes, and must differ. A key of 32 bytes is derived from each by
-// HKDF-SHA256 under a label of its own: the master key, which wraps the data
-// keys, and the key of the blind index. Nothing else is derived from them.
-//
-// Every player has a data key: 32 random bytes, kept wrapped by the master
-// key, never in the clear and never cached. Destroying the wrapped data key
-// destroys every field it sealed (crypto-shredding). A backup of the database
-// still holds the wrapped key, so the promise holds for backups only once
-// the data keys live outside them: in a key store, which is out of this
-// stage (DEC-100141).
-//
-// # Format
-//
-// A sealed field and a wrapped key are one byte of version, 1, a nonce of 12
-// bytes and the AES-256-GCM ciphertext with its tag of 16 bytes. The
-// additional data binds the bytes to their place: a wrapped key to its
-// player, a field to its player and its name. Moved to another row or to
-// another column, they no longer open.
+// Shared package (MEC-PACKAGES, MEC-PII).
 package pii
 
 import (
@@ -42,14 +26,13 @@ import (
 const (
 	// MinSecretLength is the shortest secret a key is derived from.
 	MinSecretLength = 32
-	// keyLength is the length of every key: AES-256 and HMAC-SHA256.
+	// keyLength fits both AES-256 and HMAC-SHA256.
 	keyLength = 32
-	// version is the first byte of a sealed field and of a wrapped key.
+	// version leads every sealed field and wrapped key.
 	version     = 1
 	nonceLength = 12
 	tagLength   = 16
-	// Overhead is what sealing adds to a value: the version, the nonce and
-	// the tag.
+	// Overhead is what sealing adds to a value: version, nonce and tag.
 	Overhead = 1 + nonceLength + tagLength
 	// WrappedKeyLength is the length of a wrapped data key.
 	WrappedKeyLength = Overhead + keyLength
@@ -57,25 +40,25 @@ const (
 	IndexLength = sha256.Size
 )
 
-// The labels of HKDF: one secret never yields the key of the other use.
+// Distinct HKDF labels keep each secret's key to its own use.
 const (
 	masterLabel = "pocketbook/player/master-key/v1"
 	indexLabel  = "pocketbook/player/blind-index/v1"
 )
 
-// ErrOpen is the error of a value that does not open: another key, another
-// player or field, or changed bytes. It says nothing more, on purpose.
+// ErrOpen means a value does not open: another key, player or field, or
+// changed bytes. It says no more, on purpose.
 var ErrOpen = errors.New("pii: the value does not open with this key and place")
 
-// Keys are the two keys of player-service, derived from its secrets.
+// Keys holds player-service's master and blind-index keys.
 type Keys struct {
 	master cipher.AEAD
 	index  []byte
 }
 
 // NewKeys derives the keys from the two secrets. A secret shorter than
-// MinSecretLength, or the same secret twice, is refused: the names in the
-// error are those of the variables the secrets come in.
+// MinSecretLength, or the same secret twice, is refused, and the error
+// names the environment variable at fault.
 func NewKeys(masterSecret, indexSecret []byte) (*Keys, error) {
 	switch {
 	case len(masterSecret) < MinSecretLength:
@@ -109,7 +92,7 @@ func NewDataKey() ([]byte, error) {
 	return key, nil
 }
 
-// Wrap encrypts the data key of the player with the master key.
+// Wrap encrypts a player's data key under the master key.
 func (k *Keys) Wrap(playerID string, dataKey []byte) ([]byte, error) {
 	if len(dataKey) != keyLength {
 		return nil, fmt.Errorf("pii: a data key has %d bytes, not %d", keyLength, len(dataKey))
@@ -117,7 +100,7 @@ func (k *Keys) Wrap(playerID string, dataKey []byte) ([]byte, error) {
 	return seal(k.master, dataKey, []byte(playerID))
 }
 
-// Unwrap decrypts the data key of the player.
+// Unwrap decrypts a player's wrapped data key.
 func (k *Keys) Unwrap(playerID string, wrapped []byte) ([]byte, error) {
 	if len(wrapped) != WrappedKeyLength {
 		return nil, ErrOpen
@@ -125,10 +108,9 @@ func (k *Keys) Unwrap(playerID string, wrapped []byte) ([]byte, error) {
 	return open(k.master, wrapped, []byte(playerID))
 }
 
-// BlindIndex returns the blind index of an email in a brand: HMAC-SHA256 of
-// the brand, a zero byte and the email without the spaces around it and in
-// lower case. The same address written another way gets the same index; the
-// same address in another brand another one.
+// BlindIndex returns an email's blind index within a brand: HMAC-SHA256
+// over the brand, a zero byte and the normalized email. Case and
+// surrounding spaces leave the index unchanged; another brand changes it.
 func (k *Keys) BlindIndex(brandID, email string) []byte {
 	mac := hmac.New(sha256.New, k.index)
 	mac.Write([]byte(brandID))
@@ -142,8 +124,8 @@ func NormalizeEmail(email string) string {
 	return strings.ToLower(strings.TrimSpace(email))
 }
 
-// Seal encrypts a field of the player with its data key. The field name is
-// bound to the ciphertext with the player.
+// Seal encrypts a player's field under the player's data key, binding the
+// ciphertext to the player and the field name.
 func Seal(dataKey []byte, playerID, field string, plaintext []byte) ([]byte, error) {
 	aead, err := newAEAD(dataKey)
 	if err != nil {
@@ -161,9 +143,8 @@ func Open(dataKey []byte, playerID, field string, sealed []byte) ([]byte, error)
 	return open(aead, sealed, fieldData(playerID, field))
 }
 
-// fieldData is the additional data of a field: the player, a zero byte and
-// the name of the field. Neither holds a zero byte, so no two places share
-// it.
+// fieldData is a field's additional data. Neither the player ID nor the
+// field name holds a zero byte, so no two places share it.
 func fieldData(playerID, field string) []byte {
 	return []byte(playerID + "\x00" + field)
 }

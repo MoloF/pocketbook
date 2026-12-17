@@ -10,18 +10,14 @@ import (
 	"time"
 )
 
-// The logger of a service is slog's JSON handler with the two identifiers of
-// the trace added at the top level, and nothing else. The same calls on a
-// plain slog.JSONHandler give the same line byte for byte once the
-// identifiers are cut out, and without a span the very same line.
+// A service's logger is slog's JSON handler plus the two trace IDs at the
+// top level, and nothing else. The same calls on a plain slog.JSONHandler
+// give the same line byte for byte once the IDs are cut out, and without a
+// span the very same line.
 //
-// The bytes are compared because a decoded line hides a key that is written
-// twice and the order of the keys.
-func TestLoggerAddsTraceIdentifiersAndNothingElse(t *testing.T) {
-	// The identifiers as they are written into a line: next to each other,
-	// after at least "level" and "msg", hence the leading comma.
-	const identifiers = `,"trace_id":"` + testTraceID + `","span_id":"` + testSpanID + `"`
-
+// The bytes are compared because a decoded line hides a key written twice
+// and the order of the keys.
+func TestTraceHandler_likeJSONHandler(t *testing.T) {
 	narrowings := []struct {
 		name   string
 		narrow func(*slog.Logger) *slog.Logger
@@ -102,37 +98,7 @@ func TestLoggerAddsTraceIdentifiersAndNothingElse(t *testing.T) {
 		for _, rr := range records {
 			for _, in := range contexts {
 				t.Run(nn.name+", "+rr.name+", "+in.name, func(t *testing.T) {
-					// A record without a time: slog then writes no "time",
-					// and the two lines can be compared byte for byte.
-					record := slog.NewRecord(time.Time{}, slog.LevelInfo, "message", 0)
-					record.Add(rr.args...)
-
-					var got, want bytes.Buffer
-					if err := nn.narrow(newLogger(&got)).Handler().Handle(in.ctx, record); err != nil {
-						t.Fatalf("handle the record: %v", err)
-					}
-					if err := nn.narrow(slog.New(slog.NewJSONHandler(&want, nil))).Handler().Handle(in.ctx, record); err != nil {
-						t.Fatalf("handle the record with slog's handler: %v", err)
-					}
-
-					line := got.String()
-					if in.wantIdentifiers {
-						// Each key once in the whole line, and that one at
-						// the top level: so there is none inside a group.
-						for _, key := range []string{`"trace_id":`, `"span_id":`} {
-							if count := strings.Count(line, key); count != 1 {
-								t.Errorf("line has %s %d times, want once: %s", key, count, line)
-							}
-						}
-						topLevel := decodeLogLine(t, got.Bytes())
-						checkLogField(t, topLevel, "trace_id", testTraceID)
-						checkLogField(t, topLevel, "span_id", testSpanID)
-
-						line = strings.Replace(line, identifiers, "", 1)
-					}
-					if line != want.String() {
-						t.Errorf("line without the identifiers = %swant the line of slog's handler: %s", line, want.String())
-					}
+					checkLikeJSONHandler(in.ctx, t, nn.narrow, rr.args, in.wantIdentifiers)
 				})
 			}
 		}
@@ -140,15 +106,15 @@ func TestLoggerAddsTraceIdentifiersAndNothingElse(t *testing.T) {
 }
 
 // slog may hand one record to several handlers, and to one handler twice.
-// Adding the identifiers must not write into the record of the caller: slog
-// marks a record damaged that way with a "!BUG" attribute in its next line.
-func TestHandleLeavesTheRecordOfTheCallerAsItWas(t *testing.T) {
+// Adding the IDs must not write into the caller's record: slog marks a
+// record damaged that way with a "!BUG" attribute in its next line.
+func TestHandle_callerRecord(t *testing.T) {
 	ctx := contextWithSpan(t)
 
-	// A record keeps five attributes in itself and the rest in a slice. A
-	// handler that adds to its copy of the record writes into that slice
-	// when it has room to spare, and whether it has depends on how many
-	// attributes were added to it one by one. Hence several counts.
+	// A record keeps five attributes inline and the rest in a slice. A
+	// handler adding to its copy writes into that slice when it has spare
+	// room, which depends on how many attributes were added one by one.
+	// Hence several counts.
 	for inSlice := 1; inSlice <= 12; inSlice++ {
 		t.Run(strconv.Itoa(inSlice)+" attributes in the slice", func(t *testing.T) {
 			record := slog.NewRecord(time.Time{}, slog.LevelInfo, "message", 0)
@@ -172,4 +138,51 @@ func TestHandleLeavesTheRecordOfTheCallerAsItWas(t *testing.T) {
 			}
 		})
 	}
+}
+
+// traceIDs are the two IDs as a line holds them: side by side, after at
+// least "level" and "msg", hence the leading comma.
+const traceIDs = `,"trace_id":"` + testTraceID + `","span_id":"` + testSpanID + `"`
+
+// checkLikeJSONHandler logs one record through newLogger and through a
+// plain slog.JSONHandler, both narrowed alike, and compares the lines with
+// the trace IDs cut out of the first.
+func checkLikeJSONHandler(ctx context.Context, t *testing.T, narrow func(*slog.Logger) *slog.Logger, args []any, wantIDs bool) {
+	t.Helper()
+	// A record without a time: slog then writes no "time", and the two lines
+	// compare byte for byte.
+	record := slog.NewRecord(time.Time{}, slog.LevelInfo, "message", 0)
+	record.Add(args...)
+
+	var got, want bytes.Buffer
+	if err := narrow(newLogger(&got)).Handler().Handle(ctx, record); err != nil {
+		t.Fatalf("handle the record: %v", err)
+	}
+	if err := narrow(slog.New(slog.NewJSONHandler(&want, nil))).Handler().Handle(ctx, record); err != nil {
+		t.Fatalf("handle the record with slog's handler: %v", err)
+	}
+
+	line := got.String()
+	if wantIDs {
+		line = cutTraceIDs(t, got.Bytes())
+	}
+	if line != want.String() {
+		t.Errorf("line without the identifiers = %swant the line of slog's handler: %s", line, want.String())
+	}
+}
+
+// cutTraceIDs checks that the line holds each trace ID once, at the top
+// level and so in no group, and returns the line without them.
+func cutTraceIDs(t *testing.T, out []byte) string {
+	t.Helper()
+	line := string(out)
+	for _, key := range []string{`"trace_id":`, `"span_id":`} {
+		if count := strings.Count(line, key); count != 1 {
+			t.Errorf("line has %s %d times, want once: %s", key, count, line)
+		}
+	}
+	topLevel := decodeLogLine(t, out)
+	checkLogField(t, topLevel, "trace_id", testTraceID)
+	checkLogField(t, topLevel, "span_id", testSpanID)
+	return strings.Replace(line, traceIDs, "", 1)
 }

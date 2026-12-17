@@ -21,7 +21,7 @@ func mustParse(t *testing.T, s string) Amount {
 	return a
 }
 
-func TestParseAndString(t *testing.T) {
+func TestParse(t *testing.T) {
 	tests := []struct {
 		name string
 		in   string
@@ -75,7 +75,7 @@ func TestParseAndString(t *testing.T) {
 	}
 }
 
-func TestParseRejects(t *testing.T) {
+func TestParse_invalid(t *testing.T) {
 	tests := []struct {
 		name string
 		in   string
@@ -131,10 +131,10 @@ func TestParseRejects(t *testing.T) {
 	}
 }
 
-// A digit numeric(36,18) has no place for must stop Parse. Each of these
-// inputs has a nearest amount that fits; returning it would change the sum
-// of money without a word.
-func TestParseDoesNotRound(t *testing.T) {
+// A digit numeric(36,18) has no place for must stop Parse. Each input has a
+// nearest amount that fits; returning it would silently change a sum of
+// money.
+func TestParse_noRounding(t *testing.T) {
 	tests := []struct {
 		name    string
 		in      string
@@ -156,9 +156,9 @@ func TestParseDoesNotRound(t *testing.T) {
 	}
 }
 
-// The notation of money must not follow the package-level settings of the
-// decimal library: any code in the process can change them.
-func TestStringIgnoresLibrarySettings(t *testing.T) {
+// String must not follow the decimal library's package-level settings: any
+// code in the process can change them.
+func TestString_librarySettings(t *testing.T) {
 	trim, scientific := decimal.TrimTrailingZeros, decimal.UseScientificNotation
 	t.Cleanup(func() {
 		decimal.TrimTrailingZeros, decimal.UseScientificNotation = trim, scientific
@@ -193,7 +193,7 @@ func TestStringIgnoresLibrarySettings(t *testing.T) {
 	}
 }
 
-func TestZeroValue(t *testing.T) {
+func TestAmount_zeroValue(t *testing.T) {
 	var zero Amount
 	if got := zero.String(); got != "0" {
 		t.Errorf("String() = %q, want \"0\"", got)
@@ -215,7 +215,7 @@ func TestZeroValue(t *testing.T) {
 	}
 }
 
-func TestAddSubNeg(t *testing.T) {
+func TestAmount_arithmetic(t *testing.T) {
 	tests := []struct {
 		name string
 		a, b string
@@ -257,8 +257,8 @@ func TestAddSubNeg(t *testing.T) {
 	}
 }
 
-// The payout of a bet is the stake times the odds, and the digits past the
-// 18th are dropped toward zero: never rounded up (DEC-100136).
+// A bet's payout is stake × odds with the digits past the 18th place
+// dropped toward zero, never rounded up.
 func TestMulTrunc(t *testing.T) {
 	tests := []struct {
 		name string
@@ -285,8 +285,8 @@ func TestMulTrunc(t *testing.T) {
 			if got.String() != tt.want {
 				t.Errorf("%s × %s = %s, want %s", tt.a, tt.b, got, tt.want)
 			}
-			// What comes out goes into a column of money: it reads back
-			// as itself.
+			// The product goes into a money column: it reads back as
+			// itself.
 			if back := mustParse(t, got.String()); back.Cmp(got) != 0 {
 				t.Errorf("%s does not read back as itself", got)
 			}
@@ -304,7 +304,7 @@ func TestMulTrunc(t *testing.T) {
 	}
 }
 
-func TestCmpAndSign(t *testing.T) {
+func TestAmount_compare(t *testing.T) {
 	tests := []struct {
 		name  string
 		a, b  string
@@ -469,12 +469,10 @@ func FuzzParse(f *testing.F) {
 	})
 }
 
-// Money never becomes a binary floating-point number and is never built
-// from one, and that must not rest on a promise: the test reads the source
-// of the package and fails on any mention of float32 or float64 outside the
-// tests. A function or a method that takes or returns a float cannot be
-// written without one.
-func TestPackageHasNoFloat(t *testing.T) {
+// No float in the package, checked rather than promised: any float32 or
+// float64 in its non-test source fails the test, and no function can take
+// or return a float without naming one.
+func TestAmount_noFloat(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatalf("read the package directory: %v", err)
@@ -506,8 +504,8 @@ func TestPackageHasNoFloat(t *testing.T) {
 	}
 }
 
-// Places counts the digits after the point of the value, as String writes
-// it: a currency with two decimals takes 12.50 and refuses 12.505.
+// Places counts the digits after the point as String writes them: a
+// currency with two decimals takes 12.50 and refuses 12.505.
 func TestPlaces(t *testing.T) {
 	for _, tt := range []struct {
 		in   string

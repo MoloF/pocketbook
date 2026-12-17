@@ -1,8 +1,9 @@
-// Package money holds Amount, the type every sum of money in the project goes
-// through. An Amount is an exact decimal number: it is never built from a
-// binary floating-point number and never turned into one, and nothing in the
-// package rounds. One function drops digits, and says so in its name:
-// MulTrunc.
+// Package money holds Amount, the type every sum of money in the project
+// goes through. An Amount is an exact decimal: it is never built from a
+// binary float nor turned into one, and nothing in the package rounds. The
+// one function that drops digits says so in its name: MulTrunc.
+//
+// Shared package (MEC-PACKAGES).
 package money
 
 import (
@@ -78,9 +79,9 @@ func isDigits(s string) bool {
 	return true
 }
 
-// String returns the one notation of the amount that goes into events, API
-// answers and the database: no exponent and no trailing zeros, so 12.50 is
-// "12.5" and zero is "0". Parse reads it back to the same amount.
+// String returns the amount's single notation for events, API answers and
+// the database: no exponent and no trailing zeros, so 12.50 is "12.5" and
+// zero is "0". Parse reads it back to the same amount.
 func (a Amount) String() string {
 	// Not Decimal.String: its output follows TrimTrailingZeros and
 	// UseScientificNotation, package-level settings of the library that any
@@ -91,10 +92,9 @@ func (a Amount) String() string {
 	return normalized.StringFixed(-normalized.Exponent())
 }
 
-// Places returns how many digits the amount has after the point as String
-// writes it, the trailing zeros not counted: 1 for 12.50 and for 12.5, 0 for
-// 12 and for 12.00. A currency with a number of decimals takes an amount
-// whose Places are not above them.
+// Places returns the digits after the point as String writes them, so
+// trailing zeros do not count: 1 for 12.50 and 12.5, 0 for 12 and 12.00. A
+// currency with n decimals takes amounts whose Places is at most n.
 func (a Amount) Places() int {
 	if exponent := a.d.Normalize().Exponent(); exponent < 0 {
 		return int(-exponent)
@@ -102,9 +102,9 @@ func (a Amount) Places() int {
 	return 0
 }
 
-// Add returns a + b. The sum is exact and is not checked against the range
-// of the column: a sum that does not fit numeric(36,18) is rejected by the
-// database when it is stored.
+// Add returns a + b. The sum is exact and not checked against the column's
+// range: the database rejects a sum that does not fit numeric(36,18) when
+// it is stored.
 func (a Amount) Add(b Amount) Amount {
 	return Amount{d: a.d.Add(b.d)}
 }
@@ -114,14 +114,13 @@ func (a Amount) Sub(b Amount) Amount {
 	return Amount{d: a.d.Sub(b.d)}
 }
 
-// MulTrunc returns a × b with every digit after the 18th past the point
-// dropped, toward zero: the product of two amounts of 18 fractional digits
-// has up to 36, and the columns of money hold 18. Nothing is rounded up, so
-// a payout of stake × odds never gives the player a fraction the product
-// did not reach (DEC-100136).
+// MulTrunc returns a × b with every digit past the 18th decimal place
+// dropped toward zero: a product of two 18-place amounts has up to 36
+// places, and money columns hold 18. Nothing rounds up, so a stake × odds
+// payout never gives the player a fraction the product did not reach.
 //
-// A product with more than 18 digits before the point is an error: no
-// column of money could hold it.
+// A product with more than 18 digits before the point is an error: no money
+// column could hold it.
 func (a Amount) MulTrunc(b Amount) (Amount, error) {
 	product := a.d.Mul(b.d).Truncate(maxFractionDigits)
 	if product.Abs().Cmp(integerLimit) >= 0 {
@@ -155,10 +154,9 @@ func (a Amount) IsZero() bool {
 	return a.d.Sign() == 0
 }
 
-// Scan reads the value of a numeric column. The driver hands it over as
-// text, and the text goes through Parse, so a value the column could not
-// have held is an error here too. NULL is an error: an Amount always has a
-// value.
+// Scan reads a numeric column. The driver hands the value over as text,
+// which goes through Parse, so a value the column could not have held is an
+// error here too. NULL is an error: an Amount always has a value.
 func (a *Amount) Scan(src any) error {
 	var text string
 	switch v := src.(type) {
