@@ -330,6 +330,9 @@ services:
     image: nginx:1.30.9-alpine
     volumes:
       - ./web-proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+      # The package, not its build directory: a new build replaces build/,
+      # and a mount of the old directory would keep serving the old one.
+      - ../../web/backoffice:/srv/backoffice:ro
     extra_hosts:
       - host.docker.internal:host-gateway
     networks:
