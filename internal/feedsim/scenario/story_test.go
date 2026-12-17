@@ -1,14 +1,12 @@
-package feedsim
+package scenario
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -16,10 +14,10 @@ import (
 	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
 )
 
-// The data file of the scenario reads, and a file the scenario could not
-// name a match from is refused: a league of one team has no match, and a
-// sport without a minute has no time to put a goal in.
-func TestTheDataFileOfNames(t *testing.T) {
+// The scenario's data file reads, and a file the scenario could not name a
+// match from is refused: a league of one team has no match, and a sport
+// without a minute has no time to put a goal in.
+func TestReadSports(t *testing.T) {
 	if len(sports) == 0 {
 		t.Fatal("names.json gives no sport")
 	}
@@ -44,10 +42,9 @@ func TestTheDataFileOfNames(t *testing.T) {
 	}
 }
 
-// The kind of a market and of its selections is a function of the place of
-// the market and of the number of its selections: the feed of a seed is the
-// same whatever the kinds are.
-func TestMarketKinds(t *testing.T) {
+// A market's kind follows from its position and selection count alone, so
+// the kinds leave a seed's feed unchanged.
+func TestMarketKind(t *testing.T) {
 	tests := []struct {
 		m, n              int
 		kind, parameter   string
@@ -76,17 +73,18 @@ func TestMarketKinds(t *testing.T) {
 	}
 }
 
-// descriptionsOf collects the descriptions and tombstones of records by
-// match, in order, with the step each came at.
+// describedAt is a description or a tombstone with the step it came at.
 type describedAt struct {
 	step   int
-	record record
+	record Record
 }
 
-func descriptionsOf(s *scenario, steps int) map[string][]describedAt {
+// descriptionsOf collects the descriptions and tombstones of records by
+// match, in order, with the step each came at.
+func descriptionsOf(s *Scenario, steps int) map[string][]describedAt {
 	byMatch := map[string][]describedAt{}
 	for range steps {
-		for _, r := range s.nextStep() {
+		for _, r := range s.Next() {
 			if r.EventType == descriptionEventType {
 				byMatch[r.Key] = append(byMatch[r.Key], describedAt{step: s.stepNo, record: r})
 			}
@@ -95,16 +93,16 @@ func descriptionsOf(s *scenario, steps int) map[string][]describedAt {
 	return byMatch
 }
 
-// DEC-100165: the feed describes a match as it comes into the feed, before
-// the kick-off, and then whenever its state, its period or its score
-// changes, never otherwise; once over, it describes it as finished and
-// takes it out of the compacted topic with a tombstone, and nothing follows.
-// The names are those of the data file, the markets and selections those
-// of the event, each with its kind.
-func TestScenarioDescribesEveryMatch(t *testing.T) {
+// The feed describes a match as it comes into the feed, before the
+// kick-off, and then whenever its state, its period or its score changes,
+// never otherwise; once over, it describes it as finished and takes it out
+// of the compacted topic with a tombstone, and nothing follows. The names
+// are those of the data file, the markets and selections those of the
+// event, each with its kind.
+func TestNext_describesEveryMatch(t *testing.T) {
 	p := testParams()
 	p.Events, p.Lifetime = 6, 400
-	s := newScenario(19, p, standTopics())
+	s := New(19, p, standTopics())
 	byMatch := descriptionsOf(s, 3*p.Lifetime)
 
 	ended, scored := 0, 0
@@ -117,50 +115,76 @@ func TestScenarioDescribesEveryMatch(t *testing.T) {
 			t.Errorf("the match %s is named %s, %s, %s against %s, which the data file does not give", match,
 				first.GetSport(), first.GetLeague(), first.GetHomeTeam(), first.GetAwayTeam())
 		}
-		var previous *feedv1.EventDescribed
-		for i, at := range messages {
-			if at.record.Event == nil {
-				if i != len(messages)-1 || previous.GetState() != commonv1.EventState_EVENT_STATE_FINISHED {
-					t.Errorf("the match %s has a tombstone at the step %d that is not its last message after its end", match, at.step)
-				}
-				ended++
-				continue
-			}
-			described := at.record.Event.(*feedv1.EventDescribed)
-			if at.record.Key != described.GetEventId() || at.record.Kickoff != messages[0].record.Kickoff {
-				t.Errorf("the match %s: a description keyed %s with the kick-off %d, want its own key and one kick-off", match, at.record.Key, at.record.Kickoff)
-			}
-			if len(described.GetMarkets()) != p.Markets {
-				t.Errorf("the match %s is described with %d markets, want %d", match, len(described.GetMarkets()), p.Markets)
-			}
-			for _, market := range described.GetMarkets() {
-				if market.GetKind() == "" || len(market.GetSelections()) != p.Selections {
-					t.Errorf("the match %s: the market %s is described as %q with %d selections", match, market.GetMarketId(), market.GetKind(), len(market.GetSelections()))
-				}
-			}
-			if previous == nil {
-				previous = described
-				continue
-			}
-			if v := described.GetEnvelope().GetEntityVersion(); v != previous.GetEnvelope().GetEntityVersion()+1 {
-				t.Errorf("the match %s: the version %d follows %d", match, v, previous.GetEnvelope().GetEntityVersion())
-			}
-			changed := described.GetState() != previous.GetState() || described.GetPeriod() != previous.GetPeriod() ||
-				described.GetHomeScore() != previous.GetHomeScore() || described.GetAwayScore() != previous.GetAwayScore()
-			backwards := described.GetState() < previous.GetState() || described.GetPeriod() < previous.GetPeriod() ||
-				described.GetMinute() < previous.GetMinute() ||
-				described.GetHomeScore() < previous.GetHomeScore() || described.GetAwayScore() < previous.GetAwayScore()
-			if !changed || backwards {
-				t.Errorf("the match %s at the step %d: %v after %v, want a change, and none backwards", match, at.step, described, previous)
-			}
-			if described.GetHomeScore()+described.GetAwayScore() > 0 {
-				scored++
-			}
-			previous = described
-		}
+		matchEnded, matchScored := checkDescriptions(t, match, messages, p)
+		ended += matchEnded
+		scored += matchScored
 	}
 	if ended == 0 || scored == 0 {
 		t.Errorf("%d matches ended and %d descriptions had a goal in %d steps, want some of each", ended, scored, 3*p.Lifetime)
+	}
+}
+
+// checkDescriptions checks a match's descriptions in order: each keyed by
+// the match with one kick-off and every market described, each one after
+// the first a change, and a tombstone last, after the match is finished. It
+// returns whether the match ended and how many descriptions after the
+// first had a goal.
+func checkDescriptions(t *testing.T, match string, messages []describedAt, p Params) (ended, scored int) {
+	t.Helper()
+	var previous *feedv1.EventDescribed
+	for i, at := range messages {
+		if at.record.Event == nil {
+			if i != len(messages)-1 || previous.GetState() != commonv1.EventState_EVENT_STATE_FINISHED {
+				t.Errorf("the match %s has a tombstone at the step %d that is not its last message after its end", match, at.step)
+			}
+			ended++
+			continue
+		}
+		described := at.record.Event.(*feedv1.EventDescribed)
+		if at.record.Key != described.GetEventId() || at.record.Kickoff != messages[0].record.Kickoff {
+			t.Errorf("the match %s: a description keyed %s with the kick-off %d, want its own key and one kick-off", match, at.record.Key, at.record.Kickoff)
+		}
+		checkMarketsDescribed(t, match, described, p)
+		if previous != nil {
+			checkChange(t, match, at.step, previous, described)
+			if described.GetHomeScore()+described.GetAwayScore() > 0 {
+				scored++
+			}
+		}
+		previous = described
+	}
+	return ended, scored
+}
+
+// checkMarketsDescribed checks that a description has every market of the
+// event, each with its kind and all its selections.
+func checkMarketsDescribed(t *testing.T, match string, described *feedv1.EventDescribed, p Params) {
+	t.Helper()
+	if len(described.GetMarkets()) != p.Markets {
+		t.Errorf("the match %s is described with %d markets, want %d", match, len(described.GetMarkets()), p.Markets)
+	}
+	for _, market := range described.GetMarkets() {
+		if market.GetKind() == "" || len(market.GetSelections()) != p.Selections {
+			t.Errorf("the match %s: the market %s is described as %q with %d selections", match, market.GetMarketId(), market.GetKind(), len(market.GetSelections()))
+		}
+	}
+}
+
+// checkChange checks that a description follows the previous one with the
+// next version and a change of the state, the period or the score, and
+// nothing that goes backwards.
+func checkChange(t *testing.T, match string, step int, previous, described *feedv1.EventDescribed) {
+	t.Helper()
+	if v := described.GetEnvelope().GetEntityVersion(); v != previous.GetEnvelope().GetEntityVersion()+1 {
+		t.Errorf("the match %s: the version %d follows %d", match, v, previous.GetEnvelope().GetEntityVersion())
+	}
+	changed := described.GetState() != previous.GetState() || described.GetPeriod() != previous.GetPeriod() ||
+		described.GetHomeScore() != previous.GetHomeScore() || described.GetAwayScore() != previous.GetAwayScore()
+	backwards := described.GetState() < previous.GetState() || described.GetPeriod() < previous.GetPeriod() ||
+		described.GetMinute() < previous.GetMinute() ||
+		described.GetHomeScore() < previous.GetHomeScore() || described.GetAwayScore() < previous.GetAwayScore()
+	if !changed || backwards {
+		t.Errorf("the match %s at the step %d: %v after %v, want a change, and none backwards", match, step, described, previous)
 	}
 }
 
@@ -183,10 +207,10 @@ func namedFromTheDataFile(d *feedv1.EventDescribed) bool {
 // A match is played from its kick-off to its end in equal periods: at the
 // end it is FINISHED in its last period, at its last minute, with every
 // goal of its story; at the start of a period, it is in that period.
-func TestStoryOfAMatch(t *testing.T) {
+func TestStory(t *testing.T) {
 	p := testParams()
 	p.Events, p.Lifetime = 1, 1000
-	s := newScenario(3, p, standTopics())
+	s := New(3, p, standTopics())
 	event := s.live[0]
 	st := event.story
 	if st.kickoff != event.endStep/4 {
@@ -211,6 +235,13 @@ func TestStoryOfAMatch(t *testing.T) {
 			t.Errorf("at the start of the period %d: period %d, minute %d", period, at.GetPeriod(), at.GetMinute())
 		}
 	}
+	checkEndOfStory(t, st, event)
+}
+
+// checkEndOfStory checks the match's description at its end: FINISHED in
+// its last period, at its last minute, with every goal of its story.
+func checkEndOfStory(t *testing.T, st *story, event *liveEvent) {
+	t.Helper()
 	end := st.describe(event, event.endStep, true)
 	var home, away int32
 	for _, g := range st.goals {
@@ -227,18 +258,18 @@ func TestStoryOfAMatch(t *testing.T) {
 }
 
 // The stories come from a stream of their own: two seeds draw the same odds
-// and results whatever their stories are, so the stream of the odds of a
-// seed is the one it had before the feed described its matches. Here the
-// stories of one scenario are drawn from another seed: its odds and results
-// do not change.
-func TestStoriesLeaveTheOddsOfASeedAlone(t *testing.T) {
+// and results whatever their stories are, so the stream of a seed's odds
+// is the one it had before the feed described its matches. Here the stories
+// of one scenario are drawn from another seed: its odds and results do not
+// change.
+func TestScenario_storiesApart(t *testing.T) {
 	p := testParams()
 	p.Lifetime = 100
-	plain := newScenario(7, p, standTopics())
-	other := newScenario(7, p, standTopics())
+	plain := New(7, p, standTopics())
+	other := New(7, p, standTopics())
 	// Before the first step: the initial events already have their
 	// stories, and the replacements draw theirs from this stream.
-	other.stories = newScenario(99, p, standTopics()).stories
+	other.stories = New(99, p, standTopics()).stories
 	first, second := withoutDescriptions(stepsOf(plain, 400)), withoutDescriptions(stepsOf(other, 400))
 	if len(first) != len(second) {
 		t.Fatalf("%d and %d messages of odds and results", len(first), len(second))
@@ -250,15 +281,15 @@ func TestStoriesLeaveTheOddsOfASeedAlone(t *testing.T) {
 	}
 }
 
-// A run that stops describes every live match as over, at the step of the
-// stop, after the results of its markets, and takes it out of the topic
-// with a tombstone.
-func TestScenarioEndAllDescribesTheLiveMatchesAsOver(t *testing.T) {
+// A run that stops describes every live match as over, at the stop's step,
+// after its markets' results, and takes it out of the topic with a
+// tombstone.
+func TestEndAll_describesOver(t *testing.T) {
 	p := testParams()
 	p.Events, p.Lifetime = 3, 1000
-	s := newScenario(5, p, standTopics())
+	s := New(5, p, standTopics())
 	stepsOf(s, 300)
-	records := s.endAll()
+	records := s.EndAll()
 
 	for _, event := range s.live {
 		var kinds []string
@@ -282,61 +313,14 @@ func TestScenarioEndAllDescribesTheLiveMatchesAsOver(t *testing.T) {
 	}
 }
 
-// The publisher writes a tombstone as a message without a value, and the
-// start of a match as the time of its kick-off step at the rate:
-// origin + step / rate.
-func TestPublisherWritesTheStartOfAMatchAndTombstones(t *testing.T) {
-	writeTo := topics{odds: "odds-of-the-test", results: "results-of-the-test", events: "events-of-the-test"}
-	log := &lockedBuffer{}
-	const rate = 400
-	p := newPublisher(newScenario(9, testParams(), writeTo), &fakeProducer{}, writeTo, rate,
-		slog.New(slog.NewJSONHandler(log, nil)), newTestWatchdog(t, log))
-	p.origin = time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-
-	event := p.scenario.live[0]
-	described := p.scenario.description(event, false)
-	message, err := p.messageOf(described)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if message.Topic != writeTo.events || message.Key != event.id || message.EventType != descriptionEventType {
-		t.Fatalf("the description went out as %s %s %s", message.Topic, message.Key, message.EventType)
-	}
-	got := &feedv1.EventDescribed{}
-	if err := proto.Unmarshal(message.Payload, got); err != nil {
-		t.Fatal(err)
-	}
-	want := p.origin.Add(time.Duration(event.story.kickoff) * time.Second / rate)
-	if !got.GetStartsAt().AsTime().Equal(want) {
-		t.Errorf("starts_at = %s, want %s: the kick-off step %d at %d steps a second", got.GetStartsAt().AsTime(), want, event.story.kickoff, rate)
-	}
-	if got.GetEnvelope().GetEventId() == "" || got.GetEnvelope().GetOccurredAt() == nil {
-		t.Errorf("the envelope of the description is %v, want an event_id and an occurred_at", got.GetEnvelope())
-	}
-
-	tombstone, err := p.messageOf(p.scenario.tombstone(event))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if tombstone.Payload != nil || tombstone.Key != event.id || tombstone.EventType != descriptionEventType || tombstone.Topic != writeTo.events {
-		t.Errorf("the tombstone went out as %+v, want the key of the match, the type of a description and no value", tombstone)
-	}
-
-	// A step far into a long run at the highest rate does not overflow.
-	p.rate = maxRate
-	if late := p.timeOfStep(30 * 24 * 3600 * maxRate); !late.Equal(p.origin.Add(30 * 24 * time.Hour)) {
-		t.Errorf("the step of thirty days at %d a second is at %s", maxRate, late)
-	}
-}
-
-// DEC-100165: a match is described at the step it comes into the feed, at
-// the kick-off, at the start of every later period, at every goal, and at
-// its end; at no other step. The steps are taken from the story, its
-// kick-off, its periods and its goals, and from the end of the event.
-func TestAMatchIsDescribedAtEveryChangeAndOnlyThen(t *testing.T) {
+// A match is described at the step it comes into the feed, at the
+// kick-off, at the start of every later period, at every goal, and at its
+// end; at no other step. The steps are taken from the story, its kick-off,
+// its periods and its goals, and from the event's end.
+func TestDue_everyChangeOnly(t *testing.T) {
 	p := testParams()
 	p.Events, p.Lifetime = 6, 1200
-	s := newScenario(31, p, standTopics())
+	s := New(31, p, standTopics())
 	type seen struct {
 		st           *story
 		created, end int
@@ -348,7 +332,7 @@ func TestAMatchIsDescribedAtEveryChangeAndOnlyThen(t *testing.T) {
 	described := map[string][]int{}
 	const steps = 3000
 	for range steps {
-		for _, r := range s.nextStep() {
+		for _, r := range s.Next() {
 			if r.EventType == descriptionEventType && r.Event != nil {
 				described[r.Key] = append(described[r.Key], s.stepNo)
 			}
@@ -394,11 +378,11 @@ func TestAMatchIsDescribedAtEveryChangeAndOnlyThen(t *testing.T) {
 
 // The feeds of seeds before the descriptions: the odds and the results of
 // the seed 7, with and without corrections and silent windows, are those
-// of the feed before it described its matches, on main at 22ef04c. The
-// second stream of the stories does not disturb the first; a change of the
-// scenario that changes the odds or the results of a seed changes these
-// fingerprints, and is a change of RM-0006 AC-02 to make on purpose.
-func TestTheOddsAndResultsOfASeedAreThoseBeforeTheDescriptions(t *testing.T) {
+// of the feed before it described its matches. The second stream of the
+// stories does not disturb the first. A scenario change that changes a
+// seed's odds or results changes these fingerprints and breaks the feed's
+// reproducibility: it is made on purpose or not at all.
+func TestScenario_seedFingerprint(t *testing.T) {
 	base := testParams()
 	base.Lifetime = 100
 	corrected := base
@@ -406,7 +390,7 @@ func TestTheOddsAndResultsOfASeedAreThoseBeforeTheDescriptions(t *testing.T) {
 	corrected.SilentParts, corrected.CorrectionParts, corrected.CorrectionDelay = 300, 400, 5
 	tests := []struct {
 		name string
-		p    params
+		p    Params
 		want string
 	}{
 		{name: "the parameters of the tests", p: base, want: "97656c04560282368329f47f64338915a9a321d8da1ca497f9f6c06245aa5923"},
@@ -414,9 +398,9 @@ func TestTheOddsAndResultsOfASeedAreThoseBeforeTheDescriptions(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := newScenario(7, tt.p, standTopics())
+			s := New(7, tt.p, standTopics())
 			records := stepsOf(s, 1000)
-			records = withoutDescriptions(append(records, s.endAll()...))
+			records = withoutDescriptions(append(records, s.EndAll()...))
 			h := sha256.New()
 			for _, r := range records {
 				payload, err := proto.MarshalOptions{Deterministic: true}.Marshal(r.Event)

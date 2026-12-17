@@ -256,8 +256,8 @@ type budgets struct {
 	// the shared Redis may grow over the run: the highest of the samples
 	// minus what it was when the chain started. The memory the server has
 	// anyway, and the names earlier runs left for LINE_NAMES_TTL, are no
-	// part of it; whether the names of the stand fit the Redis is the test
-	// of internal/line, by the formula of DEC-100174.
+	// part of it; whether the names of the stand fit the Redis is a test
+	// of internal/line/catalog, by the formula of DEC-100174.
 	RedisUsedMemoryGrowthMiB *float64 `json:"redis_used_memory_growth_mib,omitempty"`
 	// LineNamesKeysEnd is how many keys Redis may hold at the end, once the
 	// line is empty, beyond one for every selection and every match the
@@ -933,7 +933,7 @@ func (p profile) watchesTheLine() bool {
 
 // demoLive is how long a match of a demo is live. feed-simulator kicks a
 // match off a quarter into its lifetime and plays it to the end
-// (internal/feedsim, story.go).
+// (internal/feedsim/scenario, story.go).
 func demoLive(p profile) time.Duration {
 	return eventLifetime(p) * 3 / 4
 }

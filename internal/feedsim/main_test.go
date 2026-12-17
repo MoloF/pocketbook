@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
+	"github.com/MoloF/pocketbook/internal/feedsim/scenario"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/obs"
 	"github.com/MoloF/pocketbook/pkg/standtest"
@@ -66,7 +67,7 @@ func testContext(t *testing.T) context.Context {
 // defaults themselves are checked in cmd/feed-simulator; a test that goes
 // through the configuration reads its rate and its durations the way the
 // service does.
-func standConfig(t *testing.T, seed uint64, rate int, writeTo topics) Config {
+func standConfig(t *testing.T, seed uint64, rate int, writeTo scenario.Topics) Config {
 	t.Helper()
 	cfg := Config{
 		Seed:                  seed,
@@ -95,11 +96,10 @@ func standConfig(t *testing.T, seed uint64, rate int, writeTo topics) Config {
 	return cfg
 }
 
-// testParams are the parameters the generator tests start from: those of
-// .env.example, with the durations already in steps of a feed of one step a
-// second. A test that needs other numbers changes the copy it gets.
-func testParams() params {
-	return params{
+// testParams are .env.example's parameters, with the durations already in
+// steps at one step a second.
+func testParams() scenario.Params {
+	return scenario.Params{
 		Events:      50,
 		Markets:     5,
 		Selections:  2,
@@ -113,14 +113,26 @@ func testParams() params {
 	}
 }
 
+// The full names of the feed's three messages, which the event-type header
+// carries.
+var (
+	oddsEventType        = string((&feedv1.OddsReceived{}).ProtoReflect().Descriptor().FullName())
+	resultEventType      = string((&feedv1.ResultReported{}).ProtoReflect().Descriptor().FullName())
+	descriptionEventType = string((&feedv1.EventDescribed{}).ProtoReflect().Descriptor().FullName())
+)
+
+// testTopics are topics no test makes: for a publisher whose sends a fake
+// producer takes.
+var testTopics = scenario.Topics{Odds: "odds-of-the-test", Results: "results-of-the-test", Events: "events-of-the-test"}
+
 // newTopics makes the three topics of the feed for one test. One partition
 // each, so that a test reads the messages in the order they were written.
-func newTopics(ctx context.Context, t *testing.T) topics {
+func newTopics(ctx context.Context, t *testing.T) scenario.Topics {
 	t.Helper()
-	return topics{
-		odds:    theStand.NewTopic(ctx, t, 1),
-		results: theStand.NewTopic(ctx, t, 1),
-		events:  theStand.NewTopicWith(ctx, t, 1, map[string]string{"cleanup.policy": "compact"}),
+	return scenario.Topics{
+		Odds:    theStand.NewTopic(ctx, t, 1),
+		Results: theStand.NewTopic(ctx, t, 1),
+		Events:  theStand.NewTopicWith(ctx, t, 1, map[string]string{"cleanup.policy": "compact"}),
 	}
 }
 
@@ -155,6 +167,15 @@ func newTestWatchdog(t *testing.T, w io.Writer) *obs.Watchdog {
 	return watchdog
 }
 
+// newTestPublisher returns a publisher of the seed's scenario at the rate,
+// whose sends p takes, with a log of its own.
+func newTestPublisher(t *testing.T, seed uint64, p producer, rate int) *publisher {
+	t.Helper()
+	log := &lockedBuffer{}
+	return newPublisher(scenario.New(seed, testParams(), testTopics), p, testTopics, rate,
+		slog.New(slog.NewJSONHandler(log, nil)), newTestWatchdog(t, log))
+}
+
 // runningPublisher is a publisher of a test whose run is in progress.
 type runningPublisher struct {
 	publisher *publisher
@@ -168,8 +189,8 @@ type runningPublisher struct {
 	stopped bool
 }
 
-// startPublisher runs the publisher of a configuration against the broker
-// of the stand, with a producer and a client of its own. The feed is made
+// startPublisher runs a configuration's publisher against the stand's
+// broker, with a producer and a client of its own. The feed is made
 // by open, as the service makes it, so FEED_RATE and the rest of the
 // configuration reach the publisher the way they do in the service. It is
 // stopped when the test ends, unless the test has stopped it.
@@ -201,9 +222,9 @@ func startPublisher(t *testing.T, cfg Config) *runningPublisher {
 	return r
 }
 
-// stop stops the publisher the way the shutdown of the service does: the
-// context of the slots is cancelled, then the results of the events that
-// were still live go out, then the client of Kafka is closed.
+// stop stops the publisher the way the service's shutdown does: the slots'
+// context is cancelled, then the results of the events still live go out,
+// then Kafka's client is closed.
 func (r *runningPublisher) stop(t *testing.T) {
 	t.Helper()
 	r.stopped = true
@@ -231,8 +252,8 @@ func admin(t *testing.T) *kadm.Client {
 	return kadm.NewClient(client)
 }
 
-// recordsIn returns how many records the topic holds: the sum of the end
-// offsets of its partitions, which start at zero in a topic of a test.
+// recordsIn returns how many records the topic holds: the sum of its
+// partitions' end offsets, which start at zero in a test's topic.
 func recordsIn(ctx context.Context, t *testing.T, topic string) int {
 	t.Helper()
 	ends, err := admin(t).ListEndOffsets(ctx, topic)
@@ -254,28 +275,7 @@ func recordsIn(ctx context.Context, t *testing.T, topic string) int {
 // order they were written in.
 func readRecords(ctx context.Context, t *testing.T, topic string, want int) []*kgo.Record {
 	t.Helper()
-	client, err := kgo.NewClient(
-		kgo.SeedBrokers(theStand.KafkaBrokers(t)...),
-		kgo.ConsumeTopics(topic),
-		kgo.ConsumeStartOffset(kgo.NewOffset().AtStart()),
-		kgo.FetchMaxWait(100*time.Millisecond),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-
-	ctx, cancel := context.WithTimeout(ctx, waitTimeout)
-	defer cancel()
-	records := make([]*kgo.Record, 0, want)
-	for len(records) < want {
-		fetches := client.PollFetches(ctx)
-		if err := fetches.Err(); err != nil {
-			t.Fatalf("read %s: %d of %d records, then: %v", topic, len(records), want, err)
-		}
-		records = append(records, fetches.Records()...)
-	}
-	return records
+	return theStand.ReadUntil(ctx, t, topic, func(records []*kgo.Record) bool { return len(records) >= want })
 }
 
 // spanOf returns the first and the last moment of a set of records: the
@@ -298,7 +298,7 @@ func spanOf(records []*kgo.Record) (first, last time.Time) {
 // generator made it, and the two fields of the envelope the publisher added
 // from the clock.
 type published struct {
-	record     record
+	record     scenario.Record
 	eventID    string
 	occurredAt time.Time
 }
@@ -322,7 +322,7 @@ func readPublished(ctx context.Context, t *testing.T, topic string, want int) []
 func publishedOf(t *testing.T, r *kgo.Record) published {
 	t.Helper()
 	eventType := headerOf(t, r, kafkax.HeaderEventType)
-	var event enveloped
+	var event scenario.Enveloped
 	switch eventType {
 	case oddsEventType:
 		event = &feedv1.OddsReceived{}
@@ -331,7 +331,7 @@ func publishedOf(t *testing.T, r *kgo.Record) published {
 	case descriptionEventType:
 		if r.Value == nil {
 			// A tombstone: there is no envelope to take apart.
-			return published{record: record{Topic: r.Topic, Key: string(r.Key), EventType: eventType}}
+			return published{record: scenario.Record{Topic: r.Topic, Key: string(r.Key), EventType: eventType}}
 		}
 		event = &feedv1.EventDescribed{}
 	default:
@@ -350,7 +350,7 @@ func publishedOf(t *testing.T, r *kgo.Record) published {
 		described.StartsAt = nil
 	}
 	return published{
-		record:     record{Topic: r.Topic, Key: string(r.Key), EventType: eventType, Event: event},
+		record:     scenario.Record{Topic: r.Topic, Key: string(r.Key), EventType: eventType, Event: event},
 		eventID:    id,
 		occurredAt: occurredAt,
 	}
@@ -369,14 +369,14 @@ func headerOf(t *testing.T, r *kgo.Record, name string) string {
 }
 
 // sameMessage tells whether two records carry the same message: the key,
-// the type and the event, with the event_id and the occurred_at of the
-// envelope already out of it, and the kick-off of a description. The topic
-// is left out: two runs of one test write to topics of their own.
-func sameMessage(a, b record) bool {
+// the type and the event, with the envelope's event_id and occurred_at
+// already out of it, and a description's kick-off. The topic is left out:
+// two runs of one test write to topics of their own.
+func sameMessage(a, b scenario.Record) bool {
 	return a.Key == b.Key && a.EventType == b.EventType && a.Kickoff == b.Kickoff && proto.Equal(a.Event, b.Event)
 }
 
 // describe names a record in a failure message.
-func describe(r record) string {
+func describe(r scenario.Record) string {
 	return fmt.Sprintf("%s %s key=%s %v", r.Topic, r.EventType, r.Key, r.Event)
 }

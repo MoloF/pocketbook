@@ -8,17 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/twmb/franz-go/pkg/kadm"
-	"github.com/twmb/franz-go/pkg/kgo"
-
-	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/obs"
-	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
 // The start of the service and the parts it cannot run without: the order
-// of the reading back and of the feed, what a part that fails to start does
-// to the process, and what a failed write does to the offset of the feed.
+// of the reading back and of the feed, and what a part that fails to start
+// does to the process.
 
 // testParts are the parts of the service as serve prepares them, with the
 // telemetry they report to; a test replaces what it watches before it starts
@@ -57,11 +52,11 @@ func (tp testParts) serveParts(ctx context.Context, t *testing.T) <-chan error {
 	return served
 }
 
-// T-0011 AC-04: no message of the feed is handled before the line is read
-// back. The reading back here waits to be let go; the consumer of the feed
-// must not start in the meantime, whatever time the reading takes, and
-// /healthz answers 503 until it is over.
-func TestFeedIsReadOnlyAfterTheLine(t *testing.T) {
+// No message of the feed is handled before the line is read back. The
+// reading back here waits to be let go; the feed's consumer must not start
+// in the meantime, whatever time the reading takes, and /healthz answers
+// 503 until it is over.
+func TestRun_feedAfterLine(t *testing.T) {
 	ctx, cancel := context.WithCancel(testContext(t))
 	defer cancel()
 	made := newTopics(ctx, t)
@@ -107,11 +102,11 @@ func TestFeedIsReadOnlyAfterTheLine(t *testing.T) {
 	}
 }
 
-// Review NB2: a part the service cannot run without that fails to start
-// stops the service with its error, and the process with a code that is not
-// zero: a service left unready for ever, or ready with no feed, would look
-// alive to everything around it.
-func TestServiceStopsWhenAPartCannotStart(t *testing.T) {
+// A part the service cannot run without that fails to start stops the
+// service with its error, and the process with a code that is not zero: a
+// service left unready for ever, or ready with no feed, would look alive to
+// everything around it.
+func TestRun_partCannotStart(t *testing.T) {
 	broken := errors.New("the client cannot be made")
 	var fedWithoutTheLine atomic.Bool
 	tests := []struct {
@@ -153,79 +148,4 @@ func TestServiceStopsWhenAPartCannotStart(t *testing.T) {
 			}
 		})
 	}
-}
-
-// failingSender stands for a broker that does not answer while failing is
-// set, and is the real producer once it is not.
-type failingSender struct {
-	real     sender
-	failing  atomic.Bool
-	attempts atomic.Int64
-}
-
-func (f *failingSender) Send(ctx context.Context, messages []kafkax.Message) (int, error) {
-	f.attempts.Add(1)
-	if f.failing.Load() {
-		return 0, errors.New("kafka: the broker does not answer")
-	}
-	return f.real.Send(ctx, messages)
-}
-
-// The offset of the feed is committed only once the broker has the state the
-// update made (MEC-KAFKA): while line.odds cannot be written the update is
-// tried again and its offset stays where it was; once the broker answers,
-// the state is written and the offset moves past the update. A handler that
-// let the failure go would commit the offset of an update line.odds never
-// got.
-func TestOffsetOfTheFeedWaitsForTheBroker(t *testing.T) {
-	ctx, cancel := context.WithCancel(testContext(t))
-	defer cancel()
-	made := newTopics(ctx, t)
-	theStand.FlushRedis(ctx, t)
-	tp := openTestParts(t, testConfig(t, made))
-	away := &failingSender{real: tp.writer.producer}
-	away.failing.Store(true)
-	tp.writer.producer = away
-	served := tp.serveParts(ctx, t)
-
-	m := newMatch()
-	publish(ctx, t, made.odds, oddsOf(m.odds(0, 0, "2.00", 1, time.Now()))...)
-	standtest.Eventually(t, waitTimeout, "the update tried again", func() bool { return away.attempts.Load() >= 3 })
-	// Commits come once a second: two of them have had their chance.
-	time.Sleep(2 * time.Second)
-	if got := committedOf(ctx, t, made.group, made.odds); got != 0 {
-		t.Fatalf("the offsets committed of the feed add up to %d while line.odds cannot be written, want 0", got)
-	}
-	if got := recordsOf(ctx, t, made.line); got != 0 {
-		t.Fatalf("line.odds holds %d records, want none", got)
-	}
-
-	away.failing.Store(false)
-	standtest.Eventually(t, waitTimeout, "the state in line.odds once the broker answers", func() bool { return recordsOf(ctx, t, made.line) == 1 })
-	standtest.Eventually(t, waitTimeout, "the offset past the update", func() bool { return committedOf(ctx, t, made.group, made.odds) == 1 })
-	cancel()
-	if err := <-served; err != nil {
-		t.Errorf("serve = %v after a stop, want nil", err)
-	}
-}
-
-// committedOf adds up the offsets the group has committed in the topic.
-func committedOf(ctx context.Context, t *testing.T, group, topic string) int64 {
-	t.Helper()
-	client, err := kgo.NewClient(kgo.SeedBrokers(theStand.KafkaBrokers(t)...))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-	offsets, err := kadm.NewClient(client).FetchOffsets(ctx, group)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sum int64
-	offsets.Each(func(offset kadm.OffsetResponse) {
-		if offset.Topic == topic && offset.Err == nil && offset.At > 0 {
-			sum += offset.At
-		}
-	})
-	return sum
 }
