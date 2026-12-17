@@ -204,7 +204,10 @@ test: docker-ready gen-ready web-ready $(BUF_STAMP)
 # fixture each: the domain of wallet-service imports the clients of
 # PostgreSQL, Kafka, gRPC, HTTP and Redis, its gRPC transport the driver,
 # the store and the ledger's queries, and its Kafka transport the driver.
-# The ledger's fixture imports the bets and their store. A rule that
+# The ledger's fixture imports the bets and their store. The domain of
+# settlement-service imports the clients of PostgreSQL, Kafka and HTTP, the
+# two others being its service's rule, and its Kafka transport the driver,
+# the store and the queries generated under it. A rule that
 # denies several packages has a fixture that imports each of them, and
 # the step counts the rejections, BOUNDARY_FIXTURE_IMPORTS in all: a package
 # dropped from a rule leaves one import accepted, and the rule still has its
@@ -247,7 +250,7 @@ test: docker-ready gen-ready web-ready $(BUF_STAMP)
 # whole (`validate` needs the provider, so `init` downloads it first) and the
 # tflint rules in every directory under infra/.
 BOUNDARY_FIXTURE_RULES   := pkg-no-internal ledger-no-betting domain-no-clients transport-no-database line-own-internal-only feed-simulator-own-internal-only bff-no-kafka bff-no-postgres realtime-own-internal-only realtime-no-redis-postgres-grpc settlement-own-internal-only settlement-no-redis-grpc player-own-internal-only player-no-redis internal-in-services-and-e2e-tests-only
-BOUNDARY_FIXTURE_IMPORTS := 41
+BOUNDARY_FIXTURE_IMPORTS := 47
 FLOAT_FIXTURE_CALLS      := 7
 PLAYER_CLIENT_FIXTURE_CALLS := 1
 PLUMBING_FIXTURE_CALLS      := 6
