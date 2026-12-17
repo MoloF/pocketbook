@@ -1,6 +1,6 @@
 ---
 id: MEC-OBSERVABILITY
-rev: 14
+rev: 15
 class: canon
 tier: 2
 title: "Observability"
@@ -56,7 +56,7 @@ realtime-service в трейс ставки не входит: Kafka он чит
 | Outbox и Kafka | `outbox_pending_rows`, `outbox_oldest_age_seconds`, lag по consumer group, `inbox_duplicates_total`, `dlq_messages_total{group,topic}`, `projection_lag_seconds{projection}` |
 | Расчёт | `settlement_bets_settled_total`, `settlement_bets_left_out_total{reason}` у settlement-service; `settlement_skipped_total{reason}` у wallet-service |
 | Фид и линия в памяти | `feed_published_total{topic}`, `line_selections`, `line_stale_updates_total`, `line_late_updates_total`, `line_stale_descriptions_total`, `catalog_synced_timestamp_seconds` |
-| BFF | `bff_rate_limited_total`, `bff_rate_limit_failures_total`, `bff_requests_overloaded_total`, `bff_open_requests_overloaded_total`, `bff_open_wallet_overloaded_total`, `bff_requests_in_flight`, `bff_ip_rate_limited_total`, `bff_ip_rate_limit_failures_total`, `bff_signin_locked_total`, `bff_signin_lockout_failures_total`, `bff_redis_pool_in_use_connections`, `bff_redis_pool_max_connections`, `bff_redis_pool_timeouts_total`, `bff_jwks_loaded_timestamp_seconds`, `bff_jwks_refresh_failures_total` |
+| BFF | `bff_rate_limited_total`, `bff_rate_limit_failures_total`, `bff_requests_overloaded_total`, `bff_open_requests_overloaded_total`, `bff_open_wallet_overloaded_total`, `bff_requests_in_flight`, `bff_ip_rate_limited_total`, `bff_ip_rate_limit_failures_total`, `bff_signin_locked_total`, `bff_signin_lockout_failures_total`, `bff_redis_pool_in_use_connections`, `bff_redis_pool_max_connections`, `bff_redis_pool_timeouts_total`, `bff_jwks_loaded_timestamp_seconds`, `bff_jwks_refresh_failures_total`, `bff_keycloak_connection_wait_seconds` |
 | realtime-service | `realtime_connections{kind}`, `realtime_closes_total{code}`, `realtime_handshakes_refused_total{status}`, `realtime_messages_skipped_total{topic,reason}`; копия линии — `line_selections`, `projection_lag_seconds{projection="line"}` |
 | Рантайм и база | Горутины, паузы GC, heap; пул pgx: `db_pool_acquired_connections{pool}`, `db_pool_max_connections{pool}`, `db_pool_acquire_waits_total{pool}`, `db_pool_acquire_wait_seconds_total{pool}`; длительность запросов |
 
@@ -91,6 +91,7 @@ realtime-service в трейс ставки не входит: Kafka он чит
 - `bff_signin_locked_total` — входы, отвергнутые блокировкой без обращения к realm; `bff_signin_lockout_failures_total` — неверные пароли, не прочитанные или не записанные из-за Redis: тогда никто не заблокирован.
 - Занятость пула Redis — отношение `bff_redis_pool_in_use_connections` к `bff_redis_pool_max_connections`, как у пулов pgx.
 - `bff_jwks_loaded_timestamp_seconds` — когда ключи realm последний раз прочитаны, время Unix; `bff_jwks_refresh_failures_total` — неудачные обновления ключей, после которых в ходу остались прежние.
+- `bff_keycloak_connection_wait_seconds` — гистограмма: сколько вызов клиента realm ждал соединения — простаивающего, освободившегося из двух (MEC-BFF) или нового, вместе с его открытием; вызов, так и не получивший соединения, считается до отказа. Меряется от `GetConn` до `GotConn` (`httptrace`) у каждого вызова admin API, выдачи токенов и выхода; чтение ключей realm идёт своим клиентом и в неё не входит. Ожидание входит в срок вызова, `BFF_KEYCLOAK_TIMEOUT`, 750 мс, и корзины, от 1 мс до 2,5 с, держат 0,75 с: ожидание около срока значит очередь к двум соединениям, короткое при отказах по сроку — медленный Keycloak. Её p99 и худшее за нагрузку отчёт выдержки показывает без бюджета, рядом с `bff_open_requests_overloaded_total` (PRA-STAB-SOAK).
 
 Метрики realtime-service (RM-0008, MEC-REALTIME):
 
