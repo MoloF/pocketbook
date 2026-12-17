@@ -6,9 +6,8 @@ import "context"
 // each no longer than its context lets it: a caller does not stand behind
 // another's work past its own deadline, or after it was told to stop.
 //
-// The handlers of a consumer that share a pool take their turns here, one
-// turn for each connection they may take: the workers above them wait for a
-// turn, not for the pool.
+// Handlers that share a database pool take turns here, one per connection
+// they may take: their callers wait for a turn, not for the pool.
 type Turns struct {
 	held chan struct{}
 }
@@ -28,8 +27,8 @@ func (t Turns) Run(ctx context.Context, work func() error) error {
 	return work()
 }
 
-// take waits until a turn is the caller's. With an error, the one of ctx,
-// no turn was taken and none is to be given back.
+// take waits for a turn. On ctx's error no turn was taken, and none is to
+// be given back.
 func (t Turns) take(ctx context.Context) error {
 	select {
 	case t.held <- struct{}{}:

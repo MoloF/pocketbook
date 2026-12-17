@@ -17,7 +17,7 @@ import (
 )
 
 // noting stands in for Kafka: it confirms every batch and notes when each
-// event was sent, by the number the test gave the event.
+// event, by its test number, was sent.
 type noting struct {
 	t *testing.T
 
@@ -46,7 +46,7 @@ func (p *noting) sendings() []sending {
 	return slices.Clone(p.sent)
 }
 
-// leaseHolder returns who holds the lease now.
+// leaseHolder returns the lease's current holder.
 func leaseHolder(ctx context.Context, t *testing.T, pool *pgxpool.Pool) uuid.UUID {
 	t.Helper()
 	var holder uuid.UUID
@@ -56,22 +56,16 @@ func leaseHolder(ctx context.Context, t *testing.T, pool *pgxpool.Pool) uuid.UUI
 	return holder
 }
 
-// The relay no longer writes its lease at every turn: it remembers until
-// when the lease is its own and extends it when too little is left. Two
-// things must still hold, and both are about time, so the test watches the
-// relays over a lease that is as short as the configuration takes:
-//
-//   - a holder that works keeps its lease: a relay that waits for it never
-//     gets to send, however many lifetimes of the lease pass;
-//   - a holder that cannot extend its lease stops sending before the lease
-//     runs out by the clock of the database, when another relay may take it.
-//
-// A holder that never extended, or that counted on its lease for longer than
-// the database gives it, would send side by side with the relay that took
-// over.
-func TestHolderOfTheLeaseSendsOnlyWhileTheLeaseIsItsOwn(t *testing.T) {
-	// The lease lasts 2.5 s and is extended when less than an iteration and
-	// its mark, 2.1 s, are left of it: 0.4 s after it was taken or extended.
+// The relay remembers when its lease ends and extends it only when too
+// little is left. Over a lease as short as the configuration allows, two
+// things must still hold: a working holder keeps the lease, so a waiting
+// relay never sends however many lease lifetimes pass; and a holder that
+// cannot extend stops sending before the database's clock expires the
+// lease. A holder that never extended, or counted on its lease longer than
+// the database gives it, would send beside the relay that took over.
+func TestRelay_sendsOnlyUnderLease(t *testing.T) {
+	// The lease lasts 2.5 s and is extended when less than a turn and its
+	// mark, 2.1 s, is left: 0.4 s after it was taken or extended.
 	leaseConfig := func() outbox.RelayConfig {
 		cfg := relayConfig()
 		cfg.IterationTimeout = 100 * time.Millisecond
@@ -80,7 +74,7 @@ func TestHolderOfTheLeaseSendsOnlyWhileTheLeaseIsItsOwn(t *testing.T) {
 	}
 	const writeEvery = 50 * time.Millisecond
 
-	// writeUntil writes an event every writeEvery until the moment given and
+	// writeUntil writes an event every writeEvery until the given moment and
 	// returns how many it wrote.
 	writeUntil := func(ctx context.Context, t *testing.T, pool *pgxpool.Pool, from int64, until time.Time) int64 {
 		t.Helper()
@@ -99,12 +93,11 @@ func TestHolderOfTheLeaseSendsOnlyWhileTheLeaseIsItsOwn(t *testing.T) {
 		ctx := testContext(t)
 		pool := newPool(t)
 		cfg := leaseConfig()
-		// A holder that stands still for longer than an iteration and its
-		// mark loses its lease, and rightly so: with the lease above that
-		// is 2.1 s, which a starved runner can take from a test. This half
-		// is about a holder that works, so it gets a longer iteration: the
-		// lease is still extended every half a second, and the holder may
-		// stand for five before another relay takes over.
+		// A holder that stalls for longer than a turn and its mark rightly
+		// loses its lease: 2.1 s above, which a starved CI runner can take
+		// from a test. This half is about a working holder, so its turn is
+		// longer: the lease is still extended every half second, and the
+		// holder may stall for five before another relay takes over.
 		cfg.IterationTimeout = 3 * time.Second
 		cfg.LeaseTTL = 5500 * time.Millisecond
 
@@ -122,8 +115,8 @@ func TestHolderOfTheLeaseSendsOnlyWhileTheLeaseIsItsOwn(t *testing.T) {
 		second := &noting{t: t}
 		startRelay(t, cfg, pool, second, io.Discard)
 
-		// Two lifetimes of the lease: without an extension the lease would
-		// have run out, and been taken over, twice.
+		// Two lease lifetimes: without extensions the lease would have
+		// expired, and been taken over, twice.
 		written := writeUntil(ctx, t, pool, 0, time.Now().Add(2*cfg.LeaseTTL))
 		eventually(t, "every event to be marked sent", func() bool {
 			return count(ctx, t, pool, "status = 'pending'") == 0
@@ -136,8 +129,7 @@ func TestHolderOfTheLeaseSendsOnlyWhileTheLeaseIsItsOwn(t *testing.T) {
 			t.Errorf("the relay that waited for the lease sent %d events, the first at %s: only the holder sends while it works",
 				len(sent), sent[0].at.Format("15:04:05.000"))
 		}
-		// Each event once, in the order it was written: nothing was sent by
-		// two relays.
+		// Each event once, in write order: no event was sent by two relays.
 		var numbers []int64
 		for _, s := range first.sendings() {
 			numbers = append(numbers, s.number)
@@ -162,8 +154,8 @@ func TestHolderOfTheLeaseSendsOnlyWhileTheLeaseIsItsOwn(t *testing.T) {
 		add(ctx, t, pool, "outbox.test", "player-1", outboxtest.NewEvent(1))
 		eventually(t, "the holder to send its first event", func() bool { return len(holder.sendings()) == 1 })
 
-		// From here on the database refuses every extension of the lease, as
-		// a database that is away would: the lease the relay has is its last.
+		// From here on the database refuses every lease extension, as an
+		// unreachable one would: the relay's current lease is its last.
 		for _, statement := range []string{
 			`CREATE FUNCTION refuse_lease_update() RETURNS trigger LANGUAGE plpgsql AS
 				$$ BEGIN RAISE EXCEPTION 'the test refuses to extend the lease'; END $$`,
@@ -174,9 +166,8 @@ func TestHolderOfTheLeaseSendsOnlyWhileTheLeaseIsItsOwn(t *testing.T) {
 				t.Fatalf("%s: %v", statement, err)
 			}
 		}
-		// How long the lease still lasts, by the clock of the database. The
-		// moment is taken after the answer: the lease has run out by then for
-		// certain.
+		// How long the lease still lasts by the database's clock, taken after
+		// the answer: by then the lease has certainly expired.
 		var seconds float64
 		err := pool.QueryRow(ctx, `SELECT extract(epoch FROM expires_at - now())::double precision FROM outbox_relay_lease`).Scan(&seconds)
 		if err != nil {
@@ -197,8 +188,8 @@ func TestHolderOfTheLeaseSendsOnlyWhileTheLeaseIsItsOwn(t *testing.T) {
 			t.Errorf("the relay sent event %d at %s, %s after its lease had run out at %s: another relay may hold the lease by then",
 				last.number, last.at.Format("15:04:05.000"), last.at.Sub(runsOut), runsOut.Format("15:04:05.000"))
 		}
-		// It stopped because it could not make sure of its lease, not because
-		// it had nothing to send.
+		// It stopped for want of a lease it could extend, not for want of
+		// events.
 		if pending := count(ctx, t, pool, "status = 'pending'"); pending == 0 {
 			t.Errorf("no event is left pending: the relay went on sending without a lease it could extend")
 		}

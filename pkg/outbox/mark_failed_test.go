@@ -47,15 +47,15 @@ func (p *holdsSecond) Send(ctx context.Context, messages []kafkax.Message) (int,
 
 // The mark fails after a send that succeeded: the relay is alive, Kafka has
 // the event, and the database refuses the UPDATE. The event stays pending,
-// the relay says so in its log, and its next iteration sends the event
-// again, under the same event_id, and marks it.
-func TestFailedMarkLeavesTheEventPending(t *testing.T) {
+// the relay logs it, and its next turn sends the event again under the
+// same event_id and marks it.
+func TestRelay_failedMarkKeepsPending(t *testing.T) {
 	ctx := testContext(t)
 	pool := newPool(t)
 	topic := theStand.NewTopic(ctx, t, 1)
 
-	// The database of the test refuses every UPDATE of an event until the
-	// trigger is dropped. Taking the lease and reading the queue go on.
+	// The database refuses every event UPDATE until the trigger is dropped;
+	// taking the lease and reading the queue still work.
 	for _, statement := range []string{
 		`CREATE FUNCTION refuse_the_mark() RETURNS trigger LANGUAGE plpgsql AS
 			$$ BEGIN RAISE EXCEPTION 'the database of the test refuses the mark'; END $$`,
@@ -75,8 +75,8 @@ func TestFailedMarkLeavesTheEventPending(t *testing.T) {
 	log := &lockedBuffer{}
 	startRelay(t, relayConfig(), pool, kafka, log)
 
-	// The second send has arrived: the iteration of the first one is over,
-	// with its mark refused.
+	// The second send has arrived: the first one's turn is over, its mark
+	// refused.
 	receive(t, kafka.atGate, "the relay to send the event again after the failed mark")
 	if got := count(ctx, t, pool, "status = 'pending' AND published_at IS NULL"); got != 1 {
 		t.Fatalf("%d pending events after the mark failed, want the 1 event still pending", got)

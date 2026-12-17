@@ -16,17 +16,16 @@ import (
 	"github.com/MoloF/pocketbook/pkg/outbox/outboxtest"
 )
 
-// delivered is what the handler of a consumer was called with.
+// delivered is what a consumer's handler was called with.
 type delivered struct {
 	event   *commonv1.Envelope
 	traceID string
 }
 
-// An event on its whole way: Add, the relay, Kafka, a consumer of package
-// kafkax. The message says what it is in its event-type header, lies under
-// the key of the event and carries the event_id the row of the outbox has;
-// the handler works in the trace of the call of Add.
-func TestEventReachesAConsumerAsItWasWritten(t *testing.T) {
+// An event's whole way: Add, the relay, Kafka, a kafkax consumer. The message
+// names its type in the event-type header, lies under the event's key and
+// carries the outbox row's event_id; the handler works in Add's trace.
+func TestAdd_reachesConsumer(t *testing.T) {
 	ctx := testContext(t)
 	pool := newPool(t)
 	topic := theStand.NewTopic(ctx, t, 1)
@@ -35,7 +34,7 @@ func TestEventReachesAConsumerAsItWasWritten(t *testing.T) {
 	addCtx := contextWithTrace(ctx, t, traceID)
 	message := outboxtest.NewEvent(42)
 	eventID := message.GetEnvelope().GetEventId()
-	// In the trace of the caller, as a service writes its events.
+	// In the caller's trace, as a service writes its events.
 	add(addCtx, t, pool, topic, "player-1", message)
 
 	var rowID uuid.UUID
@@ -74,7 +73,7 @@ func TestEventReachesAConsumerAsItWasWritten(t *testing.T) {
 }
 
 // consume starts a consumer of the topic and returns what its handler is
-// called with. The consumer is stopped when the test ends.
+// called with. The consumer stops when the test ends.
 func consume(t *testing.T, topic string) <-chan delivered {
 	t.Helper()
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
@@ -116,8 +115,7 @@ func consume(t *testing.T, topic string) <-chan delivered {
 	return received
 }
 
-// contextWithTrace returns a context that carries a span of the trace with
-// the given identifier.
+// contextWithTrace returns a context carrying a span in trace traceID.
 func contextWithTrace(ctx context.Context, t *testing.T, traceID string) context.Context {
 	t.Helper()
 	id, err := trace.TraceIDFromHex(traceID)

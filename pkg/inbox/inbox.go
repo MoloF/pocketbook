@@ -1,31 +1,13 @@
-// Package inbox keeps a consumer from processing an event twice.
+// Package inbox keeps a consumer from processing an event twice: a handler
+// starts its transaction with Record, and the table's primary key lets each
+// consumer's event_id in once. The mark commits or rolls back with the
+// handler's changes, so a failed handler leaves no mark and the event is
+// processed when it comes again.
 //
-// Kafka delivers a message at least once: after a restart, a rebalance or a
-// relay that sent an event again, the same event comes a second time. The
-// handler of an event therefore works in one transaction and starts it with
-// Record: the event_id goes into a table, and the primary key of the table
-// lets it in once. A handler that is told the event is not new returns
-// without doing anything.
+// The package owns its table and its migrations, names no schema and keeps
+// no session state. Nothing deletes the rows yet.
 //
-// The mark and the changes of the handler commit together or not at all: a
-// handler that failed left no mark, and the event is processed when it
-// comes again.
-//
-// # The table
-//
-// The table comes with the migrations of the package, in migrations/, which
-// `make migrate` applies as a history of their own in the schema of the
-// service. Neither the migrations nor the queries name a schema: the table
-// is found by the search path of the role the service connects under, which
-// the stand sets. Check tells at the start of a service whether it is
-// there.
-//
-// The one statement of the package runs in the transaction of the caller,
-// and nothing is kept in a session between two transactions: the package
-// works through a connection pooler that gives every transaction another
-// connection.
-//
-// Nothing deletes the rows yet.
+// Shared package (MEC-PACKAGES, MEC-OUTBOX).
 package inbox
 
 import (
@@ -42,23 +24,21 @@ import (
 	"github.com/MoloF/pocketbook/pkg/pgcheck"
 )
 
-// Migrations are the files of migrations/: the history `make migrate`
-// applies from that directory, carried in the binary for a program that has
-// to apply it without the source tree.
+// Migrations is the history `make migrate` applies, embedded for a program
+// that runs without the source tree.
 //
 //go:embed migrations/*.sql
 var Migrations embed.FS
 
-// Inbox is the inbox of one consumer.
+// Inbox is one consumer's inbox.
 type Inbox struct {
 	consumer   string
 	queries    *inboxdb.Queries
 	duplicates prometheus.Counter
 }
 
-// New returns the inbox of the consumer named consumer: the consumer group
-// of a service. Two consumers keep apart what they have processed, so each
-// of them processes an event once.
+// New returns the inbox of consumer, a service's consumer group. Consumers
+// keep apart what they processed, so each processes an event once.
 func New(consumer string) (*Inbox, error) {
 	if consumer == "" {
 		return nil, errors.New("inbox consumer: must not be empty")
@@ -69,30 +49,28 @@ func New(consumer string) (*Inbox, error) {
 		duplicates: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "inbox_duplicates_total",
 			Help: "Events that were delivered again after they had been processed, and were dropped.",
-			// The consumer is a label of its own: two consumers of one
-			// process then register their metrics side by side.
+			// A label, so two consumers in one process register side by
+			// side.
 			ConstLabels: prometheus.Labels{"consumer": consumer},
 		}),
 	}, nil
 }
 
-// Collectors returns the metrics of the inbox, for Telemetry.Register.
+// Collectors returns the inbox metrics, for Telemetry.Register.
 func (in *Inbox) Collectors() []prometheus.Collector {
 	return []prometheus.Collector{in.duplicates}
 }
 
-// Record notes in tx, the transaction of the handler, that the consumer has
-// processed the event, and tells whether this is the first time. It is
-// called before the handler changes anything. On false the event was
-// processed before: the handler changes nothing and ends its transaction.
+// Record notes in tx, the handler's transaction, that the consumer processed
+// the event, and reports whether this is the first time. The handler calls
+// it before changing anything; on false it changes nothing and ends its
+// transaction. eventID is the envelope's event_id.
 //
-// eventID is the event_id of the envelope of the event.
-//
-// While another transaction that recorded the same event is still open,
-// Record waits for it to end.
+// While another open transaction has recorded the same event, Record waits
+// for it to end.
 func (in *Inbox) Record(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (first bool, err error) {
-	// Every event that lost its id on the way would otherwise be the same
-	// event, and all of them but the first would be dropped as its copies.
+	// Otherwise every event that lost its id would be one event, and all but
+	// the first would be dropped as copies.
 	if eventID == uuid.Nil {
 		return false, errors.New("inbox: the event has no event_id")
 	}
@@ -111,14 +89,14 @@ func (in *Inbox) Record(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (firs
 	return true, nil
 }
 
-// relations are the table of the package and the index of its primary key,
-// which is what drops a repeated event.
+// relations are the table and its primary key, which drops a repeated
+// event.
 var relations = []string{"inbox", "inbox_pkey"}
 
-// Check tells whether the table of the package is where its queries look
-// for it: in the schema of the role db connects under, which is not public.
-// A service calls it before it starts and does not start on an error; the
-// error names what is missing. db is a pool or a connection.
+// Check reports whether the package's table lies where its queries look: in
+// the schema of db's role, which must not be public. A service calls it
+// before it starts and does not start on an error, which names what is
+// missing. db is a pool or a connection.
 func Check(ctx context.Context, db inboxdb.DBTX) error {
 	return pgcheck.Relations(ctx, db, "inbox", relations)
 }

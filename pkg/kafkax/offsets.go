@@ -2,9 +2,8 @@ package kafkax
 
 import "sort"
 
-// offsets follows the records of one partition from the moment they are
-// taken from Kafka to the moment they are processed, and knows the offset a
-// commit may name.
+// offsets follows a partition's records from the moment they are taken from
+// Kafka until they are processed, and knows the offset a commit may name.
 //
 // The workers of a partition finish records out of order: the record at
 // offset 7 may be done while the one at 5 is still tried again. A commit
@@ -16,19 +15,18 @@ import "sort"
 // It is not safe for concurrent use: the partition guards it.
 type offsets struct {
 	// unfinished holds the records taken and not yet behind the committable
-	// offset, in the order they were taken, which is the order of their
-	// offsets.
+	// offset, in the order they were taken, which is offset order.
 	unfinished []takenRecord
 
 	// committable is the offset a commit may name: every record before it
 	// is processed. It means something only once hasCommittable is set:
-	// until the first record of the partition is processed there is nothing
-	// to commit.
+	// until the partition's first record is processed there is nothing to
+	// commit.
 	committable    int64
 	hasCommittable bool
 	// epoch is the leader epoch of the record just before committable. It
-	// goes into the commit, where it lets the next reader of the partition
-	// notice that the log was truncated under the offset.
+	// goes into the commit, where it lets the partition's next reader notice
+	// that the log was truncated under the offset.
 	epoch int32
 }
 
@@ -38,8 +36,8 @@ type takenRecord struct {
 	processed bool
 }
 
-// take notes a record handed to a worker. Records are taken in the order of
-// their offsets.
+// take notes a record handed to a worker. Records are taken in offset
+// order.
 func (o *offsets) take(offset int64, epoch int32) {
 	o.unfinished = append(o.unfinished, takenRecord{offset: offset, epoch: epoch})
 }

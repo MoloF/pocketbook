@@ -17,34 +17,30 @@ import (
 // Message is one event on its way to Kafka.
 type Message struct {
 	Topic string
-	// Key chooses the partition: the messages of one key go to one
-	// partition and stay in the order they were sent in.
+	// Key chooses the partition: a key's messages go to one partition and
+	// stay in the order they were sent.
 	Key string
 	// EventType is the full name of the protobuf message in Payload. It
 	// travels in the header event-type.
 	EventType string
 	Payload   []byte
-	// Headers are further headers of the message, such as the traceparent
-	// stored with an event in the outbox.
+	// Headers are further headers, such as the traceparent the outbox
+	// stored with an event.
 	Headers map[string]string
 }
 
-// MaxMessageBytes is the largest message Send takes: its key, its payload
-// and the names and values of its headers together.
+// MaxMessageBytes is the largest message Send takes: its key, payload and
+// header names and values together.
 //
-// The limit is there for the order of a key. The client refuses a record
-// that fits into no batch of its own, a megabyte by default, at the moment
-// the record is handed to it, and writes the other records of the partition
-// as if nothing had happened: a later message of the same key would then
-// lie in Kafka ahead of the one that was refused. So Send checks the sizes
-// before it hands anything over, and a batch with a message that is too
-// large is not sent at all.
+// The limit guards a key's order. The client refuses a record that fits no
+// batch of its own, a megabyte by default, the moment it is handed over, and
+// writes the partition's other records as if nothing had happened: a later
+// message of the key would overtake the refused one. So Send checks the
+// sizes before it hands anything over.
 //
-// Half a mebibyte is well under what the client puts into a batch (1 MB)
-// and under what a broker takes with its default settings
-// (message.max.bytes, about 1 MiB); both count the framing of the record
-// and of the batch on top of the message. An event of this system is a few
-// hundred bytes.
+// Half a mebibyte leaves room for the record and batch framing under both
+// the client's batch (1 MB) and a default broker's message.max.bytes (about
+// 1 MiB). An event of this system is a few hundred bytes.
 const MaxMessageBytes = 512 << 10
 
 // Validate tells whether the message can be sent. Send refuses a whole
@@ -68,8 +64,7 @@ func (m Message) Validate() error {
 	return nil
 }
 
-// size is what MaxMessageBytes limits: the bytes of the key, of the payload
-// and of the headers of the message.
+// size is what MaxMessageBytes limits: the key, payload and header bytes.
 func (m Message) size() int {
 	size := len(m.Key) + len(m.Payload) + len(HeaderEventType) + len(m.EventType)
 	for name, value := range m.Headers {
@@ -78,8 +73,8 @@ func (m Message) size() int {
 	return size
 }
 
-// record builds the Kafka record of the message. traceParent is the trace of
-// the sender; a message that carries a traceparent of its own keeps it.
+// record builds the message's Kafka record. traceParent is the sender's
+// trace; a message with a traceparent of its own keeps it.
 func (m Message) record(traceParent string) *kgo.Record {
 	headers := []kgo.RecordHeader{{Key: HeaderEventType, Value: []byte(m.EventType)}}
 	// Sorted: the same message gives the same record every time.
@@ -100,15 +95,14 @@ func (m Message) record(traceParent string) *kgo.Record {
 	}
 }
 
-// ProducerConfig is the configuration of a Producer.
+// ProducerConfig configures a Producer.
 type ProducerConfig struct {
 	// Brokers are the addresses the client first connects to; it learns the
 	// rest of the cluster from them.
 	Brokers []string
 }
 
-// Validate checks the rules a value has to hold beyond having the type of
-// its field.
+// Validate checks what the types of the fields do not.
 func (c ProducerConfig) Validate() error {
 	if len(c.Brokers) == 0 {
 		return errors.New("kafka brokers: at least one address is needed")
@@ -131,8 +125,8 @@ func NewProducer(cfg ProducerConfig) (*Producer, error) {
 	return newProducer(cfg)
 }
 
-// newProducer is NewProducer with further options of the client: a test
-// puts itself between the client and the broker with them.
+// newProducer is NewProducer with extra client options, through which a
+// test stands between the client and the broker.
 func newProducer(cfg ProducerConfig, clientOptions ...kgo.Opt) (*Producer, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -157,52 +151,49 @@ func producerOptions() []kgo.Opt {
 		// The partition is a hash of the key, the one the Java client
 		// computes: one key, one partition, whoever wrote the message.
 		kgo.RecordPartitioner(kgo.StickyKeyPartitioner(nil)),
-		// Lets the deadline of a send fail a batch that is on its way to
-		// the broker. Without it the client holds on to such a batch for
-		// as long as the broker stays silent, and a send that is over
-		// could only take the records from it by force. The price: the
-		// batch may have been written, and a caller that sends it again
-		// writes a duplicate, which the inbox of a consumer drops.
+		// Lets a send's deadline fail a batch on its way to the broker.
+		// Without it the client holds such a batch for as long as the
+		// broker stays silent, and a send that is over could only take the
+		// records by force. The price: the batch may have been written,
+		// and sending it again writes a duplicate, which a consumer's inbox
+		// drops.
 		kgo.AllowIdempotentProduceCancellation(),
-		// The client sends nothing until it is told to: produce hands it a
-		// whole batch and then flushes. Left to send by itself, the client
-		// sends what it has after a few milliseconds, also when the caller
-		// has handed over a part of its batch only. If the broker then
+		// The client sends nothing until told to: produce hands it a whole
+		// batch and then flushes. Left to itself, the client sends what it
+		// has after a few milliseconds, part of a batch too; if the broker
 		// refuses that part, the client fails what it holds and takes the
-		// rest of the batch for new records: a later message of a key would
-		// be written with an earlier one failed.
+		// rest for new records, writing a key's later message with an
+		// earlier one failed.
 		kgo.ManualFlushing(),
 	}
 }
 
 // Send writes the messages in the order given and waits until the brokers
-// have confirmed them or ctx is done; ctx is the deadline of the send.
+// have confirmed them or ctx, the send's deadline, is done.
 //
-// Send is back by that deadline, not some time after it. It stops sending a
-// little before: a tenth of the time it was given, and a second at the most,
-// is kept for taking out of the client what was not confirmed.
+// Send is back by that deadline, not after it: it stops sending a tenth of
+// its time earlier, a second at most, to take out of the client what was not
+// confirmed.
 //
-// It returns how many of the first messages are confirmed. When that is
-// fewer than all of them, err says what stopped the first one that is not.
-// The messages after that one are to be sent again: some of them may have
-// been written already, so a second send can write a duplicate, but never
-// a message ahead of an earlier one of its key. Two things hold that:
+// It returns how many of the first messages are confirmed; when that is not
+// all of them, err says what stopped the first one that is not. The rest are
+// to be sent again: some may be written already, so a second send can write
+// a duplicate, but never a message ahead of an earlier one of its key. Two
+// things hold that:
 //
-//   - The client is given the whole batch before it sends any of it, and it
-//     fails everything it holds for a partition together with the batch that
-//     failed there. Nothing of a Send is left in the client when the Send
-//     returns: what was not confirmed by then is failed, and no later flush
-//     writes it.
-//   - The one record the client fails alone, with the later records of its
-//     partition going on, is a record too large for any batch. Such a
-//     message never reaches the client: every message is validated first,
-//     and one that is not valid, a message over MaxMessageBytes among them,
-//     fails the whole batch with nothing sent.
+//   - The client gets the whole batch before it sends any of it, and fails
+//     everything it holds for a partition together with the batch that
+//     failed there. Nothing of a Send is left in the client when it returns:
+//     what was not confirmed by then is failed, and no later flush writes it.
+//   - The one record the client fails alone, letting the partition's later
+//     records through, is a record too large for any batch. Every message is
+//     validated first, and one over MaxMessageBytes fails the whole batch
+//     with nothing sent.
 //
-// One Send works at a time; a second one waits for it, for as long as its
-// own ctx lets it.
+// One Send works at a time; a second one waits for it as long as its own ctx
+// lets it.
 //
-// A message without a traceparent header gets the trace of ctx.
+// A message without a traceparent header gets ctx's trace.
 func (p *Producer) Send(ctx context.Context, messages []Message) (int, error) {
 	traceParent := obs.TraceParent(ctx)
 	records := make([]*kgo.Record, len(messages))
@@ -226,46 +217,39 @@ func (p *Producer) Close() {
 	p.client.Close()
 }
 
-// abortReserve is the most of the time of a send that is kept for taking the
-// unconfirmed records out of the client. The client is told to send until
-// the reserve is left of the deadline of the caller; the rest is for the
-// client to let go of what it still holds, so that the send is over by its
-// deadline.
-//
-// It is also the time the client gets to let go when a send is cancelled
-// that has no deadline.
+// abortReserve is the most of a send's time kept for taking unconfirmed
+// records out of the client: the client sends until only the reserve is left
+// before the caller's deadline, and the reserve is for it to let go of what
+// it still holds. A cancelled send without a deadline gets this long to let
+// go.
 const abortReserve = time.Second
 
-// reserveOf is the reserve of a send that has left that much time: a tenth
-// of it, and abortReserve at the most.
+// reserveOf is the reserve of a send with that much time left: a tenth of
+// it, abortReserve at most.
 //
-// The reserve is the small part. A client lets go of a batch on its way to a
-// silent broker in a tenth of a second, in the tests of this package, so a
-// send of a second or more keeps enough for that. A shorter send keeps too
-// little and does not get more: half of a short send, which is what this
-// was, cut off writes that needed the other half, and every write that is
-// cut off with its request on the way is a copy in the topic. When the
-// reserve is not enough the records are taken from the client by force: see
-// takeOut.
+// In this package's tests a client lets go of a batch bound for a silent
+// broker within 100 ms, so a send of a second or more keeps enough.
+// A shorter send keeps too little and gets no more: a larger share would cut
+// off writes that needed the time, and every write cut off with its request
+// on the way is a copy in the topic. When the reserve is not enough, takeOut
+// takes the records by force.
 func reserveOf(left time.Duration) time.Duration {
 	return max(0, min(abortReserve, left/10))
 }
 
-// produce hands the records to the client in the order given, tells it to
-// send them and waits until every one of them is confirmed or failed. It
-// returns how many of the first records are confirmed and the error of the
-// first one that is not.
+// produce hands the records to the client in order, flushes, and waits until
+// each is confirmed or failed. It returns how many of the first records are
+// confirmed and the first unconfirmed one's error.
 //
-// The client sends nothing before it has the whole batch (ManualFlushing in
-// producerOptions): the caller must not run two calls on one client at once.
+// The client sends nothing before it has the whole batch (ManualFlushing), so
+// the caller must not run two calls on one client at once.
 //
 // ctx is the deadline, and produce is back by it. The records travel under a
-// context that ends earlier, by the reserve. When that one is done, the
-// records that are not confirmed are failed and taken out of the client in
-// the time kept for it, a batch on its way to a silent broker included,
-// which is what AllowIdempotentProduceCancellation is for: a record left
-// behind would be written by the flush of a later call, behind records that
-// call sent after it.
+// context that ends a reserve earlier; then the unconfirmed ones are failed
+// and taken out of the client in the reserve, a batch on its way to a silent
+// broker included (AllowIdempotentProduceCancellation). A record left behind
+// would be written by a later call's flush, behind records that call sent
+// after it.
 func produce(ctx context.Context, client *kgo.Client, records []*kgo.Record) (int, error) {
 	if err := ctx.Err(); err != nil {
 		// Nothing is handed to the client.
@@ -314,16 +298,13 @@ func produce(ctx context.Context, client *kgo.Client, records []*kgo.Record) (in
 	return len(records), nil
 }
 
-// takeOut fails the records the client still holds and waits, for the time
-// given at the most, until the client has let go of them: a request on its
-// way has to end first, which the context of its records, done by now, makes
-// it do. When that time is not enough it takes the records from the client
-// by force.
+// takeOut fails the records the client still holds and gives the client
+// up to within to let go of them, so a request on its way can end first: its
+// records' context is done by now. After that it takes them by force.
 //
-// Taken by force, the records of a request on its way are failed without its
-// answer. The client then gives up the sequence numbers it had used and
-// starts a new epoch, so the broker does not take the next batch for a
-// repeat of that one.
+// Taken by force, a request's records fail without its answer; the client
+// then drops the sequence numbers it used and starts a new epoch, so the
+// broker does not take the next batch for a repeat of that one.
 func takeOut(ctx context.Context, client *kgo.Client, within time.Duration) {
 	abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), within)
 	defer cancel()

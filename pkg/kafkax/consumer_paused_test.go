@@ -10,19 +10,19 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
-// RM-0004 AC-05 together with RM-0004 AC-06. Under load a partition is given
-// up in the state backpressure leaves it in: its reading stopped, a queue of
-// its workers full, a message in the hands of a worker. The tests of the
-// latter give up partitions whose queues never fill, and the one test of a
-// paused partition that is taken away calls the consumer from inside,
-// without a group. Here the group is real: a paused partition is given up at
-// a stop and in a rebalance, no message of it is lost, and the consumer
-// reads it again when the group gives it back.
+// Backpressure meets a stop and a rebalance. Under load a partition is given
+// up in the state backpressure leaves it in: paused, a worker's queue full, a
+// message in a worker's hands. TestConsumer_stopAndRebalance gives up
+// partitions whose queues never fill, and TestOnRevoked_resumesPaused calls
+// the consumer from inside, without a group. Here the group is real: a
+// paused partition is given up at a stop and in a rebalance, none of its
+// messages is lost, and the consumer reads it again when the group gives it
+// back.
 //
-// The logs of these tests are built so that only one worker of a partition
-// can fill its queue, the one whose handler stands: the reading is stopped
-// once, by that queue, and stays stopped. A test then has one signal to wait
-// for and a state that does not move under it.
+// These logs are built so that only one worker of a partition can fill its
+// queue, the one whose handler stands: the partition is paused once, by that
+// queue, and stays paused. A test then has one signal to wait for and a
+// state that does not move under it.
 
 // keysOfWorker returns n keys, named after prefix, whose messages go to the
 // given worker of a partition.
@@ -37,8 +37,7 @@ func keysOfWorker(prefix string, worker, workers, n int) []string {
 	return keys
 }
 
-// pausedLog is the log of one partition whose reading a standing handler
-// stops.
+// pausedLog is a partition's log that a standing handler pauses.
 type pausedLog struct {
 	written log
 	// heldOffset is the offset of the message whose handler stands.
@@ -47,19 +46,19 @@ type pausedLog struct {
 	blocked []item
 }
 
-// newPausedLog builds the log of a partition:
+// newPausedLog builds a partition's log:
 //
-//   - before messages of the three other workers, at most two for each;
+//   - before messages of the three other workers, at most two each;
 //   - the message whose handler stands;
-//   - ten more messages of its worker, of three keys, with one message of
-//     each other worker between the first of them: the queue of the standing
-//     worker is full after three or four of its messages, and by then
+//   - ten more of its worker's messages under three keys, with one message
+//     of every other worker among the first three: the standing worker's
+//     queue is full after three or four of its messages, and by then
 //     messages that lie behind the standing one are processed;
 //   - a tail of forty messages of all four workers, which is not read before
 //     the standing message is finished.
 //
-// Another worker gets three messages at the most before the reading stops:
-// its queue, of four places, never fills.
+// Another worker gets three messages at most before the partition is
+// paused: its queue, of four places, never fills.
 func newPausedLog(t *testing.T, name string, cfg ConsumerConfig, before int) pausedLog {
 	t.Helper()
 	if cfg.Workers != 4 || cfg.QueueSize != 4 || before > 6 {
@@ -140,12 +139,11 @@ func (r *running) taken(t *testing.T, topic string, number int32) int {
 	return int(p.offsets.unfinished[n-1].offset) + 1
 }
 
-// checkAtRest fails the test unless the consumer stopped reading the
-// partition where the queue of the standing worker filled, and returns how
-// many records it has taken. That is with the fourth message of that worker
-// behind the standing one when the worker had the standing message in its
-// hands by then, and with the third when that message still lay in the
-// queue.
+// checkAtRest fails the test unless the consumer paused the partition where
+// the standing worker's queue filled, and returns how many records it has
+// taken: up to that worker's fourth message behind the standing one if the
+// worker already had the standing message in hand, or its third if that
+// message still lay in the queue.
 func checkAtRest(t *testing.T, r *running, topic string, number int32, l pausedLog) int {
 	t.Helper()
 	taken := r.taken(t, topic, number)
@@ -168,7 +166,7 @@ func (l pausedLog) free(taken int) []item {
 }
 
 // waitProcessedAfter waits until every message of want has been processed
-// after the event of the test with the number after.
+// after the test event numbered after.
 func waitProcessedAfter(t *testing.T, s *seen, want []item, after int64, what string) {
 	t.Helper()
 	missing := map[item]bool{}
@@ -189,11 +187,10 @@ func waitProcessedAfter(t *testing.T, s *seen, want []item, after int64, what st
 	}
 }
 
-// A consumer stops while the reading of its partition is stopped by
-// backpressure. What it had taken and not finished, in the hands of a worker
-// and in the full queue, is not committed, and the consumer that follows
-// processes all of it.
-func TestStopOfAPausedPartitionLosesNothing(t *testing.T) {
+// A consumer stops while backpressure has paused its partition. What it had
+// taken and not finished, in a worker's hands and in the full queue, is not
+// committed, and the consumer that follows processes all of it.
+func TestConsumer_stopWhilePaused(t *testing.T) {
 	tests := []struct {
 		name string
 		// before is how many messages of other workers lie before the
@@ -204,76 +201,61 @@ func TestStopOfAPausedPartitionLosesNothing(t *testing.T) {
 		{name: "the messages before the standing one are committed", before: 6},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ctx := testContext(t)
-			topic := theStand.NewTopic(ctx, t, 1)
-			cfg := testConfig(t, topic)
-			cfg.Workers = 4
-			cfg.QueueSize = 4
-			cfg.HandlerTimeout = testTimeout // the standing message is not cut off
-
-			l := newPausedLog(t, "player", cfg, tt.before)
-			newWriter(t).write(ctx, t, l.records(t, topic, 0)...)
-			held := l.held()
-
-			// The first run: the handler never finishes the held message, and
-			// the queue of its worker fills behind it.
-			first := newSeen(len(l.written))
-			consumer := start(t, cfg, func(ctx context.Context, e *wrapperspb.StringValue) error {
-				i := itemOf(e)
-				if i == held {
-					<-ctx.Done()
-					return ctx.Err()
-				}
-				first.note(i)
-				return nil
-			})
-			receive(t, consumer.signals.paused, "the reading of the partition to be stopped by the full queue")
-			taken := checkAtRest(t, consumer, topic, 0, l)
-			// What the other workers were given, before the standing message
-			// and behind it, is processed; the commit must not pass the
-			// standing message for it.
-			free := l.free(taken)
-			if len(free) <= l.heldOffset {
-				t.Fatalf("%d of the %d records taken are free to be processed, want some that lie behind the standing message at offset %d", len(free), taken, l.heldOffset)
-			}
-			first.waitFor(t, free, "before the stop")
-			consumer.stop(t)
-
-			for _, i := range l.blocked {
-				if _, processed := first.orderOf(i); processed {
-					t.Errorf("%s was processed before the stop: it stands behind the message that was being handled", i)
-				}
-			}
-			committed, found := committedOffset(ctx, t, cfg.Group, topic, 0)
-			switch {
-			case l.heldOffset == 0 && found:
-				t.Fatalf("the committed offset after the stop is %d, want none: the first message of the partition was not finished", committed)
-			case l.heldOffset > 0 && (!found || committed != int64(l.heldOffset)):
-				t.Fatalf("the committed offset after the stop is %d (committed at all: %t), want %d: the offset of the message that was not finished",
-					committed, found, l.heldOffset)
-			}
-
-			// The restart: a new consumer of the same group, whose handler
-			// finishes everything.
-			second := newSeen(len(l.written))
-			restarted := start(t, cfg, func(_ context.Context, e *wrapperspb.StringValue) error {
-				second.note(itemOf(e))
-				return nil
-			})
-			second.waitFor(t, l.written[l.heldOffset:], "after the restart")
-			restarted.stop(t)
-
-			for _, i := range l.written[:l.heldOffset] {
-				if _, again := second.orderOf(i); again {
-					t.Errorf("%s was processed again after the restart: it lies before the committed offset", i)
-				}
-			}
-			if committed, _ := committedOffset(ctx, t, cfg.Group, topic, 0); committed != int64(len(l.written)) {
-				t.Errorf("the committed offset in the end is %d, want %d: the end of the partition", committed, len(l.written))
-			}
-		})
+		t.Run(tt.name, func(t *testing.T) { stopWhilePaused(t, tt.before) })
 	}
+}
+
+func stopWhilePaused(t *testing.T, before int) {
+	ctx := testContext(t)
+	topic := theStand.NewTopic(ctx, t, 1)
+	cfg := testConfig(t, topic)
+	cfg.Workers = 4
+	cfg.QueueSize = 4
+	cfg.HandlerTimeout = testTimeout // the standing message is not cut off
+
+	l := newPausedLog(t, "player", cfg, before)
+	newWriter(t).write(ctx, t, l.records(t, topic, 0)...)
+	held := l.held()
+
+	// The first run: the handler never finishes the held message, and its
+	// worker's queue fills behind it.
+	first := newSeen(len(l.written))
+	consumer := start(t, cfg, func(ctx context.Context, e *wrapperspb.StringValue) error {
+		i := itemOf(e)
+		if i == held {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		first.note(i)
+		return nil
+	})
+	receive(t, consumer.signals.paused, "the reading of the partition to be stopped by the full queue")
+	taken := checkAtRest(t, consumer, topic, 0, l)
+	// What the other workers were given, before the standing message and
+	// behind it, is processed; the commit must not pass the standing message
+	// for it.
+	free := l.free(taken)
+	if len(free) <= l.heldOffset {
+		t.Fatalf("%d of the %d records taken are free to be processed, want some that lie behind the standing message at offset %d", len(free), taken, l.heldOffset)
+	}
+	first.waitFor(t, free, "before the stop")
+	consumer.stop(t)
+
+	for _, i := range l.blocked {
+		if _, processed := first.orderOf(i); processed {
+			t.Errorf("%s was processed before the stop: it stands behind the message that was being handled", i)
+		}
+	}
+	committed, found := committedOffset(ctx, t, cfg.Group, topic, 0)
+	switch {
+	case l.heldOffset == 0 && found:
+		t.Fatalf("the committed offset after the stop is %d, want none: the first message of the partition was not finished", committed)
+	case l.heldOffset > 0 && (!found || committed != int64(l.heldOffset)):
+		t.Fatalf("the committed offset after the stop is %d (committed at all: %t), want %d: the offset of the message that was not finished",
+			committed, found, l.heldOffset)
+	}
+
+	restartFinishes(ctx, t, cfg, topic, l.written, l.heldOffset)
 }
 
 // A rebalance takes a paused partition away and a later one gives it back.
@@ -286,7 +268,7 @@ func TestStopOfAPausedPartitionLosesNothing(t *testing.T) {
 // reads it from its start, because nothing of it was committed, and comes to
 // rest on the same message. B leaves, and A, let go, has to process every
 // message of the partition that came back and of the one it kept.
-func TestPausedPartitionThatComesBackIsReadAgain(t *testing.T) {
+func TestConsumer_pausedComesBack(t *testing.T) {
 	ctx := testContext(t)
 	const partitions = 2
 	topic := theStand.NewTopic(ctx, t, partitions)

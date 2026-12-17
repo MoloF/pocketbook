@@ -13,14 +13,13 @@ import (
 	"github.com/MoloF/pocketbook/pkg/obs"
 )
 
-// process brings one record to its end: its handler has succeeded, or there
-// is no handler for it, or the record is in the dead-letter topic. Whatever
-// fails on the way is tried again after a growing pause, with no limit: the
-// later records of the same key wait in the queue behind it.
+// process brings one record to its end: its handler has succeeded, it has
+// no handler, or it is in the dead-letter topic. Whatever fails on the way
+// is retried after a growing pause, without limit, while the key's later
+// records wait in the queue behind it.
 //
 // It returns false only when ctx is done, which means the partition is given
-// up: the record is then left as it is, for the next reader of the
-// partition.
+// up: the record is left as it is, for the partition's next reader.
 func (c *Consumer) process(ctx context.Context, record *kgo.Record) bool {
 	eventType := Header(record, HeaderEventType)
 	handle, hasHandler := c.handlers[eventType]
@@ -28,11 +27,11 @@ func (c *Consumer) process(ctx context.Context, record *kgo.Record) bool {
 		// An event this consumer does not know: not an error.
 		return true
 	}
-	// A log line written with ctx carries the trace_id of the sender.
+	// A log line written with ctx carries the sender's trace_id.
 	ctx = obs.ContextWithTraceParent(ctx, Header(record, HeaderTraceParent))
 
-	// Set once the record is known to be one that cannot be processed.
-	// From then on only the write to the dead-letter topic is tried.
+	// Set once the record is known to be one that cannot be processed; from
+	// then on only the dead-letter write is tried.
 	deadLetterReason := ""
 	if eventType == "" {
 		// Nothing says what the bytes are: no handler can be chosen.
@@ -44,24 +43,11 @@ func (c *Consumer) process(ctx context.Context, record *kgo.Record) bool {
 		if ctx.Err() != nil {
 			return false
 		}
-
 		var err error
-		if deadLetterReason == "" {
-			err = c.attempt(ctx, handle, record)
-			if err == nil {
-				return true
-			}
-			if isPermanent(err) {
-				deadLetterReason = err.Error()
-			}
+		deadLetterReason, err = c.tryOnce(ctx, handle, record, eventType, deadLetterReason)
+		if err == nil {
+			return true
 		}
-		if deadLetterReason != "" {
-			err = c.deadLetter(ctx, record, eventType, deadLetterReason)
-			if err == nil {
-				return true
-			}
-		}
-
 		if ctx.Err() != nil {
 			// The attempt was cut off because the partition is given up,
 			// not because the message is at fault.
@@ -82,16 +68,30 @@ func (c *Consumer) process(ctx context.Context, record *kgo.Record) bool {
 	}
 }
 
+// tryOnce runs the handler once or, for a record known to be dead, the
+// dead-letter write. A permanent handler error turns into the reason it
+// returns, and the write follows at once.
+func (c *Consumer) tryOnce(ctx context.Context, handle handler, record *kgo.Record, eventType, deadLetterReason string) (string, error) {
+	if deadLetterReason != "" {
+		return deadLetterReason, c.deadLetter(ctx, record, eventType, deadLetterReason)
+	}
+	err := c.attempt(ctx, handle, record)
+	// A permanent error without text gives no reason to file, so it is retried.
+	if err == nil || !isPermanent(err) || err.Error() == "" {
+		return "", err
+	}
+	return err.Error(), c.deadLetter(ctx, record, eventType, err.Error())
+}
+
 // attempt calls the handler once, with HandlerTimeout to finish in. A
 // handler that panics has failed like one that returned an error: the
-// message is tried again, and the process, with every other partition it
-// serves, goes on.
+// message is retried, and the process goes on with every other partition.
 func (c *Consumer) attempt(ctx context.Context, handle handler, record *kgo.Record) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, c.cfg.HandlerTimeout)
 	defer cancel()
 
-	// The watchdog reports a handler that is still running after its time:
-	// one that does not return when its context is done.
+	// The watchdog reports a handler still running after its time: one that
+	// ignores its context.
 	end := c.watchdog.Begin(watchdogLoop, c.cfg.HandlerTimeout)
 	defer end()
 
@@ -111,23 +111,20 @@ func (c *Consumer) attempt(ctx context.Context, handle handler, record *kgo.Reco
 	return handle(ctx, record.Value)
 }
 
-// deadLetterTimeout is the time one write to a dead-letter topic has, the
-// wait for the turn of the worker included.
+// deadLetterTimeout bounds one dead-letter write, the wait for the writing
+// turn included.
 //
-// It is not HandlerTimeout. That one is the time of an attempt of a handler,
-// and a service may set it short; a write to Kafka that is cut off while its
-// request is on the way is tried again and lands in the topic a second
-// time. In a dead-letter topic every message is an alert, so the write gets
-// the time a send to Kafka needs, the ten seconds an iteration of the relay
-// has, and a copy is left to the case that cannot be helped: an answer of
-// the broker that was lost.
+// It is not HandlerTimeout, which a service may set short: a write cut off
+// with its request on the way is retried and lands twice, and every message
+// in a dead-letter topic is an alert. So the write gets the time a send to
+// Kafka needs, the relay iteration's ten seconds, and a copy is left to the
+// one case nothing helps: a lost broker answer.
 const deadLetterTimeout = 10 * time.Second
 
-// deadLetter writes the record to the dead-letter topic of its topic, with
-// its key, its value and its headers as they came, and four more: the
-// reason, the group, and the partition and the offset it came from. A
-// record that could not be written there is not lost: the caller tries
-// again.
+// deadLetter writes the record to its topic's dead-letter topic with the
+// key, value and headers it came with, and four more: the reason, the group,
+// and the partition and offset it came from. A record the write failed for
+// is not lost: the caller tries again.
 func (c *Consumer) deadLetter(ctx context.Context, record *kgo.Record, eventType, reason string) error {
 	ctx, cancel := context.WithTimeout(ctx, deadLetterTimeout)
 	defer cancel()
@@ -159,15 +156,13 @@ func (c *Consumer) deadLetter(ctx context.Context, record *kgo.Record, eventType
 	return nil
 }
 
-// deadLetterWriter returns the function that writes one record to a
-// dead-letter topic with the client of the consumer.
+// deadLetterWriter returns the consumer client's dead-letter write.
 //
-// One write works at a time, whichever worker makes it: a write waits for
-// the client to have nothing left to send, and takes out of the client what
-// is left when its time is up. Two writes at once would wait for, and fail,
-// each other's record. A worker waits for its turn no longer than its ctx
-// lets it: one whose partition is taken away does not stand behind the
-// write of another worker.
+// One write works at a time, whichever worker makes it: a write waits until
+// the client has nothing left to send and takes out what is left when its
+// time is up, so two writes at once would wait for, and fail, each other's
+// record. A worker waits for its turn no longer than its ctx: one whose
+// partition is revoked does not stand behind another worker's write.
 func deadLetterWriter(client *kgo.Client) func(ctx context.Context, record *kgo.Record) error {
 	writing := NewTurns(1)
 	return func(ctx context.Context, record *kgo.Record) error {
