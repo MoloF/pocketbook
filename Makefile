@@ -377,7 +377,8 @@ lint: gen-ready web-ready style $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLI
 #   4. Process numbers: tasks, cards, queue records and review rounds tell
 #      how the code was made, and git history keeps that. A grep looks for
 #      them in Go files, strings included.
-#   5. Test names and spec IDs in comments: tools/codestyle.
+#   5. Test names, spec IDs in comments and a leak check in each test
+#      package: tools/codestyle.
 #   6. File length: a production file has at most STYLE_MAX_FILE_LINES lines
 #      of code, blank and comment lines aside.
 #
@@ -411,7 +412,7 @@ STYLE_TEST_FIXTURE_FINDINGS  := 4
 SUPPRESSION_FIXTURE_LINES    := 13
 CLONE_FIXTURE_LINES          := 2
 PROCESS_NUMBER_FIXTURE_LINES := 5
-CODESTYLE_FIXTURE_FINDINGS   := 9
+CODESTYLE_FIXTURE_FINDINGS   := 10
 
 # The Go code the checks read; the fixtures in testdata/ are read apart.
 STYLE_CODE := '*.go' ':(exclude,glob)**/testdata/**'

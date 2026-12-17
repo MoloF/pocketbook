@@ -1,6 +1,8 @@
-// Command codestyle checks the two code style rules no linter covers
-// (PRA-ENG-CODE-STYLE): a test is named TestX or TestX_condition, and a
-// comment cites the spec only by canon IDs, on one line of the package doc.
+// Command codestyle checks the code style rules no linter covers
+// (PRA-ENG-CODE-STYLE, PRA-ENG-STABILITY): a test is named TestX or
+// TestX_condition, a comment cites the spec only by canon IDs, on one line of
+// the package doc, and a test package fails when a test leaves a goroutine
+// running.
 //
 // It reads the Go files given as arguments, prints each finding as
 // path:line: message and exits with 1 when there is any.
@@ -16,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -33,6 +36,19 @@ var (
 	// in the history.
 	canonID  = regexp.MustCompile(`\b(?:(?:DOM|MEC|RULE|PRA)-[A-Z0-9]+(?:-[A-Z0-9]+)*|ADR-[0-9]+)\b`)
 	recordID = regexp.MustCompile(`\b(?:DEC|RM|AC)-[0-9]+\b`)
+
+	// leakRoots hold the code whose tests must fail on a goroutine left
+	// running: the services, the shared packages, the end-to-end tests and
+	// the contracts. tools/ holds the build's own helpers and stays outside.
+	leakRoots = []string{"cmd", "internal", "pkg", "e2e", "proto"}
+
+	// leakChecks are the calls that fail a test binary on a goroutine its
+	// tests left running, by import path: goleak's own, and standtest's for
+	// a package that needs the stand, which ends with goleak's check.
+	leakChecks = map[string]string{
+		"go.uber.org/goleak":                        "VerifyTestMain",
+		"github.com/MoloF/pocketbook/pkg/standtest": "Run",
+	}
 )
 
 type finding struct {
@@ -60,7 +76,8 @@ func main() {
 }
 
 // check reads the files at paths and returns their findings: file by file
-// in the order given, each file's by line.
+// in the order given, each file's by line. A package is judged by the files
+// of its directory among paths.
 func check(paths []string) ([]finding, error) {
 	fset := token.NewFileSet()
 	files := make([]*ast.File, len(paths))
@@ -77,11 +94,15 @@ func check(paths []string) ([]finding, error) {
 		}
 	}
 
+	leaks := unverifiedLeaks(fset, paths, files)
 	var findings []finding
 	for i, path := range paths {
 		var inFile []finding
 		if strings.HasSuffix(path, "_test.go") {
 			inFile = append(inFile, testNames(fset, path, files[i], declared[filepath.Dir(path)])...)
+		}
+		if leak, ok := leaks[path]; ok {
+			inFile = append(inFile, leak)
 		}
 		inFile = append(inFile, specIDs(fset, files[i])...)
 		slices.SortStableFunc(inFile, func(a, b finding) int { return cmp.Compare(a.line, b.line) })
@@ -118,8 +139,7 @@ func topLevelNames(file *ast.File) []string {
 // declared; in cmd/, e2e/, load/ and tools/ it tests a whole program, and
 // only the form is checked.
 func testNames(fset *token.FileSet, path string, file *ast.File, declared []string) []finding {
-	slashed := "/" + filepath.ToSlash(path)
-	namesUnit := strings.Contains(slashed, "/internal/") || strings.Contains(slashed, "/pkg/")
+	namesUnit := under(path, "internal", "pkg")
 
 	var findings []finding
 	for _, decl := range file.Decls {
@@ -145,6 +165,13 @@ func testNames(fset *token.FileSet, path string, file *ast.File, declared []stri
 	return findings
 }
 
+// under tells whether path lies below a directory named one of roots, at
+// any depth: the fixtures in testdata/ copy the repository's layout.
+func under(path string, roots ...string) bool {
+	slashed := "/" + filepath.ToSlash(path)
+	return slices.ContainsFunc(roots, func(root string) bool { return strings.Contains(slashed, "/"+root+"/") })
+}
+
 // declares tells whether names holds unit in any case: TestPlace tests the
 // unexported place.
 func declares(names []string, unit string) bool {
@@ -159,6 +186,98 @@ func isTest(fn *ast.FuncDecl) bool {
 	}
 	first, _ := utf8.DecodeRuneInString(rest)
 	return rest == "" || !unicode.IsLower(first)
+}
+
+// unverifiedLeaks returns, by the file it points at, a finding for each
+// package under leakRoots whose tests would pass with a goroutine left
+// running: none of the test files of its directory, the external test
+// package's included, has a TestMain that calls one of leakChecks. The
+// finding points at the TestMain there is, else at the package clause of
+// the package's first test file.
+func unverifiedLeaks(fset *token.FileSet, paths []string, files []*ast.File) map[string]finding {
+	type testPackage struct {
+		path     string // where a finding points
+		line     int
+		verified bool
+	}
+	packages := make(map[string]*testPackage)
+	for i, path := range paths {
+		if !strings.HasSuffix(path, "_test.go") || !under(path, leakRoots...) {
+			continue
+		}
+		dir := filepath.Dir(path)
+		pkg, ok := packages[dir]
+		if !ok {
+			pkg = &testPackage{path: path, line: fset.Position(files[i].Package).Line}
+			packages[dir] = pkg
+		}
+		if decl := testMain(files[i]); decl != nil {
+			pkg.path, pkg.line = path, fset.Position(decl.Pos()).Line
+			pkg.verified = pkg.verified || callsLeakCheck(files[i], decl)
+		}
+	}
+
+	leaks := make(map[string]finding)
+	for dir, pkg := range packages {
+		if !pkg.verified {
+			message := "package " + filepath.ToSlash(dir) + ": want a TestMain that calls goleak.VerifyTestMain or standtest.Run"
+			leaks[pkg.path] = finding{pkg.path, pkg.line, message}
+		}
+	}
+	return leaks
+}
+
+// testMain returns the TestMain file declares, or nil.
+func testMain(file *ast.File) *ast.FuncDecl {
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "TestMain" {
+			return fn
+		}
+	}
+	return nil
+}
+
+// callsLeakCheck tells whether decl, a TestMain of file, calls one of
+// leakChecks under the name file imports its package as.
+func callsLeakCheck(file *ast.File, decl *ast.FuncDecl) bool {
+	checks := make(map[string]bool)
+	for _, spec := range file.Imports {
+		// The parser has already refused a path that does not unquote.
+		importPath, _ := strconv.Unquote(spec.Path.Value)
+		fn, ok := leakChecks[importPath]
+		if !ok {
+			continue
+		}
+		// Both packages are named after the last element of their path.
+		name := importPath[strings.LastIndex(importPath, "/")+1:]
+		if spec.Name != nil {
+			name = spec.Name.Name
+		}
+		checks[name+"."+fn] = true
+	}
+
+	called := false
+	ast.Inspect(decl.Body, func(node ast.Node) bool {
+		if call, ok := node.(*ast.CallExpr); ok && checks[callee(call)] {
+			called = true
+		}
+		return !called
+	})
+	return called
+}
+
+// callee names the function a call calls as pkg.Func, and is empty for any
+// other call.
+func callee(call *ast.CallExpr) string {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok {
+		return ""
+	}
+	return pkg.Name + "." + sel.Sel.Name
 }
 
 // specIDs checks the spec IDs the comments of file cite.
