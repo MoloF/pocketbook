@@ -224,6 +224,7 @@ func demoWelcome(cfg config, p profile, base string) ([]string, error) {
 		lines = append(lines, fmt.Sprintf("staff of %s: %s", staff.brand, staff.users))
 	}
 	lines = append(lines,
+		"staff of every brand: root, who picks the brand in the menu",
 		fmt.Sprintf("the staff's password is %s in .env", staffPasswordVariable),
 		"a player signs up on a site with «Зарегистрироваться», tops up with «Пополнить» (test money) and bets from the line",
 		fmt.Sprintf("a match comes into the line %s before it starts and is live %s; its bets are settled when it ends",
