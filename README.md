@@ -249,8 +249,8 @@ in Russian. A doc comment opens with a summary, a comment gives a reason, the co
 no task or review, and a test is named `TestX` or `TestX_condition`. `make style`, the
 first step of `make lint`, checks what a machine can: complexity and length thresholds,
 clones across packages, comments, test names and file length, each with a fixture.
-`STYLE_EXCEPTIONS` in the `Makefile` lists the directories not yet brought to the style.
-The list only shrinks; `load/soak` is the last entry.
+`STYLE_EXCEPTIONS` in the `Makefile` would list a directory not yet brought to the style;
+since stage 12 it is empty, and the soak program is held to the style as the services are.
 
 ### Stages
 
@@ -271,7 +271,7 @@ its acceptance criteria. Stage 13 keeps its old file name,
 | 9. Settlement | Settlement in batches, resettlement by signed differences | Done |
 | 10. Player and PII | Field encryption, blind index, crypto-shredding, a canary test | Done |
 | 11. Site and back-office | The brands' site with SSR and the back-office, through BFF only, sign-in in cookies | Done |
-| 12. Backend structure | Layers inside every service, process plumbing in `pkg/`, the code style checked in `make lint` | In progress: parts 12a–12f bring the rules, the shared blocks and the layers; part 12g splits the soak program |
+| 12. Backend structure | Layers inside every service, process plumbing in `pkg/`, the code style checked in `make lint` | In progress: parts 12a–12g bring the rules, the shared blocks, the layers of every service and the soak program split by step |
 | 13. Stand and proof | Full stand in kind through Terraform, dashboards, alerts, load report, failure scenarios | Next |
 
 ## What works
@@ -432,7 +432,7 @@ after `make down`. The logs are in `load/reports/demo-*`.
 | `make up` | Starts the local stand, declares its Kafka topics, then applies the migrations and the settings of the brands of the stand with `make migrate`. Returns 0 only when all eleven containers are ready, web-proxy among them, the thirteen topics are as declared and the migrations of both services are applied. See [Topics](#topics) and [PgBouncer](#pgbouncer-and-the-limits-of-the-connections). |
 | `make down` | Removes the containers of the stand, their data and its network. |
 | `make test` | Generates the Go code of the contracts into `gen/` and the code of the SQL queries, then `go test -race -json ./...` through `tools/testcount`, which prints what a plain `go test` prints and fails when a package never finishes or fewer tests and subtests pass than `PASSED_TESTS_BASELINE`, then the tests of the packages of `web/` (none needs the stand). Needs Docker, Node and pnpm. See [Tests](#tests). |
-| `make style` | The Go code style (PRA-ENG-CODE-STYLE): complexity and length thresholds and comment linters (`.golangci.style.yml`, `.golangci.style-tests.yml`), no directive that silences them, no clone of 150 tokens across files (dupl), no task, card or review numbers, test names `TestX` or `TestX_condition` and spec IDs only in a package doc (`tools/codestyle`), at most 600 lines of code in a production file. Each check rejects its fixture in `testdata/`; directories not yet converted are listed in `STYLE_EXCEPTIONS`. |
+| `make style` | The Go code style (PRA-ENG-CODE-STYLE): complexity and length thresholds and comment linters (`.golangci.style.yml`, `.golangci.style-tests.yml`), no directive that silences them, no clone of 150 tokens across files (dupl), no task, card or review numbers, test names `TestX` or `TestX_condition` and spec IDs only in a package doc (`tools/codestyle`), at most 600 lines of code in a production file. Each check rejects its fixture in `testdata/`; `STYLE_EXCEPTIONS` is empty, so every Go directory is checked. |
 | `make lint` | Runs `make style` first. Generates the same code; then golangci-lint with the import boundaries, a proof that every fixture breaking a boundary is rejected, a proof that every call that builds money from a float or turns it into one is rejected, a proof that every generator of `github.com/google/uuid` but `uuid.NewV7` and `uuid.NewV7FromReader` is rejected (`testdata/uuidv7`, tests included in the rule), and a check that no `*.sql` or `*.go` file of the repository outside `testdata/` (tracked or new, as `git grep --untracked` reads them) makes a UUID with `gen_random_uuid`, `uuidv4`, `uuid_generate_v*` or the `uuid-ossp` extension, with its proof in `testdata/uuidsql` (identifiers are UUID v7: `uuidv7()` in SQL); then `terraform fmt -check`, `terraform validate` and tflint for `infra/`; then the linters of `web/`: the type check of each package, ESLint and stylelint over `web/`, and a proof that each fixture of `web/lint/fixtures` is rejected exactly as often as it breaks a rule — a client of PostgreSQL, Kafka, Redis or gRPC, `parseFloat` and `Number(`, a hex or `rgb()` colour outside the tokens. |
 | `make proto` | Generates the same code, then `buf lint` and `buf breaking` against the local branch `main`. See [Contracts](#contracts). |
 | `make migrate` | For every `internal/<service>/migrations/`: applies with goose the migrations of the shared packages the service uses, then those of the service, each as a history of its own in the schema of the service, by the connection string of the migrations, to PostgreSQL directly. With nothing new to apply it says so, once a history, and returns 0. Then it gives Brand A and Brand B of the stand their settings, `deploy/compose/wallet/brands.sql`, keeping a brand that has them; with `MIGRATIONS_ROOT` set to another tree, such as main before a branch, it applies the migrations of that tree and no seed, which the next plain `make migrate` applies. Needs `make up`, which also calls it. See [Migrations](#migrations). |
@@ -595,7 +595,7 @@ passwords of `.env` when the container starts. Pub/sub is open to nobody.
 | --- | --- | --- | --- |
 | `default` | none | `PING`: the healthcheck, without a password | — |
 | `line` | `catalog:*` | `PING`, `GET`, `SET`, `DEL`, `MULTI`, `EXEC`, `DISCARD` | `LINE_REDIS_POOL_SIZE` 4 |
-| `line_load` | `catalog:*` | `PING`, `GET`, `MGET`, `INFO`: the load harness reads the catalog and the memory of the server; it counts the keys of the server as `admin` inside the container of Redis, with the password of the container (`load/soak/redis.go`) | `LINE_LOAD_REDIS_POOL_SIZE` 2 |
+| `line_load` | `catalog:*` | `PING`, `GET`, `MGET`, `INFO`: the load harness reads the catalog and the memory of the server; it counts the keys of the server as `admin` inside the container of Redis, with the password of the container (`load/soak/measure/rediskeys.go`) | `LINE_LOAD_REDIS_POOL_SIZE` 2 |
 | `bff` | `catalog:*` to read, `ratelimit:*` | `PING`, `GET`, `MGET`, `INCR`, `PEXPIRE`, `MULTI`, `EXEC`, `DISCARD`: BFF reads the catalog and keeps the counters of its limit of requests | `BFF_REDIS_POOL_SIZE` 8 |
 | `admin` | all | all: the job `stand` of CI and the tests | `ADMIN_REDIS_POOL_SIZE` 1 |
 
@@ -2213,7 +2213,7 @@ variables, `WALLET_IDEMPOTENCY_WAIT` and `WALLET_IDEMPOTENCY_TTL`.
 | `idem.DefaultConfig()` | A key lives 24 h; a request waits 100 ms for another one with the same key. |
 | `obs.DefaultWatchdogConfig()` | A grace of 5 s past the deadline of the work. A constant next to it: one goroutine dump a minute at the most. |
 | `deploy/compose/kafka/topics.sh` | 12 partitions for each of the eight topics and the seven dead-letter topics; `line.odds`, `feed.events` and `player.events` compacted, `line.odds` and `feed.events` with their own settings of compaction. |
-| `load/healthz.budgets.json`, `load/soak/bets.go` | The bets of the load: 50 a second in the soak and 10 in the smoke, on 500 selections, by 100 players in USD, EUR and USDT. |
+| `load/healthz.budgets.json`, `load/soak/load/bets.go` | The bets of the load: 50 a second in the soak and 10 in the smoke, on 500 selections, by 100 players in USD, EUR and USDT. |
 | `deploy/compose/compose.yaml`, `pkg/standtest` | PostgreSQL with `fsync=off`, on the stand and in the tests. |
 
 ### Not built yet
@@ -2232,15 +2232,15 @@ commit moves. `kafka_consumer_lag` of the partition shows it.
 
 ## Tests
 
-`make test` needs Docker and says so before it runs anything. Eighteen packages test against
+`make test` needs Docker and says so before it runs anything. Twenty-two packages test against
 the real thing, in containers they start through `pkg/standtest` and remove when their
 tests end:
 
 | Package | PostgreSQL | Kafka |
 | --- | --- | --- |
 | `internal/wallet/ledger`, `internal/wallet/app`, `internal/player/app` | yes | |
-| `pkg/idem`, `pkg/inbox`, `pkg/latch` | yes | |
-| `internal/wallet`, `internal/wallet/events`, `cmd/wallet`, `pkg/outbox`, `load/soak` | yes | yes |
+| `pkg/idem`, `pkg/inbox`, `pkg/latch`, `load/soak/load`, `load/soak/measure` | yes | |
+| `internal/wallet`, `internal/wallet/events`, `cmd/wallet`, `pkg/outbox`, `load/soak`, `load/soak/measure/canary` | yes | yes |
 | `internal/player` | yes | yes |
 | `pkg/kafkax` | | yes |
 
@@ -2250,7 +2250,7 @@ The criteria of stage 10 (T-0015) are tests: AC-01 `TestRegister_sealed`
 `TestNew_masksPersonalData` (`pkg/obs`), `TestString` and
 `TestSensitiveKeys_collector`, AC-06 `TestGetProfile_journaled`, AC-07
 `TestErase_keepsMoney` and `TestDeleteMeErasesThenRemovesTheUser`; AC-04 is the
-canary of every load run, whose scanner has tests of its own in `load/soak`.
+canary of every load run, whose scanner has tests of its own in `load/soak/measure/canary`.
 
 - the images are those of the stand, and PostgreSQL is started with the command of the
   stand, with `fsync=off` and the limits of the connections; a test fails when
@@ -2402,6 +2402,14 @@ in your terminal.
 
 ## Soak numbers
 
+The soak program, `load/soak`, is a package per step of a run, each importing only
+those before it: `profile` reads `load/healthz.budgets.json`; `measure` scrapes every
+process and turns the samples into the outcome, with `measure/canary` searching for the
+players' personal data; `chain` starts and stops the processes and checks the stand;
+`load` drives them; `verdict` judges the outcome against the budgets; `report` writes
+the Markdown and the JSON. `harness` holds the waits and the HTTP client they all share,
+and the command itself, `load/soak`, runs the steps in order and stops what it started.
+
 `make load PROFILE=soak` runs the chain feed-simulator, line-service, wallet-service,
 player-service, BFF, settlement-service and realtime-service for 5 minutes and samples
 them, the Redis of the stand and the pools of PgBouncer every 5 seconds. Every request
@@ -2524,7 +2532,7 @@ player-service, and the harness writes nothing to `player.events` (DEC-100143):
   peer, and on the loopback, with segments of 64 KB, it held 1.6 MB before a write of
   the service waited, so on the runner of CI the queue of 256 messages never filled and
   the probe never got its close. With segments of 1 KB it holds about 50 KB, and macOS
-  about 600 KB; `TestTheSocketOfTheSlowProbeHoldsLittle` holds it under 1 MB. A delta
+  about 600 KB; `TestSmallSocket_holdsLittle` holds it under 1 MB. A delta
   is timed from the Kafka time of its `LineUpdated` to the client, the event of a bet
   from the answer to `POST /bets` to a connection of its player, which has to get it
   unless it had no connection within 5 s after the bet. After the line has emptied every
@@ -2881,11 +2889,11 @@ kept every connection a burst had opened — the sign-ups just before the load, 
 BFF closed it after `BFF_IDLE_TIMEOUT`, a minute, and opened more for the renewals of the
 tokens late in the run, 7 to 10, so the goroutines of BFF followed the busiest minute of
 the harness. Since round 4 the harness closes a connection to BFF that no request has used
-for 2 s (`bffIdleConnTimeout`, `load/soak/bff.go`), and the renewals go through the same
+for 2 s (`bffIdleConnTimeout`, `load/soak/load/bffclient.go`), and the renewals go through the same
 client: in the same profile the harness holds 6 to 7 connections from 30 s on, and BFF 80
 to 85 goroutines, with no step. The renewals of the tokens of the players, who all sign in
 just before the load, came in one wave at 210 to 300 s, inside the window of the slopes;
-they are spread over the run since (`firstRenewal`, `load/soak/keycloak.go`). The slope of
+they are spread over the run since (`firstRenewal`, `load/soak/load/tokens.go`). The slope of
 the goroutines of every process is the Theil–Sen slope of the minimum of its samples of
 every 30 s of the last two thirds of the run, with the budget of 1 a minute, as the owner
 decided: a request in flight lifts a sample, never the minimum of 30 s, while a goroutine
