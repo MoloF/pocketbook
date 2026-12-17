@@ -7,6 +7,24 @@ package suppressions
 //nolint:gocognit // A style linter by name.
 func byName() {}
 
+//nolint:gocyclo // A style linter by name.
+func gocyclo() {}
+
+//nolint:nestif // A style linter by name.
+func nestif() {}
+
+//nolint:maintidx // A style linter by name.
+func maintidx() {}
+
+//nolint:lll // A style linter by name.
+func lll() {}
+
+//nolint:godot // A style linter by name.
+func godot() {}
+
+//nolint:revive // A style linter by name.
+func revive() {}
+
 //nolint:errcheck,funlen // A style linter in a list.
 func inList() {}
 

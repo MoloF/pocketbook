@@ -166,11 +166,9 @@ gen-ready: $(BUF_STAMP) $(PROTOC_GEN_GO_STAMP) $(PROTOC_GEN_GO_GRPC_STAMP) $(SQL
 # review of the test diff. A change that drops tests on purpose lowers the
 # number in the same commit.
 #
-# The number is the count on main before the backend was restructured,
-# taken again when a part of the restructuring starts from a newer main.
-# One test of load/soak skips when Redis reclaims its keys at once, and the
-# number allows for it.
-PASSED_TESTS_BASELINE := 3730
+# The number is the count on main when a part of the restructuring starts,
+# less one test of load/soak that skips when Redis reclaims its keys at once.
+PASSED_TESTS_BASELINE := 3802
 
 test: docker-ready gen-ready web-ready $(BUF_STAMP)
 	bash -o pipefail -c 'go test -race -json ./... | go run ./tools/testcount -min $(PASSED_TESTS_BASELINE)'
@@ -403,7 +401,7 @@ STYLE_FIXTURE_LINTERS        := funlen gocognit gocyclo nestif maintidx lll godo
 STYLE_FIXTURE_FINDINGS       := 10
 STYLE_TEST_FIXTURE_LINTERS   := gocognit gocyclo nestif godot
 STYLE_TEST_FIXTURE_FINDINGS  := 4
-SUPPRESSION_FIXTURE_LINES    := 7
+SUPPRESSION_FIXTURE_LINES    := 13
 CLONE_FIXTURE_LINES          := 2
 PROCESS_NUMBER_FIXTURE_LINES := 5
 CODESTYLE_FIXTURE_FINDINGS   := 9
