@@ -30,13 +30,13 @@ answer. What works:
   the eight topics of the services and the dead-letter topics of their consumers, Redis
   with a user and a pool of its own for every program, Keycloak with the realm
   `pocketbook` and the observability stack;
-- player-service, `internal/player`: registration, the profile, the daily limit, the stub
-  of KYC and the erasure over gRPC from BFF, the fields sealed by `pkg/pii` with AES-256-GCM
-  and a data key per player, the blind index of the email, the journal of every read,
-  and `PlayerUpdated` without personal data through its outbox to `player.events`; BFF
-  serves it as `/me`, signs a player up and in by its email, and keeps in Keycloak only an
-  opaque login of its `player_id`, which it removes with the player (see
-  [Player and PII](#player-and-pii));
+- player-service, `internal/player/{profile,app,store,grpcapi}`: registration, the
+  profile, the daily limit, the stub of KYC and the erasure over gRPC from BFF, the fields
+  sealed by `pkg/pii` with AES-256-GCM and a data key per player, the blind index of the
+  email, the journal of every read, and `PlayerUpdated` without personal data through its
+  outbox to `player.events`; BFF serves it as `/me`, signs a player up and in by its
+  email, and keeps in Keycloak only an opaque login of its `player_id`, which it removes
+  with the player (see [Player and PII](#player-and-pii));
 - settlement-service, `internal/settlement/{settle,app,store,events}`: the results of the
   feed with their versions, the projection of the accepted bets from `bet.events`, a job
   per version that settles the bets of a market a page at a time, `BetSettled` through the
@@ -612,7 +612,7 @@ Its topics and groups are those of the stand: `feed.results` in the group
 
 ### player-service
 
-`Config` in `internal/player/config.go`, the defaults of `.env.example`, a `Validate()`
+`Config` in `internal/player/service.go`, the defaults of `.env.example`, a `Validate()`
 that names the variable of a broken rule.
 
 ```bash
@@ -1731,7 +1731,9 @@ player by its random `player_id`. It serves `PlayerService` to BFF and writes
 `PlayerUpdated`, without personal data, through its outbox to `player.events`, where
 wallet-service keeps its projection. It reads no topic and calls nobody; no Redis and no
 part of another service (`player-own-internal-only` and `player-no-redis` in
-`.golangci.yml`, with a fixture in `testdata/boundaries`).
+`.golangci.yml`, with a fixture in `testdata/boundaries`). Its layers are wallet-service's:
+`internal/player` wires and runs it, `profile` is the domain, `app` the scenarios,
+`store` the queries and `grpcapi` the transport.
 
 | Table | What it keeps |
 | --- | --- |
@@ -1792,8 +1794,8 @@ other services know.
   gets a tombstone of version 1 and its event, so that a later `Register` is refused.
   `BLOCKED` is never set: no method of the contract sets it.
 
-`FindPlayer` is `FindByEmail` of the module on a turn: nothing is decrypted, and an erased
-player is not found.
+`FindPlayer` is `Players.FindByEmail` of `internal/player/app`, on a turn: nothing is
+decrypted, and an erased player is not found.
 
 **Erasure, and the limit of it.** After `Erase` the personal data cannot be read in the
 database: its key is gone, and so is its index. A backup taken before still holds the
@@ -1979,17 +1981,17 @@ tests end:
 
 | Package | PostgreSQL | Kafka |
 | --- | --- | --- |
-| `internal/wallet/ledger`, `internal/wallet/app` | yes | |
+| `internal/wallet/ledger`, `internal/wallet/app`, `internal/player/app` | yes | |
 | `pkg/idem`, `pkg/inbox`, `pkg/latch` | yes | |
 | `internal/wallet`, `internal/wallet/events`, `cmd/wallet`, `pkg/outbox`, `load/soak` | yes | yes |
 | `internal/player` | yes | yes |
 | `pkg/kafkax` | | yes |
 
-The criteria of stage 10 (T-0015) are tests: AC-01 `TestPersonalFieldsAreEncryptedInTheDatabase`
+The criteria of stage 10 (T-0015) are tests: AC-01 `TestRegister_sealed`
 (and `TestSealedFieldOpensOnlyInItsPlace` in `pkg/pii`), AC-02
-`TestEmailIsFoundByTheBlindIndex`, AC-03 `TestAfterEraseTheDataCannotBeRead`, AC-05
+`TestFindByEmail_blindIndex`, AC-03 `TestErase_dataUnreadable`, AC-05
 `TestLoggerMasksPersonalData`, `TestStringPrintsTheMask` and
-`TestCollectorDeletesTheSensitiveKeys`, AC-06 `TestEveryReadIsJournaled`, AC-07
+`TestCollectorDeletesTheSensitiveKeys`, AC-06 `TestGetProfile_journaled`, AC-07
 `TestErasureLeavesTheMoneyWhole` and `TestDeleteMeErasesThenRemovesTheUser`; AC-04 is the
 canary of every load run, whose scanner has tests of its own in `load/soak`.
 
@@ -2591,7 +2593,7 @@ heap in use as well, `go_memstats_heap_inuse_bytes`, 1 MiB/min on both systems
 or more, and the smoke has no memory budget). The reason is the investigation of stage 10:
 the RSS of player-service climbed on the laptop at 0.29 to 2.06 MiB/min over the last two
 thirds of a soak, above the budget of 1 in nine of seventeen runs, without a leak — its
-live heap in heap profiles stood at 5.9 to 8.6 MiB, `TestTheServiceKeepsNoMemoryPerCall`
+live heap in heap profiles stood at 5.9 to 8.6 MiB, `TestServe_noMemoryPerCall`
 holds it at 2.4 to 2.7 MiB after 6200 calls, and its footprint stood after the first two
 minutes of the load while its RSS rose. The Go runtime returns pages with
 `madvise(MADV_FREE_REUSABLE)`, which macOS takes out of the footprint at once and keeps in
@@ -2954,7 +2956,11 @@ judges such a file by its modification time and a checkout makes it new.
 | `internal/wallet/store/` | The bets' SQL in `queries.sql` and its rows turned into the domain's types. |
 | `internal/wallet/grpcapi/`, `internal/wallet/events/` | The transport: the gRPC API with the health service, the reader of `line.odds` and the consumers of `player.events` and `settlement.events`. |
 | `internal/wallet/ledger/` | The ledger: the seven operations, the balances, their SQL in `queries.sql`, the reconciliation. |
-| `cmd/player/`, `internal/player/` | player-service: `PlayerService`, the sealed fields, the index and the journal, the relay of `player.events`, `/healthz` and `/metrics`; its migrations and how sqlc turns its queries into Go code. |
+| `cmd/player/`, `internal/player/` | player-service: its configuration, the pool, the relay of `player.events`, `/healthz` and `/metrics`, wired and run; its migrations and how sqlc turns its queries into Go code. |
+| `internal/player/profile/` | The domain of the players: the personal fields and their limits, the statuses and KYC, the journal's readers and the refusals. |
+| `internal/player/app/` | The scenarios: the calls of `PlayerService`, each on a turn, a write of several statements in one transaction; the fields sealed and opened by `pkg/pii`, `PlayerUpdated` in the outbox. |
+| `internal/player/store/` | The players' SQL in `queries.sql`, its rows turned into the domain's types. |
+| `internal/player/grpcapi/` | The transport: the gRPC API with the health service; a request read into a scenario, an error turned into its code. |
 | `pkg/pii/` | The encryption, the blind index and the masks of personal data. |
 | `cmd/settlement/`, `internal/settlement/` | settlement-service: its configuration, `/healthz` and `/metrics`, the pool and the relay, wired and run; its migrations and how sqlc turns its queries into Go code. |
 | `internal/settlement/settle/` | The domain of the settlement: a result with its version, an accepted bet, the payout, and the events that can never be processed. |
@@ -2981,7 +2987,7 @@ judges such a file by its modification time and a checkout makes it new.
 | `pkg/money/` | The money type. |
 | `pkg/obs/` | Logs, metrics and traces shared by all services, and the watchdog. |
 | `proto/` | The contracts, gRPC services and Kafka events, and the tests of the contracts. |
-| `gen/`, `internal/wallet/ledger/ledgerdb/`, `internal/wallet/store/betdb/`, `internal/settlement/store/settlementdb/`, `pkg/idem/idemdb/`, `pkg/outbox/outboxdb/`, `pkg/inbox/inboxdb/` | The Go code generated from the contracts and from the SQL queries. Not in the repository: `make proto`, `make test`, `make lint` and `make load` write it. |
+| `gen/`, `internal/wallet/ledger/ledgerdb/`, `internal/wallet/store/betdb/`, `internal/settlement/store/settlementdb/`, `internal/player/store/playerdb/`, `pkg/idem/idemdb/`, `pkg/outbox/outboxdb/`, `pkg/inbox/inboxdb/` | The Go code generated from the contracts and from the SQL queries. Not in the repository: `make proto`, `make test`, `make lint` and `make load` write it. |
 | `buf.yaml`, `buf.gen.yaml` | The lint and breaking rules buf applies to the contracts, and how the Go code is generated. |
 | `deploy/compose/` | The local stand and the configuration of its containers; `postgres/init.sh` creates the roles and the schemas of the services, `pgbouncer/` holds the aliases and their limits, `kafka/topics.sh` declares the topics, `redis/` holds the limits and the users of Redis. |
 | `infra/` | Terraform: the full stand in kind. |
