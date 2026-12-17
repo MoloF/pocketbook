@@ -94,12 +94,12 @@ func TestListPlayersHoldsNoPersonalData(t *testing.T) {
 	}
 }
 
-// A member of staff finds a player by its email: the search writes a row of
-// the journal with the subject and the role of the member of staff, the
-// purpose staff_search and the trace, in the transaction of the search; the
-// answer is the summary of the player, nothing personal in it. An email of
-// nobody is NOT_FOUND and leaves no row; an actor that is no member of staff
-// is refused. The sign-in, without an actor, writes no row.
+// A member of staff finds a player by its email: the search writes a journal
+// row with the staff member's subject and role, the purpose staff_search and
+// the trace, in the search's transaction; the answer is the player's summary,
+// nothing personal in it. An email of nobody is NOT_FOUND and leaves no row;
+// an actor that is no member of staff is refused. The sign-in, without an
+// actor, writes no row.
 func TestTheSearchOfTheStaffIsJournaled(t *testing.T) {
 	f := newFixture(t)
 	email := marker("email") + "@example.test"
@@ -176,6 +176,7 @@ func TestTheJournalTiesThePurposeToTheRole(t *testing.T) {
 	for _, tt := range []struct{ name, actor, role, purpose string }{
 		{name: "a player that searches", actor: id.String(), role: "player", purpose: "staff_search"},
 		{name: "the staff that views a profile", actor: "admin-a", role: "admin", purpose: "self_view"},
+		{name: "root that views a profile", actor: "root", role: "root", purpose: "self_view"},
 		{name: "an empty actor", actor: "", role: "support", purpose: "staff_search"},
 		{name: "a role of nobody", actor: "x", role: "guest", purpose: "staff_search"},
 	} {
@@ -190,13 +191,13 @@ func TestTheJournalTiesThePurposeToTheRole(t *testing.T) {
 }
 
 // The journal names the role the search came with, whichever of the staff
-// it is, and the subject of the member of staff: one row a search, each in
-// the transaction of its search.
+// it is, root too, and the staff member's subject: one row a search, each in
+// its search's transaction.
 func TestTheSearchOfEachRoleOfTheStaffIsJournaledAsIt(t *testing.T) {
 	f := newFixture(t)
 	email := marker("email") + "@example.test"
 	id := f.register(email)
-	for i, role := range []string{"support", "finance", "admin"} {
+	for i, role := range []string{"support", "finance", "admin", "root"} {
 		actor := role + "-b"
 		if _, err := f.service.FindPlayer(f.ctx, &playerv1.FindPlayerRequest{BrandId: f.brand.String(), Email: email, ActorId: actor, ActorRole: role}); err != nil {
 			t.Fatalf("the search of %s: %v", role, err)
