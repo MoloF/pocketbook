@@ -19,8 +19,9 @@ const minGrowthRun = 5 * time.Minute
 
 // soakProfile is the laptop's soak, soakCIProfile the CI soak. CI runners of
 // the same size differ tenfold and more in chain latency, so soak-ci takes
-// its latency budgets from CI runs while the laptop keeps the strict ones.
-// CI runs it without the site, so it has no site budgets.
+// its latency budgets and BFF's Redis pool wait from CI runs while the
+// laptop keeps the strict ones. CI runs it without the site, so it has no
+// site budgets.
 const (
 	soakProfile   = "soak"
 	soakCIProfile = "soak-ci"
