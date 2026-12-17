@@ -167,6 +167,8 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 		{path: "outcome.bff.redis_pool_peak_share", want: 0.25},
 		{path: "outcome.bff.rate_limit_failures", want: 0.0},
 		{path: "outcome.bff.redis_pool_timeouts", want: 0.0},
+		{path: "outcome.bff.redis_pool_waits", want: 0.0},
+		{path: "outcome.bff.redis_pool_wait_s", want: 0.0},
 		{path: "outcome.pool_in_use_peak_share.bff redis", want: 0.25},
 	}
 	for _, tt := range fields {
@@ -194,13 +196,13 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 		// The budget of the pools, the two of PgBouncer, the two of the
 		// chain that hold per process, the one of the dead letters and the
 		// one of the lag of the settlement are a check each: the two pools
-		// of wallet-service judged by their share (the background is judged
-		// by its wait, a budget of its own), the one of Redis of BFF and the
-		// one of settlement-service, two pools, three copies of the line and
-		// three services that open, six consumer groups, and the three
-		// groups of the settlement. The heap slope of the site adds the
-		// check of its live heap readings.
-		if want := len(soakOfFiveMinutes().Budgets.named()) - 7 + 4 + 2*2 + 3*2 + 6 + 3 + 1; len(checks) != want {
+		// of wallet-service judged by their share and the one of
+		// settlement-service (the background and BFF's Redis pool are
+		// judged by their waits, budgets of their own), two pools, three
+		// copies of the line and three services that open, six consumer
+		// groups, and the three groups of the settlement. The heap slope of
+		// the site adds the check of its live heap readings.
+		if want := len(soakOfFiveMinutes().Budgets.named()) - 7 + 3 + 2*2 + 3*2 + 6 + 3 + 1; len(checks) != want {
 			t.Fatalf("the report has %d checks, want %d", len(checks), want)
 		}
 		for _, entry := range checks {
@@ -250,7 +252,7 @@ func TestReportFileHoldsWhatASoakMustShow(t *testing.T) {
 			"feed_rss_mib": 20.0, "feed_heap_inuse_mib": 0.0, "feed_goroutines": 20.0, "feed_watchdog_stalls": 0.0,
 			"redis_used_memory_mib": 4.0,
 			"bff_rss_mib":           30.0, "bff_heap_inuse_mib": 0.0, "bff_goroutines": 25.0, "bff_watchdog_stalls": 0.0, "bff_redis_in_use": 2.0,
-			"bff_rate_limit_failures": 0.0, "bff_redis_pool_timeouts": 0.0, "bff_requests_in_flight": 0.0,
+			"bff_rate_limit_failures": 0.0, "bff_redis_pool_timeouts": 0.0, "bff_redis_pool_wait_seconds": 0.0, "bff_requests_in_flight": 0.0,
 			"realtime_rss_mib": 25.0, "realtime_heap_inuse_mib": 0.0, "realtime_goroutines": 230.0, "realtime_connections": 101.0,
 			"realtime_line_selections": 500.0, "realtime_projection_lag_seconds": 0.0,
 			"realtime_messages_skipped": 0.0, "realtime_watchdog_stalls": 0.0,
@@ -328,6 +330,13 @@ func TestMarkdownReport(t *testing.T) {
 	requestsOnly.FeedRate, requestsOnly.Outcome.Chain, requestsOnly.ChainSamples = 0, nil, nil
 	requestsOnly.Checks = judge(soakOfFiveMinutes().Budgets, *requestsOnly.Outcome)
 
+	// BFF's Redis pool was full and kept requests waiting for 1.5 s.
+	waited := soakReport(t)
+	waited.Outcome.PoolInUsePeakShare[bffRedisPool], waited.Outcome.BFF.RedisPoolPeakShare = 1, 1
+	waited.Outcome.BFF.RedisPoolWaits, waited.Outcome.BFF.RedisPoolWaitS = 40, 1.5
+	waited.Checks = judge(soakOfFiveMinutes().Budgets, *waited.Outcome)
+	waited.Passed = allPass(waited.Checks)
+
 	// A profile that does not judge the waits in PgBouncer.
 	withoutPgBouncer := soakReport(t)
 	withoutPgBouncer.Outcome.PgBouncer, withoutPgBouncer.PgBouncerSamples = nil, nil
@@ -372,7 +381,10 @@ func TestMarkdownReport(t *testing.T) {
 				"- Chain: feed-simulator at 100 updates of odds/s with the seed 4242, line-service, wallet-service",
 				"| Requests | 30000, 100 per second, 100% of the target rate |",
 				"| Pool requests of wallet-service in use, highest in a sample | 10% |",
-				"| Pool worker of wallet-service in use, highest in a sample | 25% |",
+				"| Pool worker of wallet-service in use, highest in a sample, no budget | 25% |",
+				"| Pool bff redis of BFF in use, highest in a sample, no budget | 25% |",
+				"| Requests that waited for a Redis pool turn over the run, time waited | 0, 0 s |",
+				"| BFF Redis pool wait, s | 0 | <= 1 | ok |",
 				"## Bets",
 				"| Bets | 15000, 50 per second, 100% of the target rate |",
 				"| Answered accepted | 9000 |",
@@ -451,6 +463,19 @@ func TestMarkdownReport(t *testing.T) {
 				"| Token-free requests BFF refused at once over the load, BFF_OPEN_MAX_IN_FLIGHT full | 118 |",
 			},
 			wantAbsent:    []string{"| CPU, % of one CPU", "JVM collector pauses"},
+			wantRows:      61,
+			wantChainRows: 61,
+		},
+		{
+			name:   "a soak whose BFF Redis pool waited",
+			report: waited,
+			want: []string{
+				"# Load report: soak, FAIL",
+				"| Pool bff redis of BFF in use, highest in a sample, no budget | 100% |",
+				"| Requests that waited for a Redis pool turn over the run, time waited | 40, 1.5 s |",
+				"| BFF Redis pool wait, s | 1.5 | <= 1 | EXCEEDED |",
+			},
+			wantAbsent:    []string{"pool in use peak bff redis", "Pool of Redis in use"},
 			wantRows:      61,
 			wantChainRows: 61,
 		},
@@ -627,6 +652,7 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"bff_goroutines_peak":          300,
 				"bff_rate_limit_failures":      0,
 				"bff_redis_pool_timeouts":      0,
+				"bff_redis_pool_wait_s":        1,
 				"pgbouncer_wait_worst_ms":      100,
 				"pgbouncer_wait_per_xact_ms":   5,
 				// realtime-service, RM-0008.

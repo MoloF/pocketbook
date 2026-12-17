@@ -12,7 +12,7 @@ import (
 )
 
 // allBudgets is the budgets object of a profile that sets every budget.
-// Nineteen of them are about the bets, with BFF they go through,
+// Twenty of them are about the bets, with BFF they go through,
 // twenty-three about the chain of the feed, sixteen about realtime-service,
 // twelve about the settlement and twelve about player-service and the
 // canary, so the profile has to place bets and have a feed:
@@ -30,7 +30,7 @@ const allBudgets = `{
 	"events_lost": 0, "events_duplicate_effects": 0, "event_latency_p50_ms": 150, "event_latency_p99_ms": 500,
 	"rate_limited_unexpected": 0, "bff_memory_slope_mib_per_min": 1, "bff_heap_slope_mib_per_min": 1, "bff_memory_peak_mib": 150,
 	"bff_goroutines_slope_per_min": 1, "bff_goroutines_peak": 300,
-	"bff_rate_limit_failures": 0, "bff_redis_pool_timeouts": 0,
+	"bff_rate_limit_failures": 0, "bff_redis_pool_timeouts": 0, "bff_redis_pool_wait_s": 1,
 	"pgbouncer_wait_worst_ms": 100, "pgbouncer_wait_per_xact_ms": 5,
 	"feed_rate_share": 0.95, "line_latency_p50_ms": 3, "line_latency_p99_ms": 9,
 	"line_updates_lost": 0, "line_version_regressions": 0, "line_consumer_lag_worst": 10,
@@ -474,6 +474,7 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "bff_goroutines_peak"},
 		{missing: "bff_rate_limit_failures"},
 		{missing: "bff_redis_pool_timeouts"},
+		{missing: "bff_redis_pool_wait_s"},
 		{missing: "pgbouncer_wait_worst_ms"},
 		{missing: "pgbouncer_wait_per_xact_ms"},
 		{missing: "feed_rate_share"},
@@ -557,7 +558,7 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "site_watchdog_stalls"},
 		{missing: "proxy_memory_slope_mib_per_min"},
 	}
-	if len(tests) != len(limits) || len(tests) != 121 || len(tests) != len(budgets{}.named()) {
+	if len(tests) != len(limits) || len(tests) != 122 || len(tests) != len(budgets{}.named()) {
 		t.Fatalf("%d budgets are left out in turn, want each of the %d", len(tests), len(limits))
 	}
 
@@ -589,8 +590,8 @@ func TestSoakCIWithoutOneBudgetIsRefused(t *testing.T) {
 	for _, budget := range (budgets{}).ofSite() {
 		delete(limits, budget.name)
 	}
-	if len(limits) != 110 {
-		t.Fatalf("%d budgets besides the site's, want 110", len(limits))
+	if len(limits) != 111 {
+		t.Fatalf("%d budgets besides the site's, want 111", len(limits))
 	}
 	// soakCIWithout writes a budgets file whose soak-ci sets every budget
 	// except the site's and the one named.
@@ -735,7 +736,7 @@ func TestTheBudgetsOfTheBetsAndOfTheChain(t *testing.T) {
 		of    []namedBudget
 		count int
 	}{
-		{name: "the bets", of: (budgets{}).ofBets(), count: 19},
+		{name: "the bets", of: (budgets{}).ofBets(), count: 20},
 		{name: "the chain", of: (budgets{}).ofChain(), count: 23},
 		{name: "realtime-service", of: (budgets{}).ofRealtime(), count: 17},
 		{name: "the settlement", of: (budgets{}).ofSettlement(), count: 12},

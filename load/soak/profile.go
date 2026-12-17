@@ -92,7 +92,7 @@ type profile struct {
 // service. The next three are about what the service says of its ledger and
 // of its pools of connections, then the stalls of its watchdog, the age of
 // its outbox and the lag of its consumer, the lag of its copy of the line.
-// Eighteen are about the bets, their events and BFF, which they go through,
+// Twenty are about the bets, their events and BFF, which they go through,
 // and are set only by a profile that places bets. Two are about the waits
 // in PgBouncer. Nineteen are about the chain the feed drives —
 // feed-simulator, line-service and the catalog in Redis — and are set only
@@ -132,9 +132,9 @@ type budgets struct {
 	// of the ledger may be in a sample: a service that keeps checking keeps
 	// it under its interval.
 	ReconcileAgeWorstS *float64 `json:"reconcile_age_worst_s,omitempty"`
-	// PoolInUseShare is the share of a pool of connections the service may
-	// have in use in a sample, for example 0.9: for each of its pools but
-	// the background, which WorkerPoolAcquireWaitS judges.
+	// PoolInUseShare is the share of a pool of connections a service may
+	// have in use in a sample, for example 0.9: for each pool the run
+	// follows, but those poolsJudgedByWait names.
 	PoolInUseShare *float64 `json:"pool_in_use_share,omitempty"`
 	// WorkerPoolAcquireWaitS is how long, in seconds over the run, the
 	// acquires of the pool of the background of the service may have waited
@@ -202,6 +202,10 @@ type budgets struct {
 	// either way the limit is open, and nothing else shows it.
 	BFFRateLimitFailures *float64 `json:"bff_rate_limit_failures,omitempty"`
 	BFFRedisPoolTimeouts *float64 `json:"bff_redis_pool_timeouts,omitempty"`
+	// BFFRedisPoolWaitS is how long, in seconds over the run, requests may
+	// have waited for a turn of BFF's Redis pool and got it, all of them
+	// together.
+	BFFRedisPoolWaitS *float64 `json:"bff_redis_pool_wait_s,omitempty"`
 
 	// PgBouncerWaitWorstMs is how long, in milliseconds, a client may wait
 	// for a server connection in PgBouncer, in every pool on its own: the
@@ -466,6 +470,7 @@ func (b budgets) named() []namedBudget {
 		{"bff_goroutines_peak", b.BFFGoroutinesPeak},
 		{"bff_rate_limit_failures", b.BFFRateLimitFailures},
 		{"bff_redis_pool_timeouts", b.BFFRedisPoolTimeouts},
+		{"bff_redis_pool_wait_s", b.BFFRedisPoolWaitS},
 		{"pgbouncer_wait_worst_ms", b.PgBouncerWaitWorstMs},
 		{"pgbouncer_wait_per_xact_ms", b.PgBouncerWaitPerXactMs},
 		{"feed_rate_share", b.FeedRateShare},
@@ -708,6 +713,7 @@ func (b budgets) ofBets() []namedBudget {
 		{"bff_goroutines_peak", b.BFFGoroutinesPeak},
 		{"bff_rate_limit_failures", b.BFFRateLimitFailures},
 		{"bff_redis_pool_timeouts", b.BFFRedisPoolTimeouts},
+		{"bff_redis_pool_wait_s", b.BFFRedisPoolWaitS},
 	}
 }
 

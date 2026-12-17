@@ -585,6 +585,10 @@ type bffScraped struct {
 	RedisMax          float64
 	RateLimitFailures float64
 	PoolTimeouts      float64
+	// RedisWaits and RedisWaitSeconds count the requests that waited for a
+	// Redis pool turn and got it, and their time in all.
+	RedisWaits       float64
+	RedisWaitSeconds float64
 	// OpenOverloaded counts the token-free requests BFF answered 503 at once,
 	// its BFF_OPEN_MAX_IN_FLIGHT full; KeycloakWaits is the histogram of its
 	// calls' waits for a Keycloak connection. Both count from BFF's start.
@@ -632,6 +636,8 @@ func parseBFFMetrics(body io.Reader) (bffScraped, error) {
 	}{
 		{"bff_rate_limit_failures_total", &state.RateLimitFailures},
 		{"bff_redis_pool_timeouts_total", &state.PoolTimeouts},
+		{"bff_redis_pool_waits_total", &state.RedisWaits},
+		{"bff_redis_pool_wait_seconds_total", &state.RedisWaitSeconds},
 		{"bff_open_requests_overloaded_total", &state.OpenOverloaded},
 	} {
 		if *read.into, err = counter(families, read.name); err != nil {
