@@ -66,6 +66,9 @@ type profile struct {
 	// services of the run while its load goes on, and the run waits for
 	// them (`make e2e`).
 	EndToEnd bool `json:"e2e,omitempty"`
+	// Demo runs the whole system for a person to try by hand until it is
+	// interrupted (`make demo`): nothing loads it and nothing is judged.
+	Demo bool `json:"demo,omitempty"`
 	// EventLifetime is how long a match of feed-simulator lasts; zero: its
 	// default. The end-to-end tests wait for a match to end and settle.
 	EventLifetime duration `json:"event_lifetime,omitempty"`
@@ -749,6 +752,9 @@ func loadProfile(path, name string) (profile, error) {
 }
 
 func (p profile) validate() error {
+	if p.Demo {
+		return p.validateDemo()
+	}
 	if p.Rate <= 0 {
 		return fmt.Errorf("rate is %d, want a positive number of requests per second", p.Rate)
 	}
@@ -866,6 +872,49 @@ func (p profile) validate() error {
 	if p.Budgets.MemorySlopeMiBPerMin != nil && time.Duration(p.Duration) < minGrowthRun {
 		return fmt.Errorf("a run of %s with the budget memory_slope_mib_per_min is refused: memory growth is not judged on a run shorter than %s",
 			time.Duration(p.Duration), minGrowthRun)
+	}
+	return nil
+}
+
+// The pace of a demo's feed: odds that visibly move without a flood, and a
+// match live long enough to bet on it and see it settled.
+const (
+	demoFeedRateMax = 20
+	demoLiveMin     = 5 * time.Minute
+	demoLiveMax     = 15 * time.Minute
+)
+
+// watchesTheLine tells whether a run reads the topics of the feed and the
+// line to judge them. The watch keeps every message until the run ends, so
+// a demo, which judges nothing and runs until it is stopped, has none.
+func (p profile) watchesTheLine() bool {
+	return !p.Demo
+}
+
+// demoLive is how long a match of a demo is live. feed-simulator kicks a
+// match off a quarter into its lifetime and plays it to the end
+// (internal/feedsim, story.go).
+func demoLive(p profile) time.Duration {
+	return eventLifetime(p) * 3 / 4
+}
+
+// validateDemo holds a demo to a pace a person can follow and keeps out
+// what only a measured run has: a load, a length, budgets.
+func (p profile) validateDemo() error {
+	switch {
+	case p.Rate != 0 || p.BetRate != 0 || p.ReadRate != 0 || p.PlayerRate != 0 || p.SiteRate != 0 || p.EndToEnd:
+		return errors.New("a demo loads nothing: rate, bet_rate, read_rate, player_rate, site_rate and e2e stay unset")
+	case p.Duration != 0:
+		return errors.New("a demo runs until it is interrupted: duration stays unset")
+	case p.FeedRate < 1 || p.FeedRate > demoFeedRateMax:
+		return fmt.Errorf("feed_rate is %d, want 1 to %d updates a second, a pace a person can follow", p.FeedRate, demoFeedRateMax)
+	case demoLive(p) < demoLiveMin || demoLive(p) > demoLiveMax:
+		return fmt.Errorf("event_lifetime is %s: a match would be live %s, want %s to %s", eventLifetime(p), demoLive(p), demoLiveMin, demoLiveMax)
+	}
+	for _, budget := range p.Budgets.named() {
+		if budget.value != nil {
+			return fmt.Errorf("budget %s is set: a demo judges nothing", budget.name)
+		}
 	}
 	return nil
 }

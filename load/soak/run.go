@@ -239,8 +239,8 @@ func profileOf(cfg config) (profile, error) {
 	if err != nil || !cfg.WithoutSite {
 		return p, err
 	}
-	if p.EndToEnd {
-		return profile{}, fmt.Errorf("profile %s runs the end-to-end tests, which need the site", p.Name)
+	if p.EndToEnd || p.Demo {
+		return profile{}, fmt.Errorf("profile %s runs the end-to-end tests or the demo, which need the site; SITE=off leaves it out", p.Name)
 	}
 	return p.withoutSite(), nil
 }
@@ -248,7 +248,7 @@ func profileOf(cfg config) (profile, error) {
 // run does one load run: it starts the chain of the feed when the profile
 // has one, then the service, drives it with k6 and, when the profile says
 // so, with bets, samples everything it started, judges the result, writes
-// the report and stops what it started.
+// the report and stops what it started. A demo profile runs demo instead.
 //
 // passed tells whether the run held its budgets. An error means there was no
 // run to judge: the profile was refused, the stand is down or a service did
@@ -257,6 +257,10 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	p, err := profileOf(cfg)
 	if err != nil {
 		return false, err
+	}
+	if p.Demo {
+		ownGroups = true
+		return true, demo(ctx, cfg, p, logger)
 	}
 	serviceURL, err := localURL(cfg.ServiceAddr)
 	if err != nil {
@@ -1032,7 +1036,7 @@ func prepareBets(ctx context.Context, cfg config, p profile, client *http.Client
 		return nil, err
 	}
 	chain.playerMetricsURL = playerMetricsURL
-	if b.bff, err = startChild(b.bffLog, stopGrace, bffEnv(cfg), cfg.BFFPath); err != nil {
+	if b.bff, err = startChild(b.bffLog, stopGrace, bffEnv(cfg, p), cfg.BFFPath); err != nil {
 		return nil, err
 	}
 	if err := waitReady(ctx, client, b.bff, bffProcess, adminURL+"/healthz", bffStartTimeout); err != nil {

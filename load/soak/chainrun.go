@@ -171,16 +171,18 @@ func startChain(ctx context.Context, cfg config, p profile, client *http.Client,
 	c.restore = time.Since(c.started)
 	logger.Printf("line-service is up on %s after %s, its log is %s", cfg.LineAddr, c.restore.Round(time.Millisecond), c.lineLog)
 
-	if c.watch, err = startLineWatch(ctx, cfg.KafkaBroker); err != nil {
-		return nil, err
+	if p.watchesTheLine() {
+		if c.watch, err = startLineWatch(ctx, cfg.KafkaBroker); err != nil {
+			return nil, err
+		}
+		var watchCtx context.Context
+		watchCtx, c.stopWatch = context.WithCancel(context.Background())
+		c.watchDone = make(chan struct{})
+		go func() {
+			defer close(c.watchDone)
+			c.watch.run(watchCtx)
+		}()
 	}
-	var watchCtx context.Context
-	watchCtx, c.stopWatch = context.WithCancel(context.Background())
-	c.watchDone = make(chan struct{})
-	go func() {
-		defer close(c.watchDone)
-		c.watch.run(watchCtx)
-	}()
 
 	if c.feed, err = startChild(c.feedLog, stopGrace, feedEnv(cfg, p, c.seed), cfg.FeedPath); err != nil {
 		return nil, err
