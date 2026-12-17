@@ -78,7 +78,7 @@ func realMain() int {
 		RealmStaffSecret:    os.Getenv(realmStaffSecretVariable),
 		CanaryDSN:           os.Getenv(canaryDSNVariable),
 	}
-	flag.StringVar(&cfg.Profile, "profile", "smoke", "profile of the budgets file to run: smoke or soak")
+	flag.StringVar(&cfg.Profile, "profile", "smoke", "profile of the budgets file to run: smoke, soak or soak-ci")
 	flag.StringVar(&cfg.BudgetsPath, "budgets", "load/healthz.budgets.json", "file with the profiles and their budgets")
 	flag.StringVar(&cfg.ScriptPath, "script", "load/healthz.js", "k6 scenario")
 	flag.StringVar(&cfg.ServicePath, "service", "bin/wallet", "wallet-service binary")

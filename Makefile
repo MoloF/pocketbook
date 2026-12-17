@@ -83,9 +83,11 @@ export HOST_GID := $(shell id -g)
 # Seconds `make up` waits for the containers to become ready.
 UP_TIMEOUT := 300
 
-# Profile of `make load`: smoke or soak, and the file of the profiles and
-# their budgets. Another file runs a profile of its own length, a soak of
-# ten minutes to tell a slow leak from the warm-up of a process.
+# Profile of `make load`: smoke, soak or soak-ci (the CI soak, with latency
+# budgets measured on CI runners; it runs only with SITE=off), and the file
+# of the profiles and their budgets. Another file runs a profile of its own
+# length, a soak of ten minutes to tell a slow leak from the warm-up of a
+# process.
 PROFILE ?= smoke
 BUDGETS ?= load/healthz.budgets.json
 # SITE=off runs the load without the site and skips its budgets.
@@ -751,8 +753,9 @@ down: docker-ready
 
 # ------------------------------------------------------------------ load ---
 
-# `make load` is the smoke profile, `make load PROFILE=soak` the soak run.
-# Both need the stand (`make up`), with its topics and its migrations.
+# `make load` is the smoke profile, `make load PROFILE=soak` the soak run and
+# `make load PROFILE=soak-ci SITE=off` the CI soak. All need the stand
+# (`make up`), with its topics and its migrations.
 #
 # The harness starts the chain of a run itself: line-service, then
 # feed-simulator on a scenario of its own, then wallet-service, then

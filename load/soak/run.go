@@ -236,8 +236,17 @@ const withoutSiteNote = "The site did not run (SITE=off); its budgets were not j
 // runs first, so a soak must still set every site budget.
 func profileOf(cfg config) (profile, error) {
 	p, err := loadProfile(cfg.BudgetsPath, cfg.Profile)
-	if err != nil || !cfg.WithoutSite {
+	if err != nil {
 		return p, err
+	}
+	// The site runs with the bets unless SITE=off. Under soak-ci it would
+	// compete for CPU with a chain whose budgets were measured without it,
+	// and none of its own budgets would be judged.
+	if p.Name == soakCIProfile && !cfg.WithoutSite {
+		return profile{}, fmt.Errorf("profile %s has no site budgets, yet the site runs with the bets: run it with SITE=off", p.Name)
+	}
+	if !cfg.WithoutSite {
+		return p, nil
 	}
 	if p.EndToEnd || p.Demo {
 		return profile{}, fmt.Errorf("profile %s runs the end-to-end tests or the demo, which need the site; SITE=off leaves it out", p.Name)

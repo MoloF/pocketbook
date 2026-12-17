@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -75,10 +77,10 @@ func writeBudgets(t *testing.T, content string) string {
 	return path
 }
 
-// The budgets file shipped next to the scenario must hold both profiles
+// The budgets file shipped next to the scenario must hold the profiles
 // `make load` runs.
 func TestShippedProfilesLoad(t *testing.T) {
-	for _, name := range []string{"smoke", "soak"} {
+	for _, name := range []string{"smoke", "soak", "soak-ci"} {
 		t.Run(name, func(t *testing.T) {
 			p, err := loadProfile("../healthz.budgets.json", name)
 			if err != nil {
@@ -568,6 +570,115 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 				t.Fatalf("loadProfile error = %q, want it to contain %q", err, want)
 			}
 		})
+	}
+}
+
+// soakCIRates holds the five rates of soak-ci: the soak's, with no site
+// pages.
+const soakCIRates = `"rate": 100, "bet_rate": 50, "read_rate": 20, "feed_rate": 100, "player_rate": 1`
+
+// soak-ci runs without the site, so it may leave out the site budgets and
+// nothing else.
+func TestSoakCIWithoutOneBudgetIsRefused(t *testing.T) {
+	var limits map[string]float64
+	if err := json.Unmarshal([]byte(allBudgets), &limits); err != nil {
+		t.Fatal(err)
+	}
+	for _, budget := range (budgets{}).ofSite() {
+		delete(limits, budget.name)
+	}
+	if len(limits) != 108 {
+		t.Fatalf("%d budgets besides the site's, want 108", len(limits))
+	}
+	// soakCIWithout writes a budgets file whose soak-ci sets every budget
+	// except the site's and the one named.
+	soakCIWithout := func(t *testing.T, missing string) string {
+		t.Helper()
+		kept := maps.Clone(limits)
+		delete(kept, missing)
+		set, err := json.Marshal(kept)
+		if err != nil {
+			t.Fatalf("encode the budgets: %v", err)
+		}
+		return writeBudgets(t, `{"soak-ci": {`+soakCIRates+`, "duration": "5m", "budgets": `+string(set)+`}}`)
+	}
+
+	if _, err := loadProfile(soakCIWithout(t, ""), soakCIProfile); err != nil {
+		t.Fatalf("soak-ci with every budget but the site's: %v", err)
+	}
+	for _, missing := range slices.Sorted(maps.Keys(limits)) {
+		t.Run(missing, func(t *testing.T) {
+			_, err := loadProfile(soakCIWithout(t, missing), soakCIProfile)
+			want := "budget " + missing + " is not set: soak-ci checks every budget but the site's"
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("loadProfile error = %v, want it to contain %q", err, want)
+			}
+		})
+	}
+}
+
+// soak-ci is the soak with latency budgets measured on CI: the same load
+// without the site, every other budget equal to the soak's, and no latency
+// budget below the soak's, which the laptop keeps.
+func TestSoakCIDiffersFromSoakOnlyInLatency(t *testing.T) {
+	soak, err := loadProfile("../healthz.budgets.json", soakProfile)
+	if err != nil {
+		t.Fatalf("soak: %v", err)
+	}
+	ci, err := loadProfile("../healthz.budgets.json", soakCIProfile)
+	if err != nil {
+		t.Fatalf("soak-ci: %v", err)
+	}
+
+	load := func(p profile) profile {
+		p.Name, p.Budgets = "", budgets{}
+		return p
+	}
+	if got, want := load(ci), load(soak.withoutSite()); got != want {
+		t.Errorf("the load of soak-ci is %+v, want the soak's without the site, %+v", got, want)
+	}
+
+	// The names are listed here rather than taken from the code, so a
+	// budget added later stays held to the soak's value.
+	latency := []string{
+		"latency_p50_ms", "latency_p95_ms", "latency_p99_ms", "latency_worst_ms",
+		"bet_latency_p50_ms", "bet_latency_p95_ms", "bet_latency_p99_ms", "bet_latency_worst_ms",
+		"event_latency_p50_ms", "event_latency_p99_ms",
+		"line_latency_p50_ms", "line_latency_p99_ms",
+		"realtime_delta_latency_p50_ms", "realtime_delta_latency_p99_ms", "realtime_event_latency_p99_ms",
+		"settlement_latency_p50_ms", "settlement_latency_p99_ms",
+		"player_latency_p99_ms", "signin_latency_p99_ms",
+	}
+	isSiteBudget := make(map[string]bool)
+	for _, budget := range (budgets{}).ofSite() {
+		isSiteBudget[budget.name] = true
+	}
+	soakValue := make(map[string]*float64)
+	for _, budget := range soak.Budgets.named() {
+		soakValue[budget.name] = budget.value
+	}
+	for _, name := range latency {
+		if _, known := soakValue[name]; !known {
+			t.Errorf("%s is no budget", name)
+		}
+	}
+
+	for _, budget := range ci.Budgets.named() {
+		want := soakValue[budget.name]
+		switch {
+		case isSiteBudget[budget.name]:
+			if budget.value != nil {
+				t.Errorf("soak-ci sets %s: CI runs it without the site", budget.name)
+			}
+		case budget.value == nil:
+			t.Errorf("soak-ci does not set %s", budget.name)
+		case slices.Contains(latency, budget.name):
+			if *budget.value < *want {
+				t.Errorf("soak-ci holds %s to %v, under the soak's %v", budget.name, *budget.value, *want)
+			}
+		case *budget.value != *want:
+			t.Errorf("soak-ci holds %s to %v, want the soak's %v: only the latency budgets follow CI", budget.name, *budget.value, *want)
+		}
 	}
 }
 

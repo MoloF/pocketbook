@@ -351,6 +351,23 @@ func TestProfileWithoutSite(t *testing.T) {
 	}
 }
 
+// The site runs with the bets unless SITE=off, and soak-ci has no site
+// budgets: without the flag the site would run unjudged beside a chain whose
+// budgets were measured without it.
+func TestSoakCIRunsOnlyWithoutTheSite(t *testing.T) {
+	_, err := profileOf(config{BudgetsPath: "../healthz.budgets.json", Profile: soakCIProfile})
+	if err == nil || !strings.Contains(err.Error(), "run it with SITE=off") {
+		t.Errorf("soak-ci with the site: error %v, want a refusal that names SITE=off", err)
+	}
+	p, err := profileOf(config{BudgetsPath: "../healthz.budgets.json", Profile: soakCIProfile, WithoutSite: true})
+	if err != nil {
+		t.Fatalf("soak-ci without the site: %v", err)
+	}
+	if p.SiteRate != 0 {
+		t.Errorf("soak-ci asks for %d site pages a second, want none", p.SiteRate)
+	}
+}
+
 func TestReportSaysTheSiteDidNotRun(t *testing.T) {
 	md := report{Profile: "soak", Host: thisHost(), Notes: []string{withoutSiteNote}}.markdown()
 	if !strings.Contains(md, "The site did not run (SITE=off)") {

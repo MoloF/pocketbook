@@ -17,7 +17,14 @@ import (
 // that is.
 const minGrowthRun = 5 * time.Minute
 
-const soakProfile = "soak"
+// soakProfile is the laptop's soak, soakCIProfile the CI soak. CI runners of
+// the same size differ tenfold and more in chain latency, so soak-ci takes
+// its latency budgets from CI runs while the laptop keeps the strict ones.
+// CI runs it without the site, so it has no site budgets.
+const (
+	soakProfile   = "soak"
+	soakCIProfile = "soak-ci"
+)
 
 // maxBetRate is the highest rate of bets, reads, updates of the feed or
 // states of the players a profile may ask for: the harness hands the bets,
@@ -78,7 +85,8 @@ type profile struct {
 }
 
 // budgets are the limits of a run. A budget that is not set is not checked;
-// the soak profile must set every one of them.
+// the soak profile must set every one of them, and soak-ci all but the
+// site's.
 //
 // The first eleven are about the requests and about the process of the
 // service. The next three are about what the service says of its ledger and
@@ -783,12 +791,19 @@ func (p profile) validate() error {
 		return fmt.Errorf("duration is %s, want a positive one", time.Duration(p.Duration))
 	}
 
+	isSiteBudget := make(map[string]bool)
+	for _, budget := range p.Budgets.ofSite() {
+		isSiteBudget[budget.name] = true
+	}
 	set := 0
 	for _, budget := range p.Budgets.named() {
 		switch {
 		case budget.value == nil:
-			if p.Name == soakProfile {
+			switch {
+			case p.Name == soakProfile:
 				return fmt.Errorf("budget %s is not set: a soak checks every budget", budget.name)
+			case p.Name == soakCIProfile && !isSiteBudget[budget.name]:
+				return fmt.Errorf("budget %s is not set: soak-ci checks every budget but the site's", budget.name)
 			}
 		case *budget.value < 0:
 			return fmt.Errorf("budget %s is %v, want zero or more", budget.name, *budget.value)
