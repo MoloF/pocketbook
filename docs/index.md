@@ -269,6 +269,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100187](records/DEC/DEC-100187.md) Ключ живёт до окончательного ответа, текст честный · docs · accepted
 - [DEC-100188](records/DEC/DEC-100188.md) Вариант 3, «Сайт только на ноутбуке» — выбор владельца в чате 16.12.2026.… · docs · accepted
 - [DEC-100189](records/DEC/DEC-100189.md) Этап 12 целиком: семь PR 12a–12g, выдержка в этапе, пороги и стиль в CI, слои… · docs · accepted
+- [DEC-100190](records/DEC/DEC-100190.md) 1) Список маршрутов — файл internal/bff/testdata/routes.txt («МЕТОД /путь» на строку)… · docs · accepted
 
 ## Specs
 
