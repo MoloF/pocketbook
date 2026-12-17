@@ -5,6 +5,7 @@ import type { Route } from './+types/event';
 import { formatTime, stateOf } from '../format.ts';
 import { ru } from '../i18n/ru.ts';
 import { get, useLoad } from '../read.ts';
+import { useLinked } from '../scope.ts';
 import styles from '../backoffice.module.css';
 
 // A match of the line with its markets and selections, as BFF's catalog
@@ -14,6 +15,7 @@ export const meta = ({ params }: Route.MetaArgs) => [{ title: ru.title(`${ru.lin
 
 export default function Event() {
   const { id = '' } = useParams();
+  const linked = useLinked();
   const answer = useLoad(`/catalog/events/${id}`, (signal) => get<CatalogEvent>(`/catalog/events/${id}`, signal)).data;
   const event = answer?.status === 200 ? answer.body : null;
   const columns = ru.event.columns;
@@ -28,7 +30,7 @@ export default function Event() {
         <Notice kind="warning" palette="bo">
           {answer.status === 404 ? ru.event.notFound : ru.common.loadFailed}
         </Notice>
-        <Link to="/line" className={styles.cellLink}>
+        <Link to={linked('/line')} className={styles.cellLink}>
           {ru.event.back}
         </Link>
       </>
@@ -38,7 +40,7 @@ export default function Event() {
     <>
       <header className={styles.head}>
         <h1 className={styles.title}>{matchName(event)}</h1>
-        <Link to="/line" className={styles.cellLink}>
+        <Link to={linked('/line')} className={styles.cellLink}>
           {ru.event.back}
         </Link>
       </header>

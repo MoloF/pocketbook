@@ -71,6 +71,13 @@
   color: var(--bo-text);
 }
 
+/* Root's choice of a brand: the list, then the button that opens it. */
+.switch {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
 .main {
   display: flex;
   flex: 999 1 560px;

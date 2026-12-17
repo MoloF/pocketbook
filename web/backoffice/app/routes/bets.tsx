@@ -6,6 +6,7 @@ import { isUuid } from '../format.ts';
 import { ru } from '../i18n/ru.ts';
 import { periods, sinceOf } from '../period.ts';
 import { usePages } from '../read.ts';
+import { useLinked, useScoped } from '../scope.ts';
 import styles from '../backoffice.module.css';
 
 // The brand's bets, filtered by status and by when they were accepted. The
@@ -17,6 +18,7 @@ export const meta = () => [{ title: ru.title(ru.bets.title) }];
 const statuses = ['all', 'accepted', 'settled', 'voided'];
 
 export default function Bets() {
+  const scoped = useScoped();
   const [search, setSearch] = useSearchParams();
   const status = statuses.includes(search.get('status') ?? '') ? (search.get('status') as string) : 'all';
   const period = periods.includes(search.get('period') ?? '') ? (search.get('period') as string) : 'week';
@@ -32,7 +34,7 @@ export default function Bets() {
   if (since !== undefined) {
     query.set('from', since);
   }
-  const path = `/bets?${query}`;
+  const path = scoped(`/bets?${query}`);
   const pages = usePages(path, (token, signal) => readBetRows(token === '' ? path : `${path}&page_token=${encodeURIComponent(token)}`, signal));
 
   const choose = (name: string, value: string) => {
@@ -77,6 +79,7 @@ export default function Bets() {
 // a log.
 function FindBet() {
   const navigate = useNavigate();
+  const linked = useLinked();
   const [id, setId] = useState('');
   const [wrong, setWrong] = useState(false);
   const submit = (event: FormEvent) => {
@@ -84,7 +87,7 @@ function FindBet() {
     const trimmed = id.trim();
     setWrong(!isUuid(trimmed));
     if (isUuid(trimmed)) {
-      void navigate(`/bets/${trimmed.toLowerCase()}`);
+      void navigate(linked(`/bets/${trimmed.toLowerCase()}`));
     }
   };
   return (

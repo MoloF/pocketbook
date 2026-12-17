@@ -4,6 +4,7 @@ import { Link } from 'react-router';
 import { formatTime, maskPlayer, moneyOf } from '../format.ts';
 import { ru } from '../i18n/ru.ts';
 import { readPage, usePages } from '../read.ts';
+import { useLinked, useScoped } from '../scope.ts';
 import { bff, useStaff } from '../session.tsx';
 import styles from '../backoffice.module.css';
 
@@ -25,7 +26,8 @@ type PlayerSummary = {
 };
 
 export default function Players() {
-  const path = '/admin/players?page_size=20';
+  const scoped = useScoped();
+  const path = scoped('/admin/players?page_size=20');
   const pages = usePages(path, (token, signal) => readPage(path, token, (body: { players?: PlayerSummary[]; next_page_token?: string }) => body.players, signal));
   return (
     <>
@@ -55,13 +57,14 @@ export default function Players() {
 type Found = { kind: 'found'; player: PlayerSummary } | { kind: 'missing' } | { kind: 'bad' } | { kind: 'failed' };
 
 function Search() {
+  const scoped = useScoped();
   const [email, setEmail] = useState('');
   const [found, setFound] = useState<Found | null>(null);
   const [busy, setBusy] = useState(false);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setBusy(true);
-    const answer = await bff.request<{ player_id: string; player?: PlayerSummary }>('/admin/players/search', { method: 'POST', body: { email: email.trim() } });
+    const answer = await bff.request<{ player_id: string; player?: PlayerSummary }>(scoped('/admin/players/search'), { method: 'POST', body: { email: email.trim() } });
     setBusy(false);
     if (answer.status === 200 && answer.body !== null) {
       setFound({ kind: 'found', player: answer.body.player ?? { player_id: answer.body.player_id } });
@@ -85,16 +88,21 @@ function Search() {
   );
 }
 
+// PlayersTable lists players by their masks. Root, who works across
+// brands, sees the brand too.
 function PlayersTable({ players, caption }: { players: PlayerSummary[]; caption: string }) {
-  const { brand } = useStaff();
+  const { brand, role } = useStaff();
+  const linked = useLinked();
   const money = moneyOf(brand);
   const columns = ru.players.columns;
+  const brandColumn = role === 'root' ? [{ key: 'brand', label: columns.brand }] : [];
   return (
     <BoTable
       caption={caption}
       rowHeader="player"
       columns={[
         { key: 'player', label: columns.player },
+        ...brandColumn,
         { key: 'status', label: columns.status },
         { key: 'currency', label: columns.currency },
         { key: 'kyc', label: columns.kyc },
@@ -105,10 +113,11 @@ function PlayersTable({ players, caption }: { players: PlayerSummary[]; caption:
         key: player.player_id,
         cells: {
           player: (
-            <Link to={`/entries?player=${player.player_id}`} className={styles.cellLink}>
+            <Link to={linked(`/entries?player=${player.player_id}`)} className={styles.cellLink}>
               {player.masked_id ?? maskPlayer(player.player_id)}
             </Link>
           ),
+          brand: brand.name ?? brand.brand_id,
           status: ru.players.statuses[player.status ?? ''] ?? '',
           currency: player.currency ?? '',
           kyc: ru.players.kyc[player.kyc_status ?? ''] ?? '',

@@ -75,7 +75,7 @@ describe('the bet card', () => {
   function showCard(role: Role) {
     fakeBff({ [`/bets/${bet.bet_id}`]: { status: 200, body: { bet } }, '/entries': { status: 200, body: { operations } }, '/catalog/selections': { status: 200, body: {} } });
     const Stub = createRoutesStub([{ path: '/bets/:id', Component: BetCard }]);
-    const staff = { role, brand: { brand_id: 'b', locale: 'en-IE', currencies: [{ currency: 'EUR', decimals: 2 }] }, setBrand: () => {}, signOut: async () => true };
+    const staff = { role, brand: { brand_id: 'b', locale: 'en-IE', currencies: [{ currency: 'EUR', decimals: 2 }] }, brandChanged: () => {}, signOut: async () => true };
     render(
       <StaffProvider value={staff}>
         <Stub initialEntries={[`/bets/${bet.bet_id}`]} />
@@ -134,7 +134,7 @@ function showScreen(path: string, Component: () => ReactNode) {
   const Stub = createRoutesStub([{ path: path.split('?')[0], Component }]);
   const brand = { brand_id: 'b', locale: 'en-IE', currencies: [{ currency: 'EUR', decimals: 2 }] };
   render(
-    <StaffProvider value={{ role: 'support', brand, setBrand: () => {}, signOut: async () => true }}>
+    <StaffProvider value={{ role: 'support', brand, brandChanged: () => {}, signOut: async () => true }}>
       <Stub initialEntries={[path]} />
     </StaffProvider>,
   );
@@ -232,7 +232,7 @@ describe('the brand settings', () => {
     });
     const Stub = createRoutesStub([{ path: '/brand', Component: BrandSettings }]);
     render(
-      <StaffProvider value={{ role, brand, setBrand: () => {}, signOut: async () => true }}>
+      <StaffProvider value={{ role, brand, brandChanged: () => {}, signOut: async () => true }}>
         <Stub initialEntries={['/brand']} />
       </StaffProvider>,
     );
@@ -380,7 +380,7 @@ describe('the card after an action', () => {
     const observer = new MutationObserver(() => seen.push(document.body.textContent ?? ''));
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
     const Stub = createRoutesStub([{ path: '/bets/:id', Component: BetCard }]);
-    const staff = { role: 'finance' as const, brand: { brand_id: 'b', locale: 'en-IE', currencies: [{ currency: 'EUR', decimals: 2 }] }, setBrand: () => {}, signOut: async () => true };
+    const staff = { role: 'finance' as const, brand: { brand_id: 'b', locale: 'en-IE', currencies: [{ currency: 'EUR', decimals: 2 }] }, brandChanged: () => {}, signOut: async () => true };
     render(
       <StaffProvider value={staff}>
         <Stub initialEntries={[`/bets/${id}`]} />
@@ -400,7 +400,7 @@ describe('the card after an action', () => {
     const back = { operation_id: 'o3', kind: 'void', created_at: '2026-12-16T14:09:00Z', currency: 'EUR', entries: [{ account: 'cash', amount: '-15' }] };
     fakeBff({ [`/bets/${id}`]: { status: 200, body: { bet: voided } }, '/entries': { status: 200, body: { operations: [back, { ...win, manual: false, result_version: '1' }, hold] } }, '/catalog/selections': { status: 200, body: {} } });
     const Stub = createRoutesStub([{ path: '/bets/:id', Component: BetCard }]);
-    const staff = { role: 'support' as const, brand: { brand_id: 'b', locale: 'en-IE', currencies: [{ currency: 'EUR', decimals: 2 }] }, setBrand: () => {}, signOut: async () => true };
+    const staff = { role: 'support' as const, brand: { brand_id: 'b', locale: 'en-IE', currencies: [{ currency: 'EUR', decimals: 2 }] }, brandChanged: () => {}, signOut: async () => true };
     render(
       <StaffProvider value={staff}>
         <Stub initialEntries={[`/bets/${id}`]} />
@@ -434,7 +434,7 @@ describe('a card read while its bet is settled', () => {
       return new Response('{}', { status: 200 });
     });
     const Stub = createRoutesStub([{ path: '/bets/:id', Component: BetCard }]);
-    const staff = { role: 'support' as const, brand: { brand_id: 'b', locale: 'en-IE', currencies: [{ currency: 'EUR', decimals: 2 }] }, setBrand: () => {}, signOut: async () => true };
+    const staff = { role: 'support' as const, brand: { brand_id: 'b', locale: 'en-IE', currencies: [{ currency: 'EUR', decimals: 2 }] }, brandChanged: () => {}, signOut: async () => true };
     render(
       <StaffProvider value={staff}>
         <Stub initialEntries={[`/bets/${id}`]} />

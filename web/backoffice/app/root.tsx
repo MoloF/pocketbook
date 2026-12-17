@@ -6,6 +6,7 @@ import { BoButton } from '@pocketbook/ui/components';
 import type { ReactNode } from 'react';
 import { Links, Meta, Outlet, Scripts, ScrollRestoration } from 'react-router';
 import { ru } from './i18n/ru.ts';
+import { RootSession } from './root-session.tsx';
 import { StaffProvider, useSession, type SessionState } from './session.tsx';
 import { Shell } from './shell.tsx';
 import styles from './backoffice.module.css';
@@ -36,13 +37,21 @@ export function Layout({ children }: { children: ReactNode }) {
 export default function App() {
   const { state, retry, signOut, setBrand } = useSession();
   if (state.kind === 'staff') {
+    const brand = (
+      <p>
+        {ru.scope.brand}: <strong>{state.brand.name ?? state.brand.brand_id}</strong>
+      </p>
+    );
     return (
-      <StaffProvider value={{ role: state.role, brand: state.brand, setBrand, signOut }}>
-        <Shell>
+      <StaffProvider value={{ role: state.role, brand: state.brand, brandChanged: setBrand, signOut }}>
+        <Shell role={state.role} brand={brand} signOut={signOut}>
           <Outlet />
         </Shell>
       </StaffProvider>
     );
+  }
+  if (state.kind === 'root') {
+    return <RootSession signOut={signOut} />;
   }
   if (state.kind === 'loading') {
     return <HydrateFallback />;
@@ -63,7 +72,7 @@ export function HydrateFallback() {
 // Gate stands before the back-office for anyone without a staff session.
 // Signing in is a full navigation: BFF answers it with a redirect to the
 // realm, which comes back to /api/staff/callback.
-function Gate({ state, retry, signOut }: { state: Exclude<SessionState, { kind: 'staff' } | { kind: 'loading' }>; retry: () => void; signOut: () => Promise<boolean> }) {
+function Gate({ state, retry, signOut }: { state: Exclude<SessionState, { kind: 'staff' } | { kind: 'root' } | { kind: 'loading' }>; retry: () => void; signOut: () => Promise<boolean> }) {
   return (
     <main className={styles.gate}>
       <div className={styles.card}>

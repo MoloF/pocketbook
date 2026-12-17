@@ -4,6 +4,7 @@ import { Link } from 'react-router';
 import { formatTime, stateOf } from '../format.ts';
 import { ru } from '../i18n/ru.ts';
 import { get, useLoad } from '../read.ts';
+import { useLinked } from '../scope.ts';
 import styles from '../backoffice.module.css';
 
 // The line: BFF's catalog, read only. The feed runs the line; suspending a
@@ -13,6 +14,7 @@ import styles from '../backoffice.module.css';
 export const meta = () => [{ title: ru.title(ru.line.title) }];
 
 export default function Line() {
+  const linked = useLinked();
   const answer = useLoad('/catalog/events', (signal) => get<{ events?: CatalogEvent[] }>('/catalog/events', signal)).data;
   const events = answer?.status === 200 ? (answer.body?.events ?? []).filter((event) => event.home_team !== undefined) : null;
   const columns = ru.line.columns;
@@ -50,7 +52,7 @@ export default function Line() {
                 sport: sportName(event.sport),
                 league: event.league ?? '',
                 match: (
-                  <Link to={`/line/${event.event_id}`} className={styles.cellLink}>
+                  <Link to={linked(`/line/${event.event_id}`)} className={styles.cellLink}>
                     {matchName(event)}
                   </Link>
                 ),

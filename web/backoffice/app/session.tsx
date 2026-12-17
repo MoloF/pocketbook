@@ -15,10 +15,11 @@ export const bff = createClient(undefined, {
   refused: () => refusedListeners.forEach((listener) => listener()),
 });
 
-export type Role = 'support' | 'finance' | 'admin';
+// root is the staff of every brand: it picks the brand on screen.
+export type Role = 'root' | 'admin' | 'finance' | 'support';
 
 // The strongest role first, as BFF ranks them.
-const ranked: Role[] = ['admin', 'finance', 'support'];
+const ranked: Role[] = ['root', 'admin', 'finance', 'support'];
 
 export function staffRole(roles: string[]): Role | undefined {
   return ranked.find((role) => roles.includes(role));
@@ -29,17 +30,26 @@ export function staffRole(roles: string[]): Role | undefined {
 export const may = {
   settle: (role: Role) => role !== 'support',
   void: (role: Role) => role !== 'support',
-  editBrand: (role: Role) => role === 'admin',
+  editBrand: (role: Role) => role === 'admin' || role === 'root',
 };
 
 export type Staff = {
   role: Role;
   brand: Brand;
-  setBrand: (brand: Brand) => void;
+  // brandChanged tells the session the brand's settings were saved or read
+  // again: the staff's session keeps them, root's reads them anew.
+  brandChanged: (brand: Brand) => void;
   signOut: () => Promise<boolean>;
 };
 
-export type SessionState = { kind: 'loading' } | { kind: 'signed-out' } | { kind: 'not-staff' } | { kind: 'failed' } | { kind: 'staff'; role: Role; brand: Brand };
+export type SessionState =
+  | { kind: 'loading' }
+  | { kind: 'signed-out' }
+  | { kind: 'not-staff' }
+  | { kind: 'failed' }
+  | { kind: 'staff'; role: Role; brand: Brand }
+  // Root's token has no brand: the brand comes from the address.
+  | { kind: 'root' };
 
 const SessionContext = createContext<Staff | null>(null);
 
@@ -104,6 +114,10 @@ export function useSession(): Session {
       const role = staffRole(session.body.roles ?? []);
       if (role === undefined) {
         setState({ kind: 'not-staff' });
+        return;
+      }
+      if (role === 'root') {
+        setState({ kind: 'root' });
         return;
       }
       // Without its settings the brand still has an id; money then takes

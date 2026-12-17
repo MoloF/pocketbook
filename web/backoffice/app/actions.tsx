@@ -8,6 +8,7 @@ import { mulTrunc } from '@pocketbook/ui/money';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { shortBet } from './format.ts';
 import { ru } from './i18n/ru.ts';
+import { useScoped } from './scope.ts';
 import { bff } from './session.tsx';
 import styles from './backoffice.module.css';
 
@@ -70,6 +71,7 @@ export function BetActions({
   money: (amount: string) => string;
   onDone: (result: ActionResult) => void;
 }) {
+  const scoped = useScoped();
   const [asking, setAsking] = useState<'settle' | 'void' | null>(null);
   const [outcome, setOutcome] = useState<Outcome>('win');
   const [busy, setBusy] = useState(false);
@@ -79,7 +81,7 @@ export function BetActions({
 
   const act = async (path: string, body: unknown, done: string) => {
     setBusy(true);
-    const answer = await bff.request<{ code?: string }>(path, { method: 'POST', body });
+    const answer = await bff.request<{ code?: string }>(scoped(path), { method: 'POST', body });
     setBusy(false);
     setAsking(null);
     onDone(resultOf(answer.status, answer.body?.code, done));
