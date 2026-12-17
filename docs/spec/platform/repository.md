@@ -1,6 +1,6 @@
 ---
 id: MEC-REPOSITORY
-rev: 15
+rev: 16
 class: canon
 tier: 2
 title: "Репозиторий"
@@ -27,7 +27,9 @@ pocketbook/
   internal/<service>/{grpcapi,httpapi,events}/   # transport, where requests or events come in: to a scenario's command, an error to a code
   internal/<service>/migrations/              # the service's own SQL migrations: one directory and one goose history; a shared package has a history of its own
   internal/<service>/sqlc.yaml                # sqlc: one configuration per service; the generated query code is not in git
-  internal/wallet/{betting,ledger}/           # two modules, one transaction; ledger never imports betting
+  internal/wallet/betting/                    # the bet domain
+  internal/wallet/ledger/                     # the money module: its own SQL in the caller's transaction; imports neither betting nor store
+  internal/wallet/{app,store,grpcapi,events}/ # scenarios Wallet, Settler, Players; the bets' queries (sqlc store/betdb); gRPC and Kafka transport
   pkg/{money,outbox,inbox,idem,latch,kafkax,obs,pii,standtest,ticket}/
   pkg/{svc,pgpool,grpcx,pgcheck,pagetoken}/   # process plumbing written once (MEC-PACKAGES)
   pkg/<package>/{migrations/,sqlc.yaml}       # a shared package that owns tables: its own goose history and sqlc configuration
@@ -43,7 +45,7 @@ pocketbook/
   docs/{spec,features,adr,records,runbooks}/   # the spec is Russian, ADRs and runbooks English
 ```
 
-Слои сервиса — ADR-100025. Пакет появляется там, где есть что разделять: домен и сценарии — у каждого сервиса, `store/` — где есть база, транспорт — где приходят запросы или события. Зависимости идут в одну сторону, транспорт → `app/` → домен и `store/`; обе границы держит depguard с фикстурами, как только у сервиса появляются эти пакеты (PRA-ENG-BOUNDARIES). Сервисы получают раскладку по частям этапа 12 (RM-100002): пока часть не дошла до сервиса, его код лежит, как прежде: плоский пакет, у wallet-service — `app`, `betting` и `ledger`. `cmd/` — программы, которые запускают; `tools/` — программы, которые запускает `make`: проверка стиля и счёт тестов.
+Слои сервиса — ADR-100025. Пакет появляется там, где есть что разделять: домен и сценарии — у каждого сервиса, `store/` — где есть база, транспорт — где приходят запросы или события. Зависимости идут в одну сторону, транспорт → `app/` → домен и `store/`; обе границы держит depguard с фикстурами, как только у сервиса появляются эти пакеты (PRA-ENG-BOUNDARIES). Сервисы получают раскладку по частям этапа 12 (RM-100002): wallet-service разложен по слоям в части 12c, а код остальных, пока часть не дошла до сервиса, лежит, как прежде, плоским пакетом. `cmd/` — программы, которые запускают; `tools/` — программы, которые запускает `make`: проверка стиля и счёт тестов.
 
 Миграции самого сервиса лежат в его каталоге; каталога `migrations/` верхнего уровня нет. У wallet-service две схемы, `wallet` и `bet`: их миграции лежат в одной папке и применяются одной историей. У остальных сервисов с базой по одной схеме. Миграции общего пакета (outbox, inbox) лежат в самом пакете: команда миграций применяет их в схему сервиса отдельной историей, со своей таблицей версий на пакет (MEC-PACKAGES).
 
