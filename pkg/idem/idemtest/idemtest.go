@@ -1,10 +1,9 @@
-// Package idemtest is the contract of package idem written as tests. A
-// service that uses the keys runs it against its own database: the one built
-// by its whole history of migrations, under its own role. What passes here
-// is then known to hold in the schema of that service and not only in the
-// one the package was written against.
+// Package idemtest is package idem's contract as a test set. A service runs
+// it on its own database, built by its full migration history under its own
+// role, so the contract is known to hold in that schema too. Only tests
+// import it.
 //
-// Only tests import it.
+// Test plumbing (MEC-PACKAGES, MEC-IDEMPOTENCY).
 package idemtest
 
 import (

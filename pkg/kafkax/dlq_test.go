@@ -12,13 +12,13 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
-// deadLetterRecord is a message of a dead-letter topic as the consumer writes
-// it: the message it came as, with the headers of the way in.
+// deadLetterRecord is a dead-letter message as the consumer writes it: the
+// message as it came, with the headers it got on the way in.
 func deadLetterRecord(t *testing.T, topic string, partition int32, i item, reason, group string, from int64) *kgo.Record {
 	t.Helper()
 	record := eventRecord(t, topic+DLQSuffix, partition, i)
 	record.Headers = append(record.Headers,
-		kgo.RecordHeader{Key: HeaderTraceParent, Value: []byte("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")},
+		kgo.RecordHeader{Key: HeaderTraceParent, Value: []byte(sentTrace)},
 		kgo.RecordHeader{Key: HeaderDLQReason, Value: []byte(reason)},
 		kgo.RecordHeader{Key: HeaderDLQGroup, Value: []byte(group)},
 		kgo.RecordHeader{Key: HeaderDLQPartition, Value: []byte("0")},
@@ -27,8 +27,8 @@ func deadLetterRecord(t *testing.T, topic string, partition int32, i item, reaso
 	return record
 }
 
-// dlqTopics creates a topic of the test and its dead-letter topic, two
-// partitions each, and writes the dead letters.
+// dlqTopics creates a test topic and its dead-letter topic, two partitions
+// each, and writes the dead letters.
 func dlqTopics(ctx context.Context, t *testing.T, settings map[string]string, letters ...*kgo.Record) string {
 	t.Helper()
 	topic := theStand.NewTopicWith(ctx, t, 2, settings)
@@ -42,9 +42,8 @@ func dlqTopics(ctx context.Context, t *testing.T, settings map[string]string, le
 	return topic
 }
 
-// The list of a dead-letter topic: every message, partition after
-// partition, with where it lies and what its headers say, and without its
-// body.
+// A dead-letter topic's list: every message, partition after partition, with
+// its place and headers and without its body.
 func TestListDeadLetters(t *testing.T) {
 	ctx := testContext(t)
 	letters := []*kgo.Record{
@@ -88,9 +87,9 @@ func TestListDeadLetters(t *testing.T) {
 }
 
 // Replay sends a dead letter back to its topic under its key, with its value
-// and the headers it came with; the headers of the dead-letter topic are
-// taken off and the place it was taken from is added.
-func TestReplaySendsTheMessageBackAsItCame(t *testing.T) {
+// and the headers it came with; the dead-letter headers are taken off and
+// the place it was taken from is added.
+func TestReplay(t *testing.T) {
 	ctx := testContext(t)
 	tests := []struct {
 		name      string
@@ -129,33 +128,8 @@ func TestReplaySendsTheMessageBackAsItCame(t *testing.T) {
 			if got := recordsIn(ctx, t, topic); got != int64(len(tt.want)) {
 				t.Errorf("the topic holds %d messages, want %d", got, len(tt.want))
 			}
-			var replayed []item
-			for _, record := range records {
-				var i item
-				if err := decode(record.Value, &i); err != nil {
-					t.Fatalf("the value of a replayed message does not decode: %v", err)
-				}
-				replayed = append(replayed, i)
-				from, wanted := tt.want[i]
-				if !wanted {
-					t.Errorf("%s was replayed, want %v", i, tt.want)
-					continue
-				}
-				if string(record.Key) != i.key {
-					t.Errorf("%s: key %q, want %q", i, record.Key, i.key)
-				}
-				wantHeaders := []kgo.RecordHeader{
-					{Key: HeaderEventType, Value: []byte(stringEvent)},
-					{Key: HeaderTraceParent, Value: []byte("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")},
-					{Key: HeaderDLQReplayedFrom, Value: []byte(topic + DLQSuffix + from)},
-				}
-				if !slices.EqualFunc(record.Headers, wantHeaders, func(a, b kgo.RecordHeader) bool {
-					return a.Key == b.Key && string(a.Value) == string(b.Value)
-				}) {
-					t.Errorf("%s: headers %v, want %v", i, record.Headers, wantHeaders)
-				}
-			}
-			// The messages of a key come back in their order.
+			replayed := checkReplayed(t, records, tt.want, topic+DLQSuffix)
+			// A key's messages come back in their order.
 			if i1, i2 := slices.Index(replayed, item{"player-1", 1}), slices.Index(replayed, item{"player-1", 2}); i1 >= 0 && i2 >= 0 && i1 > i2 {
 				t.Errorf("the messages of player-1 came back in the order %v", replayed)
 			}
@@ -168,8 +142,41 @@ func TestReplaySendsTheMessageBackAsItCame(t *testing.T) {
 	}
 }
 
+// checkReplayed checks every replayed record against want, the items to
+// come back and where from, and returns the items in the order read.
+func checkReplayed(t *testing.T, records []*kgo.Record, want map[item]string, dlqTopic string) []item {
+	t.Helper()
+	var replayed []item
+	for _, record := range records {
+		var i item
+		if err := decode(record.Value, &i); err != nil {
+			t.Fatalf("the value of a replayed message does not decode: %v", err)
+		}
+		replayed = append(replayed, i)
+		from, wanted := want[i]
+		if !wanted {
+			t.Errorf("%s was replayed, want %v", i, want)
+			continue
+		}
+		if string(record.Key) != i.key {
+			t.Errorf("%s: key %q, want %q", i, record.Key, i.key)
+		}
+		wantHeaders := []kgo.RecordHeader{
+			{Key: HeaderEventType, Value: []byte(stringEvent)},
+			{Key: HeaderTraceParent, Value: []byte(sentTrace)},
+			{Key: HeaderDLQReplayedFrom, Value: []byte(dlqTopic + from)},
+		}
+		if !slices.EqualFunc(record.Headers, wantHeaders, func(a, b kgo.RecordHeader) bool {
+			return a.Key == b.Key && string(a.Value) == string(b.Value)
+		}) {
+			t.Errorf("%s: headers %v, want %v", i, record.Headers, wantHeaders)
+		}
+	}
+	return replayed
+}
+
 // Replay sends nothing when it must not send everything it was asked to.
-func TestReplayRefuses(t *testing.T) {
+func TestReplay_refuses(t *testing.T) {
 	ctx := testContext(t)
 	keyless := deadLetterRecord(t, "", 1, item{"player-2", 1}, "no bet", "wallet-settlement", 1)
 	keyless.Key = nil
@@ -250,7 +257,7 @@ func TestReplayRefuses(t *testing.T) {
 // reads it: the broker returns the first batch of a partition whole, however
 // large. The bounds limit how much is fetched at once, never what can be
 // read.
-func TestConsumerReadsAMessageLargerThanItsFetch(t *testing.T) {
+func TestConsumer_messageOverFetch(t *testing.T) {
 	ctx := testContext(t)
 	topic := theStand.NewTopic(ctx, t, 1)
 	cfg := testConfig(t, topic)

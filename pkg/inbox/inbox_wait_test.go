@@ -6,26 +6,23 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/MoloF/pocketbook/pkg/inbox"
 )
 
-// waitTimeout is how long a test waits for one thing to happen.
+// waitTimeout bounds a single wait.
 const waitTimeout = 45 * time.Second
 
-// RM-0004 AC-03 at the moment the contract set leaves out: the copy of an event
-// arrives while its first delivery is still inside its transaction. That is
-// what a rebalance makes of a handler that is slow to return: the next
-// reader of the partition gets the same message while the first handler has
-// not ended yet.
-//
-// Record of the copy waits for that transaction and then follows it. If the
-// first delivery commits, the copy is dropped. If its handler fails and
-// rolls back, the copy is the event and is processed: dropped then, the
-// event would be lost, with nothing in the inbox to tell.
-func TestCopyWaitsForTheDeliveryInFlight(t *testing.T) {
+// The moment the contract set leaves out: an event's copy arrives while its
+// first delivery is still inside its transaction, as after a rebalance when
+// a slow handler has not returned yet. Record of the copy waits for that
+// transaction and follows it: after a commit the copy is dropped; after a
+// rollback the copy is the event and is processed, since dropping it would
+// lose the event with nothing in the inbox to tell.
+func TestRecord_waitsForDeliveryInFlight(t *testing.T) {
 	tests := []struct {
 		name string
 		// commit: the first delivery commits. False: its handler fails and
@@ -42,56 +39,16 @@ func TestCopyWaitsForTheDeliveryInFlight(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := testContext(t)
 			pool := newPool(t)
-			// What the handlers change: how many times an event was applied.
-			if _, err := pool.Exec(ctx, `
-				CREATE TABLE handler_state (applied int NOT NULL);
-				INSERT INTO handler_state (applied) VALUES (0)`); err != nil {
-				t.Fatal(err)
-			}
+			createHandlerState(ctx, t, pool)
 			in, err := inbox.New("settlement")
 			if err != nil {
 				t.Fatal(err)
 			}
 			eventID := uuid.Must(uuid.NewV7())
 
-			// The first delivery: the event recorded, its change made, the
-			// transaction still open.
-			first, err := pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = first.Rollback(ctx) }()
-			if isNew, err := in.Record(ctx, first, eventID); err != nil || !isNew {
-				t.Fatalf("Record of the first delivery = %v, %v; want true, nil", isNew, err)
-			}
-			if _, err := first.Exec(ctx, `UPDATE handler_state SET applied = applied + 1`); err != nil {
-				t.Fatal(err)
-			}
-
-			// The copy, in a transaction of its own, written as a handler is:
-			// the mark first, then the change.
-			type outcome struct {
-				isNew bool
-				err   error
-			}
-			copied := make(chan outcome, 1)
-			go func() {
-				copied <- func() outcome {
-					second, err := pool.Begin(ctx)
-					if err != nil {
-						return outcome{err: err}
-					}
-					defer func() { _ = second.Rollback(ctx) }()
-					isNew, err := in.Record(ctx, second, eventID)
-					if err != nil || !isNew {
-						return outcome{isNew: isNew, err: err}
-					}
-					if _, err := second.Exec(ctx, `UPDATE handler_state SET applied = applied + 1`); err != nil {
-						return outcome{isNew: true, err: err}
-					}
-					return outcome{isNew: true, err: second.Commit(ctx)}
-				}()
-			}()
+			first := deliverFirst(ctx, t, pool, in, eventID)
+			copied := make(chan delivery, 1)
+			go func() { copied <- deliverCopy(ctx, pool, in, eventID) }()
 
 			// The database says when the copy waits for the first delivery.
 			waitForLockWaiter(ctx, t, pool)
@@ -101,16 +58,9 @@ func TestCopyWaitsForTheDeliveryInFlight(t *testing.T) {
 			default:
 			}
 
-			if tt.commit {
-				err = first.Commit(ctx)
-			} else {
-				err = first.Rollback(ctx)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			end(ctx, t, first, tt.commit)
 
-			var got outcome
+			var got delivery
 			select {
 			case got = <-copied:
 			case <-time.After(waitTimeout):
@@ -122,11 +72,7 @@ func TestCopyWaitsForTheDeliveryInFlight(t *testing.T) {
 
 			// Whichever of the two went through, the event was applied once
 			// and is recorded once.
-			var applied, marks int
-			if err := pool.QueryRow(ctx, `SELECT (SELECT applied FROM handler_state), (SELECT count(*) FROM inbox)`).Scan(&applied, &marks); err != nil {
-				t.Fatal(err)
-			}
-			if applied != 1 || marks != 1 {
+			if applied, marks := appliedAndRecorded(ctx, t, pool); applied != 1 || marks != 1 {
 				t.Errorf("the event was applied %d times and is recorded %d times, want 1 and 1", applied, marks)
 			}
 			if got := duplicates(t, in); got != tt.wantDuplicates {
@@ -136,9 +82,84 @@ func TestCopyWaitsForTheDeliveryInFlight(t *testing.T) {
 	}
 }
 
-// waitForLockWaiter returns once a session of the database of the test
-// waits for a lock. The database is the only one that knows; it is asked
-// often, until waitTimeout.
+// delivery is how a delivery's handler ended.
+type delivery struct {
+	isNew bool
+	err   error
+}
+
+// createHandlerState creates what the handlers change: how many times an
+// event was applied.
+func createHandlerState(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `
+		CREATE TABLE handler_state (applied int NOT NULL);
+		INSERT INTO handler_state (applied) VALUES (0)`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// deliverFirst records the event and applies it in a transaction it leaves
+// open; the test ends it.
+func deliverFirst(ctx context.Context, t *testing.T, pool *pgxpool.Pool, in *inbox.Inbox, eventID uuid.UUID) pgx.Tx {
+	t.Helper()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	if isNew, err := in.Record(ctx, tx, eventID); err != nil || !isNew {
+		t.Fatalf("Record of the first delivery = %v, %v; want true, nil", isNew, err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE handler_state SET applied = applied + 1`); err != nil {
+		t.Fatal(err)
+	}
+	return tx
+}
+
+// deliverCopy handles the event's copy in a transaction of its own, as a
+// handler does: the mark first, then the change.
+func deliverCopy(ctx context.Context, pool *pgxpool.Pool, in *inbox.Inbox, eventID uuid.UUID) delivery {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return delivery{err: err}
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	isNew, err := in.Record(ctx, tx, eventID)
+	if err != nil || !isNew {
+		return delivery{isNew: isNew, err: err}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE handler_state SET applied = applied + 1`); err != nil {
+		return delivery{isNew: true, err: err}
+	}
+	return delivery{isNew: true, err: tx.Commit(ctx)}
+}
+
+// end commits tx, or rolls it back as a failed handler would.
+func end(ctx context.Context, t *testing.T, tx pgx.Tx, commit bool) {
+	t.Helper()
+	finish := tx.Rollback
+	if commit {
+		finish = tx.Commit
+	}
+	if err := finish(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// appliedAndRecorded returns how many times the event was applied and how
+// many inbox rows record it.
+func appliedAndRecorded(ctx context.Context, t *testing.T, pool *pgxpool.Pool) (applied, marks int) {
+	t.Helper()
+	err := pool.QueryRow(ctx, `SELECT (SELECT applied FROM handler_state), (SELECT count(*) FROM inbox)`).Scan(&applied, &marks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return applied, marks
+}
+
+// waitForLockWaiter returns once a session of the test's database waits for
+// a lock: only the database knows. It polls until waitTimeout.
 func waitForLockWaiter(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	deadline := time.Now().Add(waitTimeout)
@@ -160,8 +181,7 @@ func waitForLockWaiter(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// duplicates returns inbox_duplicates_total of the inbox as a scrape would
-// read it.
+// duplicates returns the inbox's inbox_duplicates_total as a scrape reads it.
 func duplicates(t *testing.T, in *inbox.Inbox) float64 {
 	t.Helper()
 	registry := prometheus.NewRegistry()

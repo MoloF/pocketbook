@@ -7,7 +7,7 @@ import (
 	"github.com/MoloF/pocketbook/pkg/idem"
 )
 
-func TestHashOfTellsTheFieldsApart(t *testing.T) {
+func TestHashOf(t *testing.T) {
 	tests := []struct {
 		name string
 		a, b []string
@@ -28,7 +28,7 @@ func TestHashOfTellsTheFieldsApart(t *testing.T) {
 	}
 }
 
-func TestConfigValidate(t *testing.T) {
+func TestConfig(t *testing.T) {
 	tests := []struct {
 		name    string
 		cfg     idem.Config

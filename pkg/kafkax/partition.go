@@ -18,15 +18,15 @@ type topicPartition struct {
 }
 
 // partition is one partition this consumer holds: its workers, their
-// queues and the offsets of what they have processed.
+// queues and the offsets they have processed.
 type partition struct {
 	topic  string
 	number int32
 
 	// queues holds one queue per worker. Only take sends to them.
 	queues []chan *kgo.Record
-	// ctx is cancelled, by cancel, when the partition is given up: the
-	// attempts in flight are cut off and the workers return.
+	// ctx ends when the partition is given up: the attempts in flight are
+	// cut off and the workers return.
 	ctx     context.Context
 	cancel  context.CancelFunc
 	workers errgroup.Group
@@ -34,7 +34,7 @@ type partition struct {
 	// mu guards the fields below.
 	mu      sync.Mutex
 	offsets offsets
-	// highWatermark is the end of the partition as the last fetch saw it.
+	// highWatermark is the partition's end as the last fetch saw it.
 	highWatermark int64
 	// committed is the offset of the last commit that succeeded; -1 before
 	// the first one.
@@ -43,7 +43,7 @@ type partition struct {
 	paused bool
 }
 
-// workerOf returns the worker the messages of key go to, of n workers.
+// workerOf returns which of n workers the key's messages go to.
 func workerOf(key []byte, n int) int {
 	hash := fnv.New32a()
 	_, _ = hash.Write(key) // never fails
@@ -51,7 +51,7 @@ func workerOf(key []byte, n int) int {
 }
 
 // onAssigned is called by the client when the group gives this consumer
-// partitions, before the first record of any of them is handed out.
+// partitions, before any of their records is handed out.
 func (c *Consumer) onAssigned(_ context.Context, _ *kgo.Client, assigned map[string][]int32) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -69,7 +69,7 @@ func (c *Consumer) onAssigned(_ context.Context, _ *kgo.Client, assigned map[str
 	}
 }
 
-// startPartition starts the workers of a partition.
+// startPartition starts a partition's workers.
 func (c *Consumer) startPartition(topic string, number int32) *partition {
 	p := &partition{
 		topic:     topic,
@@ -77,8 +77,8 @@ func (c *Consumer) startPartition(topic string, number int32) *partition {
 		queues:    make([]chan *kgo.Record, c.cfg.Workers),
 		committed: -1,
 	}
-	// Not the context of Run: a worker stops for one reason only, its
-	// partition being given up, which is also how the consumer stops.
+	// Not Run's context: a worker stops only when its partition is given
+	// up, which is also how the consumer stops.
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 	for i := range p.queues {
 		queue := make(chan *kgo.Record, c.cfg.QueueSize)
@@ -91,8 +91,8 @@ func (c *Consumer) startPartition(topic string, number int32) *partition {
 	return p
 }
 
-// work is one worker: it processes the records of its queue one after
-// another until the partition is given up.
+// work is one worker: it processes its queue's records in turn until the
+// partition is given up.
 func (c *Consumer) work(p *partition, queue <-chan *kgo.Record) {
 	for {
 		select {
@@ -110,8 +110,8 @@ func (c *Consumer) work(p *partition, queue <-chan *kgo.Record) {
 	}
 }
 
-// finish notes a processed record and lets the partition be read again if
-// its queues have emptied enough.
+// finish notes a processed record and resumes the partition once its
+// queues have emptied enough.
 func (c *Consumer) finish(p *partition, record *kgo.Record) {
 	p.mu.Lock()
 	p.offsets.finish(record.Offset)
@@ -130,14 +130,13 @@ func (c *Consumer) finish(p *partition, record *kgo.Record) {
 	}
 }
 
-// pause stops the reading of the partition: queue, the one a record has
-// just gone to, is full. Until the workers have caught up the client hands
-// out no record of the partition; the other partitions are read as before.
+// pause stops fetching the partition because queue, the one a record has
+// just gone to, is full. The other partitions are read as before.
 func (c *Consumer) pause(p *partition, queue chan *kgo.Record) {
 	p.mu.Lock()
-	// Looked at again under the lock: the worker may have taken a record
-	// from the queue since, and then nothing would ever resume the
-	// partition if it were paused now with all its queues empty.
+	// Checked again under the lock: the worker may have taken a record
+	// since, and a partition paused with all its queues empty would never
+	// be resumed.
 	if p.paused || len(queue) < cap(queue) {
 		p.mu.Unlock()
 		return
@@ -149,11 +148,10 @@ func (c *Consumer) pause(p *partition, queue chan *kgo.Record) {
 	signal(c.cfg.Signals.Paused, p)
 }
 
-// hasRoom tells whether the partition may be read again: every queue is at
-// most half full. Reading is not resumed the moment a full queue gets one
-// free place: the client fetches a batch each time it resumes, and a
-// partition that hovered around a full queue would have it fetch a batch
-// per record.
+// hasRoom tells whether the partition may be fetched again: every queue is
+// at most half full. The client fetches a batch at every resume, so resuming
+// at a full queue's first free place would have a partition that hovers
+// there fetch a batch per record.
 func (p *partition) hasRoom() bool {
 	for _, queue := range p.queues {
 		if len(queue) > cap(queue)/2 {
@@ -163,11 +161,10 @@ func (p *partition) hasRoom() bool {
 	return true
 }
 
-// onRevoked is called by the client when partitions are taken away from this
-// consumer: in a rebalance, when the group is lost, and for all of them
-// when the consumer leaves the group. The client fetches no record of them
-// any more. It gives them to another consumer only after this function has
-// returned.
+// onRevoked is called by the client when partitions are taken away: in a
+// rebalance, when the group is lost, and for all of them when the consumer
+// leaves. The client fetches none of their records any more and hands them
+// on only after this returns.
 func (c *Consumer) onRevoked(ctx context.Context, client *kgo.Client, revoked map[string][]int32) {
 	var released []*partition
 	c.mu.Lock()
@@ -219,53 +216,31 @@ func (c *Consumer) onRevoked(ctx context.Context, client *kgo.Client, revoked ma
 	}
 }
 
-// commit commits, for each of the partitions, the offset of its first record
-// that is not processed yet. A partition with nothing new since its last
-// commit is left out. The caller holds commitMu.
+// commit commits, for each partition with something new since its last
+// commit, the offset of its first unprocessed record. The caller holds
+// commitMu.
 //
-// A commit that fails is not repeated here: the periodic commit tries again
-// with the next tick, and after the last commit of a partition the next
-// reader starts from the commit before it and gets some messages again.
+// A failed commit is not repeated here: the periodic commit tries again at
+// the next tick, and after a partition's last commit the next reader starts
+// from the commit before it and gets some messages again.
 func (c *Consumer) commit(ctx context.Context, client *kgo.Client, partitions []*partition) {
-	toCommit := map[string]map[int32]kgo.EpochOffset{}
-	for _, p := range partitions {
-		p.mu.Lock()
-		if p.offsets.hasCommittable && p.offsets.committable > p.committed {
-			if toCommit[p.topic] == nil {
-				toCommit[p.topic] = map[int32]kgo.EpochOffset{}
-			}
-			toCommit[p.topic][p.number] = kgo.EpochOffset{Epoch: p.offsets.epoch, Offset: p.offsets.committable}
-		}
-		p.mu.Unlock()
-	}
+	toCommit := committable(partitions)
 	if len(toCommit) == 0 {
 		return
 	}
 
 	commitCtx, cancel := context.WithTimeout(ctx, c.cfg.CommitTimeout)
 	defer cancel()
-
-	// The client reports the commit through a callback: an error of the
-	// request, or an error of one partition inside a response that arrived.
 	var commitErr error
 	client.CommitOffsetsSync(commitCtx, toCommit,
 		func(_ *kgo.Client, _ *kmsg.OffsetCommitRequest, response *kmsg.OffsetCommitResponse, err error) {
-			if err != nil {
+			if err := commitError(response, err); err != nil {
 				commitErr = err
-				return
-			}
-			for _, topic := range response.Topics {
-				for _, partition := range topic.Partitions {
-					if err := kerr.ErrorForCode(partition.ErrorCode); err != nil {
-						commitErr = err
-						return
-					}
-				}
 			}
 		})
 	if commitErr != nil {
-		// A periodic commit cut off by the stop of the consumer is not
-		// worth a line: the commit of the stop itself follows.
+		// A periodic commit cut off by the consumer's stop is not worth a
+		// line: the stop's own commit follows.
 		if ctx.Err() == nil {
 			c.logger.Warn("kafka offsets not committed", "group", c.cfg.Group, "error", commitErr.Error())
 		}
@@ -281,13 +256,41 @@ func (c *Consumer) commit(ctx context.Context, client *kgo.Client, partitions []
 	}
 }
 
-// reportLag sets kafka_consumer_lag of the partition: how far its first
-// unprocessed record is from the end of the partition. The caller holds
-// p.mu.
-//
-// The end is the one the last fetch reported. Records written since, to a
-// partition that is paused or simply has not been fetched again, are not
-// counted until the next fetch.
+// committable returns, by topic and partition, the offsets commit sends.
+func committable(partitions []*partition) map[string]map[int32]kgo.EpochOffset {
+	toCommit := map[string]map[int32]kgo.EpochOffset{}
+	for _, p := range partitions {
+		p.mu.Lock()
+		if p.offsets.hasCommittable && p.offsets.committable > p.committed {
+			if toCommit[p.topic] == nil {
+				toCommit[p.topic] = map[int32]kgo.EpochOffset{}
+			}
+			toCommit[p.topic][p.number] = kgo.EpochOffset{Epoch: p.offsets.epoch, Offset: p.offsets.committable}
+		}
+		p.mu.Unlock()
+	}
+	return toCommit
+}
+
+// commitError is the error the client reports a commit with: the request's,
+// or the first partition's inside a response that arrived.
+func commitError(response *kmsg.OffsetCommitResponse, err error) error {
+	if err != nil {
+		return err
+	}
+	for _, topic := range response.Topics {
+		for _, partition := range topic.Partitions {
+			if err := kerr.ErrorForCode(partition.ErrorCode); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// reportLag sets the partition's kafka_consumer_lag: how far its first
+// unprocessed record is from its end as the last fetch reported it. Records
+// written since are counted from the next fetch on. The caller holds p.mu.
 func (c *Consumer) reportLag(p *partition) {
 	position, seen := p.offsets.position()
 	if !seen {

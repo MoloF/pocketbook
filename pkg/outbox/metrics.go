@@ -11,20 +11,17 @@ import (
 	"github.com/MoloF/pocketbook/pkg/outbox/outboxdb"
 )
 
-// queueTimeout is the time the query behind the two metrics has. A scrape
-// that waits longer for its answer than Prometheus waits for the scrape is
-// of no use.
+// queueTimeout bounds the query behind the two metrics: an answer that
+// comes after Prometheus gave up on the scrape is useless.
 const queueTimeout = 5 * time.Second
 
 // queueCollector serves outbox_pending_rows and outbox_oldest_age_seconds.
 //
-// It asks the table at every scrape instead of being told by the relay. The
-// two metrics are there to show a relay that does not send: one that hangs
-// in a send, lost its Kafka or is not running at all. A number such a relay
-// had to update would stand still exactly then.
-//
-// The metrics have no labels: an event has a key and an id, and neither may
-// become a label.
+// It queries the table at every scrape rather than being told by the relay:
+// the metrics exist to expose a relay that does not send, hung, cut off from
+// Kafka or not running, and a number such a relay had to update would
+// freeze exactly then. They have no labels: an event's key and id must
+// never become one.
 type queueCollector struct {
 	pool   *pgxpool.Pool
 	logger *slog.Logger
@@ -50,8 +47,7 @@ func (c *queueCollector) Describe(descs chan<- *prometheus.Desc) {
 }
 
 // Collect reads the queue. When the database does not answer, the scrape
-// gets neither metric: a value from before would read as a queue that is
-// fine.
+// gets neither metric: a stale value would read as a healthy queue.
 func (c *queueCollector) Collect(metrics chan<- prometheus.Metric) {
 	ctx, cancel := context.WithTimeout(context.Background(), queueTimeout)
 	defer cancel()

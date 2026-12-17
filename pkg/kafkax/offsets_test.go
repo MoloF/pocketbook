@@ -3,8 +3,8 @@ package kafkax
 import "testing"
 
 // The commit follows the first unprocessed record, never the last processed
-// one: RM-0004 AC-06 rests on this arithmetic, and the tests with a real broker
-// check it from the outside.
+// one: a stop or a rebalance that loses nothing rests on this arithmetic,
+// and the tests with a real broker check it from outside.
 func TestOffsets(t *testing.T) {
 	type step struct {
 		take   int64 // an offset to take, when finish is false
@@ -137,7 +137,7 @@ func TestOffsets(t *testing.T) {
 }
 
 // The commit carries the leader epoch of the last record before it.
-func TestOffsetsKeepTheEpochOfTheLastProcessedRecord(t *testing.T) {
+func TestOffsets_epoch(t *testing.T) {
 	var o offsets
 	o.take(0, 3)
 	o.take(1, 3)

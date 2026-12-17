@@ -12,14 +12,14 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
-// orderCheck is what the handler of a test calls around its work. It keeps
-// the rule of RM-0004 AC-04 as the messages come: a message of a key is not started
-// before the one before it, of the same key, is finished.
+// orderCheck is what a test handler calls around its work. It checks each
+// key's order as the messages come: a key's message is not started before
+// the key's previous one is finished.
 type orderCheck struct {
 	mu sync.Mutex
-	// handling is the message of a key that is being handled now.
+	// handling is each key's message being handled now.
 	handling map[string]int
-	// finished is the last finished message of a key.
+	// finished is each key's last finished message.
 	finished map[string]int
 	started  map[string]int // messages started so far, by key
 	broken   []string
@@ -64,8 +64,8 @@ func (o *orderCheck) startedOf(key string) int {
 	return o.started[key]
 }
 
-// check fails the test if the order of any key was broken or a key did not
-// get all of its messages, each once.
+// check fails the test if any key's order was broken or a key did not get
+// all its messages, each once.
 func (o *orderCheck) check(t *testing.T, perKey map[string]int) {
 	t.Helper()
 	o.mu.Lock()
@@ -84,14 +84,14 @@ func (o *orderCheck) check(t *testing.T, perKey map[string]int) {
 	}
 }
 
-// RM-0004 AC-04: with several workers the messages of one key are processed in
-// the order they were written, while the other keys go on.
+// With several workers a key's messages are processed in the order written,
+// while the other keys go on.
 //
 // Three partitions, four workers each. The handler holds the first message
 // of one key. Every other key, in the same partition and in the others, is
 // processed to its end meanwhile, and of the held key nothing else is even
 // started: its messages wait behind the first one, with the same worker.
-func TestOrderPerKeyWithWorkers(t *testing.T) {
+func TestConsumer_orderPerKey(t *testing.T) {
 	ctx := testContext(t)
 	topic := theStand.NewTopic(ctx, t, 3)
 	cfg := testConfig(t, topic)
@@ -175,7 +175,7 @@ func TestOrderPerKeyWithWorkers(t *testing.T) {
 	order.check(t, want)
 }
 
-// RM-0004 AC-05: a full queue of a worker stops the reading of its partition.
+// A worker's full queue pauses its partition.
 //
 // The handler of one partition stands. After the consumer has signalled
 // that the partition is paused, it holds no more of its messages than the
@@ -184,7 +184,7 @@ func TestOrderPerKeyWithWorkers(t *testing.T) {
 // everything is processed, each message once and in the order of its key:
 // what was fetched and not taken when the partition was paused is read
 // again, none of it lost and none of it twice.
-func TestBackpressure(t *testing.T) {
+func TestConsumer_backpressure(t *testing.T) {
 	ctx := testContext(t)
 	topic := theStand.NewTopic(ctx, t, 2)
 	cfg := testConfig(t, topic)
@@ -259,9 +259,9 @@ func TestBackpressure(t *testing.T) {
 		t.Errorf("the consumer holds %d messages of the paused partition: no queue of %d is full", held, cfg.QueueSize)
 	}
 
-	// The consumer goes on reading: two hundred more turns of its loop, one
-	// for each message of the other partition, and not one more message of
-	// the paused one.
+	// The consumer goes on reading: two hundred more loop turns, one per
+	// message of the other partition, and not one more message of the
+	// paused one.
 	writer.write(ctx, t, freeRecords...)
 	for range freeRecords {
 		if i := receive(t, order.processed, "the messages of the partition that is not paused"); !strings.HasPrefix(i.key, "free-") {

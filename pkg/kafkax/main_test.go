@@ -25,20 +25,18 @@ import (
 	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
-// The tests of this package run against a real Kafka: one broker for the
-// package, from the image of the stand and with its settings, and topics of
-// its own for every test.
+// The tests run against a real Kafka: one broker for the package, from the
+// stand's image and settings, and topics of their own for every test.
 //
-// Nothing here waits by sleeping. A test learns that something happened from
-// the thing itself: a handler that reports each call, a signal of the
-// consumer, a second consumer that joined. What a test waits for has a
-// deadline, and running out of it fails the test.
+// Nothing waits by sleeping. A test learns that something happened from the
+// thing itself: a handler that reports each call, a consumer's signal, a
+// second consumer that joined. Every wait has a deadline that fails the test.
 
-// repoRoot is the root of the repository from the directory of this package.
+// repoRoot is the repository root, seen from this package.
 const repoRoot = "../.."
 
 const (
-	// testTimeout is the deadline of the context every test works under.
+	// testTimeout bounds every test's context.
 	testTimeout = 2 * time.Minute
 	// waitTimeout is how long a test waits for one thing to happen. A
 	// rebalance is the slowest of them: a member of a group learns of it
@@ -46,8 +44,8 @@ const (
 	waitTimeout = 45 * time.Second
 )
 
-// The events of the tests are messages every protobuf installation has, so
-// the package is tested without the contracts of any domain.
+// The test events are messages every protobuf installation has, so the
+// package is tested without any domain's contracts.
 var (
 	// stringEvent is the type the handlers of the tests are registered for.
 	stringEvent = string((&wrapperspb.StringValue{}).ProtoReflect().Descriptor().FullName())
@@ -74,8 +72,8 @@ func testContext(t *testing.T) context.Context {
 	return ctx
 }
 
-// item is what the value of a test event says: the key of the message and
-// its number among the messages of that key, from 1.
+// item is what a test event's value says: the message's key and its number
+// among that key's messages, from 1.
 type item struct {
 	key string
 	seq int
@@ -83,7 +81,7 @@ type item struct {
 
 func (i item) String() string { return i.key + "/" + strconv.Itoa(i.seq) }
 
-// event encodes an item as the value of a message.
+// event encodes an item as a message value.
 func event(t *testing.T, i item) []byte {
 	t.Helper()
 	value, err := proto.Marshal(wrapperspb.String(i.String()))
@@ -100,7 +98,7 @@ func itemOf(e *wrapperspb.StringValue) item {
 	return item{key: key, seq: n}
 }
 
-// decode reads the item out of the value of a message.
+// decode reads the item out of a message value.
 func decode(value []byte, into *item) error {
 	var e wrapperspb.StringValue
 	if err := proto.Unmarshal(value, &e); err != nil {
@@ -110,9 +108,9 @@ func decode(value []byte, into *item) error {
 	return nil
 }
 
-// writer writes records straight to chosen partitions: a test of the
-// consumer decides where each message lies, and a mistake of the producer
-// of this package must not pass for a mistake of the consumer.
+// writer writes records straight to chosen partitions: a consumer test
+// decides where each message lies, and a bug in this package's producer
+// must not pass for one in the consumer.
 type writer struct {
 	client *kgo.Client
 }
@@ -138,8 +136,8 @@ func (w *writer) write(ctx context.Context, t *testing.T, records ...*kgo.Record
 	}
 }
 
-// eventRecord is a well-formed message of the tests: the event of i, under
-// the key of i, in the given partition.
+// eventRecord is a well-formed test record: i's event under i's key, in the
+// given partition.
 func eventRecord(t *testing.T, topic string, partition int32, i item) *kgo.Record {
 	t.Helper()
 	return &kgo.Record{
@@ -151,39 +149,46 @@ func eventRecord(t *testing.T, topic string, partition int32, i item) *kgo.Recor
 	}
 }
 
-// readAll reads the topic from its start until it has want records, and
-// returns them in the order they were read, which within a partition is the
-// order they were written in.
-func readAll(ctx context.Context, t *testing.T, topic string, want int) []*kgo.Record {
+// testMessage is a well-formed test message: i's event under i's key.
+func testMessage(t *testing.T, topic string, i item) Message {
 	t.Helper()
-	client, err := kgo.NewClient(
-		kgo.SeedBrokers(theStand.KafkaBrokers(t)...),
-		kgo.ConsumeTopics(topic),
-		kgo.ConsumeStartOffset(kgo.NewOffset().AtStart()),
-		// A partition whose start is found a moment after the others is
-		// read only when the fetch in flight for those has returned, and a
-		// fetch with nothing to return is held by the broker this long.
-		kgo.FetchMaxWait(100*time.Millisecond),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-
-	ctx, cancel := context.WithTimeout(ctx, waitTimeout)
-	defer cancel()
-	var records []*kgo.Record
-	for len(records) < want {
-		fetches := client.PollFetches(ctx)
-		if err := fetches.Err(); err != nil {
-			t.Fatalf("read %s: %d of %d records, then: %v", topic, len(records), want, err)
-		}
-		records = append(records, fetches.Records()...)
-	}
-	return records
+	return Message{Topic: topic, Key: i.key, EventType: stringEvent, Payload: event(t, i)}
 }
 
-// admin returns an admin client of the broker of the tests.
+// messagesOf returns the test messages of one key with the given numbers.
+func messagesOf(t *testing.T, topic, key string, seqs ...int) []Message {
+	t.Helper()
+	batch := make([]Message, len(seqs))
+	for n, seq := range seqs {
+		batch[n] = testMessage(t, topic, item{key, seq})
+	}
+	return batch
+}
+
+// readAll reads the topic from its start until it has want records, and
+// returns them in the order read, which within a partition is the order
+// written.
+func readAll(ctx context.Context, t *testing.T, topic string, want int) []*kgo.Record {
+	t.Helper()
+	return theStand.ReadUntil(ctx, t, topic, func(records []*kgo.Record) bool { return len(records) >= want })
+}
+
+// seqsIn returns the numbers of every test message the topic holds, in the
+// order read.
+func seqsIn(ctx context.Context, t *testing.T, topic string) []int {
+	t.Helper()
+	var seqs []int
+	for _, record := range readAll(ctx, t, topic, int(recordsIn(ctx, t, topic))) {
+		var i item
+		if err := decode(record.Value, &i); err != nil {
+			t.Fatalf("offset %d: %v", record.Offset, err)
+		}
+		seqs = append(seqs, i.seq)
+	}
+	return seqs
+}
+
+// admin returns an admin client of the test broker.
 func admin(t *testing.T) *kadm.Client {
 	t.Helper()
 	client, err := kgo.NewClient(kgo.SeedBrokers(theStand.KafkaBrokers(t)...))
@@ -194,8 +199,8 @@ func admin(t *testing.T) *kadm.Client {
 	return kadm.NewClient(client)
 }
 
-// recordsIn returns how many records the topic holds: the sum of the end
-// offsets of its partitions, which start at zero in a topic of a test.
+// recordsIn returns how many records the topic holds: the sum of its
+// partitions' end offsets, which start at zero in a test topic.
 func recordsIn(ctx context.Context, t *testing.T, topic string) int64 {
 	t.Helper()
 	ends, err := admin(t).ListEndOffsets(ctx, topic)
@@ -258,11 +263,11 @@ func newTestWatchdog(t *testing.T, w io.Writer) *obs.Watchdog {
 	return watchdog
 }
 
-// partitionEvent is one signal of a consumer.
+// partitionEvent is one consumer signal.
 type partitionEvent struct {
 	topic     string
 	partition int32
-	// order is the place of the signal among the events of the test.
+	// order is the signal's place among the test's events.
 	order int64
 }
 
@@ -274,9 +279,9 @@ type signals struct {
 	resumed  chan partitionEvent
 }
 
-// eventOrder numbers what happens in the tests of the package, the signals
-// of the consumers and what the handlers note: two events of one test are
-// compared by their numbers.
+// eventOrder numbers what happens in the package's tests, the consumers'
+// signals and what the handlers note, so that two events of one test compare
+// by number.
 var eventOrder atomic.Int64
 
 func newSignals() *signals {
@@ -329,9 +334,9 @@ type running struct {
 	stopped bool
 }
 
-// testConfig returns the configuration the consumers of the tests start
-// from: the defaults, with the pauses between attempts cut down to what a
-// test can wait for. Every topic of a test has a group of its own.
+// testConfig returns the test consumers' starting configuration: the
+// defaults, with the retry pauses cut to what a test can wait for. Every
+// test topic has a group of its own.
 func testConfig(t *testing.T, topic string) ConsumerConfig {
 	t.Helper()
 	cfg := DefaultConsumerConfig()
@@ -345,8 +350,8 @@ func testConfig(t *testing.T, topic string) ConsumerConfig {
 	return cfg
 }
 
-// prepare builds a consumer with the given handler of the string events and
-// does not run it yet: a test may still change it.
+// prepare builds a consumer with the given string-event handler and does
+// not run it yet, so a test may still change it.
 func prepare(t *testing.T, cfg ConsumerConfig, handle func(ctx context.Context, e *wrapperspb.StringValue) error) *running {
 	t.Helper()
 	r := &running{
@@ -369,8 +374,8 @@ func prepare(t *testing.T, cfg ConsumerConfig, handle func(ctx context.Context, 
 	return r
 }
 
-// run starts Run of a prepared consumer. The consumer is stopped when the
-// test ends, unless the test has stopped it.
+// run starts a prepared consumer's Run. The consumer is stopped when the
+// test ends unless the test stopped it.
 func (r *running) run(t *testing.T) {
 	t.Helper()
 	var ctx context.Context
@@ -391,8 +396,8 @@ func start(t *testing.T, cfg ConsumerConfig, handle func(ctx context.Context, e 
 	return r
 }
 
-// stop cancels the context of the consumer, as the shutdown of a service
-// does, and waits for Run to return.
+// stop cancels the consumer's context, as a service's shutdown does, and
+// waits for Run to return.
 func (r *running) stop(t *testing.T) {
 	t.Helper()
 	r.stopped = true
@@ -402,9 +407,9 @@ func (r *running) stop(t *testing.T) {
 	}
 }
 
-// unfinished returns how many records of the partition the consumer has
-// taken from Kafka and not processed yet: the ones in the queues of its
-// workers and the ones in their hands.
+// unfinished returns how many of the partition's records the consumer has
+// taken from Kafka and not processed yet: those in its workers' queues and
+// in their hands.
 func (r *running) unfinished(t *testing.T, topic string, partition int32) int {
 	t.Helper()
 	r.consumer.mu.Lock()
@@ -418,8 +423,8 @@ func (r *running) unfinished(t *testing.T, topic string, partition int32) int {
 	return len(p.offsets.unfinished)
 }
 
-// metric returns the value of a metric of the consumer with the given
-// labels beside the group, and false when there is no such series.
+// metric returns the value of the consumer's metric with the given labels
+// beside the group, and false when there is no such series.
 func (r *running) metric(t *testing.T, name string, labels map[string]string) (float64, bool) {
 	t.Helper()
 	families, err := r.registry.Gather()
@@ -476,8 +481,8 @@ func (c silencedConn) Write(p []byte) (int, error) {
 	}
 }
 
-// silencedBy is the option of a client whose broker goes silent when the
-// channel is closed.
+// silencedBy is a client option: the broker goes silent once the channel is
+// closed.
 func silencedBy(silent <-chan struct{}) kgo.Opt {
 	return kgo.Dialer(func(ctx context.Context, network, address string) (net.Conn, error) {
 		var dialer net.Dialer

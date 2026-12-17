@@ -130,7 +130,7 @@ func TestBackoff(t *testing.T) {
 	})
 }
 
-// The defaults are the values of DEC-100097.
+// The defaults are the canon's values.
 func TestDefaultConsumerConfig(t *testing.T) {
 	cfg := DefaultConsumerConfig()
 
@@ -160,7 +160,7 @@ func TestDefaultConsumerConfig(t *testing.T) {
 	if cfg.RetryJitter != 0.2 {
 		t.Errorf("retry jitter = %v, want 0.2", cfg.RetryJitter)
 	}
-	// DEC-100137: what one fetch brings back, in all and of one partition.
+	// What one fetch brings back, in all and from one partition.
 	if cfg.FetchMaxBytes != 256<<10 || cfg.FetchMaxPartitionBytes != 256<<10 {
 		t.Errorf("fetch max bytes = %d, of a partition %d, want 256 KiB each", cfg.FetchMaxBytes, cfg.FetchMaxPartitionBytes)
 	}
@@ -174,7 +174,7 @@ func TestDefaultConsumerConfig(t *testing.T) {
 	}
 }
 
-func TestConsumerConfigValidate(t *testing.T) {
+func TestConsumerConfig_invalid(t *testing.T) {
 	valid := func() ConsumerConfig {
 		cfg := DefaultConsumerConfig()
 		cfg.Brokers = []string{"localhost:9092"}
@@ -219,7 +219,7 @@ func TestConsumerConfigValidate(t *testing.T) {
 	}
 }
 
-func TestHandleRejectsWhatCannotWork(t *testing.T) {
+func TestHandle_rejects(t *testing.T) {
 	newConsumer := func(t *testing.T) *Consumer {
 		t.Helper()
 		cfg := DefaultConsumerConfig()
@@ -268,11 +268,11 @@ func TestHandleRejectsWhatCannotWork(t *testing.T) {
 	})
 }
 
-// A message without a value is a tombstone: HandleWithTombstones gives it to
-// the function of the tombstones. A value of no bytes is not one: it goes to
-// the handler as an empty event, and so does every message of Handle, a
-// tombstone included.
-func TestATombstoneIsAMessageWithoutAValue(t *testing.T) {
+// A message without a value is a tombstone, which HandleWithTombstones gives
+// to its tombstone function. A value of no bytes is not one: it goes to the
+// handler as an empty event, as every message does with Handle, a tombstone
+// included.
+func TestHandleWithTombstones(t *testing.T) {
 	cfg := DefaultConsumerConfig()
 	cfg.Brokers, cfg.Group, cfg.Topics = []string{"localhost:9092"}, "line", []string{"feed.events"}
 	tests := []struct {

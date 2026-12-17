@@ -7,9 +7,8 @@ import (
 	"github.com/MoloF/pocketbook/pkg/pgcheck"
 )
 
-// relations are the tables and the indexes the queries of the package need.
-// Without the two indexes the relay and the cleanup would scan the whole
-// table at every turn.
+// relations are what the package's queries need. Without the two indexes
+// the relay and the cleanup would scan the whole table every turn.
 var relations = []string{
 	"outbox_events",
 	"outbox_relay_lease",
@@ -17,11 +16,10 @@ var relations = []string{
 	"outbox_cleanup",
 }
 
-// Check tells whether the tables and the indexes of the package are where
-// its queries look for them: in the schema of the role db connects under,
-// which is not public. A service calls it before it starts and does not
-// start on an error; the error names what is missing. db is a pool or a
-// connection.
+// Check reports whether the package's tables and indexes lie where its
+// queries look: in the schema of db's role, which must not be public. A
+// service calls it before it starts and does not start on an error, which
+// names what is missing. db is a pool or a connection.
 func Check(ctx context.Context, db outboxdb.DBTX) error {
 	return pgcheck.Relations(ctx, db, "outbox", relations)
 }

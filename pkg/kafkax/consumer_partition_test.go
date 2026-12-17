@@ -19,7 +19,7 @@ import (
 // after the group has taken the partition away. A consumer that gave up a
 // paused partition and left it paused would never read it again when the
 // group gave it back.
-func TestRevokedPartitionIsNotLeftPaused(t *testing.T) {
+func TestOnRevoked_resumesPaused(t *testing.T) {
 	const topic = "settlement.events"
 	cfg := DefaultConsumerConfig()
 	cfg.Brokers = theStand.KafkaBrokers(t)
@@ -91,10 +91,9 @@ func (w stallWatcher) Handle(ctx context.Context, record slog.Record) error {
 	return w.Handler.Handle(ctx, record)
 }
 
-// Every attempt of a handler is a piece of work the watchdog watches: a
-// handler that does not return when its time is over is reported under the
-// loop of the consumer.
-func TestWatchdogSeesAHandlerThatIgnoresItsDeadline(t *testing.T) {
+// Every handler attempt is work the watchdog watches: a handler that does not
+// return when its time is over is reported under the consumer's loop.
+func TestAttempt_watchdog(t *testing.T) {
 	ctx := testContext(t)
 	topic := theStand.NewTopic(ctx, t, 1)
 	cfg := testConfig(t, topic)
@@ -161,7 +160,7 @@ func TestWatchdogSeesAHandlerThatIgnoresItsDeadline(t *testing.T) {
 // when the test lets it. While it runs, Run must not return. That it does
 // not is the one thing in this package a test can only watch for a while:
 // there is no event for "nothing happened".
-func TestStopWaitsForTheWorkers(t *testing.T) {
+func TestRun_stopWaitsForWorkers(t *testing.T) {
 	ctx := testContext(t)
 	topic := theStand.NewTopic(ctx, t, 1)
 	cfg := testConfig(t, topic)
@@ -206,7 +205,7 @@ func TestStopWaitsForTheWorkers(t *testing.T) {
 // a service that is told to stop while its broker hangs must not hang with
 // it. Left to itself, the client library tries to leave the group for half a
 // minute.
-func TestStopDoesNotWaitForASilentBroker(t *testing.T) {
+func TestRun_stopSilentBroker(t *testing.T) {
 	ctx := testContext(t)
 	topic := theStand.NewTopic(ctx, t, 1)
 	cfg := testConfig(t, topic)
@@ -239,7 +238,7 @@ func TestStopDoesNotWaitForASilentBroker(t *testing.T) {
 
 // The same for a consumer that has never got as far as the group: its
 // broker took the connection and said nothing.
-func TestStopBeforeTheGroupIsJoined(t *testing.T) {
+func TestRun_stopBeforeJoin(t *testing.T) {
 	address, connected := silentBroker(t)
 	cfg := DefaultConsumerConfig()
 	cfg.Brokers = []string{address}
