@@ -1,3 +1,8 @@
+// Package proto_test checks the contracts against the contracts table: the
+// services and their methods, the events and their envelope, and the rules
+// every field keeps.
+//
+// Contracts (MEC-CONTRACTS).
 package proto_test
 
 import (
@@ -13,15 +18,13 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 
-	// The generated packages. They are not in the repository: `make test`
-	// writes them into gen/ before it runs the tests. If the compiler stops
-	// here because it cannot find them, the tests were started with a plain
-	// `go test` in a tree where nothing has generated them yet: run
-	// `make test`.
+	// The generated packages are not in the repository: `make test` writes
+	// them into gen/ first. If the compiler cannot find them here, run
+	// `make test` instead of a plain `go test`.
 	//
-	// Importing a generated package registers the descriptors of its
-	// contracts, and the descriptors are what these tests read. A package
-	// missing from this list is caught by TestEveryContractIsLinkedIntoTheTests.
+	// Importing a generated package registers its contracts' descriptors,
+	// which these tests read. TestContracts_linked catches a package missing
+	// from this list.
 	_ "github.com/MoloF/pocketbook/gen/pocketbook/bet/v1"
 	_ "github.com/MoloF/pocketbook/gen/pocketbook/common/v1"
 	_ "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
@@ -30,25 +33,24 @@ import (
 	_ "github.com/MoloF/pocketbook/gen/pocketbook/settlement/v1"
 	_ "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
 
-	// The library messages TestFloatsInsideLibraryMessages reads. A
-	// descriptor is registered only when its package is linked into the test
-	// binary, and of these three the contracts use the timestamp alone.
+	// The library messages TestFloatsInside_libraryMessages reads. A
+	// descriptor is registered only when its package is linked in, and the
+	// contracts use the timestamp alone.
 	_ "google.golang.org/protobuf/types/known/structpb"
 	_ "google.golang.org/protobuf/types/known/timestamppb"
 	_ "google.golang.org/protobuf/types/known/wrapperspb"
 )
 
-// generatedDir is where buf.gen.yaml puts the Go code, seen from the
-// directory of this package.
+// generatedDir is where buf.gen.yaml puts the Go code, relative to this
+// package.
 const generatedDir = "../gen"
 
-// contractPackagePrefix starts the package of every contract of the project.
-// The registry of descriptors also holds the files of the libraries, such as
-// google/protobuf/timestamp.proto, and this is how the tests tell them apart.
+// contractPackagePrefix starts every project contract's package. The
+// descriptor registry also holds library files, such as
+// google/protobuf/timestamp.proto, and the prefix tells them apart.
 const contractPackagePrefix = "pocketbook."
 
-// wantServices is the gRPC table of the contracts mechanism (MEC-CONTRACTS).
-// The names in it are final.
+// wantServices is the contracts table's gRPC half. Its names are final.
 var wantServices = []struct {
 	service string
 	methods []string
@@ -63,8 +65,8 @@ var wantServices = []struct {
 	},
 }
 
-// wantEvents is the Kafka table of the same mechanism: the ten events, each
-// after the topic it travels in.
+// wantEvents is the contracts table's Kafka half: the ten events, each
+// under the topic it travels in.
 var wantEvents = []string{
 	// feed.odds
 	"pocketbook.feed.v1.OddsReceived",
@@ -89,9 +91,9 @@ var wantEvents = []string{
 // envelopeName is the message every event starts with.
 const envelopeName = "pocketbook.common.v1.Envelope"
 
-// wantEnvelopeFields are the fields of the envelope (MEC-CONTRACTS): the
-// identifier a consumer skips a repeated event by, the version it applies a
-// state by, the brand and the time.
+// wantEnvelopeFields are the envelope's fields: the id a consumer drops a
+// repeated event by, the version it applies a state by, the brand and the
+// time.
 var wantEnvelopeFields = []struct {
 	name   string
 	number protoreflect.FieldNumber
@@ -106,7 +108,7 @@ var wantEnvelopeFields = []struct {
 }
 
 // wantRequestFields are the two fields every gRPC request starts with: each
-// call names the brand and the player it is made for (MEC-CONTRACTS).
+// call names the brand and the player it is made for.
 var wantRequestFields = []struct {
 	name   string
 	number protoreflect.FieldNumber
@@ -115,25 +117,23 @@ var wantRequestFields = []struct {
 	{name: "player_id", number: 2},
 }
 
-// personalDataWords are the words personal data is named with. The first
-// three stand for the fields of the gRPC API of player-service that carry it:
-// full_name, email and document_number. The rest are the usual names of
-// personal data the project does not keep yet. No event may have a field
-// with one of these words in its name.
+// personalDataWords name personal data. The first three stand for the
+// player-service API fields that carry it: full_name, email and
+// document_number; the rest are usual names of personal data the project
+// does not keep yet. No event field may have one in its name.
 //
-// The list is a tripwire for the obvious names, not a proof that an event is
-// clean: a new field of an event is still reviewed by a person.
+// The list is a tripwire for the obvious names, not proof that an event is
+// clean: a person still reviews every new event field.
 var personalDataWords = []string{
 	"full_name", "email", "document",
 	"first_name", "last_name", "surname", "phone", "birth", "address", "passport",
 }
 
-// The tests below see a contract only when its generated package is linked
-// into the test binary. A .proto file whose package is not imported above
-// would be a contract nothing here checks. So would a linked contract in a
-// package outside pocketbook: contractFiles tells the contracts from the
-// files of the libraries by their package.
-func TestEveryContractIsLinkedIntoTheTests(t *testing.T) {
+// The tests see a contract only when its generated package is linked into
+// the test binary: a .proto file whose package is not imported above would
+// go unchecked. So would a contract outside the pocketbook packages, since
+// contractFiles tells contracts from library files by package.
+func TestContracts_linked(t *testing.T) {
 	err := filepath.WalkDir(".", func(file string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -157,12 +157,11 @@ func TestEveryContractIsLinkedIntoTheTests(t *testing.T) {
 	}
 }
 
-// The gRPC code is generated as well as the messages: a contract with a
-// service has, next to its .pb.go file, the _grpc.pb.go file that
-// protoc-gen-go-grpc writes. The other tests read descriptors, and those
-// come from the .pb.go files alone, so buf.gen.yaml could lose that plugin
-// unnoticed until the first service that needs a client.
-func TestGRPCCodeIsGeneratedForEveryService(t *testing.T) {
+// A contract with a service has the _grpc.pb.go file protoc-gen-go-grpc
+// writes next to its .pb.go file. The other tests read descriptors, which
+// come from .pb.go files alone, so buf.gen.yaml could lose that plugin
+// unnoticed until a service needed a client.
+func TestServices_grpcGenerated(t *testing.T) {
 	checked := 0
 	for _, file := range contractFiles(t) {
 		if file.Services().Len() == 0 {
@@ -179,9 +178,9 @@ func TestGRPCCodeIsGeneratedForEveryService(t *testing.T) {
 	}
 }
 
-// Every service and method of the table is in the contracts, and the
-// contracts have no service or method the table does not name.
-func TestServicesMatchTheContractsTable(t *testing.T) {
+// Every service and method in the table is in the contracts, and the
+// contracts have none the table does not name.
+func TestServices_matchTable(t *testing.T) {
 	got := map[string][]string{}
 	for _, file := range contractFiles(t) {
 		services := file.Services()
@@ -219,10 +218,10 @@ func TestServicesMatchTheContractsTable(t *testing.T) {
 	}
 }
 
-// Every event of the table is a message of a file named events.proto and
+// Every event in the table is a message in a file named events.proto and
 // starts with the envelope, and these files declare no message the table
 // does not name: an event cannot be added without a line here.
-func TestEventsMatchTheContractsTable(t *testing.T) {
+func TestEvents_matchTable(t *testing.T) {
 	var declared []string
 	for _, file := range contractFiles(t) {
 		if path.Base(file.Path()) != "events.proto" {
@@ -262,10 +261,10 @@ func TestEventsMatchTheContractsTable(t *testing.T) {
 	}
 }
 
-// The envelope has the fields of the table and no other. The events only
-// promise to start with it, so without this test the envelope itself could
-// lose a field or change its type and every event would still pass.
-func TestEnvelopeHasTheFieldsOfTheTable(t *testing.T) {
+// The envelope has the table's fields and no other. Events only promise to
+// start with it, so without this test the envelope could lose a field or
+// change a type while every event still passed.
+func TestEnvelope_fields(t *testing.T) {
 	fields := findMessage(t, envelopeName).Fields()
 
 	var wantNames []string
@@ -300,10 +299,10 @@ func TestEnvelopeHasTheFieldsOfTheTable(t *testing.T) {
 	}
 }
 
-// Only an event carries the envelope. TestEventsMatchTheContractsTable reads
-// the files named events.proto; a message with the envelope in any other
-// file would be an event the table does not know and no test here checks.
-func TestOnlyEventsCarryTheEnvelope(t *testing.T) {
+// Only an event carries the envelope. TestEvents_matchTable reads the files
+// named events.proto; a message with the envelope in any other file would be
+// an event the table does not know and nothing here checks.
+func TestEnvelope_onlyInEvents(t *testing.T) {
 	checked := 0
 	for _, file := range contractFiles(t) {
 		forEachMessage(file.Messages(), func(message protoreflect.MessageDescriptor) {
@@ -325,10 +324,10 @@ func TestOnlyEventsCarryTheEnvelope(t *testing.T) {
 	}
 }
 
-// The request of every method starts with the brand and the player the call
-// is made for: the services filter by them and decide nothing else about
-// access. The table of methods alone would let a request leave one out.
-func TestEveryRequestNamesTheBrandAndThePlayer(t *testing.T) {
+// Every method's request starts with the brand and the player the call is
+// made for: the services filter by them and decide nothing else about
+// access. The method table alone would let a request leave one out.
+func TestRequests_brandAndPlayer(t *testing.T) {
 	for _, service := range wantServices {
 		for _, method := range service.methods {
 			t.Run(service.service+"."+method, func(t *testing.T) {
@@ -351,10 +350,9 @@ func TestEveryRequestNamesTheBrandAndThePlayer(t *testing.T) {
 	}
 }
 
-// Personal data lives in player-service only. The check follows the fields
-// of an event into the messages they are made of, so a profile put inside an
-// event is found as well.
-func TestNoEventCarriesPersonalData(t *testing.T) {
+// Personal data lives in player-service only. The check follows an event's
+// fields into their messages, so a profile nested in an event is found too.
+func TestEvents_noPersonalData(t *testing.T) {
 	for _, name := range wantEvents {
 		t.Run(name, func(t *testing.T) {
 			event := findMessage(t, name)
@@ -370,16 +368,15 @@ func TestNoEventCarriesPersonalData(t *testing.T) {
 	}
 }
 
-// Money, odds and limits are decimal strings. A float in a contract would
+// Money, odds and limits are decimal strings: a float in a contract would
 // carry an amount the ledger cannot keep exactly.
 //
-// A float can also hide behind the type of a field: the library messages
-// google.protobuf.DoubleValue, FloatValue and Value are messages with a float
-// inside, and the kind of a field of such a type is "message". So a field
-// whose type is a library message is followed into that message. A message
-// of the project is not followed: the loop comes to it on its own, and the
-// float would be reported once for every message that leads to it.
-func TestNoFieldIsAFloat(t *testing.T) {
+// A float can hide behind a field's type: google.protobuf.DoubleValue,
+// FloatValue and Value wrap one, and a field of such a type has the kind
+// "message". So a field typed by a library message is followed into it. A
+// project message is not followed: the loop reaches it on its own, and the
+// float would otherwise be reported once per message that leads to it.
+func TestFields_noFloat(t *testing.T) {
 	checked := 0
 	for _, file := range contractFiles(t) {
 		forEachMessage(file.Messages(), func(message protoreflect.MessageDescriptor) {
@@ -406,10 +403,10 @@ func TestNoFieldIsAFloat(t *testing.T) {
 	}
 }
 
-// The walk TestNoFieldIsAFloat follows a library message with finds the float
-// in the wrappers and in google.protobuf.Value, also when the value sits
-// deeper, and finds none in the timestamp every envelope carries.
-func TestFloatsInsideLibraryMessages(t *testing.T) {
+// floatsInside, which TestFields_noFloat uses on library messages, finds the
+// float in the wrappers and in google.protobuf.Value, however deep the value
+// sits, and none in the timestamp every envelope carries.
+func TestFloatsInside_libraryMessages(t *testing.T) {
 	tests := []struct {
 		message string
 		// want are the full names of the float and double fields the walk
@@ -440,8 +437,8 @@ func TestFloatsInsideLibraryMessages(t *testing.T) {
 	}
 }
 
-// contractFiles returns the contracts of the project that are linked into
-// the test binary, in the order of their paths.
+// contractFiles returns the project contracts linked into the test binary,
+// ordered by path.
 func contractFiles(t *testing.T) []protoreflect.FileDescriptor {
 	t.Helper()
 
@@ -495,8 +492,8 @@ func findMethod(t *testing.T, service, method string) protoreflect.MethodDescrip
 	return methodDescriptor
 }
 
-// forEachMessage calls visit for every message and for the messages nested
-// in it.
+// forEachMessage calls visit for every message and the messages nested in
+// it.
 func forEachMessage(messages protoreflect.MessageDescriptors, visit func(protoreflect.MessageDescriptor)) {
 	for i := range messages.Len() {
 		message := messages.Get(i)
@@ -505,10 +502,9 @@ func forEachMessage(messages protoreflect.MessageDescriptors, visit func(protore
 	}
 }
 
-// forEachFieldDeep calls visit for every field of the message and of the
-// messages its fields are made of, however deep. seen keeps a message from
-// being walked twice, which also ends the walk when messages refer to each
-// other.
+// forEachFieldDeep calls visit for every field of the message and, however
+// deep, of the messages its fields hold. seen keeps a message from being
+// walked twice, which also ends the walk when messages refer to each other.
 func forEachFieldDeep(message protoreflect.MessageDescriptor, seen map[protoreflect.FullName]bool, visit func(protoreflect.FieldDescriptor)) {
 	if seen[message.FullName()] {
 		return
@@ -525,14 +521,13 @@ func forEachFieldDeep(message protoreflect.MessageDescriptor, seen map[protorefl
 	}
 }
 
-// isFloat reports whether the field is a float or a double.
 func isFloat(field protoreflect.FieldDescriptor) bool {
 	kind := field.Kind()
 	return kind == protoreflect.FloatKind || kind == protoreflect.DoubleKind
 }
 
-// floatsInside returns the float and double fields of the message and of the
-// messages its fields are made of, however deep.
+// floatsInside returns the float and double fields of the message and,
+// however deep, of the messages its fields hold.
 func floatsInside(message protoreflect.MessageDescriptor) []protoreflect.FieldDescriptor {
 	var floats []protoreflect.FieldDescriptor
 	seen := map[protoreflect.FullName]bool{}
@@ -544,7 +539,7 @@ func floatsInside(message protoreflect.MessageDescriptor) []protoreflect.FieldDe
 	return floats
 }
 
-// notIn returns the elements of a that b does not have.
+// notIn returns a's elements that b lacks.
 func notIn(a, b []string) []string {
 	var missing []string
 	for _, element := range a {

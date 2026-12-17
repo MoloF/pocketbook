@@ -13,14 +13,14 @@ import (
 	"testing"
 )
 
-// bufPath is the buf that make installs, seen from the directory of this
-// package: go test runs the tests of a package in its own directory.
+// bufPath is the buf make installs, relative to this package: go test runs
+// a package's tests in its own directory.
 const bufPath = "../bin/buf"
 
-// bufReportedFindings is the exit code of `buf breaking` when it has findings
-// to report. Code 1 means buf itself failed, which must never pass for a
-// rejection. A contract that does not compile is a finding too, with the
-// same code, so every case also names the rule it expects.
+// bufReportedFindings is `buf breaking`'s exit code when it has findings.
+// Code 1 means buf itself failed, which must never pass for a rejection. A
+// contract that does not compile is a finding with the same code, so every
+// case also names the rule it expects.
 const bufReportedFindings = 100
 
 // edit replaces one piece of text in a contract.
@@ -29,18 +29,17 @@ type edit struct {
 	new string
 }
 
-// A breaking change of a contract is rejected. Every case copies the
-// contracts twice, edits one copy and has buf compare it with the other
-// under the rules of the repository's own buf.yaml, the way `make proto`
-// compares a branch with main.
-func TestBufRejectsBreakingChanges(t *testing.T) {
+// A breaking contract change is rejected. Every case copies the contracts
+// twice, edits one copy and has buf compare it with the other under the
+// repository's buf.yaml, the way `make proto` compares a branch with main.
+func TestBufBreaking(t *testing.T) {
 	tests := []struct {
 		name string
 		// file is the contract to edit, under proto/.
 		file  string
 		edits []edit
-		// addFile is a contract the change brings with it, under proto/, and
-		// addText is its text. A case edits a contract, adds one, or both.
+		// addFile is a contract the change adds, under proto/, and addText
+		// its text. A case edits a contract, adds one, or both.
 		addFile string
 		addText string
 
@@ -67,9 +66,9 @@ func TestBufRejectsBreakingChanges(t *testing.T) {
 			wantRule: "FIELD_SAME_TYPE",
 		},
 		{
-			// The bytes on the wire stay the same, the generated code does
-			// not. buf.yaml asks for the FILE rules, which catch it; the
-			// WIRE rules would let it through.
+			// The wire bytes stay the same, the generated code does not.
+			// buf.yaml asks for the FILE rules, which catch it; the WIRE rules
+			// would let it through.
 			name: "a field is renamed",
 			file: "pocketbook/wallet/v1/wallet_service.proto",
 			edits: []edit{
@@ -88,9 +87,9 @@ func TestBufRejectsBreakingChanges(t *testing.T) {
 			wantRule: "RPC_NO_DELETE",
 		},
 		{
-			// The method that returns the message goes with it: a contract
-			// that names a missing message does not compile, and buf would
-			// report that instead of the deletion.
+			// The method returning the message goes too: a contract naming a
+			// missing message does not compile, and buf would report that
+			// instead of the deletion.
 			name: "a message is deleted",
 			file: "pocketbook/player/v1/player_service.proto",
 			edits: []edit{
@@ -116,10 +115,10 @@ func TestBufRejectsBreakingChanges(t *testing.T) {
 			wantRule: "MESSAGE_NO_DELETE",
 		},
 		{
-			// A file no other file refers to: the package of one that another
-			// file uses, such as the events of the line with the status the
-			// catalog names, would leave that one without its types, and buf
-			// would stop at compiling it.
+			// A file no other file imports: changing the package of one that
+			// others use, such as the line events whose status the catalog
+			// names, would leave them without their types, and buf would stop
+			// at compiling.
 			name: "the package of a file changes",
 			file: "pocketbook/feed/v1/events.proto",
 			edits: []edit{
@@ -130,7 +129,7 @@ func TestBufRejectsBreakingChanges(t *testing.T) {
 		},
 		{
 			// buf knows a field by its number: a new number is the old field
-			// deleted and another one added.
+			// deleted and another added.
 			name: "the number of a field changes",
 			file: "pocketbook/wallet/v1/wallet_service.proto",
 			edits: []edit{
@@ -141,8 +140,8 @@ func TestBufRejectsBreakingChanges(t *testing.T) {
 		},
 		{
 			// Both fields are strings, so the bytes still parse: the money a
-			// player can stake is read as the money on hold, and the other
-			// way round. The WIRE rules would let it through.
+			// player can stake reads as the money on hold, and back. The WIRE
+			// rules would let it through.
 			name: "two fields swap their numbers",
 			file: "pocketbook/wallet/v1/wallet_service.proto",
 			edits: []edit{
@@ -174,8 +173,8 @@ func TestBufRejectsBreakingChanges(t *testing.T) {
 			wantRule: "ENUM_VALUE_NO_DELETE",
 		},
 		{
-			// The controls, from here to the end of the table: additions are
-			// the changes the contracts allow, and buf has to accept each.
+			// The controls, from here to the table's end: additions are the
+			// changes the contracts allow, and buf has to accept each.
 			name: "a field is added",
 			file: "pocketbook/wallet/v1/wallet_service.proto",
 			edits: []edit{
@@ -254,13 +253,13 @@ func TestBufRejectsBreakingChanges(t *testing.T) {
 	}
 }
 
-// No contract is out of the check. buf.yaml can take a file out of it
-// (breaking.ignore), and the cases above would not notice: they edit the
-// contracts of four packages and the fields of no event. Here every contract
-// in turn gets a breaking change that compiles in any file, the option that
-// moves its generated Go code to another package, and buf has to report it
-// in each: in the events and the envelope too.
-func TestBufChecksEveryContractFile(t *testing.T) {
+// No contract escapes the check. buf.yaml can exclude a file
+// (breaking.ignore), and TestBufBreaking would not notice: it edits four
+// packages' contracts and no event field. Here every contract in turn gets a
+// breaking change that compiles in any file, an option moving its generated
+// Go code to another package, and buf has to report it in each, events and
+// envelope included.
+func TestBufBreaking_everyFile(t *testing.T) {
 	const (
 		change   = "\noption go_package = \"example.com/changed\";\n"
 		wantRule = "FILE_SAME_GO_PACKAGE"
@@ -293,9 +292,9 @@ func TestBufChecksEveryContractFile(t *testing.T) {
 	}
 }
 
-// installedBuf returns the absolute path of the buf that make installed, or
-// fails the test: without buf nothing here is checked, so a missing buf must
-// not pass for a skipped test.
+// installedBuf returns the absolute path of the buf make installed, or fails
+// the test: without buf nothing here is checked, so a missing buf must not
+// pass for a skipped test.
 func installedBuf(t *testing.T) string {
 	t.Helper()
 
@@ -303,16 +302,16 @@ func installedBuf(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("resolve %s: %v", bufPath, err)
 	}
-	// Looking at the binary also tells go test that the result depends on
-	// it: a cached result is not reused after buf was installed again.
+	// Stat also tells go test that the result depends on the binary, so a
+	// cached result is not reused after buf is installed again.
 	if _, err := os.Stat(buf); err != nil {
 		t.Fatalf("buf is not installed in ./bin (%v): run `make test`, which installs the pinned version, not a plain `go test`", err)
 	}
 	return buf
 }
 
-// contractPaths returns every .proto file of the repository, as a path under
-// proto/, the directory of this package.
+// contractPaths returns every .proto file in the repository, as a path
+// under proto/, this package's directory.
 func contractPaths(t *testing.T) []string {
 	t.Helper()
 
@@ -358,10 +357,10 @@ func copyFile(t *testing.T, from, to string) {
 	}
 }
 
-// applyEdits rewrites one contract of the copy in dir. The text to replace
+// applyEdits rewrites one contract in the copy in dir. The text to replace
 // has to occur exactly once: when a contract has changed since a case was
-// written, the case must fail here and not pass or fail later for a reason
-// of its own.
+// written, the case must fail here, not pass or fail later for another
+// reason.
 func applyEdits(t *testing.T, dir, file string, edits []edit) {
 	t.Helper()
 
@@ -383,8 +382,8 @@ func applyEdits(t *testing.T, dir, file string, edits []edit) {
 }
 
 // addContract writes a new contract into the copy in dir. The file must not
-// be there yet: when the repository has got a contract with this name since
-// a case was written, the case must fail here and not replace it.
+// exist yet: when the repository has got a contract with this name since a
+// case was written, the case must fail here, not replace it.
 func addContract(t *testing.T, dir, file, text string) {
 	t.Helper()
 
@@ -400,7 +399,7 @@ func addContract(t *testing.T, dir, file, text string) {
 	}
 }
 
-// appendToContract adds text to the end of one contract of the copy in dir.
+// appendToContract appends text to one contract in the copy in dir.
 func appendToContract(t *testing.T, dir, file, text string) {
 	t.Helper()
 
@@ -415,13 +414,12 @@ func appendToContract(t *testing.T, dir, file, text string) {
 }
 
 // runBufBreaking compares the contracts in changed with those in base. It
-// returns the exit code of buf, the rules it reported and everything it
-// printed.
+// returns buf's exit code, the rules it reported and everything it printed.
 func runBufBreaking(t *testing.T, buf, base, changed string) (code int, rules []string, output string) {
 	t.Helper()
 
-	// The JSON format names the rule of every finding; the text format
-	// prints only the message.
+	// The JSON format names each finding's rule; the text format prints only
+	// the message.
 	cmd := exec.CommandContext(t.Context(), buf, "breaking", "--against", base, "--error-format=json")
 	cmd.Dir = changed
 	var stdout, stderr bytes.Buffer
