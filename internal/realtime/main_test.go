@@ -150,7 +150,6 @@ func newBenchOf(t *testing.T, change func(*Config), readBack, tookEnds bool) *be
 	h := newHub(line, cfg.MaxConnections, cfg.MaxGuestConnections, cfg.MaxTopics)
 	events := newEventReader(nil, "bet.events", "wallet.events", h, telemetry.Logger, nil, newSkippedCounter(), leaveTimeout)
 	if tookEnds {
-		events.ends = map[string]map[int32]int64{}
 		close(events.ready)
 	}
 	e := newEndpoint(cfg, signer, h, readiness{line: line, events: events}.ready, telemetry.Logger, telemetry.Tracer())
@@ -339,19 +338,6 @@ func matches(pairs []*dto.LabelPair, want map[string]string) bool {
 	return true
 }
 
-// eventually calls done every 20 ms until it is true, or fails the test
-// after wait.
-func eventually(t *testing.T, wait time.Duration, what string, done func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(wait)
-	for !done() {
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: not within %s", what, wait)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-}
-
 // service is the whole service on free ports against the Kafka of the
 // package, with its log in logs.
 type service struct {
@@ -463,7 +449,7 @@ func (s *service) url(signed string) string {
 
 func (s *service) waitReady(t *testing.T) {
 	t.Helper()
-	eventually(t, 30*time.Second, "/healthz answers 200", func() bool { return s.healthz(t) == http.StatusOK })
+	standtest.Eventually(t, 30*time.Second, "/healthz answers 200", func() bool { return s.healthz(t) == http.StatusOK })
 }
 
 // discardLogger is a logger for the parts of a test whose lines nobody

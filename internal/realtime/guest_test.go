@@ -15,6 +15,7 @@ import (
 
 	betv1 "github.com/MoloF/pocketbook/gen/pocketbook/bet/v1"
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
+	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
 // guestOf is the guest of the brand of p: the ticket BFF gives a page of
@@ -67,7 +68,7 @@ func TestGuestsHoldTheirShareOfTheConnections(t *testing.T) {
 	}
 
 	_ = guests[0].conn.Close(websocket.StatusNormalClosure, "")
-	eventually(t, 10*time.Second, "the slot of a guest that left is free again", func() bool {
+	standtest.Eventually(t, 10*time.Second, "the slot of a guest that left is free again", func() bool {
 		all, guests := slotsHeld(b.hub)
 		return all == 3 && guests == 1
 	})
@@ -80,7 +81,7 @@ func TestGuestsHoldTheirShareOfTheConnections(t *testing.T) {
 	// A player that leaves frees a slot of the players and none of the
 	// guests: the two guests still hold their share, and a player comes in.
 	_ = players[0].conn.Close(websocket.StatusNormalClosure, "")
-	eventually(t, 10*time.Second, "the slot of a player that left is free again", func() bool {
+	standtest.Eventually(t, 10*time.Second, "the slot of a player that left is free again", func() bool {
 		all, guests := slotsHeld(b.hub)
 		return all == 3 && guests == 2
 	})
@@ -103,7 +104,7 @@ func TestNoKeyOfAPersonalEventReachesAGuest(t *testing.T) {
 	owner := newPlayer()
 	guest := dial(t, b.url(ticketOf(t, guestOf(owner), b.clock.now(), time.Minute)), nil)
 	mine := b.connect(t, owner)
-	eventually(t, 10*time.Second, "the guest and the player are in the hub", func() bool {
+	standtest.Eventually(t, 10*time.Second, "the guest and the player are in the hub", func() bool {
 		return b.hub.connectionsOf(true) == 1 && b.hub.connectionsOf(false) == 1
 	})
 
@@ -187,7 +188,7 @@ func TestManyGuestsLeaveNothingBehind(t *testing.T) {
 				_ = c.conn.CloseNow()
 			}
 		}
-		eventually(t, 20*time.Second, "every connection has left the hub", empty)
+		standtest.Eventually(t, 20*time.Second, "every connection has left the hub", empty)
 		for range guests / 10 {
 			if got := notUpgraded(); got != http.StatusUpgradeRequired {
 				t.Fatalf("round %d: a guest that asks for no upgrade: status %d, want 426", round, got)
@@ -219,7 +220,7 @@ func TestAGuestGetsNoPersonalEvent(t *testing.T) {
 	guest := dial(t, s.url(ticketOf(t, guestOf(owner), time.Now(), time.Hour)), nil)
 	mine := dial(t, s.url(ticketOf(t, owner, time.Now(), time.Hour)), nil)
 
-	eventually(t, 10*time.Second, "a guest and a player are counted apart", func() bool {
+	standtest.Eventually(t, 10*time.Second, "a guest and a player are counted apart", func() bool {
 		metrics := s.metrics(t)
 		return strings.Contains(metrics, `realtime_connections{kind="guest"} 1`) && strings.Contains(metrics, `realtime_connections{kind="player"} 1`)
 	})

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MoloF/pocketbook/internal/realtime"
+	"github.com/MoloF/pocketbook/pkg/svc"
 )
 
 // theRequired set the two values that have no default: the key of the
@@ -104,10 +105,10 @@ func TestConfigFromEnv(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := configFromEnv(tt.environ)
+			got, err := svc.ConfigFromEnv[realtime.Config](tt.environ)
 			if tt.wantInErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantInErr) {
-					t.Fatalf("configFromEnv = %v, want an error about %s", err, tt.wantInErr)
+					t.Fatalf("ConfigFromEnv = %v, want an error about %s", err, tt.wantInErr)
 				}
 				return
 			}
@@ -115,7 +116,7 @@ func TestConfigFromEnv(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("configFromEnv = %+v, want %+v", got, tt.want)
+				t.Errorf("ConfigFromEnv = %+v, want %+v", got, tt.want)
 			}
 		})
 	}
@@ -125,12 +126,12 @@ func TestConfigFromEnv(t *testing.T) {
 // the process.
 func TestConfigFromEnvReadsOnlyItsArgument(t *testing.T) {
 	t.Setenv("REALTIME_MAX_CONNECTIONS", "7")
-	got, err := configFromEnv(theRequired)
+	got, err := svc.ConfigFromEnv[realtime.Config](theRequired)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.MaxConnections != 1000 {
-		t.Errorf("configFromEnv read the environment of the process: %+v", got)
+		t.Errorf("ConfigFromEnv read the environment of the process: %+v", got)
 	}
 }
 
@@ -154,11 +155,11 @@ func TestDefaultsMatchEnvExample(t *testing.T) {
 		"REALTIME_TICKET_KEY=" + example["REALTIME_TICKET_KEY"],
 		"REALTIME_ALLOWED_ORIGINS=" + example["REALTIME_ALLOWED_ORIGINS"],
 	}
-	defaults, err := configFromEnv(required)
+	defaults, err := svc.ConfigFromEnv[realtime.Config](required)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fromExample, err := configFromEnv(environ)
+	fromExample, err := svc.ConfigFromEnv[realtime.Config](environ)
 	if err != nil {
 		t.Fatal(err)
 	}

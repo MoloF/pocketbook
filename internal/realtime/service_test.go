@@ -30,6 +30,7 @@ import (
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/obs"
+	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
 // kafkaConfig is the configuration of a service against the Kafka of the
@@ -148,7 +149,7 @@ func TestTheServiceIsNotReadyBeforeTheLine(t *testing.T) {
 	cfg := baseConfig(time.Now)
 	cfg.ShutdownTimeout = 3 * time.Second
 	s := startService(t, cfg)
-	eventually(t, 10*time.Second, "/healthz answers", func() bool { return s.healthz(t) != 0 })
+	standtest.Eventually(t, 10*time.Second, "/healthz answers", func() bool { return s.healthz(t) != 0 })
 	time.Sleep(time.Second)
 	if got := s.healthz(t); got != http.StatusServiceUnavailable {
 		t.Errorf("/healthz without Kafka: %d, want 503", got)
@@ -263,7 +264,7 @@ func TestAnEventWrittenAsTheReaderStartsIsRead(t *testing.T) {
 	})
 
 	var got []string
-	eventually(t, 30*time.Second, "the event written as the group joins reaches the player", func() bool {
+	standtest.Eventually(t, 30*time.Second, "the event written as the group joins reaches the player", func() bool {
 		for _, m := range drain(t, mine) {
 			got = append(got, string(m.Data))
 		}
@@ -319,7 +320,7 @@ func TestAReaderThatLostItsGroupGoesOnWhereItStopped(t *testing.T) {
 	var got []string
 	receive := func(betID string) {
 		t.Helper()
-		eventually(t, 30*time.Second, betID+" reaches the player", func() bool {
+		standtest.Eventually(t, 30*time.Second, betID+" reaches the player", func() bool {
 			for _, m := range drain(t, mine) {
 				var event betEvent
 				if err := json.Unmarshal(m.Data, &event); err != nil {
@@ -330,13 +331,13 @@ func TestAReaderThatLostItsGroupGoesOnWhereItStopped(t *testing.T) {
 			return slices.Contains(got, betID)
 		})
 	}
-	eventually(t, 30*time.Second, "the reader knows where it starts", events.isReady)
+	standtest.Eventually(t, 30*time.Second, "the reader knows where it starts", events.isReady)
 	kafka.raw(betRecord(t, cfg.topics.bets, owner, "before"))
 	receive("before")
 
 	cut.cutOff()
 	kafka.raw(betRecord(t, cfg.topics.bets, owner, "during"))
-	eventually(t, 30*time.Second, "the reader takes its partitions as lost", func() bool { return lost.Load() > 0 })
+	standtest.Eventually(t, 30*time.Second, "the reader takes its partitions as lost", func() bool { return lost.Load() > 0 })
 	time.Sleep(6 * time.Second)
 	cut.mend()
 	receive("during")
@@ -409,7 +410,7 @@ func TestAMessageThatIsNoEventIsSkippedAndCounted(t *testing.T) {
 	if m := c.next(30 * time.Second); m.Type != "event" || !strings.Contains(string(m.Data), `"bet_id":"after"`) {
 		t.Fatalf("%+v, want the event after the skipped ones", m)
 	}
-	eventually(t, 10*time.Second, "the skipped messages are counted", func() bool {
+	standtest.Eventually(t, 10*time.Second, "the skipped messages are counted", func() bool {
 		metrics := s.metrics(t)
 		for _, want := range []string{
 			`realtime_messages_skipped_total{reason="no_event_type",topic="` + cfg.topics.bets + `"} 1`,
@@ -571,7 +572,7 @@ func TestTheStopCutsAClientThatDoesNotAnswerItsClose(t *testing.T) {
 	s := startService(t, cfg)
 	s.waitReady(t)
 	conn, reader := dialRaw(t, s.apiAddr, ticketOf(t, newPlayer(), time.Now(), time.Hour))
-	eventually(t, 10*time.Second, "the connection is open", func() bool { return strings.Contains(s.metrics(t), `realtime_connections{kind="player"} 1`) })
+	standtest.Eventually(t, 10*time.Second, "the connection is open", func() bool { return strings.Contains(s.metrics(t), `realtime_connections{kind="player"} 1`) })
 
 	if _, err := s.stop(); err != nil {
 		t.Fatalf("the stop returned %v, want nil", err)
@@ -775,7 +776,7 @@ func TestNoTicketAndNoAmountInTheLogsAndTraces(t *testing.T) {
 	if code := c.closedWith(10 * time.Second); code != websocket.StatusPolicyViolation {
 		t.Fatalf("closed with %d, want 1008", code)
 	}
-	eventually(t, 10*time.Second, "the close and the skipped message are logged", func() bool {
+	standtest.Eventually(t, 10*time.Second, "the close and the skipped message are logged", func() bool {
 		return strings.Contains(logs.String(), `"msg":"connection closed"`) && strings.Contains(logs.String(), `"msg":"kafka message skipped"`)
 	})
 	if _, err := s.stop(); err != nil {

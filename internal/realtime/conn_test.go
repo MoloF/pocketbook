@@ -13,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/MoloF/pocketbook/pkg/standtest"
 	"github.com/MoloF/pocketbook/pkg/ticket"
 )
 
@@ -87,7 +88,7 @@ func TestTheHandshakeRefusesWhatItMust(t *testing.T) {
 		t.Errorf("a third connection of two: status %d, want 503", got)
 	}
 	_ = first.conn.Close(websocket.StatusNormalClosure, "")
-	eventually(t, 10*time.Second, "the slot of a closed connection is free again", func() bool {
+	standtest.Eventually(t, 10*time.Second, "the slot of a closed connection is free again", func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		conn, response, err := websocket.Dial(ctx, b.url(valid), nil)
@@ -166,7 +167,7 @@ func TestWhatIsNoCommandClosesWith1008(t *testing.T) {
 			if code := c.closedWith(10 * time.Second); code != websocket.StatusPolicyViolation {
 				t.Fatalf("closed with %d, want 1008", code)
 			}
-			eventually(t, 10*time.Second, "realtime_closes_total{code=\"1008\"} counts the close", func() bool {
+			standtest.Eventually(t, 10*time.Second, "realtime_closes_total{code=\"1008\"} counts the close", func() bool {
 				return counterValue(t, b.endpoint.closes, map[string]string{"code": "1008"}) == 1
 			})
 		})
@@ -275,7 +276,7 @@ func TestASlowClientIsClosedAndHoldsNobodyUp(t *testing.T) {
 	}
 	// The handshake is answered before the hub has the connection, and the
 	// slow client reads no ack: its subscription is waited for in the hub.
-	eventually(t, 10*time.Second, "the slow client to be subscribed in the hub", func() bool {
+	standtest.Eventually(t, 10*time.Second, "the slow client to be subscribed in the hub", func() bool {
 		return topicsOf(b.hub, slowPlayer) == 1
 	})
 	server := clientOf(b.hub, slowPlayer)

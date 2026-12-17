@@ -20,6 +20,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/MoloF/pocketbook/pkg/obs"
+	"github.com/MoloF/pocketbook/pkg/svc"
 	"github.com/MoloF/pocketbook/pkg/ticket"
 )
 
@@ -40,23 +41,18 @@ const (
 
 // Run serves until ctx is cancelled, then stops within cfg.ShutdownTimeout.
 func Run(ctx context.Context, cfg Config) error {
-	var listenConfig net.ListenConfig
-	apiListener, err := listenConfig.Listen(ctx, "tcp", cfg.HTTPAddr)
+	listeners, err := svc.Listen(ctx, cfg.HTTPAddr, cfg.AdminAddr)
 	if err != nil {
-		return fmt.Errorf("listen on %q: %w", cfg.HTTPAddr, err)
-	}
-	adminListener, err := listenConfig.Listen(ctx, "tcp", cfg.AdminAddr)
-	if err != nil {
-		_ = apiListener.Close()
-		return fmt.Errorf("listen on %q: %w", cfg.AdminAddr, err)
+		return err
 	}
 	telemetry, stopTelemetry, err := obs.Setup(ctx, obs.Config{ServiceName: serviceName, TracesEndpoint: cfg.TracesEndpoint})
 	if err != nil {
-		_ = apiListener.Close()
-		_ = adminListener.Close()
+		for _, listener := range listeners {
+			_ = listener.Close()
+		}
 		return fmt.Errorf("set up telemetry: %w", err)
 	}
-	serveErr := Serve(ctx, cfg, telemetry, apiListener, adminListener)
+	serveErr := Serve(ctx, cfg, telemetry, listeners[0], listeners[1])
 
 	stopCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout/tenths)
 	defer cancel()
@@ -202,11 +198,9 @@ func (p *parts) serve(ctx context.Context, cfg Config, telemetry *obs.Telemetry,
 	// refused does not keep the connection, and its goroutine, waiting for
 	// another.
 	apiServer.SetKeepAlivesEnabled(false)
-	adminMux := http.NewServeMux()
-	adminMux.Handle("GET /healthz", telemetry.Middleware("GET /healthz", http.HandlerFunc(p.healthz)))
-	adminMux.Handle("GET /metrics", telemetry.MetricsHandler())
+	// /healthz answers by the readiness every handshake answers by.
 	adminServer := &http.Server{
-		Handler:           adminMux,
+		Handler:           svc.AdminHandler(telemetry, p.ready),
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
 		ReadTimeout:       5 * time.Second,
 		WriteTimeout:      10 * time.Second,
@@ -300,14 +294,4 @@ func (p *parts) noteReady(ctx context.Context) {
 		p.logger.Info("the line is read back from line.odds", "selections", p.hub.line.Selections(), "took", time.Since(started).String())
 	case <-ctx.Done():
 	}
-}
-
-// healthz answers 200 once the instance is ready (readiness), 503 until
-// then.
-func (p *parts) healthz(w http.ResponseWriter, _ *http.Request) {
-	if !p.ready() {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		return
-	}
-	w.WriteHeader(http.StatusOK)
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/obs"
+	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
 // PRA-STAB-WATCHDOG: a turn of the hub that hangs, here on its lock, is
@@ -44,7 +45,7 @@ func TestAHangingHubIsAStallOfItsLoop(t *testing.T) {
 		}
 		return total
 	}
-	eventually(t, 10*time.Second, `watchdog_stalls_total{loop="realtime-hub"} counts the hanging turn`, func() bool { return stalls() == 1 })
+	standtest.Eventually(t, 10*time.Second, `watchdog_stalls_total{loop="realtime-hub"} counts the hanging turn`, func() bool { return stalls() == 1 })
 	h.mu.Unlock()
 	<-done
 	if line.Selections() != 1 {
@@ -107,7 +108,7 @@ func TestHangingReadersAreStallsOfTheirLoops(t *testing.T) {
 		}
 		return total
 	}
-	eventually(t, time.Minute, "both readers report their hanging fetch", func() bool {
+	standtest.Eventually(t, time.Minute, "both readers report their hanging fetch", func() bool {
 		return stalls(watchdogRestore) >= 1 && stalls(watchdogEvents) >= 1
 	})
 	unlock()
