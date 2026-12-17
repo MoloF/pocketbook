@@ -279,6 +279,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100194](records/DEC/DEC-100194.md) 1) Программы проверок — tools/codestyle (имена тестов, ID спеки в комментария… · docs · accepted
 - [DEC-100195](records/DEC/DEC-100195.md) Только 12a параллельно, остальное после 11f · docs · accepted
 - [DEC-100196](records/DEC/DEC-100196.md) Keep them in the list · docs · accepted
+- [DEC-100197](records/DEC/DEC-100197.md) 1) svc.Main(name, run) читает конфиг библиотекой env: внутри svc stdlib, pkg/obs и env. svc.Ser… · docs · accepted
 
 ## Specs
 
