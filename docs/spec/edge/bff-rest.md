@@ -1,6 +1,6 @@
 ---
 id: MEC-BFF-REST
-rev: 4
+rev: 5
 class: canon
 tier: 2
 title: "REST BFF"
@@ -22,8 +22,8 @@ links:
 | `GET /catalog/events`, `GET /catalog/events/{id}` | Любой с токеном; без токена — с RM-100001 (DEC-100172) | Каталог событий и рынков из Redis | RM-0007 |
 | `GET /catalog/selections?ids=` | Как каталог: любой с токеном и без токена (DEC-100164, DEC-100172) | Названия исходов и их матчей для истории ставок, из словаря в Redis (раздел «Названия для истории») | RM-100001 |
 | `POST /bets` | player | Приём ставки; заголовок `Idempotency-Key` обязателен; `refuse_higher_odds` — отказ и при выросшем коэффициенте (DEC-100167) | RM-0007 |
-| `GET /bets`, `GET /bets/{id}` | player свои; support, finance и admin любые в бренде (DEC-100173) | История и статус ставки; фильтры статуса и периода с RM-100001 (DEC-100169) | RM-0007 |
-| `GET /entries?bet_id=`, `GET /entries?player_id=` | player — по `bet_id` своей ставки; support, finance и admin — любой ставки и любого игрока бренда (DEC-100169, DEC-100173) | Операции ledger с проводками на счетах игрока (`ListEntries`, раздел «Back-office») | RM-100001 |
+| `GET /bets`, `GET /bets/{id}` | player свои; support, finance и admin любые в бренде (DEC-100173); root — в бренде `brand_id` (DEC-100193) | История и статус ставки; фильтры статуса и периода с RM-100001 (DEC-100169) | RM-0007 |
+| `GET /entries?bet_id=`, `GET /entries?player_id=` | player — по `bet_id` своей ставки; support, finance и admin — любой ставки и любого игрока бренда (DEC-100169, DEC-100173); root — в бренде `brand_id` | Операции ledger с проводками на счетах игрока (`ListEntries`, раздел «Back-office») | RM-100001 |
 | `GET /balance` | player | Баланс из wallet-service | RM-0007 |
 | `POST /deposits` | player, только в dev-профиле (`BFF_PROFILE=dev`) | Тестовое пополнение; заголовок `Idempotency-Key` обязателен | RM-0007 |
 | `POST /realtime/ticket` | player | Билет на 30 секунд для realtime-service (MEC-REALTIME, «Билет») | RM-0007 |
@@ -32,11 +32,12 @@ links:
 | `GET /me`, `DELETE /me` | player | Свой профиль в player-service; удаление стирает игрока и его логин | RM-0010 |
 | `PUT /me/limits` | player | Свои лимиты в player-service (`SetLimits`): дневной лимит ставок | RM-0010 |
 | `POST /me/kyc` | player | Заглушка KYC | RM-0010 |
-| `POST /admin/bets/{id}/void` | finance, admin | Возврат ставки своего бренда (`VoidBet`) | RM-0009 |
-| `POST /admin/bets/{id}/settle` | finance, admin (DEC-100168) | Ручной расчёт ставки своего бренда (`SettleBetManually`) | RM-100001 |
-| `GET /admin/players`, `POST /admin/players/search` | support, finance, admin (DEC-100173) | Игроки бренда без персональных данных (`ListPlayers`); поиск по почте в теле (`FindPlayer`) | RM-100001 |
-| `GET /admin/brand` | support, finance, admin (DEC-100166, DEC-100173) | Настройки своего бренда (`GetBrand`) | RM-100001 |
-| `PUT /admin/brand` | admin | Правка настроек своего бренда с прочитанной версией (`UpdateBrand`) | RM-100001 |
+| `POST /admin/bets/{id}/void` | finance, admin, root | Возврат ставки своего бренда (`VoidBet`) | RM-0009 |
+| `POST /admin/bets/{id}/settle` | finance, admin, root (DEC-100168) | Ручной расчёт ставки своего бренда (`SettleBetManually`) | RM-100001 |
+| `GET /admin/players`, `POST /admin/players/search` | support, finance, admin, root (DEC-100173) | Игроки бренда без персональных данных (`ListPlayers`); поиск по почте в теле (`FindPlayer`) | RM-100001 |
+| `GET /admin/brand` | support, finance, admin, root (DEC-100166, DEC-100173) | Настройки своего бренда (`GetBrand`) | RM-100001 |
+| `PUT /admin/brand` | admin, root | Правка настроек своего бренда с прочитанной версией (`UpdateBrand`) | RM-100001 |
+| `GET /admin/brands` | root (DEC-100193) | Бренды с настройками, из которых root выбирает свой (`ListBrands`, раздел «Back-office») | RM-100001 |
 | `GET /brands/by-domain/{domain}` | Без токена (DEC-100172) | Публичные настройки бренда по домену (`GetPublicBrand`) | RM-100001 |
 | `POST /session`, `POST /session/refresh`, `DELETE /session` | Без токена; проверка источника | Вход игрока, обновление токенов и выход с токенами в cookie (раздел «Сессия браузера») | RM-100001 |
 | `GET /session` | Любой с токеном | Бренд, роли и срок токена запроса | RM-100001 |
@@ -48,14 +49,17 @@ links:
 
 ### Back-office
 
-Маршруты экранов back-office и настроек бренда (DEC-100166–DEC-100169, DEC-100173). BFF проверяет право и передаёт запрос сервису: правила живут в сервисах. Ответы `GET /admin/players`, `POST /admin/players/search`, `GET` и `PUT /admin/brand` и `GET /brands/by-domain/{domain}` несут `Cache-Control: no-store`.
+Маршруты экранов back-office и настроек бренда (DEC-100166–DEC-100169, DEC-100173). BFF проверяет право и передаёт запрос сервису: правила живут в сервисах. Ответы `GET /admin/players`, `POST /admin/players/search`, `GET` и `PUT /admin/brand`, `GET /admin/brands` и `GET /brands/by-domain/{domain}` несут `Cache-Control: no-store`.
+
+**Бренд root** (DEC-100192, DEC-100193). Девять маршрутов бренда — `GET /bets`, `GET /bets/{id}`, `GET /entries`, `POST /admin/bets/{id}/void`, `POST /admin/bets/{id}/settle`, `GET /admin/players`, `POST /admin/players/search`, `GET` и `PUT /admin/brand` — root вызывает с параметром запроса `brand_id`: там, где этот документ говорит о бренде сотрудника, у root это бренд из `brand_id`. BFF проверяет его после лимита запросов: нет или не UUID — 400 `BAD_REQUEST`, бренд без настроек в wallet-service — 404 `NOT_FOUND` (MEC-BFF, «Порядок проверок»). Токен не root с `brand_id` на этих маршрутах получает 403 `FORBIDDEN` ещё до лимита, даже со своим брендом, и BFF никого не вызывает: иначе запрос молча получил бы бренд токена.
 
 - **`POST /admin/bets/{id}/settle`**: тело `{outcome}` — `win`, `lose` или `void`, другое — 400. BFF вызывает `SettleBetManually` с брендом сотрудника и пустым `player_id` (MEC-SETTLEMENT). Ответ — 200 и ставка с `manual_settlement_at`. Повтор с тем же исходом — 200 и та же ставка, деньги не двигаются; другой исход — 409 `ALREADY_SETTLED_MANUALLY`; возвращённая ставка — 409 `BET_VOIDED`; ставки нет или она другого бренда — 404, id не UUID — 400. Ключ `Idempotency-Key` не нужен: защёлка `manual_settlement_at` ставится один раз. Игроку и роли `support` — 403.
 - **`GET /entries`**: ровно один из `bet_id` и `player_id`, иначе 400; `page_size` и `page_token` — как у `GET /bets`. Игрок называет только `bet_id` своей ставки — `player_id` от него 400, чужая ставка — 404. Сотрудник — любую ставку или любого игрока своего бренда; id владельца счетов дома — 400: дом не игрок (MEC-LEDGER). Ответ — 200 `{operations, next_page_token}`: операции новые первыми, у каждой вид, время, валюта, версия результата расчёта фида или 0, признак `manual` и проводки только на `cash`, `hold` и `debt` игрока.
 - **`GET /admin/players`**: `page_size` — по умолчанию 20, не больше 100 — и `page_token`. Ответ — 200 `{players, next_page_token}`: живые игроки бренда с завершённой регистрацией, новые первыми, без персональных данных — полный `player_id`, маска `masked_id`, статус, валюта, KYC, лимиты (MEC-PII, PR-100397).
-- **`POST /admin/players/search`**: тело `{email}` — почта только в теле, не в адресе, где её сохранил бы журнал прокси. player-service находит игрока по слепому индексу и пишет поиск в свой журнал с `sub` сотрудника и его сильнейшей ролью — `admin`, затем `finance`, затем `support` (PR-100397). Ответ — 200 `{player_id, player}` со сводкой игрока; никого — 404 `NOT_FOUND`.
+- **`POST /admin/players/search`**: тело `{email}` — почта только в теле, не в адресе, где её сохранил бы журнал прокси. player-service находит игрока по слепому индексу и пишет поиск в свой журнал с `sub` сотрудника и его сильнейшей ролью — `root`, затем `admin`, `finance`, `support` (PR-100397). Ответ — 200 `{player_id, player}` со сводкой игрока; никого — 404 `NOT_FOUND`.
 - **`GET /admin/brand`** — 200 и настройки бренда сотрудника; бренд без настроек получает настройки конфигурации с `version` 0 (MEC-CONTRACTS).
 - **`PUT /admin/brand`**: тело — настройки и `version`, которую сотрудник прочёл, 0 у бренда без настроек (DEC-100175). Ответ — 200 и настройки новой версии. Версия устарела — 409 `STALE_VERSION`, и экран перечитывает настройки; домен другого бренда — 409 `DOMAIN_TAKEN`; нарушенное правило — 400, в том числе `stake_max` выше `WALLET_STAKE_MAX` (PR-100398). Суммы — строки.
+- **`GET /admin/brands`** — только root: `page_size` — по умолчанию 20, не больше 100 — и `page_token`. Ответ — 200 `{brands: [{brand_id, name, domain}], next_page_token}`: бренды с настройками в wallet-service, по id (`ListBrands`, MEC-CONTRACTS). Бренда без настроек в списке нет: root в нём не действует. `page_size` не число или чужой `page_token` — 400.
 - **`GET /brands/by-domain/{domain}`** — без токена: публичные настройки бренда домена, как их отдаёт `GetPublicBrand` — без версии и только включённые валюты; что видит гость, решает wallet-service, а BFF ответ не меняет. Домен без бренда или бренд без настроек — 404 `NOT_FOUND`. Маршрут идёт слоями маршрутов без токена и ещё под своим пределом вызовов кошелька, `BFF_OPEN_WALLET_MAX_IN_FLIGHT` (MEC-BFF).
 
 ### Названия для истории
@@ -85,9 +89,9 @@ links:
 - **`POST /session`**: тело, шаги и отказы `POST /signin`. Ответ — 200 `{expires_in, refresh_expires_in}`, токены — в cookie `__Host-pb_access` и `__Secure-pb_refresh`.
 - **`POST /session/refresh`**: refresh-токен из cookie. Ответ — как у входа, cookie новые. Нет cookie или realm не принял токен — 401 `UNAUTHENTICATED` и стёртые cookie: страница показывает форму входа.
 - **`DELETE /session`**: выход в realm с refresh-токеном из cookie, затем стёртые cookie и 204; прежний refresh-токен realm с этих пор отвергает. Realm ответил `invalid_grant` — сессия уже кончилась, тоже 204. Realm не ответил — 503 `UNAVAILABLE`, cookie остаются, и повтор доводит выход: стёртые cookie без выхода оставили бы сессию жить срок refresh-токена.
-- **`GET /session`** — 200 `{brand_id, roles, expires_at}`: бренд, роли и срок токена запроса, из заголовка или из cookie. Страница, которая токен не читает, узнаёт по нему роль и бренд (DEC-100173); почты и имени в ответе нет.
+- **`GET /session`** — 200 `{brand_id, roles, expires_at}`: бренд, роли и срок токена запроса, из заголовка или из cookie. Страница, которая токен не читает, узнаёт по нему роль и бренд (DEC-100173); почты и имени в ответе нет. У root `brand_id` пуст, а роли — `[root]`: бренд он называет в каждом запросе бренда (раздел «Back-office»).
 - **`GET /staff/login`**: новые `state`, `nonce` и verifier в cookie `__Host-pb_pkce` и 302 в realm за кодом клиента `pocketbook-bff-staff` с PKCE S256.
-- **`GET /staff/callback`**: обмен кода на токены с verifier из cookie. 400 `BAD_REQUEST` — нет cookie `__Host-pb_pkce`, чужой `state` или нет `code`; 401 `UNAUTHENTICATED` — realm не принял код или verifier, `nonce` ID-токена чужой, токен не принят BFF; 403 `FORBIDDEN` — нет роли `support`, `finance` или `admin`; realm не ответил на обмен — 503 `UNAVAILABLE`. Отказ после обмена кода — чужой `nonce`, непринятый токен, нет роли — сначала закрывает выданную сессию в realm, чтобы её refresh-токен не остался жить; не вышло — строка warn, ответ тот же. Cookie PKCE стирается при любом ответе. Успех — cookie сессии на хосте back-office и 302 на `/`.
+- **`GET /staff/callback`**: обмен кода на токены с verifier из cookie. 400 `BAD_REQUEST` — нет cookie `__Host-pb_pkce`, чужой `state` или нет `code`; 401 `UNAUTHENTICATED` — realm не принял код или verifier, `nonce` ID-токена чужой, токен не принят BFF; 403 `FORBIDDEN` — нет роли `support`, `finance`, `admin` или `root`; realm не ответил на обмен — 503 `UNAVAILABLE`. Отказ после обмена кода — чужой `nonce`, непринятый токен, нет роли — сначала закрывает выданную сессию в realm, чтобы её refresh-токен не остался жить; не вышло — строка warn, ответ тот же. Cookie PKCE стирается при любом ответе. Успех — cookie сессии на хосте back-office и 302 на `/`.
 - **`POST /realtime/guest-ticket`**: тело `{brand_id}`, UUID. Ответ — 200 `{ticket, expires_at}`: билет с пустым `player_id`, `session_exp` — через `BFF_GUEST_SESSION` (MEC-REALTIME, «Билет»). Бренд больше ничем не проверяется: билет гостя ничего бренда не открывает, и BFF никого не вызывает (DEC-100172). Не UUID — 400.
 
 ### Коды ответа
