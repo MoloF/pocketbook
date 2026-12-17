@@ -127,7 +127,7 @@ endif
 #   - the code of the SQL queries: internal/wallet/ledger/ledgerdb/ and
 #     internal/wallet/store/betdb/ of wallet-service,
 #     internal/settlement/store/settlementdb/ of settlement-service,
-#     internal/player/playerdb/ of player-service,
+#     internal/player/store/playerdb/ of player-service,
 #     pkg/idem/idemdb/, pkg/inbox/inboxdb/ and pkg/outbox/outboxdb/ of the
 #     three shared packages that own tables. Each has a sqlc.yaml of its
 #     own: sqlc checks every query against the tables the migrations next
@@ -387,13 +387,11 @@ STYLE_EXCEPTIONS := \
 	cmd/dlq \
 	cmd/feed-simulator \
 	cmd/line \
-	cmd/player \
 	cmd/realtime \
 	e2e \
 	internal/bff \
 	internal/feedsim \
 	internal/line \
-	internal/player \
 	internal/realtime \
 	load/soak \
 	pkg/idem \
