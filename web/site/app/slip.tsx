@@ -6,10 +6,10 @@
 // changes only by the answer of BFF; a refusal says what became of the
 // money, and ODDS_CHANGED waits for the player to accept the new odds.
 
+import { currenciesOf, digitsOf, localeOf, type Brand } from '@pocketbook/ui/brand';
 import { BetSlip, type LinkComponent } from '@pocketbook/ui/components';
 import { add, compare, formatAmount, fractionDigits, mulTrunc, readAmount } from '@pocketbook/ui/money';
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { currenciesOf, digitsOf, localeOf, type Brand } from './brand.ts';
 import { ru } from './i18n/ru.ts';
 import { balanceOf, bff, usePlayer, whoIsSignedIn, type Balance } from './player.tsx';
 

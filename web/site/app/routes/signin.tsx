@@ -1,8 +1,8 @@
+import type { Brand } from '@pocketbook/ui/brand';
 import { Button, Field, Notice } from '@pocketbook/ui/components';
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate, useRouteLoaderData } from 'react-router';
 import type { Route } from './+types/signin';
-import type { Brand } from '../brand.ts';
 import { ru } from '../i18n/ru.ts';
 import { pageMeta } from '../meta.ts';
 import { bff, session, usePlayer } from '../player.tsx';

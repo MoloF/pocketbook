@@ -1,10 +1,11 @@
-import { ChipGroup, StatusBadge, type Status } from '@pocketbook/ui/components';
+import { payoutOf, statusOf, type Bet } from '@pocketbook/ui/bets';
+import { digitsOf, localeOf, type Brand } from '@pocketbook/ui/brand';
+import { nameSelection, type SelectionNames } from '@pocketbook/ui/catalog';
+import { ChipGroup, StatusBadge } from '@pocketbook/ui/components';
 import { formatAmount, formatOdds } from '@pocketbook/ui/money';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useRouteLoaderData } from 'react-router';
 import type { Route } from './+types/bets';
-import { digitsOf, localeOf, type Brand } from '../brand.ts';
-import { marketName, selectionLabel } from '../catalog.ts';
 import { ru } from '../i18n/ru.ts';
 import { pageMeta } from '../meta.ts';
 import { balanceOf, bff, usePersonalEvents, usePlayer, useResync } from '../player.tsx';
@@ -19,48 +20,7 @@ import styles from '../page.module.css';
 
 export const meta: Route.MetaFunction = ({ matches }) => pageMeta(matches, { title: ru.titles.bets, path: '/bets', index: false });
 
-type Bet = {
-  bet_id: string;
-  selections?: { selection_id: string; odds: string }[];
-  stake: string;
-  currency: string;
-  status?: string;
-  outcome?: string;
-  payout?: string;
-  result_version?: string;
-  accepted_at?: string;
-  settled_at?: string;
-  voided_at?: string;
-};
-
-type Names = {
-  selections: Record<string, { event_id?: string; market_kind?: string; market_parameter?: string; selection_kind?: string; selection_parameter?: string }>;
-  events: Record<string, { home_team?: string; away_team?: string }>;
-};
-
 type Filter = '' | 'accepted' | 'settled' | 'voided';
-
-// statusOf is the status of a bet as BFF gives it (MEC-BET-STATUS):
-// wallet-service projects it from the latches, and the outcome of a
-// settled bet is its result; the site holds no rule of its own (MEC-WEB).
-// A void of the result returns the stake, as a void of the bet does; a
-// result of a later version shows the bet settled again.
-export function statusOf(bet: Bet): Status {
-  switch (bet.status) {
-    case 'BET_STATUS_VOIDED':
-      return 'voided';
-    case 'BET_STATUS_SETTLED':
-      if (bet.outcome === 'OUTCOME_VOID') {
-        return 'voided';
-      }
-      if (bet.result_version !== undefined && bet.result_version !== '1') {
-        return 'resettled';
-      }
-      return bet.outcome === 'OUTCOME_WIN' ? 'won' : 'lost';
-    default:
-      return 'accepted';
-  }
-}
 
 const acceptedAt = new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
@@ -69,7 +29,7 @@ export default function Bets() {
   const brand = useRouteLoaderData('root')?.brand as Brand;
   const [filter, setFilter] = useState<Filter>('');
   const [bets, setBets] = useState<Bet[] | null>(null);
-  const [names, setNames] = useState<Names>({ selections: {}, events: {} });
+  const [names, setNames] = useState<SelectionNames>({});
   const [failed, setFailed] = useState(false);
 
   const load = useCallback(async () => {
@@ -83,9 +43,9 @@ export default function Bets() {
     setBets(list);
     const ids = [...new Set(list.flatMap((bet) => (bet.selections ?? []).map((s) => s.selection_id)))].slice(0, 100);
     if (ids.length > 0) {
-      const named = await bff.request<Names>(`/catalog/selections?ids=${ids.join(',')}`);
+      const named = await bff.request<SelectionNames>(`/catalog/selections?ids=${ids.join(',')}`);
       if (named.status === 200 && named.body !== null) {
-        setNames({ selections: named.body.selections ?? {}, events: named.body.events ?? {} });
+        setNames(named.body);
       }
     }
   }, [filter]);
@@ -124,15 +84,8 @@ export default function Bets() {
   const balance = balanceOf(player, player.currency);
   const open = (bets ?? []).filter((bet) => statusOf(bet) === 'accepted').length;
   const nameOf = (selectionId: string) => {
-    const selection = names.selections[selectionId];
-    const event = names.events[selection?.event_id ?? ''];
-    if (selection === undefined || event === undefined) {
-      return { event: ru.bets.noName, name: '' };
-    }
-    const shown = { event_id: selection.event_id ?? '', home_team: event.home_team, away_team: event.away_team };
-    const market = { market_id: '', kind: selection.market_kind, parameter: selection.market_parameter };
-    const label = selectionLabel(shown, market, { selection_id: selectionId, kind: selection.selection_kind, parameter: selection.selection_parameter }, true);
-    return { event: ru.titles.event(event.home_team ?? '', event.away_team ?? ''), name: `${marketName(market)}: ${label}` };
+    const named = nameSelection(names, selectionId);
+    return named === undefined ? { event: ru.bets.noName, name: '' } : { event: named.match, name: named.selection };
   };
 
   return (
@@ -202,7 +155,7 @@ export default function Bets() {
                       <StatusBadge status={status} />
                     </td>
                     <td className={styles.number}>
-                      {status === 'accepted' ? <span className={styles.second}>{ru.bets.awaiting}</span> : money(bet.payout ?? '0', bet.currency)}
+                      {status === 'accepted' ? <span className={styles.second}>{ru.bets.awaiting}</span> : money(payoutOf(bet) ?? '0', bet.currency)}
                     </td>
                   </tr>
                 );

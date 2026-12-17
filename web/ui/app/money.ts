@@ -53,6 +53,10 @@ export function add(a: string, b: string): string {
   return decimal(units(a) + units(b));
 }
 
+export function subtract(a: string, b: string): string {
+  return decimal(units(a) - units(b));
+}
+
 // compare returns -1, 0 or 1 as a is less than, equal to or greater than b.
 export function compare(a: string, b: string): number {
   const difference = units(a) - units(b);
@@ -89,6 +93,17 @@ export function formatAmount(amount: string, currency: string, digits: number, l
   } catch {
     return `${new Intl.NumberFormat(locale, options).format(exact)} ${currency}`;
   }
+}
+
+// formatEntry writes a ledger entry without its currency, which the column
+// names: a credit with a plus, a debit with a minus, zero bare.
+export function formatEntry(amount: string, digits: number, locale: string): string {
+  return new Intl.NumberFormat(locale, {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+    roundingMode: 'trunc',
+    signDisplay: 'exceptZero',
+  }).format(amount as Intl.StringNumericLiteral);
 }
 
 // formatOdds writes odds with a point and at least two digits after it:

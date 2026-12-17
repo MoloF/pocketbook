@@ -1,8 +1,8 @@
+import { currenciesOf, type Brand } from '@pocketbook/ui/brand';
 import { Button, Field, Notice } from '@pocketbook/ui/components';
 import { useId, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useRouteLoaderData } from 'react-router';
 import type { Route } from './+types/signup';
-import { currenciesOf, type Brand } from '../brand.ts';
 import { ru } from '../i18n/ru.ts';
 import { pageMeta } from '../meta.ts';
 import { bff, usePlayer } from '../player.tsx';

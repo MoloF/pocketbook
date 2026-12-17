@@ -5,7 +5,7 @@
 // the pages: /slow waits for a call to BFF the test holds, /boom fails.
 
 import { spawn, type ChildProcess } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -38,6 +38,8 @@ function serverCopy(): string {
   const notTest = (path: string) => !/\.test\.tsx?$/.test(path);
   cpSync(join(site, 'server'), join(dir, 'server'), { recursive: true, filter: notTest });
   cpSync(join(site, 'app'), join(dir, 'app'), { recursive: true, filter: notTest });
+  // The pages share their strings with the back-office through @pocketbook/ui.
+  symlinkSync(join(site, 'node_modules'), join(dir, 'node_modules'), 'dir');
   mkdirSync(join(dir, 'build', 'server'), { recursive: true });
   mkdirSync(join(dir, 'build', 'client'), { recursive: true });
   writeFileSync(join(dir, 'build', 'server', 'index.js'), fakeRender);

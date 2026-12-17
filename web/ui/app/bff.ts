@@ -21,6 +21,8 @@ export type RequestOptions = {
   // The key of a request that moves money (MEC-IDEMPOTENCY): a repeat of
   // the request sends the same key and gets the answer of the first.
   idempotencyKey?: string;
+  // A screen that is left aborts its reads; an aborted request answers 0.
+  signal?: AbortSignal;
 };
 
 export type Client = {
@@ -56,6 +58,7 @@ export function createClient(send: typeof fetch = (input, init) => fetch(input, 
       headers,
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
       credentials: 'same-origin',
+      signal: options.signal,
     });
   }
 
@@ -103,4 +106,39 @@ export function createClient(send: typeof fetch = (input, init) => fetch(input, 
       }
     },
   };
+}
+
+// readAgain repeats a read that BFF refused for load — the user's limit, an
+// overloaded or late BFF — or that got no answer: four tries in all, after
+// pauses of 0.5, 1 and 2 s (MEC-WEB-UI, «Клиент BFF»). Only reads: a request
+// that changes something is repeated by its own rules. An aborted read is
+// not tried again.
+export async function readAgain<T>(read: () => Promise<Answer<T>>, { signal, pause = wait }: { signal?: AbortSignal; pause?: (ms: number, signal?: AbortSignal) => Promise<unknown> } = {}): Promise<Answer<T>> {
+  const aborted = () => signal?.aborted === true;
+  let answer = await read();
+  for (const ms of [500, 1000, 2000]) {
+    if (aborted() || ![0, 429, 503, 504].includes(answer.status)) {
+      break;
+    }
+    await pause(ms, signal);
+    if (aborted()) {
+      break;
+    }
+    answer = await read();
+  }
+  return answer;
+}
+
+function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resume) => {
+    const timer = setTimeout(resume, ms);
+    signal?.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer);
+        resume();
+      },
+      { once: true },
+    );
+  });
 }

@@ -2,8 +2,8 @@
 // title with the name of the brand, its description and its canonical
 // address on the domain of the brand. A page of the player is not indexed.
 
+import type { Brand } from '@pocketbook/ui/brand';
 import type { MetaDescriptor } from 'react-router';
-import type { Brand } from './brand.ts';
 
 type Match = { id: string; loaderData: unknown } | undefined;
 

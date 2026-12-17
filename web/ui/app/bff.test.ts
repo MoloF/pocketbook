@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, test } from 'vitest';
-import { createClient } from './bff.ts';
+import { createClient, readAgain, type Answer } from './bff.ts';
 
 type Sent = { url: string; method: string; headers: Record<string, string>; body?: string };
 
@@ -86,5 +86,61 @@ describe('the client of BFF', () => {
     const answer = await createClient(send).request('/session', { method: 'POST', body: {} });
     expect(answer.body).toEqual({ code: 'UNAUTHENTICATED' });
     expect(sent).toHaveLength(1);
+  });
+});
+
+describe('an aborted request', () => {
+  test('answers 0 and reaches fetch with its signal', async () => {
+    const controller = new AbortController();
+    let signal: AbortSignal | undefined;
+    const send = (async (_input: string | URL | Request, init?: RequestInit) => {
+      signal = init?.signal ?? undefined;
+      controller.abort();
+      throw new DOMException('aborted', 'AbortError');
+    }) as typeof fetch;
+    const answer = await createClient(send).request('/bets', { signal: controller.signal });
+    expect(answer).toEqual({ status: 0, body: null });
+    expect(signal).toBe(controller.signal);
+  });
+});
+
+describe('readAgain', () => {
+  const reads = (statuses: number[]) => {
+    const left = [...statuses];
+    return () => Promise.resolve<Answer>({ status: left.shift() ?? 200, body: null });
+  };
+
+  test.each([
+    { name: 'an answer is kept', statuses: [200], status: 200, pauses: [] },
+    { name: 'a bad request is kept', statuses: [400], status: 400, pauses: [] },
+    { name: 'a refusal of the request itself is kept', statuses: [403], status: 403, pauses: [] },
+    { name: 'a missing thing is kept', statuses: [404], status: 404, pauses: [] },
+    { name: 'a failure of BFF itself is kept', statuses: [500], status: 500, pauses: [] },
+    { name: 'a limit and an overload are read again', statuses: [429, 503, 200], status: 200, pauses: [500, 1000] },
+    { name: 'four tries at most', statuses: [0, 504, 429, 503, 200], status: 503, pauses: [500, 1000, 2000] },
+  ])('$name', async ({ statuses, status, pauses }) => {
+    const waited: number[] = [];
+    const answer = await readAgain(reads(statuses), {
+      pause: async (ms) => {
+        waited.push(ms);
+      },
+    });
+    expect(answer.status).toBe(status);
+    expect(waited).toEqual(pauses);
+  });
+
+  test('a read the screen gave up on is not tried again', async () => {
+    const controller = new AbortController();
+    let tries = 0;
+    const answer = await readAgain(
+      () => {
+        tries++;
+        controller.abort();
+        return Promise.resolve<Answer>({ status: 503, body: null });
+      },
+      { signal: controller.signal, pause: async () => {} },
+    );
+    expect(answer.status).toBe(503);
+    expect(tries).toBe(1);
   });
 });

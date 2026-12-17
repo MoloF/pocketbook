@@ -50,4 +50,27 @@ export const ru = {
   latch: {
     notSet: 'не ставилась',
   },
+  // The names of the catalog, which the site and the back-office share.
+  catalog: {
+    match: (home: string, away: string) => `${home} — ${away}`,
+    sports: { football: 'Футбол', ice_hockey: 'Хоккей' } as Record<string, string>,
+    markets: {
+      match_result: 'Исход матча',
+      total: 'Тотал',
+      handicap: 'Фора',
+      exact_goals: 'Точное число голов',
+      other: 'Рынок',
+    } as Record<string, string>,
+    selections: {
+      home: '1',
+      draw: 'X',
+      away: '2',
+      over: (line: string) => `Б ${line}`,
+      under: (line: string) => `М ${line}`,
+      overFull: (line: string) => `Больше ${line}`,
+      underFull: (line: string) => `Меньше ${line}`,
+      drawFull: 'Ничья',
+      goals: (count: string) => `Голов: ${count}`,
+    },
+  },
 } as const;

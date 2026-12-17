@@ -6,11 +6,11 @@
 // the balance only by the answer of BFF, says what became of the money and
 // repeats a bet with its own key. BFF and realtime-service are fakes.
 
+import type { Brand } from '@pocketbook/ui/brand';
 import type { LinkComponent } from '@pocketbook/ui/components';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import type { Brand } from './brand.ts';
 import { ru } from './i18n/ru.ts';
 import { ConnectionNotice } from './line.tsx';
 import { PlayerProvider, usePlayer, type Player } from './player.tsx';

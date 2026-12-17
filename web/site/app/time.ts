@@ -3,9 +3,9 @@
 // scripts shows that. Once the page is hydrated, the browser writes it again
 // in its own zone, with the locale of the brand, and without the mark.
 
+import { localeOf, type Brand } from '@pocketbook/ui/brand';
 import { useEffect, useState } from 'react';
 import { useRouteLoaderData } from 'react-router';
-import { localeOf, type Brand } from './brand.ts';
 
 export type Start = { day: string; time: string };
 

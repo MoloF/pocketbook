@@ -11,7 +11,7 @@
 // the first time in a flood of junk waits a request or so, and its answer
 // is remembered; junk sent twice still costs BFF no more than both budgets.
 
-import type { Brand } from '../app/brand.ts';
+import type { Brand } from '@pocketbook/ui/brand';
 import { getFromBff } from './bff.ts';
 import { log } from './log.ts';
 import type { Trace } from './trace.ts';

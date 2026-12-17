@@ -10,9 +10,10 @@
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type { CatalogEvent } from '@pocketbook/ui/catalog';
 import { beforeAll, describe, expect, test } from 'vitest';
 import type { Site } from '../app/context.ts';
-import { indexCatalog, type CatalogEvent } from '../app/catalog.ts';
+import { indexCatalog } from '../app/catalog.ts';
 
 const siteDir = new URL('..', import.meta.url).pathname;
 

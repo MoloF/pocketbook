@@ -5,7 +5,8 @@
 // answer, the last catalog serves until it is older than
 // SITE_CATALOG_MAX_STALE; after that the pages are 503.
 
-import { indexCatalog, type Catalog, type CatalogEvent } from '../app/catalog.ts';
+import type { CatalogEvent } from '@pocketbook/ui/catalog';
+import { indexCatalog, type Catalog } from '../app/catalog.ts';
 import { getFromBff } from './bff.ts';
 import { log } from './log.ts';
 import { newTrace } from './trace.ts';

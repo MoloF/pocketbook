@@ -1,13 +1,13 @@
 import '@pocketbook/ui/tokens.css';
 import '@pocketbook/ui/fonts.css';
 import '@pocketbook/ui/base.css';
+import { currenciesOf, digitsOf, localeOf, themeOf } from '@pocketbook/ui/brand';
+import { isLive, sportName } from '@pocketbook/ui/catalog';
 import { CurrencySelect } from '@pocketbook/ui/components';
 import { formatAmount } from '@pocketbook/ui/money';
 import type { ReactNode } from 'react';
 import { isRouteErrorResponse, Link, Links, Meta, NavLink, Outlet, Scripts, ScrollRestoration, useRouteLoaderData } from 'react-router';
 import type { Route } from './+types/root';
-import { currenciesOf, digitsOf, localeOf, themeOf } from './brand.ts';
-import { isLive, sportName } from './catalog.ts';
 import { siteContext } from './context.ts';
 import { ru } from './i18n/ru.ts';
 import { RouterLink } from './link.tsx';

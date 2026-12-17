@@ -1,12 +1,15 @@
 {
   "name": "@pocketbook/ui",
   "private": true,
-  "description": "The design system of the web layer: tokens, fonts, components, money and the client of BFF (MEC-WEB).",
+  "description": "The design system of the web layer: tokens, fonts, components, money, the BFF client and what the site and the back-office share of the catalog, brands and bets (MEC-WEB).",
   "type": "module",
   "exports": {
     "./tokens.css": "./tokens.css",
     "./fonts.css": "./fonts.css",
     "./money": "./app/money.ts",
+    "./bets": "./app/bets.ts",
+    "./brand": "./app/brand.ts",
+    "./catalog": "./app/catalog.ts",
     "./bff": "./app/bff.ts",
     "./i18n": "./app/i18n/ru.ts",
     "./components": "./app/components/index.ts",
