@@ -198,7 +198,7 @@ jobs:
   # schema are searched for the markers of the run, as they are, in hex and
   # in base64, and one hit or a source with nothing in it fails the run
   # (MEC-PII). The soak run does so for five minutes and fails on any of its
-  # 119 budgets: a key with
+  # 108 budgets: a key with
   # two answers, an event lost or with a second effect, an update of the
   # feed lost or a version of the line that goes back among them, a stall
   # of a watchdog, a dead letter of any consumer group, a client that waited
@@ -590,8 +590,12 @@ jobs:
       # run ends with an empty line, so line-service reads back nothing but
       # tombstones, and the feed of the soak has a seed of its own. It runs
       # without the site, which slows the chain on a shared runner; the
-      # laptop soak judges the site.
-      - run: make load PROFILE=soak SITE=off
+      # laptop soak judges the site. Its profile, soak-ci, is the soak with
+      # latency budgets measured on CI: runners of the same size differ
+      # tenfold and more in chain latency, and the slowest failed the
+      # laptop's budgets with no errors at all. Every other budget is the
+      # soak's.
+      - run: make load PROFILE=soak-ci SITE=off
 
       # Also after a failed load step: a run that broke a budget is the one
       # whose report is needed. The logs of the seven services and the
