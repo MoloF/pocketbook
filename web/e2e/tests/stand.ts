@@ -18,8 +18,9 @@ export const pageHeader = { 'X-Pocketbook-Request': '1' };
 
 const repoRoot = new URL('../../../', import.meta.url).pathname;
 
-// A player of the test: its email and password.
-export type Player = { email: string; password: string };
+// A player of the test: its email and password, and once signed up through
+// the API its brand and id.
+export type Player = { email: string; password: string; brandId?: string; id?: string };
 
 // The repeats of a client after BFF answered 503, as the harness of the load
 // repeats them (sendRetried of load/soak/player.go): retryTries tries in
@@ -55,24 +56,26 @@ function sendRetried(send: () => Promise<APIResponse>): Promise<APIResponse> {
   return retried(send, (answer) => answer.status());
 }
 
-// signUp registers a new player of brand A through the proxy, as the form
-// of the site does, by POST /signup.
-export async function signUp(request: APIRequestContext): Promise<Player> {
-  const player = { email: `e2e-${randomUUID()}@example.test`, password: `pw-${randomUUID()}` };
+// signUp registers a new player through the proxy, as the form of the site
+// does, by POST /signup: of brand A unless another brand is named.
+export async function signUp(request: APIRequestContext, options: { brandId?: string; fullName?: string; email?: string } = {}): Promise<Player> {
+  const brandId = options.brandId ?? brandAID;
+  const player = { email: options.email ?? `e2e-${randomUUID()}@example.test`, password: `pw-${randomUUID()}`, brandId };
   // The key and the body of every try are the same, the password among
   // them: a repeat finds the registration the first try started and gives
   // its login the password of the repeat.
   const headers = { 'Idempotency-Key': randomUUID() };
-  const data = { brand_id: brandAID, full_name: 'E2E Player', email: player.email, currency: 'USD', password: player.password };
+  const data = { brand_id: brandId, full_name: options.fullName ?? 'E2E Player', email: player.email, currency: 'USD', password: player.password };
   const response = await sendRetried(() => request.post(`${brandA}/api/signup`, { headers, data }));
   expect(response.status(), await response.text()).toBe(201);
-  return player;
+  return { ...player, id: (await response.json()).profile.player_id as string };
 }
 
 // bearerOf signs the player in by POST /signin, the route of k6 and the
 // tests, whose body carries the tokens.
 export async function bearerOf(request: APIRequestContext, player: Player): Promise<string> {
-  const response = await sendRetried(() => request.post(`${brandA}/api/signin`, { data: { brand_id: brandAID, ...player } }));
+  const data = { brand_id: player.brandId ?? brandAID, email: player.email, password: player.password };
+  const response = await sendRetried(() => request.post(`${brandA}/api/signin`, { data }));
   expect(response.status(), await response.text()).toBe(200);
   return (await response.json()).access_token as string;
 }
@@ -104,6 +107,15 @@ export async function fetchFromPage(page: Page, path: string, init: { method?: s
   );
 }
 
+// readFromPage reads JSON from BFF as a page script would, and again on 503
+// or 429: the back-office tests share a few staff users, and so their
+// request limits.
+export async function readFromPage<T>(page: Page, path: string, init: { method?: string; headers?: Record<string, string>; body?: unknown } = {}): Promise<T> {
+  const answer = await retried(() => fetchFromPage(page, path, init), (fetched) => fetched.status);
+  expect(answer.status, `${path}: ${answer.body}`).toBe(200);
+  return JSON.parse(answer.body) as T;
+}
+
 // openPage opens a page of brand A: no site runs yet, so the page is the
 // catalog of BFF behind the proxy, a document of the origin of the brand.
 export async function openPage(page: Page): Promise<void> {
@@ -115,7 +127,7 @@ export async function openPage(page: Page): Promise<void> {
 // takes the same steps as POST /signin and is refused the same way: a realm
 // that did not answer is 503, which the page repeats.
 export async function signInFromPage(page: Page, player: Player): Promise<Fetched> {
-  const body = { brand_id: brandAID, ...player };
+  const body = { brand_id: player.brandId ?? brandAID, email: player.email, password: player.password };
   return retried(
     () => fetchFromPage(page, '/api/session', { method: 'POST', headers: pageHeader, body }),
     (answer) => answer.status,
@@ -215,4 +227,67 @@ export function sumOf(amounts: string[]): string {
     total += negative ? -units : units;
   }
   return total.toString();
+}
+
+// placeBet bets 1 USD by the API on an upcoming match at odds of 1.01. The
+// wallet accepts odds at or below its line's and records the line version
+// without checking it. A refused selection — its market just closed, or the
+// wallet's line not loaded yet at the start of a run — is skipped, and the
+// catalog read again, for 30 s at most.
+export async function placeBet(request: APIRequestContext, token: string): Promise<string> {
+  const refusals = new Set<string>();
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    const selections = (await catalogEvents(request))
+      .filter((event) => event.state === 'EVENT_STATE_PREMATCH')
+      .flatMap((event) => (event.markets ?? []).filter((market) => market.status === 'MARKET_STATUS_OPEN'))
+      .flatMap((market) => (market.selections ?? []).map((selection) => selection.selection_id));
+    for (const selection of selections.slice(0, 10)) {
+      const response = await request.post(`${brandA}/api/bets`, {
+        headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': randomUUID() },
+        data: { selections: [{ selection_id: selection, odds: '1.01', odds_version: 1 }], stake: '1', currency: 'USD' },
+      });
+      if (response.status() === 201) {
+        return (await response.json()).bet.bet_id as string;
+      }
+      expect(response.status(), await response.text()).toBe(422);
+      refusals.add((await response.json()).code as string);
+    }
+    await new Promise((resume) => setTimeout(resume, 1000));
+  }
+  throw new Error(`no selection of the catalog took a bet in 30 s; refusals: ${[...refusals].join(', ')}`);
+}
+
+// signInAtTheRealm goes through the pages of the realm: the user name, then
+// the password.
+export async function signInAtTheRealm(page: Page, username: string): Promise<void> {
+  await page.locator('#username').fill(username);
+  await page.locator('#kc-login').click();
+  await page.locator('#password').fill(process.env.KEYCLOAK_TEST_USER_PASSWORD ?? '');
+  await page.locator('#kc-login').click();
+}
+
+// signInToBackOffice signs a staff user in the way a person does: the
+// sign-in screen, the realm's form, then the overview.
+export async function signInToBackOffice(page: Page, username: string): Promise<void> {
+  await page.goto(`${backOffice}/`);
+  await page.getByRole('link', { name: 'Войти' }).click();
+  await signInAtTheRealm(page, username);
+  await expect(page.getByRole('heading', { name: 'Обзор', level: 1 })).toBeVisible({ timeout: 15_000 });
+}
+
+// canaryForms are the encodings the soak canary searches for (MEC-PII): the
+// marker itself, hex in either case, and both base64 alphabets at each of
+// the three offsets in a 3-byte group, keeping only the characters that
+// depend on the marker alone.
+export function canaryForms(marker: string): string[] {
+  const hex = Buffer.from(marker).toString('hex');
+  const forms = new Set([marker, hex, hex.toUpperCase()]);
+  for (const shift of [0, 1, 2]) {
+    const skip = (3 - shift) % 3;
+    const core = Buffer.from(marker.slice(skip, skip + Math.floor((marker.length - skip) / 3) * 3));
+    forms.add(core.toString('base64').replace(/=+$/, ''));
+    forms.add(core.toString('base64url'));
+  }
+  return [...forms];
 }

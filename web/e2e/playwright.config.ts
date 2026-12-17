@@ -22,5 +22,11 @@ export default defineConfig({
   use: {
     trace: 'retain-on-failure',
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  globalSetup: './tests/global-setup.ts',
+  // The route check reads what all the other tests asked of the proxy, so
+  // it runs after them.
+  projects: [
+    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+    { name: 'routes', testMatch: /routes\.check\.ts/, dependencies: ['chromium'] },
+  ],
 });
