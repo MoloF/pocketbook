@@ -391,8 +391,6 @@ lint: gen-ready web-ready style $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLI
 # and holds Go files of its own: an entry a move has left empty fails the
 # step.
 STYLE_EXCEPTIONS := \
-	cmd/bff \
-	internal/bff \
 	load/soak
 
 STYLE_MAX_FILE_LINES := 600
