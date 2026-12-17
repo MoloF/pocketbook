@@ -130,7 +130,7 @@ func startService(t *testing.T, cfg Config) *running {
 			service.stop(t)
 		}
 	})
-	waitFor(t, "/healthz answers 200", func() bool { return service.healthz(t) == http.StatusOK })
+	standtest.Eventually(t, waitTimeout, "/healthz answers 200", func() bool { return service.healthz(t) == http.StatusOK })
 	return service
 }
 
@@ -195,18 +195,6 @@ func (s *running) metric(t *testing.T, name string) (float64, bool) {
 		return metric.GetCounter().GetValue(), true
 	}
 	return 0, false
-}
-
-// waitFor asks until the answer is true, for waitTimeout at most.
-func waitFor(t *testing.T, what string, done func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(waitTimeout)
-	for !done() {
-		if time.Now().After(deadline) {
-			t.Fatalf("not within %s: %s", waitTimeout, what)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
 }
 
 // publish writes events of the feed to a topic, in the order given, as

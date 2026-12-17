@@ -20,6 +20,7 @@ import (
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/obs"
+	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
 // The service against Kafka and Redis: what it writes to line.odds, how it
@@ -80,10 +81,10 @@ func TestLineIsReadBackAfterARestart(t *testing.T) {
 
 	first := startService(t, cfg)
 	publish(ctx, t, made.odds, oddsOf(append(slices.Clone(open0), closing...)...)...)
-	waitFor(t, "the five states in line.odds", func() bool { return recordsOf(ctx, t, made.line) == 5 })
+	standtest.Eventually(t, waitTimeout, "the five states in line.odds", func() bool { return recordsOf(ctx, t, made.line) == 5 })
 	publish(ctx, t, made.results, m.result(1))
 	// The two closed states, and removeAfter later the two tombstones.
-	waitFor(t, "the closed market forgotten", func() bool { return recordsOf(ctx, t, made.line) == 9 })
+	standtest.Eventually(t, waitTimeout, "the closed market forgotten", func() bool { return recordsOf(ctx, t, made.line) == 9 })
 	first.stop(t)
 
 	// While the service is away the feed sends the odds of the open market
@@ -102,7 +103,7 @@ func TestLineIsReadBackAfterARestart(t *testing.T) {
 	publish(ctx, t, made.odds, oddsOf(again...)...)
 
 	second := startService(t, cfg)
-	waitFor(t, "the fresh odds in line.odds", func() bool { return recordsOf(ctx, t, made.line) >= 10 })
+	standtest.Eventually(t, waitTimeout, "the fresh odds in line.odds", func() bool { return recordsOf(ctx, t, made.line) >= 10 })
 	// Time for a stray write of the repeats to land.
 	time.Sleep(time.Second)
 	if got := recordsOf(ctx, t, made.line); got != 10 {
@@ -161,7 +162,7 @@ func TestCatalogIsKeptInRedis(t *testing.T) {
 		}
 		publish(ctx, t, made.odds, oddsOf(updates...)...)
 	}
-	waitFor(t, "both matches open in the catalog, and nothing else", func() bool {
+	standtest.Eventually(t, waitTimeout, "both matches open in the catalog, and nothing else", func() bool {
 		return catalogIs(ctx, t, admin, map[match][2]linev1.MarketStatus{a: {open, open}, b: {open, open}})
 	})
 	if exists, err := admin.Exists(ctx, catalogEventPrefix+leftOver.String()).Result(); err != nil || exists != 0 {
@@ -169,11 +170,11 @@ func TestCatalogIsKeptInRedis(t *testing.T) {
 	}
 
 	publish(ctx, t, made.results, a.result(1))
-	waitFor(t, "the market with its result closed in the catalog", func() bool {
+	standtest.Eventually(t, waitTimeout, "the market with its result closed in the catalog", func() bool {
 		return catalogIs(ctx, t, admin, map[match][2]linev1.MarketStatus{a: {open, closed}, b: {open, open}})
 	})
 	publish(ctx, t, made.results, b.result(0), b.result(1))
-	waitFor(t, "the match whose markets were forgotten out of the catalog", func() bool {
+	standtest.Eventually(t, waitTimeout, "the match whose markets were forgotten out of the catalog", func() bool {
 		return catalogIs(ctx, t, admin, map[match][2]linev1.MarketStatus{a: {open}})
 	})
 	service.stop(t)
@@ -182,7 +183,7 @@ func TestCatalogIsKeptInRedis(t *testing.T) {
 	stranger := uuid.Must(uuid.NewV7())
 	putInCatalog(ctx, t, admin, append(indexOf(ctx, t, admin), stranger)...)
 	startService(t, cfg)
-	waitFor(t, "the index written anew without the stranger", func() bool {
+	standtest.Eventually(t, waitTimeout, "the index written anew without the stranger", func() bool {
 		return !slices.Contains(indexOf(ctx, t, admin), stranger)
 	})
 	if exists, _ := admin.Exists(ctx, catalogEventPrefix+stranger.String()).Result(); exists != 0 {
@@ -216,8 +217,8 @@ func TestOddsTheLineCannotTakeGoToTheDeadLetterTopic(t *testing.T) {
 	m := newMatch()
 	now := time.Now()
 	publish(ctx, t, made.odds, oddsOf(m.odds(0, 0, "1.00", 1, now), m.odds(0, 0, "evens", 1, now), m.odds(0, 1, "2.00", 1, now))...)
-	waitFor(t, "the valid odds in line.odds", func() bool { return recordsOf(ctx, t, made.line) == 1 })
-	waitFor(t, "two messages in the dead-letter topic", func() bool { return recordsOf(ctx, t, made.odds+kafkax.DLQSuffix) == 2 })
+	standtest.Eventually(t, waitTimeout, "the valid odds in line.odds", func() bool { return recordsOf(ctx, t, made.line) == 1 })
+	standtest.Eventually(t, waitTimeout, "two messages in the dead-letter topic", func() bool { return recordsOf(ctx, t, made.odds+kafkax.DLQSuffix) == 2 })
 }
 
 // putInCatalog writes an index of the given matches and an entry of each, as
@@ -343,7 +344,7 @@ func TestReadingBackEndsAtAControlRecord(t *testing.T) {
 	}
 	// The coordinator of the transaction writes the marker of the commit a
 	// moment after the commit has returned.
-	waitFor(t, "the marker of the commit at the end of the partition", func() bool { return recordsOf(ctx, t, topic) == 2 })
+	standtest.Eventually(t, waitTimeout, "the marker of the commit at the end of the partition", func() bool { return recordsOf(ctx, t, topic) == 2 })
 
 	line := newTestLine()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))

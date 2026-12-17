@@ -210,21 +210,11 @@ func permanentIfInvalid(err error) error {
 // it suspends the matches the feed is silent about and forgets the markets
 // closed long enough. A pass that could not write is done again by the next.
 func (w *writer) passEvery(ctx context.Context) {
-	ticker := time.NewTicker(passInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ticker.C:
-		case <-ctx.Done():
-			return
-		}
-		end := w.watchdog.Begin(watchdogPass, passTimeout)
-		passCtx, cancel := context.WithTimeout(ctx, passTimeout)
-		err := w.change(passCtx, func(now time.Time) (change, error) { return w.line.due(now), nil })
-		cancel()
-		end()
-		if err != nil && ctx.Err() == nil {
+	w.watchdog.Every(ctx, obs.Loop{Name: watchdogPass, Interval: passInterval, Timeout: passTimeout},
+		func(ctx context.Context) error {
+			return w.change(ctx, func(now time.Time) (change, error) { return w.line.due(now), nil })
+		},
+		func(err error) {
 			w.logger.Warn("a pass over the line could not write, the next one tries again", "error", fmt.Sprint(err))
-		}
-	}
+		})
 }

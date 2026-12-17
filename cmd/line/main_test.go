@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MoloF/pocketbook/internal/line"
+	"github.com/MoloF/pocketbook/pkg/svc"
 )
 
 // thePassword sets the password of Redis and nothing else: nothing connects
@@ -61,10 +62,10 @@ func TestConfigFromEnv(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := configFromEnv(tt.environ)
+			got, err := svc.ConfigFromEnv[line.Config](tt.environ)
 			if tt.wantInErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantInErr) {
-					t.Fatalf("configFromEnv = %v, want an error about %s", err, tt.wantInErr)
+					t.Fatalf("ConfigFromEnv = %v, want an error about %s", err, tt.wantInErr)
 				}
 				return
 			}
@@ -72,7 +73,7 @@ func TestConfigFromEnv(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("configFromEnv = %+v, want %+v", got, tt.want)
+				t.Errorf("ConfigFromEnv = %+v, want %+v", got, tt.want)
 			}
 		})
 	}
@@ -83,12 +84,12 @@ func TestConfigFromEnv(t *testing.T) {
 func TestConfigFromEnvReadsOnlyItsArgument(t *testing.T) {
 	t.Setenv("LINE_REDIS_PASSWORD", "from-the-process")
 	t.Setenv("LINE_MARGIN", "0.2")
-	got, err := configFromEnv(thePassword)
+	got, err := svc.ConfigFromEnv[line.Config](thePassword)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.RedisPassword != "secret" || got.Margin != "0.05" {
-		t.Errorf("configFromEnv read the environment of the process: %+v", got)
+		t.Errorf("ConfigFromEnv read the environment of the process: %+v", got)
 	}
 }
 
@@ -110,11 +111,11 @@ func TestDefaultsMatchEnvExample(t *testing.T) {
 			environ = append(environ, l)
 		}
 	}
-	defaults, err := configFromEnv([]string{"LINE_REDIS_PASSWORD=" + example["LINE_REDIS_PASSWORD"]})
+	defaults, err := svc.ConfigFromEnv[line.Config]([]string{"LINE_REDIS_PASSWORD=" + example["LINE_REDIS_PASSWORD"]})
 	if err != nil {
 		t.Fatal(err)
 	}
-	fromExample, err := configFromEnv(environ)
+	fromExample, err := svc.ConfigFromEnv[line.Config](environ)
 	if err != nil {
 		t.Fatal(err)
 	}
