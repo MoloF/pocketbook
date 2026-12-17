@@ -244,6 +244,36 @@ func (s *Stand) createTopic(ctx context.Context, t testing.TB, name string, part
 	}
 }
 
+// readDeadline bounds ReadUntil: the records a test waits for come in
+// milliseconds, and the deadline only stops a test that would hang.
+const readDeadline = 60 * time.Second
+
+// ReadUntil reads the topic from its start until done says it has seen
+// enough, and fails the test when readDeadline passes first.
+func (s *Stand) ReadUntil(ctx context.Context, t testing.TB, topic string, done func([]*kgo.Record) bool) []*kgo.Record {
+	t.Helper()
+	client, err := kgo.NewClient(
+		kgo.SeedBrokers(s.KafkaBrokers(t)...),
+		kgo.ConsumeTopics(topic),
+		kgo.ConsumeStartOffset(kgo.NewOffset().AtStart()),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(ctx, readDeadline)
+	defer cancel()
+	var records []*kgo.Record
+	for !done(records) {
+		fetches := client.PollFetches(ctx)
+		if ctx.Err() != nil {
+			t.Fatalf("%s: %d records read before the deadline, not what the test waits for", topic, len(records))
+		}
+		records = append(records, fetches.Records()...)
+	}
+	return records
+}
+
 // hasLeaders tells whether the broker serves every partition of the topic.
 func hasLeaders(topic kadm.TopicDetail, partitions int32) bool {
 	if topic.Err != nil || len(topic.Partitions) != int(partitions) {
