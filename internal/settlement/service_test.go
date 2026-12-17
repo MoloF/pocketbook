@@ -15,6 +15,7 @@ import (
 
 	settlementv1 "github.com/MoloF/pocketbook/gen/pocketbook/settlement/v1"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
+	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
 // serviceTopics makes the topics of one run of the service, with the
@@ -154,11 +155,7 @@ func TestServiceSettlesBetsFromKafka(t *testing.T) {
 	)
 	// Kafka keeps no order between two topics: the results are written
 	// once the bets are kept, so that version 1 finds them.
-	for deadline := time.Now().Add(30 * time.Second); f.count(`SELECT count(*) FROM settlement.bets`) < 2; time.Sleep(100 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the bets were not kept within 30 s")
-		}
-	}
+	standtest.Eventually(t, 30*time.Second, "the bets kept", func() bool { return f.count(`SELECT count(*) FROM settlement.bets`) >= 2 })
 
 	// Version 1, then the same version with other outcomes, then version 2:
 	// one key, so they are processed in this order.
@@ -248,11 +245,7 @@ func TestServiceTriesATemporaryFailureAgain(t *testing.T) {
 	m := newMarket(1)
 	bet := f.acceptedEvent(m.selections[0], "10", "2.5")
 	produce(ctx, t, record(t, tops.bets, bet.GetPlayerId(), bet))
-	for deadline := time.Now().Add(30 * time.Second); f.count(`SELECT count(*) FROM settlement.bets`) < 1; time.Sleep(100 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the bet was not kept within 30 s")
-		}
-	}
+	standtest.Eventually(t, 30*time.Second, "the bet kept", func() bool { return f.count(`SELECT count(*) FROM settlement.bets`) >= 1 })
 
 	holder, err := f.pool.Begin(ctx)
 	if err != nil {
@@ -267,7 +260,7 @@ func TestServiceTriesATemporaryFailureAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	produce(ctx, t, record(t, tops.results, m.match.String(), m.result(1, win)))
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+	standtest.Eventually(t, 30*time.Second, "the handler of the result to wait for the lock", func() bool {
 		var cancelled bool
 		err := f.pool.QueryRow(ctx, `
 			SELECT coalesce(bool_or(pg_cancel_backend(pid)), false) FROM pg_stat_activity
@@ -275,13 +268,8 @@ func TestServiceTriesATemporaryFailureAgain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if cancelled {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the handler of the result did not wait for the lock within 30 s")
-		}
-	}
+		return cancelled
+	})
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -147,7 +147,7 @@ func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry) (p *parts, 
 	if p.results, err = newConsumer(cfg.KafkaBrokers, topics.resultsGroup, topics.results, logger, watchdog); err != nil {
 		return p, err
 	}
-	resultTurns := make(chan struct{}, cfg.ResultHandlers)
+	resultTurns := kafkax.NewTurns(cfg.ResultHandlers)
 	if err := handle(p.results, resultTurns, res.Apply); err != nil {
 		return p, err
 	}
@@ -162,7 +162,7 @@ func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry) (p *parts, 
 	}
 	// The two events of a bet share the turns: no more than BetHandlers
 	// connections go to bet.events.
-	betTurns := make(chan struct{}, cfg.BetHandlers)
+	betTurns := kafkax.NewTurns(cfg.BetHandlers)
 	if err := errors.Join(
 		handle(p.bets, betTurns, bs.Accepted),
 		handle(p.bets, betTurns, bs.Voided),
@@ -196,18 +196,11 @@ func newConsumer(brokers []string, group, topic string, logger *slog.Logger, wat
 }
 
 // handle registers the handler of the events of type E. A handler works on
-// the database only with a turn: the turns are the connections of the pool
-// its consumer may take, and the workers above them wait here, not in the
-// pool. An invalid message goes to the dead-letter topic.
-func handle[E proto.Message](consumer *kafkax.Consumer, turns chan struct{}, apply func(ctx context.Context, event E) error) error {
+// the database only with a turn, one turn for each connection of the pool
+// its consumer may take. An invalid message goes to the dead-letter topic.
+func handle[E proto.Message](consumer *kafkax.Consumer, turns kafkax.Turns, apply func(ctx context.Context, event E) error) error {
 	return kafkax.Handle(consumer, func(ctx context.Context, event E) error {
-		select {
-		case turns <- struct{}{}:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		defer func() { <-turns }()
-		err := apply(ctx, event)
+		err := turns.Run(ctx, func() error { return apply(ctx, event) })
 		if isInvalid(err) {
 			return kafkax.Permanent(err)
 		}
