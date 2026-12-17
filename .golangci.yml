@@ -210,6 +210,7 @@ linters:
           files:
             - "**/internal/wallet/betting/**"
             - "**/internal/settlement/settle/**"
+            - "**/internal/player/profile/**"
           deny:
             - pkg: github.com/jackc/pgx
               desc: a domain package reaches no database; the store does
@@ -229,6 +230,7 @@ linters:
             - "**/internal/wallet/grpcapi/**"
             - "**/internal/wallet/events/**"
             - "**/internal/settlement/events/**"
+            - "**/internal/player/grpcapi/**"
           deny:
             - pkg: github.com/jackc/pgx
               desc: the transport reaches the database through the scenarios of app/
@@ -237,6 +239,8 @@ linters:
             - pkg: github.com/MoloF/pocketbook/internal/wallet/ledger/ledgerdb
               desc: the transport reaches the database through the scenarios of app/
             - pkg: github.com/MoloF/pocketbook/internal/settlement/store
+              desc: the transport reaches the database through the scenarios of app/
+            - pkg: github.com/MoloF/pocketbook/internal/player/store
               desc: the transport reaches the database through the scenarios of app/
 
         # 4. The BFF has no Kafka client, neither the library nor the
