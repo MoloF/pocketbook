@@ -7,9 +7,15 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/goleak"
+
 	"github.com/MoloF/pocketbook/internal/line"
 	"github.com/MoloF/pocketbook/pkg/svc"
 )
+
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m)
+}
 
 // thePassword sets the password of Redis and nothing else: nothing connects
 // with it in these tests.

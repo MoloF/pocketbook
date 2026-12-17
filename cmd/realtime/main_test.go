@@ -7,9 +7,15 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/goleak"
+
 	"github.com/MoloF/pocketbook/internal/realtime"
 	"github.com/MoloF/pocketbook/pkg/svc"
 )
+
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m)
+}
 
 // theRequired set the two values that have no default: the tickets' key and
 // the origins.

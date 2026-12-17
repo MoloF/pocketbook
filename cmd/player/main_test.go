@@ -7,9 +7,15 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/goleak"
+
 	"github.com/MoloF/pocketbook/internal/player"
 	"github.com/MoloF/pocketbook/pkg/svc"
 )
+
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m)
+}
 
 const (
 	dsnOfTheTest   = "postgres://player:secret@db.example:6432/player"
