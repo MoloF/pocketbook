@@ -1,6 +1,6 @@
 ---
 id: MEC-REPOSITORY
-rev: 14
+rev: 15
 class: canon
 tier: 2
 title: "Репозиторий"
@@ -29,7 +29,7 @@ pocketbook/
   internal/<service>/sqlc.yaml                # sqlc: one configuration per service; the generated query code is not in git
   internal/wallet/{betting,ledger}/           # two modules, one transaction; ledger never imports betting
   pkg/{money,outbox,inbox,idem,latch,kafkax,obs,pii,standtest,ticket}/
-  pkg/{svc,pgpool,grpcx,pgcheck,pagetoken}/   # process plumbing written once: built by part 12b of RM-100002 (MEC-PACKAGES)
+  pkg/{svc,pgpool,grpcx,pgcheck,pagetoken}/   # process plumbing written once (MEC-PACKAGES)
   pkg/<package>/{migrations/,sqlc.yaml}       # a shared package that owns tables: its own goose history and sqlc configuration
   proto/                 # gRPC and Kafka event contracts, buf lint + buf breaking
   gen/                   # generated Go types; not in git: generated from proto/ before a build
@@ -78,7 +78,7 @@ pocketbook/
 - `make migrate` подключается так же, как сервис: под ролью сервиса, по его строке подключения (`WALLET_POSTGRES_DSN` у wallet-service). В строке пароль, поэтому она приходит через окружение и не попадает в командную строку (DEC-100063). Для каждого сервиса сначала применяются истории его общих пакетов, затем его собственная (MEC-PACKAGES). Переменная `MIGRATIONS_ROOT` называет дерево, из которого берутся миграции; по умолчанию это сам репозиторий. Последним шагом, после миграций, команда даёт настройки брендам стенда из `deploy/compose/wallet/brands.sql` (MEC-INFRA, DEC-100175) — только с деревом самого репозитория: файлу нужны его таблицы. С другим деревом она применяет его миграции без этого шага и говорит, что он ждёт `make migrate` этого дерева. Бренд с настройками повтор не трогает; неудачный шаг валит команду.
 - `make test` требует Docker: тесты поднимают PostgreSQL, Kafka и Redis в контейнерах (PRA-ENG-TESTS-WITH-CODE).
 - `make test` пропускает вывод `go test -race -json ./...` через `tools/testcount`: тот печатает его как обычный `go test` и падает, если прошедших тестов и подтестов меньше `PASSED_TESTS_BASELINE` в `Makefile`. Изменение, которое убирает тесты нарочно, снижает это число в том же коммите (PRA-STYLE-TEST-NAMES).
-- `make lint` начинается с `make style` — стиля Go-кода с фикстурами (PRA-ENG-CODE-STYLE): golangci-lint с `.golangci.style.yml` и `.golangci.style-tests.yml`, dupl, поиск номеров процесса, `tools/codestyle` и длина файла. Каталоги из `STYLE_EXCEPTIONS` в `Makefile` он пропускает; список только сокращается (PRA-STYLE-CHECKS).
+- `make lint` начинается с `make style` — стиля Go-кода в шести проверках с фикстурами (PRA-ENG-CODE-STYLE): golangci-lint с `.golangci.style.yml` и `.golangci.style-tests.yml`, поиск глушащих директив, dupl, поиск номеров процесса, `tools/codestyle` и длина файла. Каталоги из `STYLE_EXCEPTIONS` в `Makefile` он пропускает; список только сокращается, а запись, в каталоге которой нет своих Go-файлов, роняет шаг (PRA-STYLE-CHECKS).
 - `make lint` и `make test` идут и по `web/` (раздел «Веб-слой»), поэтому им нужны pnpm и Node из `web/.nvmrc`.
 - `make load` с RM-100001 собирает и сервер сайта, `pnpm --dir web/site run build`, и запускает его в прогоне со ставками, а с 11e собирает и back-office, `pnpm --dir web/backoffice run build`, — его отдаёт прокси (MEC-INFRA); поэтому ему тоже нужны pnpm и Node (PRA-ENG-SOAK-SCENARIO).
 - `make e2e` — `make load PROFILE=e2e`: профиль e2e программы выдержки гоняет тесты `web/e2e` против стенда `make up` (MEC-WEB, раздел «e2e»); `E2E_GREP` — шаблон имён тестов без пробела. Браузер ставится один раз: `pnpm --dir web/e2e exec playwright install chromium`.
