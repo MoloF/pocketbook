@@ -3,6 +3,8 @@
 // with a verb, a refusal says first what happened and then what became of
 // the money, and an empty cell says what is missing.
 
+import { ru as shared } from '@pocketbook/ui/i18n';
+
 export const ru = {
   slipColumn: 'Купон',
   nav: {
@@ -45,7 +47,6 @@ export const ru = {
     label: 'Вид спорта',
     menu: 'Спорт',
     kinds: 'Виды спорта',
-    names: { football: 'Футбол', ice_hockey: 'Хоккей' } as Record<string, string>,
   },
   line: {
     liveNow: 'Live сейчас',
@@ -56,25 +57,7 @@ export const ru = {
     period: (period: number) => `${period}-й период`,
     utc: (time: string) => `${time} UTC`,
   },
-  markets: {
-    match_result: 'Исход матча',
-    total: 'Тотал',
-    handicap: 'Фора',
-    exact_goals: 'Точное число голов',
-    other: 'Рынок',
-  } as Record<string, string>,
-  selections: {
-    home: '1',
-    draw: 'X',
-    away: '2',
-    over: (line: string) => `Б ${line}`,
-    under: (line: string) => `М ${line}`,
-    overFull: (line: string) => `Больше ${line}`,
-    underFull: (line: string) => `Меньше ${line}`,
-    drawFull: 'Ничья',
-    goals: (count: string) => `Голов: ${count}`,
-    win: (team: string) => `Победа: ${team}`,
-  },
+  markets: shared.catalog.markets,
   event: {
     breadcrumbs: 'Навигация',
     score: (home: string, away: string) => `Счёт ${home} : ${away}`,

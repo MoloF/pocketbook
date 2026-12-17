@@ -3,8 +3,8 @@
 // page and its origin. Nothing in it comes from the player: the server reads
 // no cookie of sign-in (MEC-WEB).
 
+import type { Brand } from '@pocketbook/ui/brand';
 import { createContext } from 'react-router';
-import type { Brand } from './brand.ts';
 import type { Catalog } from './catalog.ts';
 
 export type Site = {

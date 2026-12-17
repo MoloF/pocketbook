@@ -1,9 +1,9 @@
+import { digitsOf, localeOf, type Brand } from '@pocketbook/ui/brand';
 import { Button, Field, Notice } from '@pocketbook/ui/components';
 import { compare, formatAmount, readAmount } from '@pocketbook/ui/money';
 import { useState } from 'react';
 import { Link, useRouteLoaderData } from 'react-router';
 import type { Route } from './+types/deposit';
-import { digitsOf, localeOf, type Brand } from '../brand.ts';
 import { ru } from '../i18n/ru.ts';
 import { pageMeta } from '../meta.ts';
 import { bff, usePlayer, type Balance } from '../player.tsx';

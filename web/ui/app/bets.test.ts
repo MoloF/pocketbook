@@ -1,10 +1,10 @@
 // @vitest-environment node
 import { describe, expect, test } from 'vitest';
-import { statusOf } from './bets.tsx';
+import { payoutOf, statusOf } from './bets.ts';
 
 // The status of a bet comes from BFF: the status wallet-service projects
 // from the latches and the outcome of its result (MEC-BET-STATUS).
-describe('the status of a bet on «Мои ставки»', () => {
+describe('the status of a bet', () => {
   const bet = { bet_id: 'b1', stake: '10', currency: 'EUR' };
   test.each([
     { name: 'accepted', bet: { status: 'BET_STATUS_ACCEPTED' }, want: 'accepted' },
@@ -16,5 +16,19 @@ describe('the status of a bet on «Мои ставки»', () => {
     { name: 'settled again', bet: { status: 'BET_STATUS_SETTLED', outcome: 'OUTCOME_LOSE', result_version: '2' }, want: 'resettled' },
   ])('$name', ({ bet: fields, want }) => {
     expect(statusOf({ ...bet, ...fields })).toBe(want);
+  });
+});
+
+describe('the payout of a bet', () => {
+  const bet = { bet_id: 'b1', stake: '10', currency: 'EUR' };
+  test.each([
+    { name: 'none while it waits', fields: { status: 'BET_STATUS_ACCEPTED' }, want: undefined },
+    { name: 'its result once settled', fields: { status: 'BET_STATUS_SETTLED', outcome: 'OUTCOME_WIN', payout: '25' }, want: '25' },
+    { name: 'zero when lost', fields: { status: 'BET_STATUS_SETTLED', outcome: 'OUTCOME_LOSE' }, want: '0' },
+    { name: 'the stake when voided before a result', fields: { status: 'BET_STATUS_VOIDED' }, want: '10' },
+    // The void cancelled the win; BFF still carries its payout.
+    { name: 'the stake when voided after a win', fields: { status: 'BET_STATUS_VOIDED', outcome: 'OUTCOME_WIN', payout: '25' }, want: '10' },
+  ])('$name', ({ fields, want }) => {
+    expect(payoutOf({ ...bet, ...fields })).toBe(want);
   });
 });

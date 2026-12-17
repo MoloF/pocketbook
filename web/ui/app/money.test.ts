@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
-import { add, compare, formatAmount, formatOdds, fractionDigits, isDecimal, mulTrunc, readAmount } from './money.ts';
+import { add, compare, formatAmount, formatEntry, formatOdds, fractionDigits, isDecimal, mulTrunc, readAmount, subtract } from './money.ts';
 
 describe('mulTrunc', () => {
   test.each([
@@ -45,6 +45,15 @@ describe('arithmetic and comparison', () => {
   ])('$a and $b', ({ a, b, sum, order }) => {
     expect(add(a, b)).toBe(sum);
     expect(compare(a, b)).toBe(order);
+  });
+
+  test.each([
+    { a: '18', b: '10', want: '8' },
+    { a: '0', b: '10', want: '-10' },
+    { a: '0.3', b: '0.1', want: '0.2' },
+    { a: '10', b: '10.000000000000000001', want: '-0.000000000000000001' },
+  ])('$a − $b = $want', ({ a, b, want }) => {
+    expect(subtract(a, b)).toBe(want);
   });
 
   test.each([
@@ -95,6 +104,23 @@ describe('formatAmount', () => {
     { amount: '5', currency: 'USDT', digits: 2, locale: 'de-DE', want: '5,00 USDT' },
   ])('$amount $currency in $locale is $want', ({ amount, currency, digits, locale, want }) => {
     expect(plain(formatAmount(amount, currency, digits, locale))).toBe(want);
+  });
+});
+
+describe('formatEntry', () => {
+  const plain = (text: string) => text.replace(/\s/g, ' ');
+
+  test.each([
+    { amount: '18', digits: 2, locale: 'ru-RU', want: '+18,00' },
+    { amount: '-10', digits: 2, locale: 'ru-RU', want: '-10,00' },
+    { amount: '0', digits: 2, locale: 'en-IE', want: '0.00' },
+    // Dropped toward zero, as the ledger drops them.
+    { amount: '-0.019', digits: 2, locale: 'en-IE', want: '-0.01' },
+    { amount: '1500', digits: 0, locale: 'de-DE', want: '+1.500' },
+    // Beyond the 15 or so digits a float holds.
+    { amount: '-12345678901234567.89', digits: 2, locale: 'en-IE', want: '-12,345,678,901,234,567.89' },
+  ])('$amount in $locale is $want', ({ amount, digits, locale, want }) => {
+    expect(plain(formatEntry(amount, digits, locale)).replace('−', '-')).toBe(want);
   });
 });
 

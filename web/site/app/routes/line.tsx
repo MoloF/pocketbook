@@ -1,7 +1,7 @@
+import { isLive, isPrematch, sportName } from '@pocketbook/ui/catalog';
 import { ChipGroup } from '@pocketbook/ui/components';
 import { Link, useNavigate } from 'react-router';
 import type { Route } from './+types/line';
-import { isLive, isPrematch, sportName } from '../catalog.ts';
 import { siteContext } from '../context.ts';
 import { ru } from '../i18n/ru.ts';
 import { ConnectionNotice, leagues, LineRow, LiveRow } from '../line.tsx';

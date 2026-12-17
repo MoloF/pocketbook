@@ -1,5 +1,5 @@
+import { isLive } from '@pocketbook/ui/catalog';
 import type { Route } from './+types/live';
-import { isLive } from '../catalog.ts';
 import { siteContext } from '../context.ts';
 import { ru } from '../i18n/ru.ts';
 import { ConnectionNotice, LiveRow } from '../line.tsx';

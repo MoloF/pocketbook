@@ -5,7 +5,7 @@
 // connection to realtime-service lives here too: by the ticket of the
 // player, or of the guest of the brand.
 
-import { createClient, type Answer } from '@pocketbook/ui/bff';
+import { createClient, readAgain } from '@pocketbook/ui/bff';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { OddsStore, Realtime, type ConnectionState, type PersonalEvent, type Quote } from './realtime.ts';
 
@@ -14,23 +14,6 @@ import { OddsStore, Realtime, type ConnectionState, type PersonalEvent, type Quo
 // 401 is a guest, and BFF is not asked to refresh a session there is none
 // of; a refused refresh takes the mark away.
 const sessionMark = 'pocketbook.session';
-
-// readAgain asks BFF again after a pause while it answers a read refused for
-// load — the limit of the player, an overloaded or late BFF, a broken
-// connection —, three times at most.
-async function readAgain<T>(read: () => Promise<Answer<T>>): Promise<Answer<T>> {
-  let answer: Answer<T> = { status: 0, body: null };
-  for (let attempt = 0; attempt < 4; attempt++) {
-    if (attempt > 0) {
-      await new Promise((resume) => setTimeout(resume, 500 * 2 ** (attempt - 1)));
-    }
-    answer = await read();
-    if (![0, 429, 503, 504].includes(answer.status)) {
-      break;
-    }
-  }
-  return answer;
-}
 
 type ProfileAnswer = { profile?: { player_id?: string; currency?: string } };
 

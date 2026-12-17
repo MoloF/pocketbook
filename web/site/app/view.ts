@@ -3,7 +3,8 @@
 // and its data for hydration stay small. Times are written on the server,
 // so the browser shows the same text it hydrates.
 
-import { isOpen, mainMarkets, marketName, selectionLabel, sportName, type CatalogEvent, type CatalogMarket } from './catalog.ts';
+import { isOpen, marketName, selectionLabel, sportName, type CatalogEvent, type CatalogMarket } from '@pocketbook/ui/catalog';
+import { mainMarkets } from './catalog.ts';
 import { ru } from './i18n/ru.ts';
 import type { ShownSelection } from './odds.ts';
 
