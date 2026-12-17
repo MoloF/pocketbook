@@ -1,0 +1,49 @@
+# Code style of production code: complexity thresholds and comments
+# (PRA-ENG-CODE-STYLE). `make style` runs it on the directories outside
+# STYLE_EXCEPTIONS; test code has looser thresholds in .golangci.style-tests.yml.
+version: "2"
+
+run:
+  tests: false
+
+linters:
+  default: none
+  enable:
+    - gocognit
+    - gocyclo
+    - funlen
+    - nestif
+    - maintidx
+    - lll
+    - godot
+    - revive
+  settings:
+    gocognit:
+      min-complexity: 20
+    gocyclo:
+      min-complexity: 15
+    funlen:
+      lines: 80
+      statements: 50
+    nestif:
+      min-complexity: 3
+    maintidx:
+      under: 25
+    lll:
+      line-length: 160
+    revive:
+      rules:
+        - name: exported
+        - name: package-comments
+  exclusions:
+    # Generated is a file with Go's line "// Code generated ... DO NOT EDIT.";
+    # the default also skips a handwritten file that says "do not edit".
+    generated: strict
+
+issues:
+  # Every finding is shown: a directory leaves STYLE_EXCEPTIONS only clean.
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  # gocognit, gocyclo, funlen and maintidx all report on the line of a func;
+  # by default only the first of them would show.
+  uniq-by-line: false
