@@ -7,9 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,24 +15,12 @@ import (
 
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/obs"
+	"github.com/MoloF/pocketbook/pkg/svc"
 )
 
 // serviceName is the service.name of the spans: the name the service is
 // searched by in Tempo.
 const serviceName = "feed-simulator"
-
-// Timeouts of the HTTP server. Without them a client that stops sending its
-// request or reading its response holds a connection and a goroutine for as
-// long as it likes.
-const (
-	// readTimeout covers the whole request, headers and body.
-	readTimeout = 5 * time.Second
-	// writeTimeout covers the response, from the end of the request headers.
-	writeTimeout = 10 * time.Second
-	// idleTimeout is how long a kept-alive connection may wait for its next
-	// request.
-	idleTimeout = time.Minute
-)
 
 // maxRate is the highest rate the service takes. At this rate one slot of
 // the publisher owes 100 messages; a higher one would ask a single send to
@@ -293,12 +279,11 @@ func isDigits(s string) bool {
 
 // Run serves until ctx is cancelled, then stops within cfg.ShutdownTimeout.
 func Run(ctx context.Context, cfg Config) error {
-	var listenConfig net.ListenConfig
-	listener, err := listenConfig.Listen(ctx, "tcp", cfg.HTTPAddr)
+	listeners, err := svc.Listen(ctx, cfg.HTTPAddr)
 	if err != nil {
-		return fmt.Errorf("listen on %q: %w", cfg.HTTPAddr, err)
+		return err
 	}
-	return serve(ctx, cfg, listener)
+	return serve(ctx, cfg, listeners[0])
 }
 
 // feed are the pieces of the service that run between its start and its
@@ -346,7 +331,6 @@ func serve(ctx context.Context, cfg Config, listener net.Listener) error {
 		_ = listener.Close()
 		return fmt.Errorf("set up telemetry: %w", err)
 	}
-	logger := telemetry.Logger
 
 	feed, err := open(cfg, telemetry)
 	if err != nil {
@@ -358,85 +342,24 @@ func serve(ctx context.Context, cfg Config, listener net.Listener) error {
 		_ = stopTelemetry(stopCtx)
 		return err
 	}
-
-	// The publisher has a context of its own: it also has to stop when the
-	// server fails and ctx is never cancelled.
-	publishCtx, stopPublishing := context.WithCancel(ctx)
-	published := make(chan struct{})
-	go func() {
-		defer close(published)
-		feed.publisher.run(publishCtx)
-	}()
-
-	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", telemetry.Middleware("GET /healthz", http.HandlerFunc(healthz)))
-	mux.Handle("GET /metrics", telemetry.MetricsHandler())
-
-	server := &http.Server{
-		Handler:      mux,
-		ReadTimeout:  readTimeout,
-		WriteTimeout: writeTimeout,
-		IdleTimeout:  idleTimeout,
-		// net/http reports its own errors as plain text on stderr unless it
-		// is given a logger; the service has one JSON log stream.
-		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
-	}
-
-	// serveErr is written by the goroutine below and read only after served
-	// is closed.
-	var serveErr error
-	served := make(chan struct{})
-	go func() {
-		defer close(served)
-		serveErr = server.Serve(listener)
-	}()
-	logger.Info("feed-simulator started", "addr", listener.Addr().String(), "seed", cfg.Seed, "rate", cfg.Rate)
-
-	select {
-	case <-served:
-		// Serve returns before ctx is cancelled only if it has failed.
-	case <-ctx.Done():
-	}
-	logger.Info("feed-simulator stopping")
-
-	// ctx is already cancelled, so the shutdown runs on a deadline of its
-	// own, shared by the server and the telemetry.
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
-	defer cancel()
-
-	shutdownErr := server.Shutdown(shutdownCtx)
-	if shutdownErr != nil {
-		// The deadline passed with requests still in flight. Their
-		// connections are closed so that nothing outlives the service.
-		_ = server.Close()
-	}
-	<-served
-
-	// A send in flight is cut off with its context and returns at once.
-	// Once the slots have stopped, the results of the events that were
-	// still live go out in one send, within what is left of the deadline of
-	// the shutdown. The client of Kafka closes after it.
-	stopPublishing()
-	<-published
-	feed.publisher.finish(shutdownCtx)
-	feed.producer.Close()
-
-	// Spans that could not be exported in time are lost. That is reported
-	// but is not a failure of the service: it has stopped as asked.
-	if err := stopTelemetry(shutdownCtx); err != nil {
-		logger.Warn("spans not exported before shutdown", "error", err.Error())
-	}
-
-	// Serve returns http.ErrServerClosed when it is stopped by Shutdown.
-	if !errors.Is(serveErr, http.ErrServerClosed) {
-		return fmt.Errorf("serve http: %w", serveErr)
-	}
-	if shutdownErr != nil {
-		return fmt.Errorf("stop http server: %w", shutdownErr)
-	}
-	return nil
-}
-
-func healthz(w http.ResponseWriter, _ *http.Request) {
-	w.WriteHeader(http.StatusOK)
+	return svc.Serve(ctx, svc.Process{
+		Name:            "feed-simulator",
+		StartAttrs:      []any{"addr", listener.Addr().String(), "seed", cfg.Seed, "rate", cfg.Rate},
+		Telemetry:       telemetry,
+		StopTelemetry:   stopTelemetry,
+		ShutdownTimeout: cfg.ShutdownTimeout,
+		Admin:           listener,
+		Background: func(ctx context.Context) error {
+			feed.publisher.run(ctx)
+			return nil
+		},
+		// A send in flight is cut off with its context. Once the slots have
+		// stopped, the results of the events that were still live go out in
+		// one send, within what is left of the deadline of the stop, and the
+		// client of Kafka closes after it.
+		Close: func(ctx context.Context) {
+			feed.publisher.finish(ctx)
+			feed.producer.Close()
+		},
+	})
 }

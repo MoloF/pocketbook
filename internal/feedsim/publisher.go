@@ -2,6 +2,7 @@ package feedsim
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -105,31 +106,17 @@ func (p *publisher) collectors() []prometheus.Collector {
 	return []prometheus.Collector{p.published}
 }
 
-// run sends a slot at a time until ctx is cancelled. Nothing of it is left
-// running when it returns.
+// run sends a slot at a time until ctx is cancelled. A tick is a slot,
+// whatever time it says: the slots the ticker dropped while a send ran late
+// are not counted, and nothing is caught up. Nothing of it is left running
+// when it returns.
 func (p *publisher) run(ctx context.Context) {
-	ticker := time.NewTicker(slotInterval)
-	defer ticker.Stop()
-	p.every(ctx, ticker.C)
-}
-
-// every sends one slot for every tick it is given until ctx is cancelled.
-// A tick is a slot, whatever time it says: the slots the ticker dropped
-// while a send ran late are not counted, and nothing is caught up.
-func (p *publisher) every(ctx context.Context, ticks <-chan time.Time) {
-	for {
-		select {
-		case <-ticks:
-		case <-ctx.Done():
-			return
-		}
-		p.slot(ctx)
-	}
+	p.watchdog.Every(ctx, obs.Loop{Name: watchdogPublisher, Interval: slotInterval, Timeout: sendTimeout}, p.slot, p.sendFailed)
 }
 
 // slot sends the messages of one slot: what the last send left unconfirmed
 // first, then the steps the rate owes.
-func (p *publisher) slot(ctx context.Context) {
+func (p *publisher) slot(ctx context.Context) error {
 	p.acc += p.rate
 	due := p.acc / slotsPerSecond
 	p.acc %= slotsPerSecond
@@ -139,27 +126,40 @@ func (p *publisher) slot(ctx context.Context) {
 		messages = append(messages, p.messages(p.scenario.nextStep())...)
 	}
 	if len(messages) == 0 {
-		return
+		return nil
 	}
 
-	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
-	defer cancel()
-	end := p.watchdog.Begin(watchdogPublisher, sendTimeout)
-	defer end()
-
-	sent, err := p.producer.Send(sendCtx, messages)
+	sent, err := p.producer.Send(ctx, messages)
 	for _, message := range messages[:sent] {
 		p.published.WithLabelValues(message.Topic).Inc()
 	}
 	// Cloned, so that the batch that was sent is not held by the few
 	// messages that were left of it.
 	p.tail = slices.Clone(messages[sent:])
-	if err != nil && ctx.Err() == nil {
-		// One line per failed send; the messages it did not write are sent
-		// again in the next slot. A send that the stop of the service cut
-		// off is not reported: nothing is wrong then.
-		p.logger.Error("feed messages not sent to Kafka", "sent", sent, "of", len(messages), "error", err.Error())
+	if err != nil {
+		return &sendError{sent: sent, of: len(messages), err: err}
 	}
+	return nil
+}
+
+// sendError is a send that the brokers confirmed only the first sent of its
+// messages of; the others go again in the next slot.
+type sendError struct {
+	sent, of int
+	err      error
+}
+
+func (e *sendError) Error() string { return e.err.Error() }
+func (e *sendError) Unwrap() error { return e.err }
+
+// sendFailed writes one line per failed send. A send that the stop of the
+// service cut off is not reported: nothing is wrong then.
+func (p *publisher) sendFailed(err error) {
+	attrs := []any{"error", err.Error()}
+	if send := (*sendError)(nil); errors.As(err, &send) {
+		attrs = append([]any{"sent", send.sent, "of", send.of}, attrs...)
+	}
+	p.logger.Error("feed messages not sent to Kafka", attrs...)
 }
 
 // finish publishes the result of every market that was still live when the

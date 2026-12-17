@@ -271,7 +271,10 @@ func TestPublisherSendsTheTailOfAFailedSendFirst(t *testing.T) {
 		slog.New(slog.NewJSONHandler(log, nil)), newTestWatchdog(t, log))
 
 	ctx := context.Background()
-	p.slot(ctx)
+	var send *sendError
+	if err := p.slot(ctx); !errors.As(err, &send) || send.sent != 0 || send.of != len(fake.batches[0]) {
+		t.Fatalf("the first slot = %v, want the send of its messages, none confirmed", err)
+	}
 	if len(fake.batches) != 1 || len(fake.batches[0]) == 0 {
 		t.Fatalf("the first slot sent %d batches, want one that is not empty", len(fake.batches))
 	}
@@ -281,7 +284,9 @@ func TestPublisherSendsTheTailOfAFailedSendFirst(t *testing.T) {
 
 	// The second slot sends the tail again, and only the tail.
 	fake.err = nil
-	p.slot(ctx)
+	if err := p.slot(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if len(fake.batches) != 2 {
 		t.Fatalf("the second slot sent %d batches in all, want two", len(fake.batches))
 	}
@@ -294,7 +299,9 @@ func TestPublisherSendsTheTailOfAFailedSendFirst(t *testing.T) {
 	}
 
 	// With nothing left over, the next slot takes a new step.
-	p.slot(ctx)
+	if err := p.slot(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if len(fake.batches) != 3 {
 		t.Fatalf("the third slot sent %d batches in all, want three", len(fake.batches))
 	}
@@ -305,10 +312,10 @@ func TestPublisherSendsTheTailOfAFailedSendFirst(t *testing.T) {
 
 // RM-0006 AC-01, the pacing: a slot the publisher missed, because a send ran
 // late and the ticker dropped its ticks, is a shortfall of the run and not a
-// burst. Here the publisher gets one tick, then nothing for 300 ms, thirty
-// slots, then one tick again: what it sends after the second tick is the
-// quota of one slot, not of thirty-one, whether it looks at the clock or at
-// the time of its tick, and in one batch or in many.
+// burst. Here the publisher sends one slot, then nothing for 300 ms, thirty
+// slots, then one slot again: what the second sends is the quota of one
+// slot, not of thirty-one, whether it looks at the clock or not, and in one
+// batch or in many.
 func TestPublisherDoesNotCatchUpMissedSlots(t *testing.T) {
 	writeTo := topics{odds: "odds-of-the-test", results: "results-of-the-test", events: "events-of-the-test"}
 	fake := &countingProducer{odds: writeTo.odds, sent: make(chan struct{}, 1)}
@@ -319,26 +326,18 @@ func TestPublisherDoesNotCatchUpMissedSlots(t *testing.T) {
 	p := newPublisher(newScenario(17, testParams(), writeTo), fake, writeTo, rate,
 		slog.New(slog.NewJSONHandler(log, nil)), newTestWatchdog(t, log))
 
-	ctx, cancel := context.WithCancel(context.Background())
-	ticks := make(chan time.Time)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		p.every(ctx, ticks)
-	}()
-	defer func() {
-		cancel()
-		<-done
-	}()
-
-	first := time.Now()
-	ticks <- first
+	ctx := context.Background()
+	if err := p.slot(ctx); err != nil {
+		t.Fatal(err)
+	}
 	fake.waitFor(t, 1)
 	if got := fake.updatesFrom(0); got != rate/slotsPerSecond {
 		t.Fatalf("the first slot sent %d updates of odds, want %d", got, rate/slotsPerSecond)
 	}
 	time.Sleep(30 * slotInterval)
-	ticks <- first.Add(30 * slotInterval)
+	if err := p.slot(ctx); err != nil {
+		t.Fatal(err)
+	}
 	fake.waitFor(t, 2)
 	// Whatever a catch-up would send is sent at once: the producer answers
 	// at once.
@@ -379,23 +378,13 @@ func TestEverySlotSendsTheQuotaOfTheRate(t *testing.T) {
 			p := newPublisher(newScenario(17, testParams(), writeTo), broker, writeTo, tt.rate,
 				slog.New(slog.NewJSONHandler(log, nil)), newTestWatchdog(t, log))
 
-			// An unbuffered channel: a tick is taken only once the slot
-			// before it has ended, so when the last tick has been taken and
-			// the context is cancelled, exactly the slots of the ticks ran.
-			ctx, cancel := context.WithCancel(context.Background())
-			ticks := make(chan time.Time)
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				p.every(ctx, ticks)
-			}()
-			at := time.Now()
+			// The broker that leaves a tail fails the send of it, which
+			// the next slot sends again.
 			for range slots {
-				ticks <- at
-				at = at.Add(slotInterval)
+				if err := p.slot(context.Background()); err != nil && tt.keep == 0 {
+					t.Fatal(err)
+				}
 			}
-			cancel()
-			<-done
 
 			// A slot that owes no step and has nothing left over sends no
 			// batch; every other slot sends one.

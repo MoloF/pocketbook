@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/MoloF/pocketbook/internal/feedsim"
+	"github.com/MoloF/pocketbook/pkg/svc"
 )
 
 // seedOfTheTest is the seed of the scenario for the tests that only read the
@@ -333,16 +334,16 @@ func TestConfigFromEnv(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := configFromEnv(tt.environ)
+			got, err := svc.ConfigFromEnv[feedsim.Config](tt.environ)
 			if (err != nil) != tt.wantErr {
-				t.Fatalf("configFromEnv error = %v, want an error: %v", err, tt.wantErr)
+				t.Fatalf("ConfigFromEnv error = %v, want an error: %v", err, tt.wantErr)
 			}
 			if err == nil && !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("configFromEnv = %+v, want %+v", got, tt.want)
+				t.Errorf("ConfigFromEnv = %+v, want %+v", got, tt.want)
 			}
 			for _, part := range tt.wantInErr {
 				if !strings.Contains(err.Error(), part) {
-					t.Errorf("configFromEnv error = %q, want it to contain %s", err.Error(), part)
+					t.Errorf("ConfigFromEnv error = %q, want it to contain %s", err.Error(), part)
 				}
 			}
 		})
@@ -365,9 +366,9 @@ func TestValidateWithoutBrokers(t *testing.T) {
 	}
 }
 
-// The configuration comes from the list given to configFromEnv and from
+// The configuration comes from the list given to ConfigFromEnv and from
 // nowhere else. An empty list is the case to guard: the library behind
-// configFromEnv reads the environment of the process when it is given no
+// ConfigFromEnv reads the environment of the process when it is given no
 // environment of its own.
 func TestConfigFromEnvReadsOnlyItsArgument(t *testing.T) {
 	// Valid values that are not the defaults: read by mistake, they would
@@ -390,19 +391,19 @@ func TestConfigFromEnvReadsOnlyItsArgument(t *testing.T) {
 		{name: "empty list", environ: []string{}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got, err := configFromEnv(tt.environ); err == nil {
-				t.Errorf("configFromEnv = %+v, want an error: the environment of the process must not be read", got)
+			if got, err := svc.ConfigFromEnv[feedsim.Config](tt.environ); err == nil {
+				t.Errorf("ConfigFromEnv = %+v, want an error: the environment of the process must not be read", got)
 			}
 		})
 	}
 
 	t.Run("list with the seed alone", func(t *testing.T) {
-		got, err := configFromEnv(theSeed)
+		got, err := svc.ConfigFromEnv[feedsim.Config](theSeed)
 		if err != nil {
-			t.Fatalf("configFromEnv: %v", err)
+			t.Fatalf("ConfigFromEnv: %v", err)
 		}
 		if !reflect.DeepEqual(got, defaultConfig) {
-			t.Errorf("configFromEnv = %+v, want the defaults %+v: the environment of the process must not be read", got, defaultConfig)
+			t.Errorf("ConfigFromEnv = %+v, want the defaults %+v: the environment of the process must not be read", got, defaultConfig)
 		}
 	})
 }
