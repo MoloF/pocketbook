@@ -110,19 +110,20 @@ disciplines: [engineering]
 | `site_watchdog_stalls` | 0 | Срабатывания сторожа сервера сайта (MEC-WEB) |
 | `proxy_memory_slope_mib_per_min` | 1 | Наклон памяти контейнера `web-proxy` по `docker stats`, не больше |
 
-## Профиль soak-ci {#PRA-BUDGETS-SOAK-CI rev=3}
+## Профиль soak-ci {#PRA-BUDGETS-SOAK-CI rev=4}
 
-Выдержка CI идёт своим профилем, soak-ci: `make load PROFILE=soak-ci SITE=off` (выбор владельца 17.12.2026, карточка C-0023). Частоты, длительность и доля правки результатов у него те же, что у soak, но без `site_rate`. Бюджетов — сто одиннадцать: бюджеты soak без одиннадцати бюджетов сервера сайта и `web-proxy`. Все они равны бюджетам soak, кроме тринадцати бюджетов задержки, поставленных по раннерам CI (PRA-ENG-SOAK-NUMBERS):
+Выдержка CI идёт своим профилем, soak-ci: `make load PROFILE=soak-ci SITE=off` (выбор владельца 17.12.2026, карточка C-0023). Частоты, длительность и доля правки результатов у него те же, что у soak, но без `site_rate`. Бюджетов — сто одиннадцать: бюджеты soak без одиннадцати бюджетов сервера сайта и `web-proxy`. Все они равны бюджетам soak, кроме тринадцати бюджетов задержки и `bff_redis_pool_wait_s`, поставленных по раннерам CI (PRA-ENG-SOAK-NUMBERS):
 
 | Бюджет | soak | soak-ci |
 | --- | --- | --- |
 | `latency_p50_ms`, `latency_p95_ms`, `latency_p99_ms`, `latency_worst_ms` | 5, 20, 50, 1000 | 15, 140, 750, 4500 |
 | `bet_latency_p50_ms`, `bet_latency_p95_ms`, `bet_latency_p99_ms`, `bet_latency_worst_ms` | 20, 50, 100, 2000 | 35, 175, 650, 3000 |
+| `bff_redis_pool_wait_s` | 1 | 65 |
 | `line_latency_p50_ms`, `line_latency_p99_ms` | 3, 9 | 6, 25 |
 | `realtime_delta_latency_p50_ms`, `realtime_delta_latency_p99_ms` | 5, 15 | 7.5, 60 |
 | `settlement_latency_p99_ms` | 8000 | 12000 |
 
-Тест `load/soak` держит soak-ci таким: та же нагрузка без сайта, остальные бюджеты равны бюджетам soak, ни один бюджет задержки не ниже бюджета soak. Без `SITE=off` профиль отвергается до запуска (PRA-ENG-SOAK-SCENARIO). Ноутбук судит строгий soak.
+Тест `load/soak` держит soak-ci таким: та же нагрузка без сайта, остальные бюджеты равны бюджетам soak, ни один бюджет, поставленный по CI, не ниже бюджета soak. Без `SITE=off` профиль отвергается до запуска (PRA-ENG-SOAK-SCENARIO). Ноутбук судит строгий soak.
 
 ## Профиль smoke {#PRA-BUDGETS-SMOKE rev=7}
 
