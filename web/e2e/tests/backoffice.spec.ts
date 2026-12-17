@@ -5,6 +5,7 @@ import {
   backOffice,
   bearerOf,
   brandAID,
+  brandBID,
   brands,
   canaryForms,
   catalogEvents,
@@ -12,6 +13,8 @@ import {
   deposit,
   erase,
   fetchFromPage,
+  inBrand,
+  outOfBrand,
   pageHeader,
   placeBet,
   readFromPage,
@@ -20,6 +23,7 @@ import {
   signInToBackOffice,
   signUp,
   sumOf,
+  watchBrandRoutes,
   type Player,
 } from './stand.js';
 
@@ -366,39 +370,49 @@ async function screens(request: APIRequestContext, bet: string, player: string):
 
 // MEC-PII: no answer the back-office gets carries a player's name or email.
 // The player of the test is marked as the soak program marks its own, and
-// the staff goes over every screen and finds it by its email.
-test('no response the back-office receives carries personal data', async ({ page, request }) => {
-  const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
-  const marker = `pii${Array.from(randomBytes(17), (byte) => alphabet[byte % alphabet.length]).join('')}`;
-  const { player, bets } = await aPlayerWithBets(request, 1, { fullName: `Canary ${marker}`, email: `${marker}@example.test` });
-  try {
-    const host = new URL(backOffice).host;
-    const bodies: Promise<string>[] = [];
-    page.on('response', (response) => {
-      if (new URL(response.url()).host === host) {
-        bodies.push(response.text().then((body) => `${response.url()}\n${body}`, () => response.url()));
+// the staff goes over every screen and finds it by its email; root too, in
+// brand A, with the list of the brands among its answers.
+for (const staff of ['support-a', 'root']) {
+  test(`no response the back-office receives carries personal data, for ${staff}`, async ({ page, request }) => {
+    const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+    const marker = `pii${Array.from(randomBytes(17), (byte) => alphabet[byte % alphabet.length]).join('')}`;
+    const { player, bets } = await aPlayerWithBets(request, 1, { fullName: `Canary ${marker}`, email: `${marker}@example.test` });
+    const at = (path: string) => (staff === 'root' ? inBrand(path, brandAID) : path);
+    try {
+      const host = new URL(backOffice).host;
+      const bodies: Promise<string>[] = [];
+      page.on('response', (response) => {
+        if (new URL(response.url()).host === host) {
+          bodies.push(response.text().then((body) => `${response.url()}\n${body}`, () => response.url()));
+        }
+      });
+      await signInToBackOffice(page, staff);
+      const answers = watchBrandRoutes(page);
+      for (const path of await screens(request, bets[0], player.id ?? '')) {
+        await page.goto(`${backOffice}${at(path)}`);
+        await page.waitForLoadState('networkidle');
       }
-    });
-    await signInToBackOffice(page, 'support-a');
-    for (const path of await screens(request, bets[0], player.id ?? '')) {
-      await page.goto(`${backOffice}${path}`);
-      await page.waitForLoadState('networkidle');
-    }
-    // The list holds the player, newest first, by its mask alone.
-    await page.goto(`${backOffice}/players`);
-    await expect(page.getByRole('table', { name: 'Игроки бренда' }).getByRole('link', { name: maskPlayer(player.id ?? '') })).toBeVisible();
-    await page.getByLabel('Почта игрока').fill(player.email);
-    await page.getByRole('button', { name: 'Найти' }).click();
-    await expect(page.getByRole('table', { name: 'Найден игрок' }).getByRole('link', { name: maskPlayer(player.id ?? '') })).toBeVisible();
+      // The list holds the player, newest first, by its mask alone.
+      await page.goto(`${backOffice}${at('/players')}`);
+      await expect(page.getByRole('table', { name: 'Игроки бренда' }).getByRole('link', { name: maskPlayer(player.id ?? '') })).toBeVisible();
+      await page.getByLabel('Почта игрока').fill(player.email);
+      await page.getByRole('button', { name: 'Найти' }).click();
+      await expect(page.getByRole('table', { name: 'Найден игрок' }).getByRole('link', { name: maskPlayer(player.id ?? '') })).toBeVisible();
 
-    const forms = canaryForms(marker);
-    const read = await Promise.all(bodies);
-    expect(read.length).toBeGreaterThan(20);
-    expect(read.filter((body) => forms.some((form) => body.includes(form))).map((body) => body.split('\n')[0])).toEqual([]);
-  } finally {
-    await erase(request, player);
-  }
-});
+      const forms = canaryForms(marker);
+      const read = await Promise.all(bodies);
+      expect(read.length).toBeGreaterThan(20);
+      if (staff === 'root') {
+        expect(read.some((body) => body.split('\n')[0].includes('/api/admin/brands'))).toBe(true);
+        expect(answers.some((a) => a.url.pathname === '/api/bets' && a.url.searchParams.get('page_size') === '20'), "the overview's latest bets").toBe(true);
+        expect(outOfBrand(answers, brandAID)).toEqual([]);
+      }
+      expect(read.filter((body) => forms.some((form) => body.includes(form))).map((body) => body.split('\n')[0])).toEqual([]);
+    } finally {
+      await erase(request, player);
+    }
+  });
+}
 
 async function expectAccessible(page: Page, state: string): Promise<void> {
   const result = await new AxeBuilder({ page }).analyze();
@@ -422,27 +436,39 @@ async function expectTargets(page: Page, state: string): Promise<void> {
 // Axe finds nothing serious or critical on any back-office screen, dialogs
 // and sign-in included, and every target is 44 × 44. The back-office has one
 // palette for all brands (bo-*); staff from both brands go over it, with the
-// roles that see the most.
+// roles that see the most, and root in brand B and before it picks a brand.
 for (const { staff, brandId } of [
   { staff: 'finance-a', brandId: brandAID },
-  { staff: 'admin-b', brandId: brands[1].id },
+  { staff: 'admin-b', brandId: brandBID },
+  { staff: 'root', brandId: brandBID },
 ]) {
   test(`axe finds nothing serious on the back-office for ${staff}`, async ({ page, request }) => {
     test.setTimeout(120_000);
     const { player, bets } = await aPlayerWithBets(request, 1, { brandId });
+    const at = (path: string) => (staff === 'root' ? inBrand(path, brandId) : path);
     try {
       await page.goto(`${backOffice}/`);
       await expect(page.getByRole('heading', { name: 'Вход в back-office' })).toBeVisible();
       await expectAccessible(page, 'sign-in');
       await expectTargets(page, 'sign-in');
       await signInToBackOffice(page, staff);
+      if (staff === 'root') {
+        await expect(page.getByText('Выберите бренд в меню слева')).toBeVisible();
+        await expectAccessible(page, 'no brand');
+        await expectTargets(page, 'no brand');
+      }
+      const answers = watchBrandRoutes(page);
       for (const path of await screens(request, bets[0], player.id ?? '')) {
-        await page.goto(`${backOffice}${path}`);
+        await page.goto(`${backOffice}${at(path)}`);
         await page.waitForLoadState('networkidle');
         await expectAccessible(page, path);
         await expectTargets(page, path);
       }
-      await page.goto(`${backOffice}/bets/${bets[0]}`);
+      if (staff === 'root') {
+        expect(answers.some((a) => a.url.pathname === '/api/bets' && a.url.searchParams.get('page_size') === '20'), "the overview's latest bets").toBe(true);
+        expect(outOfBrand(answers, brandId)).toEqual([]);
+      }
+      await page.goto(`${backOffice}${at(`/bets/${bets[0]}`)}`);
       for (const action of ['Рассчитать вручную', 'Аннулировать']) {
         await page.getByRole('button', { name: action }).click();
         await expect(page.getByRole('dialog')).toBeVisible();
