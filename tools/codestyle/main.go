@@ -115,8 +115,8 @@ func topLevelNames(file *ast.File) []string {
 
 // testNames checks the test names in file, which lies at path. Under
 // internal/ and pkg/ a test is named after a unit of its package, one of
-// declared; in cmd/, e2e/ and load/ it tests a whole program, and only the
-// form is checked.
+// declared; in cmd/, e2e/, load/ and tools/ it tests a whole program, and
+// only the form is checked.
 func testNames(fset *token.FileSet, path string, file *ast.File, declared []string) []finding {
 	slashed := "/" + filepath.ToSlash(path)
 	namesUnit := strings.Contains(slashed, "/internal/") || strings.Contains(slashed, "/pkg/")
