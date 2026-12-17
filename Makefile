@@ -13,6 +13,7 @@ K6_VERSION            := v2.4.0
 KIND_VERSION          := v0.33.0
 TFLINT_VERSION        := v0.66.0
 TERRAFORM_VERSION     := 1.17.3
+DUPL_VERSION          := v1.1.0
 
 # The two plugins buf generates the Go code with. protoc-gen-go is released
 # together with the library google.golang.org/protobuf: its version here is
@@ -41,6 +42,7 @@ K6            := $(BIN)/k6
 KIND          := $(BIN)/kind
 TFLINT        := $(BIN)/tflint
 TERRAFORM     := $(BIN)/terraform
+DUPL          := $(BIN)/dupl
 
 # A stamp file carries the version in its name: changing a version above makes
 # the stamp a new target, and the tool is installed again.
@@ -52,6 +54,7 @@ K6_STAMP            := $(BIN)/.k6-$(K6_VERSION)
 KIND_STAMP          := $(BIN)/.kind-$(KIND_VERSION)
 TFLINT_STAMP        := $(BIN)/.tflint-$(TFLINT_VERSION)
 TERRAFORM_STAMP     := $(BIN)/.terraform-$(TERRAFORM_VERSION)
+DUPL_STAMP          := $(BIN)/.dupl-$(DUPL_VERSION)
 
 # make never calls the plugins itself: buf does, by the paths in buf.gen.yaml.
 PROTOC_GEN_GO_STAMP      := $(BIN)/.protoc-gen-go-$(PROTOC_GEN_GO_VERSION)
@@ -110,7 +113,7 @@ ifeq ($(shell uname -s),Linux)
 BFF_TRUSTED_PROXIES := $(WEB_PROXY_ADDR)/32
 endif
 
-.PHONY: test lint proto migrate up down load e2e demo dlq infra-up infra-down docker-ready gen-ready web-ready
+.PHONY: test lint style proto migrate up down load e2e demo dlq infra-up infra-down docker-ready gen-ready web-ready
 
 # ---------------------------------------------------------------- checks ---
 
@@ -152,10 +155,29 @@ gen-ready: $(BUF_STAMP) $(PROTOC_GEN_GO_STAMP) $(PROTOC_GEN_GO_GRPC_STAMP) $(SQL
 #
 # The packages of the web layer have their tests too (pnpm, web/): none runs
 # a stand. Their end-to-end tests do, and run by `make e2e`.
+#
+# go test writes its events as JSON, and tools/testcount prints them as a
+# plain go test would and counts the tests and subtests that passed. bash
+# runs the pipe with pipefail, so the exit code of go test still counts, and
+# testcount fails on a package that started and never finished. Fewer
+# passed than PASSED_TESTS_BASELINE fail the command: a floor against tests
+# lost in bulk while they are moved, renamed and folded into tables. The
+# floor lies below the real count, so a single lost test is left to the
+# review of the test diff. A change that drops tests on purpose lowers the
+# number in the same commit.
+#
+# The number is the count on main before the backend was restructured,
+# taken again when a part of the restructuring starts from a newer main.
+# One test of load/soak skips when Redis reclaims its keys at once, and the
+# number allows for it.
+PASSED_TESTS_BASELINE := 3730
+
 test: docker-ready gen-ready web-ready $(BUF_STAMP)
-	go test -race ./...
+	bash -o pipefail -c 'go test -race -json ./... | go run ./tools/testcount -min $(PASSED_TESTS_BASELINE)'
 	pnpm --dir web run test
 
+# `make style` runs before the rest: the code style has its own section below.
+#
 # The generated code comes first: the linter loads every package, the tests
 # in proto/ among them, and they import it. The linter itself leaves gen/
 # alone, because every file there starts with the "Code generated" line.
@@ -228,7 +250,7 @@ UUID_SQL_FIXTURE_LINES      := 4
 # rejected exactly as many times as they break it (web/lint/fixtures.ts):
 # a client of PostgreSQL, Kafka, Redis or gRPC, money as a float, a colour
 # outside the tokens (MEC-WEB).
-lint: gen-ready web-ready $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP)
+lint: gen-ready web-ready style $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP)
 	$(GOLANGCI_LINT) run ./...
 	pnpm --dir web run lint
 	@out=$$($(GOLANGCI_LINT) run --enable-only depguard ./testdata/boundaries/... 2>&1); code=$$?; \
@@ -302,6 +324,226 @@ lint: gen-ready web-ready $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STA
 	$(TERRAFORM) -chdir=$(INFRA_LAYER) init -input=false
 	$(TERRAFORM) -chdir=$(INFRA_LAYER) validate
 	cd infra && "$(CURDIR)/$(TFLINT)" --recursive
+
+# ------------------------------------------------------------ code style ---
+
+# Go code style (PRA-ENG-CODE-STYLE), in six checks:
+#
+#   1. Thresholds: golangci-lint with .golangci.style.yml for production code
+#      (complexity, length, nesting and line width, and the comment linters
+#      godot and revive) and .golangci.style-tests.yml for tests.
+#   2. Suppressions: a //nolint that names one of those linters,
+#      //revive:disable, //gocognit:ignore and //gocyclo:ignore would silence
+#      a check, and the main configuration accepts any //nolint that names
+#      its linter and says why. A grep finds them.
+#   3. Clones: dupl over every file at once. Inside golangci-lint it compares
+#      each package with itself only, and the copies that matter are across
+#      services.
+#   4. Process numbers: tasks, cards, queue records and review rounds tell
+#      how the code was made, and git history keeps that. A grep looks for
+#      them in Go files, strings included.
+#   5. Test names and spec IDs in comments: tools/codestyle.
+#   6. File length: a production file has at most STYLE_MAX_FILE_LINES lines
+#      of code, blank and comment lines aside.
+#
+# Each check has a fixture in testdata/ and fails unless it rejects the
+# fixture exactly as often as the fixture breaks the rule. A fixture breaks
+# a threshold by one, so a check that stopped working or got looser fails
+# here instead of passing everything quietly. The fixtures are read through
+# the exception list as the code is: an exception that swallowed them fails
+# too.
+
+# Directories not yet held to the code style. The backend is brought to it
+# part by part, and each part removes the directories it has finished, so
+# the list only shrinks. An entry is one directory, without those below it,
+# and holds Go files of its own: an entry a move has left empty fails the
+# step.
+STYLE_EXCEPTIONS := \
+	cmd/bff \
+	cmd/dlq \
+	cmd/feed-simulator \
+	cmd/line \
+	cmd/player \
+	cmd/realtime \
+	cmd/settlement \
+	cmd/wallet \
+	e2e \
+	internal/bff \
+	internal/feedsim \
+	internal/line \
+	internal/player \
+	internal/realtime \
+	internal/settlement \
+	internal/wallet/app \
+	internal/wallet/betting \
+	internal/wallet/ledger \
+	load/soak \
+	pkg/idem \
+	pkg/inbox \
+	pkg/kafkax \
+	pkg/latch \
+	pkg/money \
+	pkg/obs \
+	pkg/outbox \
+	pkg/outbox/outboxtest \
+	pkg/pii \
+	pkg/standtest \
+	pkg/ticket \
+	proto
+
+STYLE_MAX_FILE_LINES := 600
+STYLE_CLONE_TOKENS   := 150
+SUPPRESSIONS         := //[[:space:]]*nolint:[^/]*\b(all|gocognit|gocyclo|funlen|nestif|maintidx|lll|godot|revive)\b|//[[:space:]]*revive:disable|//[[:space:]]*(gocognit|gocyclo):ignore
+PROCESS_NUMBERS      := \b[TC]-[0-9]{4,}\b|\bPR-[0-9]{4,}\b|\b[Rr]ound [0-9]+\b|\breview \#[0-9]+
+
+# What each fixture must give: the linters that reject it and how often,
+# grep's lines for the suppressions and the process numbers, dupl's lines
+# for the clone and the findings of tools/codestyle.
+STYLE_FIXTURE_LINTERS        := funlen gocognit gocyclo nestif maintidx lll godot revive
+STYLE_FIXTURE_FINDINGS       := 10
+STYLE_TEST_FIXTURE_LINTERS   := gocognit gocyclo nestif godot
+STYLE_TEST_FIXTURE_FINDINGS  := 4
+SUPPRESSION_FIXTURE_LINES    := 7
+CLONE_FIXTURE_LINES          := 2
+PROCESS_NUMBER_FIXTURE_LINES := 5
+CODESTYLE_FIXTURE_FINDINGS   := 9
+
+# The Go code the checks read; the fixtures in testdata/ are read apart.
+STYLE_CODE := '*.go' ':(exclude,glob)**/testdata/**'
+
+# style_files lists the Go files of the pathspecs $(1) outside the excepted
+# directories: those git tracks or would track, so never generated code.
+style_files = $(strip $(foreach file,$(shell git ls-files --cached --others --exclude-standard -- $(1)),$(if $(filter $(patsubst %/,%,$(dir $(file))),$(STYLE_EXCEPTIONS)),,$(file))))
+# style_packages lists their directories, as golangci-lint takes them.
+style_packages = $(sort $(patsubst %/,./%,$(dir $(call style_files,$(1)))))
+
+# golangci-lint prints a line for each finding and nothing else.
+STYLE_LINT := $(GOLANGCI_LINT) run --output.text.print-issued-lines=false --show-stats=false
+
+# Check 6 in awk: it counts each file's lines of code and prints the files
+# over max.
+STYLE_LONG_FILES := !/^[[:space:]]*(\/\/|$$)/ { lines[FILENAME]++ } END { for (file in lines) if (lines[file] > max) print file ": " lines[file] " lines of code, at most " max }
+
+style: gen-ready $(GOLANGCI_LINT_STAMP) $(DUPL_STAMP)
+	@stale=""; \
+	for dir in $(STYLE_EXCEPTIONS); do \
+		[ -n "$$(git ls-files --cached --others --exclude-standard -- ":(glob)$$dir/*.go")" ] || stale="$$stale $$dir"; \
+	done; \
+	if [ -n "$$stale" ]; then \
+		echo "style: stale entries in STYLE_EXCEPTIONS, directories without Go files of their own:$$stale"; \
+		exit 1; \
+	fi
+	$(STYLE_LINT) --config .golangci.style.yml $(call style_packages,$(STYLE_CODE))
+	$(STYLE_LINT) --config .golangci.style-tests.yml $(call style_packages,$(STYLE_CODE))
+	@out=$$($(STYLE_LINT) --config .golangci.style.yml $(call style_packages,testdata/thresholds testdata/comments) 2>&1); code=$$?; \
+	rejected=$$(printf '%s\n' "$$out" | grep -cE '\([a-z]+\)$$'); \
+	missing=""; \
+	for linter in $(STYLE_FIXTURE_LINTERS); do \
+		printf '%s\n' "$$out" | grep -q "($$linter)$$" || missing="$$missing $$linter"; \
+	done; \
+	if [ $$code -ne 1 ] || [ -n "$$missing" ] || [ "$$rejected" -ne $(STYLE_FIXTURE_FINDINGS) ]; then \
+		printf '%s\n' "$$out"; \
+		echo "style: the production fixtures were rejected $$rejected times, want $(STYLE_FIXTURE_FINDINGS); never by:$$missing (exit code $$code)"; \
+		exit 1; \
+	fi; \
+	printf '%s\n' "$$out"; \
+	echo "style: production fixtures rejected by every linter, as they must be"
+	@out=$$($(STYLE_LINT) --config .golangci.style-tests.yml $(call style_packages,testdata/thresholds) 2>&1); code=$$?; \
+	rejected=$$(printf '%s\n' "$$out" | grep -cE '\([a-z]+\)$$'); \
+	missing=""; \
+	for linter in $(STYLE_TEST_FIXTURE_LINTERS); do \
+		printf '%s\n' "$$out" | grep -q "($$linter)$$" || missing="$$missing $$linter"; \
+	done; \
+	if [ $$code -ne 1 ] || [ -n "$$missing" ] || [ "$$rejected" -ne $(STYLE_TEST_FIXTURE_FINDINGS) ]; then \
+		printf '%s\n' "$$out"; \
+		echo "style: the test fixture was rejected $$rejected times, want $(STYLE_TEST_FIXTURE_FINDINGS); never by:$$missing (exit code $$code)"; \
+		exit 1; \
+	fi; \
+	printf '%s\n' "$$out"; \
+	echo "style: test fixture rejected by every linter, as it must be"
+	@found=$$(grep -nE '$(SUPPRESSIONS)' /dev/null $(call style_files,$(STYLE_CODE))); code=$$?; \
+	if [ $$code -eq 0 ]; then \
+		printf '%s\n' "$$found"; \
+		echo "style: a style check is silenced in code: meet the rule, or keep the directory in STYLE_EXCEPTIONS"; \
+		exit 1; \
+	fi; \
+	if [ $$code -ne 1 ]; then \
+		echo "style: grep failed to read the Go files (exit code $$code)"; \
+		exit 1; \
+	fi; \
+	found=$$(grep -nE '$(SUPPRESSIONS)' /dev/null $(call style_files,testdata/suppressions)); \
+	lines=$$(printf '%s\n' "$$found" | grep -c .); \
+	if [ "$$lines" -ne $(SUPPRESSION_FIXTURE_LINES) ]; then \
+		printf '%s\n' "$$found"; \
+		echo "style: the suppression check found $$lines lines in its fixture, want $(SUPPRESSION_FIXTURE_LINES)"; \
+		exit 1; \
+	fi; \
+	printf '%s\n' "$$found"; \
+	echo "style: no suppressions, and all in the fixture found, as they must be"
+	@out=$$(printf '%s\n' $(call style_files,$(STYLE_CODE)) | $(DUPL) -files -plumbing -t $(STYLE_CLONE_TOKENS) 2>&1); code=$$?; \
+	errors=$$(printf '%s\n' "$$out" | grep -v ': duplicate of ' | grep .); \
+	if [ $$code -ne 0 ] || [ -n "$$errors" ]; then \
+		printf '%s\n' "$$errors"; \
+		echo "style: dupl failed to read the Go files (exit code $$code)"; \
+		exit 1; \
+	fi; \
+	if [ -n "$$out" ]; then \
+		printf '%s\n' "$$out"; \
+		echo "style: code is copied; give it one place"; \
+		exit 1; \
+	fi; \
+	out=$$(printf '%s\n' $(call style_files,testdata/clones) | $(DUPL) -files -plumbing -t $(STYLE_CLONE_TOKENS) 2>&1); \
+	found=$$(printf '%s\n' "$$out" | grep -c ': duplicate of '); \
+	lines=$$(printf '%s\n' "$$out" | grep -c .); \
+	if [ "$$found" -ne $(CLONE_FIXTURE_LINES) ] || [ "$$lines" -ne "$$found" ]; then \
+		printf '%s\n' "$$out"; \
+		echo "style: dupl reported $$found lines for the clone fixture, want $(CLONE_FIXTURE_LINES) and no errors"; \
+		exit 1; \
+	fi; \
+	printf '%s\n' "$$out"; \
+	echo "style: no clones, and the clone fixture found, as it must be"
+	@found=$$(grep -nE '$(PROCESS_NUMBERS)' /dev/null $(call style_files,$(STYLE_CODE))); code=$$?; \
+	if [ $$code -eq 0 ]; then \
+		printf '%s\n' "$$found"; \
+		echo "style: process numbers in Go files: say the reason instead"; \
+		exit 1; \
+	fi; \
+	if [ $$code -ne 1 ]; then \
+		echo "style: grep failed to read the Go files (exit code $$code)"; \
+		exit 1; \
+	fi; \
+	found=$$(grep -nE '$(PROCESS_NUMBERS)' /dev/null $(call style_files,testdata/processnumbers)); \
+	lines=$$(printf '%s\n' "$$found" | grep -c .); \
+	if [ "$$lines" -ne $(PROCESS_NUMBER_FIXTURE_LINES) ]; then \
+		printf '%s\n' "$$found"; \
+		echo "style: the process number check found $$lines lines in its fixture, want $(PROCESS_NUMBER_FIXTURE_LINES)"; \
+		exit 1; \
+	fi; \
+	printf '%s\n' "$$found"; \
+	echo "style: no process numbers, and all in the fixture found, as they must be"
+	go run ./tools/codestyle $(call style_files,$(STYLE_CODE))
+	@out=$$(go run ./tools/codestyle $(call style_files,testdata/codestyle) 2>&1); code=$$?; \
+	found=$$(printf '%s\n' "$$out" | grep -c '^testdata/'); \
+	if [ $$code -ne 1 ] || [ "$$found" -ne $(CODESTYLE_FIXTURE_FINDINGS) ]; then \
+		printf '%s\n' "$$out"; \
+		echo "style: tools/codestyle found $$found faults in its fixture, want $(CODESTYLE_FIXTURE_FINDINGS) (exit code $$code)"; \
+		exit 1; \
+	fi; \
+	printf '%s\n' "$$out"; \
+	echo "style: codestyle fixture rejected, as it must be"
+	@long=$$(awk -v max=$(STYLE_MAX_FILE_LINES) '$(STYLE_LONG_FILES)' /dev/null $(filter-out %_test.go,$(call style_files,$(STYLE_CODE)))); \
+	if [ -n "$$long" ]; then \
+		printf '%s\n' "$$long"; \
+		echo "style: a production file is longer than $(STYLE_MAX_FILE_LINES) lines of code: split it by what its parts do"; \
+		exit 1; \
+	fi; \
+	long=$$(awk -v max=$(STYLE_MAX_FILE_LINES) '$(STYLE_LONG_FILES)' /dev/null $(call style_files,testdata/filelength)); \
+	if [ -z "$$long" ]; then \
+		echo "style: the file length check accepted its fixture, one line over the limit"; \
+		exit 1; \
+	fi; \
+	printf '%s\n' "$$long"; \
+	echo "style: no file is too long, and the long fixture rejected, as it must be"
 
 # Generates the Go code first, with the same step as `make test` and
 # `make lint`, then lints the contracts in proto/ and checks them against the
@@ -781,6 +1023,11 @@ $(KIND_STAMP):
 $(TFLINT_STAMP):
 	GOBIN="$(CURDIR)/$(BIN)" go install github.com/terraform-linters/tflint@$(TFLINT_VERSION)
 	@rm -f $(BIN)/.tflint-*
+	@touch $@
+
+$(DUPL_STAMP):
+	GOBIN="$(CURDIR)/$(BIN)" go install github.com/mibk/dupl@$(DUPL_VERSION)
+	@rm -f $(BIN)/.dupl-*
 	@touch $@
 
 # The archive goes to a temporary directory and the binary reaches ./bin only

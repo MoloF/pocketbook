@@ -1,0 +1,33 @@
+# Code style of test code (PRA-ENG-CODE-STYLE): a table of cases and its
+# checks make a test longer than production code, so the thresholds are
+# looser and length is not limited. `make style` runs it on the directories
+# outside STYLE_EXCEPTIONS.
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - gocognit
+    - gocyclo
+    - nestif
+    - godot
+  settings:
+    gocognit:
+      min-complexity: 30
+    gocyclo:
+      min-complexity: 20
+    nestif:
+      min-complexity: 3
+  exclusions:
+    # Generated is a file with Go's line "// Code generated ... DO NOT EDIT.";
+    # the default also skips a handwritten file that says "do not edit".
+    generated: strict
+    rules:
+      # Production code is held by .golangci.style.yml.
+      - path-except: _test\.go$
+        linters: [gocognit, gocyclo, nestif, godot]
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
