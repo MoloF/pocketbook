@@ -3,32 +3,30 @@ package player
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
+	"net"
 	"os"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"google.golang.org/protobuf/proto"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
 	playerv1 "github.com/MoloF/pocketbook/gen/pocketbook/player/v1"
-	"github.com/MoloF/pocketbook/pkg/pii"
 	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
-// The tests of player-service run the service on a database of the stand
-// built by the whole history of the service and reached through PgBouncer,
-// under the role of the service. Most tests read the events from the
-// outbox, where the transaction of the change puts them; the test of the
-// whole service reads them from a Kafka topic of its own.
+// The tests here run the whole service on a stand database built by its
+// whole history and reached through PgBouncer under its role, against a
+// Kafka topic of their own. The scenarios are tested in app.
 
-// repoRoot is the root of the repository from the directory of this package.
+// repoRoot is the repository's root from this package's directory.
 const repoRoot = "../.."
 
-// testTimeout is the deadline of the context every test works under.
+// testTimeout bounds the context every test works under.
 const testTimeout = 2 * time.Minute
 
 var theStand *standtest.Stand
@@ -44,34 +42,70 @@ func TestMain(m *testing.M) {
 	}, func(stand *standtest.Stand) { theStand = stand }))
 }
 
-// fixture is one database with the service on it.
-type fixture struct {
-	t       *testing.T
-	ctx     context.Context
-	pool    *pgxpool.Pool
-	keys    *pii.Keys
-	service *Service
-	brand   uuid.UUID
-	// opened counts the fields the service decrypted.
-	opened atomic.Int64
+// testConfig is the service on free ports, a database of its own and a
+// topic of its own, with the stand's defaults otherwise.
+func testConfig(ctx context.Context, t *testing.T) Config {
+	t.Helper()
+	return Config{
+		AdminAddr: "127.0.0.1:0", GRPCAddr: "127.0.0.1:0",
+		TracesEndpoint:  "http://127.0.0.1:1/v1/traces",
+		ShutdownTimeout: 10 * time.Second,
+		PostgresDSN:     theStand.NewDatabase(ctx, t), PostgresPoolMaxConns: 5, MaxInFlight: 2,
+		KafkaBrokers:       theStand.KafkaBrokers(t),
+		GRPCDefaultTimeout: 5 * time.Second, GRPCMaxConcurrentStreams: 64, GRPCMaxMessageBytes: 16384,
+		Currencies: []string{"USD"},
+		SignupTTL:  24 * time.Hour,
+		MasterKey:  strings.Repeat("m", 32), BlindIndexKey: strings.Repeat("i", 32),
+		topic: theStand.NewTopic(ctx, t, 3),
+	}
 }
 
-func newFixture(t *testing.T) *fixture {
+// running is the service a test runs.
+type running struct {
+	client playerv1.PlayerServiceClient
+	// admin is where /healthz and /metrics are served.
+	admin string
+}
+
+// serveForTest runs the whole service on cfg until the test ends, checks
+// that it stopped cleanly, and returns a client of its API once it serves.
+func serveForTest(ctx context.Context, t *testing.T, cfg Config) running {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
-	t.Cleanup(cancel)
-	pool := theStand.NewPool(ctx, t, 5)
-	keys, err := pii.NewKeys([]byte(strings.Repeat("m", 32)), []byte(strings.Repeat("i", 32)))
+	var listenConfig net.ListenConfig
+	admin, err := listenConfig.Listen(ctx, "tcp", cfg.AdminAddr)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{t: t, ctx: ctx, pool: pool, keys: keys, brand: uuid.Must(uuid.NewV7())}
-	f.service = NewService(pool, keys, playersTopic, []string{"USD", "EUR", "USDT"}, 2)
-	f.service.open = func(dataKey []byte, playerID, field string, sealed []byte) ([]byte, error) {
-		f.opened.Add(1)
-		return pii.Open(dataKey, playerID, field, sealed)
+	api, err := listenConfig.Listen(ctx, "tcp", cfg.GRPCAddr)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return f
+	runCtx, stop := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+	go func() { served <- serve(runCtx, cfg, admin, api) }()
+	t.Cleanup(func() {
+		stop()
+		if err := <-served; err != nil {
+			t.Errorf("the service stopped with: %v", err)
+		}
+	})
+
+	conn, err := grpc.NewClient(api.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	health := healthpb.NewHealthClient(conn)
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		answer, err := health.Check(ctx, &healthpb.HealthCheckRequest{Service: playerv1.PlayerService_ServiceDesc.ServiceName})
+		if err == nil && answer.GetStatus() == healthpb.HealthCheckResponse_SERVING {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the service does not serve 30 s after its start: %v", err)
+		}
+	}
+	return running{client: playerv1.NewPlayerServiceClient(conn), admin: admin.Addr().String()}
 }
 
 // marker is a value no table, event or log may hold in the clear.
@@ -79,84 +113,19 @@ func marker(kind string) string {
 	return "marker" + kind + strings.ReplaceAll(uuid.Must(uuid.NewV7()).String(), "-", "")[:12]
 }
 
-// register registers a new player of the brand with the given email and a
-// marked name, and returns its id.
-func (f *fixture) register(email string) uuid.UUID {
-	f.t.Helper()
-	id := uuid.Must(uuid.NewV7())
-	_, err := f.service.Register(f.ctx, &playerv1.RegisterRequest{
-		IdempotencyKey: newKey(),
-		BrandId:        f.brand.String(), PlayerId: id.String(), FullName: marker("name"), Email: email, Currency: "USD",
-	})
-	if err != nil {
-		f.t.Fatalf("Register: %v", err)
-	}
-	// BFF has made the login: the registration is finished, as a sign-up
-	// through BFF finishes it.
-	if _, err := f.service.FinishRegistration(f.ctx, &playerv1.FinishRegistrationRequest{BrandId: f.brand.String(), PlayerId: id.String()}); err != nil {
-		f.t.Fatalf("FinishRegistration: %v", err)
-	}
-	return id
-}
-
-// newKey is the Idempotency-Key of a sign-up of its own.
-func newKey() string {
+// newID is a new player's, brand's or sign-up key's id.
+func newID() string {
 	return uuid.Must(uuid.NewV7()).String()
 }
 
-// events returns the PlayerUpdated the outbox holds for the player, in the
-// order they were written.
-func (f *fixture) events(playerID uuid.UUID) []*playerv1.PlayerUpdated {
-	f.t.Helper()
-	rows, err := f.pool.Query(f.ctx, `SELECT payload FROM outbox_events WHERE partition_key = $1 ORDER BY seq`, playerID.String())
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	defer rows.Close()
-	var events []*playerv1.PlayerUpdated
-	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
-			f.t.Fatal(err)
-		}
-		event := &playerv1.PlayerUpdated{}
-		if err := proto.Unmarshal(payload, event); err != nil {
-			f.t.Fatal(err)
-		}
-		events = append(events, event)
-	}
-	if err := rows.Err(); err != nil {
-		f.t.Fatal(err)
-	}
-	return events
-}
-
-// dump returns every row of every table of the schema player, as COPY
-// writes them in the text form: bytea as hex.
-func (f *fixture) dump() []byte {
-	f.t.Helper()
-	var tables []string
-	rows, err := f.pool.Query(f.ctx, `SELECT tablename FROM pg_tables WHERE schemaname = 'player' ORDER BY 1`)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	tables, err = pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	if len(tables) < 5 {
-		f.t.Fatalf("the schema player has the tables %v", tables)
-	}
-	conn, err := f.pool.Acquire(f.ctx)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	defer conn.Release()
-	var out bytes.Buffer
-	for _, table := range tables {
-		if _, err := conn.Conn().PgConn().CopyTo(f.ctx, &out, "COPY player."+table+" TO STDOUT"); err != nil {
-			f.t.Fatal(err)
+// noForms fails the test when data holds a value as it is or in hex.
+func noForms(t *testing.T, where string, data []byte, values ...string) {
+	t.Helper()
+	for _, value := range values {
+		for _, form := range []string{value, hex.EncodeToString([]byte(value)), strings.ToUpper(hex.EncodeToString([]byte(value)))} {
+			if bytes.Contains(data, []byte(form)) {
+				t.Errorf("%s holds a personal value (%d bytes) in the clear or in hex", where, len(value))
+			}
 		}
 	}
-	return out.Bytes()
 }
