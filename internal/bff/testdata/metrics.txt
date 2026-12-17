@@ -2,6 +2,7 @@ Desc{fqName: "bff_ip_rate_limit_failures_total", help: "Requests of the routes w
 Desc{fqName: "bff_ip_rate_limited_total", help: "Requests of the routes without a token answered 429: their address made more than its limit in one second.", unit: "", constLabels: {}, variableLabels: {}}
 Desc{fqName: "bff_jwks_loaded_timestamp_seconds", help: "When the keys of the realm were last read, as a Unix time.", unit: "", constLabels: {}, variableLabels: {}}
 Desc{fqName: "bff_jwks_refresh_failures_total", help: "Reads of the keys of the realm that failed; the keys read before stay in use.", unit: "", constLabels: {}, variableLabels: {}}
+Desc{fqName: "bff_keycloak_connection_wait_seconds", help: "How long a call to Keycloak waited for a connection: an idle one, a free one of the two, or a new one dialled. A call that never got one counts until it gave up.", unit: "", constLabels: {}, variableLabels: {}}
 Desc{fqName: "bff_open_requests_overloaded_total", help: "Requests of the routes without a token answered 503 at once: BFF was serving BFF_OPEN_MAX_IN_FLIGHT of them already.", unit: "", constLabels: {}, variableLabels: {}}
 Desc{fqName: "bff_open_wallet_overloaded_total", help: "Requests of the routes without a token answered 503 at once: BFF_OPEN_WALLET_MAX_IN_FLIGHT of them were calling wallet-service already.", unit: "", constLabels: {}, variableLabels: {}}
 Desc{fqName: "bff_rate_limit_failures_total", help: "Requests let through without being counted, because Redis did not answer.", unit: "", constLabels: {}, variableLabels: {}}

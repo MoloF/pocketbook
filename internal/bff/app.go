@@ -121,6 +121,7 @@ func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry) (p *parts, 
 	metrics := slices.Concat(
 		p.api.collectors(),
 		p.keys.collectors(),
+		p.realm.collectors(),
 		redisPoolMetrics(p.redis, cfg.RedisPoolSize),
 		p.watchdog.Collectors(),
 	)
