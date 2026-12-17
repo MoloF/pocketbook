@@ -18,7 +18,7 @@ import (
 // runs and stops when its context is cancelled, with no Collector to export
 // its spans to. TestMain fails the package if anything of it is still
 // running afterwards.
-func TestServiceAnswersHealthzAndMetricsWhileItPublishes(t *testing.T) {
+func TestServe_healthzAndMetrics(t *testing.T) {
 	ctx := testContext(t)
 	writeTo := newTopics(ctx, t)
 	cfg := standConfig(t, 99, 100, writeTo)
@@ -67,11 +67,11 @@ func TestServiceAnswersHealthzAndMetricsWhileItPublishes(t *testing.T) {
 
 	// The feed reaches Kafka, and /metrics counts what the brokers
 	// confirmed of it.
-	readPublished(ctx, t, writeTo.odds, 10)
+	readPublished(ctx, t, writeTo.Odds, 10)
 	_, body := do(t, "/metrics")
-	published := seriesOf(t, body, "feed_published_total", map[string]string{"topic": writeTo.odds})
+	published := seriesOf(t, body, "feed_published_total", map[string]string{"topic": writeTo.Odds})
 	if published < 10 {
-		t.Errorf(`feed_published_total{topic=%q} = %v, want at least the 10 messages the test read`, writeTo.odds, published)
+		t.Errorf(`feed_published_total{topic=%q} = %v, want at least the 10 messages the test read`, writeTo.Odds, published)
 	}
 	if watched := seriesOf(t, body, "watchdog_stalls_total", map[string]string{"loop": watchdogPublisher}); watched != 0 {
 		t.Errorf("watchdog_stalls_total{loop=%q} = %v, want 0", watchdogPublisher, watched)

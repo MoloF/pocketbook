@@ -1,44 +1,82 @@
-package feedsim
+package scenario
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	commonv1 "github.com/MoloF/pocketbook/gen/pocketbook/common/v1"
 	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
 )
 
+// standTopics are the stand's topics of the feed.
+func standTopics() Topics {
+	return Topics{Odds: "feed.odds", Results: "feed.results", Events: "feed.events"}
+}
+
+// testParams are the parameters the generator tests start from:
+// .env.example's, with the durations already in steps at one step a second.
+// A test that needs other numbers changes the copy it gets.
+func testParams() Params {
+	return Params{
+		Events:      50,
+		Markets:     5,
+		Selections:  2,
+		Lifetime:    120,
+		Silence:     20,
+		SilentParts: 1000,
+		RepeatParts: 500,
+		StaleParts:  500,
+		RawOddsMin:  110,
+		RawOddsMax:  800,
+	}
+}
+
 // stepsOf makes the given number of steps of a scenario and returns their
 // records, one after another.
-func stepsOf(s *scenario, steps int) []record {
-	var records []record
+func stepsOf(s *Scenario, steps int) []Record {
+	var records []Record
 	for range steps {
-		records = append(records, s.nextStep()...)
+		records = append(records, s.Next()...)
 	}
 	return records
 }
 
-// withoutDescriptions leaves out the descriptions of the matches and their
-// tombstones: the odds and the results of a step are what the tests of the
-// odds and of the results look at.
-func withoutDescriptions(records []record) []record {
-	return slices.DeleteFunc(slices.Clone(records), func(r record) bool { return r.EventType == descriptionEventType })
+// withoutDescriptions leaves out the matches' descriptions and their
+// tombstones: a step's odds and results are what the tests of odds and
+// results look at.
+func withoutDescriptions(records []Record) []Record {
+	return slices.DeleteFunc(slices.Clone(records), func(r Record) bool { return r.EventType == descriptionEventType })
 }
 
-// RM-0006 AC-02: the same seed gives the same feed, message for message,
-// and another seed another feed. The envelope's event_id and occurred_at are
-// not in a record at all: the publisher adds them from the clock.
-func TestScenarioIsReproducible(t *testing.T) {
+// sameMessage tells whether two records carry the same message: the key,
+// the type, the event and a description's kick-off. The topic is left out:
+// two runs of one test may write to topics of their own.
+func sameMessage(a, b Record) bool {
+	return a.Key == b.Key && a.EventType == b.EventType && a.Kickoff == b.Kickoff && proto.Equal(a.Event, b.Event)
+}
+
+// describe names a record in a failure message.
+func describe(r Record) string {
+	return fmt.Sprintf("%s %s key=%s %v", r.Topic, r.EventType, r.Key, r.Event)
+}
+
+// The same seed gives the same feed, message for message, and another seed
+// another feed. The envelope's event_id and occurred_at are not in a record
+// at all: the publisher adds them from the clock.
+func TestScenario_reproducible(t *testing.T) {
 	const steps = 400
 	p := testParams()
 	// A life short enough for results and replacements to fall into the
 	// stretch that is compared.
 	p.Lifetime = 100
 
-	first := stepsOf(newScenario(7, p, standTopics()), steps)
-	second := stepsOf(newScenario(7, p, standTopics()), steps)
+	first := stepsOf(New(7, p, standTopics()), steps)
+	second := stepsOf(New(7, p, standTopics()), steps)
 	if len(first) != len(second) {
 		t.Fatalf("two runs of the seed 7 made %d and %d messages in %d steps", len(first), len(second), steps)
 	}
@@ -52,7 +90,7 @@ func TestScenarioIsReproducible(t *testing.T) {
 	}
 
 	t.Run("another seed gives another feed", func(t *testing.T) {
-		other := stepsOf(newScenario(8, p, standTopics()), steps)
+		other := stepsOf(New(8, p, standTopics()), steps)
 		same := len(other) == len(first)
 		for i := 0; same && i < len(first); i++ {
 			same = sameMessage(first[i], other[i])
@@ -63,54 +101,54 @@ func TestScenarioIsReproducible(t *testing.T) {
 	})
 }
 
+// kindOf checks that message i goes to its type's topic, under its type's
+// event-type and its match's key, and names what it is.
+func kindOf(t *testing.T, i int, r Record, writeTo Topics) string {
+	t.Helper()
+	var kind, topic, eventType, match string
+	switch event := r.Event.(type) {
+	case nil:
+		kind, topic, eventType, match = "tombstone", writeTo.Events, "pocketbook.feed.v1.EventDescribed", r.Key
+	case *feedv1.EventDescribed:
+		kind, topic, eventType, match = "description", writeTo.Events, "pocketbook.feed.v1.EventDescribed", event.GetEventId()
+	case *feedv1.OddsReceived:
+		kind, topic, eventType, match = "odds", writeTo.Odds, "pocketbook.feed.v1.OddsReceived", event.GetEventId()
+	case *feedv1.ResultReported:
+		kind, topic, eventType, match = "result", writeTo.Results, "pocketbook.feed.v1.ResultReported", event.GetEventId()
+	default:
+		t.Fatalf("message %d is a %T, which the feed does not publish", i, r.Event)
+	}
+	if r.Topic != topic || r.EventType != eventType || r.Key == "" || r.Key != match {
+		t.Fatalf("message %d: %s", i, describe(r))
+	}
+	return kind
+}
+
 // Every message says which match it is about in its key, and which message
 // it is in its event type: that is what the three topics are read by. A
-// tombstone of a description has no event, and the type of a description.
-func TestScenarioKeysEveryMessageByItsMatch(t *testing.T) {
+// description's tombstone has no event, and a description's type.
+func TestNext_keysByMatch(t *testing.T) {
 	p := testParams()
 	p.Lifetime = 20
-	writeTo := topics{odds: "odds-of-the-test", results: "results-of-the-test", events: "events-of-the-test"}
+	writeTo := Topics{Odds: "odds-of-the-test", Results: "results-of-the-test", Events: "events-of-the-test"}
 
-	var odds, results, descriptions, tombstones int
-	for i, r := range stepsOf(newScenario(3, p, writeTo), 200) {
-		switch event := r.Event.(type) {
-		case nil:
-			tombstones++
-			if r.Topic != writeTo.events || r.EventType != "pocketbook.feed.v1.EventDescribed" || r.Key == "" {
-				t.Fatalf("message %d: %s", i, describe(r))
-			}
-		case *feedv1.EventDescribed:
-			descriptions++
-			if r.Topic != writeTo.events || r.EventType != "pocketbook.feed.v1.EventDescribed" || r.Key != event.GetEventId() {
-				t.Fatalf("message %d: %s", i, describe(r))
-			}
-		case *feedv1.OddsReceived:
-			odds++
-			if r.Topic != writeTo.odds || r.EventType != "pocketbook.feed.v1.OddsReceived" || r.Key != event.GetEventId() {
-				t.Fatalf("message %d: %s", i, describe(r))
-			}
-		case *feedv1.ResultReported:
-			results++
-			if r.Topic != writeTo.results || r.EventType != "pocketbook.feed.v1.ResultReported" || r.Key != event.GetEventId() {
-				t.Fatalf("message %d: %s", i, describe(r))
-			}
-		default:
-			t.Fatalf("message %d is a %T, which the feed does not publish", i, r.Event)
-		}
+	kinds := map[string]int{}
+	for i, r := range stepsOf(New(3, p, writeTo), 200) {
+		kinds[kindOf(t, i, r, writeTo)]++
 	}
-	if odds != 200 || results == 0 || descriptions == 0 || tombstones == 0 {
+	if kinds["odds"] != 200 || kinds["result"] == 0 || kinds["description"] == 0 || kinds["tombstone"] == 0 {
 		t.Errorf("200 steps made %d updates of odds, %d results, %d descriptions and %d tombstones, want 200 updates and some of the rest",
-			odds, results, descriptions, tombstones)
+			kinds["odds"], kinds["result"], kinds["description"], kinds["tombstone"])
 	}
 }
 
 // The ends of the events are staggered: the initial events end one after
 // another over the first lifetime, and every replacement a lifetime later.
 // An event that ended is gone from the feed.
-func TestScenarioEndsEventsOneAfterAnother(t *testing.T) {
+func TestNext_endsOneAfterAnother(t *testing.T) {
 	// Four events of two markets, a life of eight steps: the initial events
 	// end at the steps 2, 4, 6 and 8, their replacements at 10, 12, 14, 16.
-	p := params{Events: 4, Markets: 2, Selections: 2, Lifetime: 8, Silence: 2, RawOddsMin: 110, RawOddsMax: 800}
+	p := Params{Events: 4, Markets: 2, Selections: 2, Lifetime: 8, Silence: 2, RawOddsMin: 110, RawOddsMax: 800}
 	tests := []struct {
 		step        int
 		wantResults int
@@ -132,11 +170,11 @@ func TestScenarioEndsEventsOneAfterAnother(t *testing.T) {
 		{step: 15, wantResults: 0},
 		{step: 16, wantResults: 2},
 	}
-	s := newScenario(1, p, standTopics())
+	s := New(1, p, standTopics())
 	ended := map[string]int{}
 
 	for _, tt := range tests {
-		records := s.nextStep()
+		records := s.Next()
 		var results int
 		for _, r := range records {
 			endedAt, gone := ended[r.Key]
@@ -156,50 +194,59 @@ func TestScenarioEndsEventsOneAfterAnother(t *testing.T) {
 	}
 }
 
+// checkEndedEvent checks the results one event reported at a step: one per
+// market, each version 1, with one winner or every selection void. It
+// returns how many of them were void.
+func checkEndedEvent(t *testing.T, step int, eventID string, results []*feedv1.ResultReported, p Params) (void int) {
+	t.Helper()
+	if len(results) != p.Markets {
+		t.Fatalf("step %d: the match %s reported %d results, want one per market, %d", step, eventID, len(results), p.Markets)
+	}
+	ids := map[string]bool{}
+	for _, result := range results {
+		if version := result.GetEnvelope().GetEntityVersion(); version != 1 {
+			t.Errorf("step %d: the result of %s/%s has the version %d, want 1", step, eventID, result.GetMarketId(), version)
+		}
+		if ids[result.GetMarketId()] {
+			t.Errorf("step %d: the match %s reported the market %s twice", step, eventID, result.GetMarketId())
+		}
+		ids[result.GetMarketId()] = true
+
+		outcomes := map[commonv1.Outcome]int{}
+		for _, selection := range result.GetResults() {
+			outcomes[selection.GetOutcome()]++
+		}
+		switch {
+		case outcomes[commonv1.Outcome_OUTCOME_VOID] == p.Selections:
+			void++
+		case outcomes[commonv1.Outcome_OUTCOME_WIN] == 1 && outcomes[commonv1.Outcome_OUTCOME_LOSE] == p.Selections-1:
+		default:
+			t.Errorf("step %d: the result of %s/%s is %v, want one winner or every selection void", step, eventID, result.GetMarketId(), outcomes)
+		}
+	}
+	return void
+}
+
 // An event that ends reports the result of every one of its markets: one
 // message each, the first version of that result, with one winner, or every
 // selection void.
-func TestScenarioResultsOfAnEndedEvent(t *testing.T) {
-	p := params{Events: 3, Markets: 4, Selections: 3, Lifetime: 30, Silence: 2, RawOddsMin: 110, RawOddsMax: 800}
-	s := newScenario(17, p, standTopics())
+func TestNext_resultsOfEndedEvent(t *testing.T) {
+	p := Params{Events: 3, Markets: 4, Selections: 3, Lifetime: 30, Silence: 2, RawOddsMin: 110, RawOddsMax: 800}
+	s := New(17, p, standTopics())
 
 	var markets, void int
 	for step := 1; step <= 1000; step++ {
 		// The results of one step belong to the events that ended at it:
 		// each has to report every market once.
 		perEvent := map[string][]*feedv1.ResultReported{}
-		for _, r := range s.nextStep() {
+		for _, r := range s.Next() {
 			if result, is := r.Event.(*feedv1.ResultReported); is {
 				perEvent[r.Key] = append(perEvent[r.Key], result)
 			}
 		}
 		for eventID, results := range perEvent {
-			if len(results) != p.Markets {
-				t.Fatalf("step %d: the match %s reported %d results, want one per market, %d", step, eventID, len(results), p.Markets)
-			}
-			ids := map[string]bool{}
-			for _, result := range results {
-				markets++
-				if version := result.GetEnvelope().GetEntityVersion(); version != 1 {
-					t.Errorf("step %d: the result of %s/%s has the version %d, want 1", step, eventID, result.GetMarketId(), version)
-				}
-				if ids[result.GetMarketId()] {
-					t.Errorf("step %d: the match %s reported the market %s twice", step, eventID, result.GetMarketId())
-				}
-				ids[result.GetMarketId()] = true
-
-				outcomes := map[commonv1.Outcome]int{}
-				for _, selection := range result.GetResults() {
-					outcomes[selection.GetOutcome()]++
-				}
-				switch {
-				case outcomes[commonv1.Outcome_OUTCOME_VOID] == p.Selections:
-					void++
-				case outcomes[commonv1.Outcome_OUTCOME_WIN] == 1 && outcomes[commonv1.Outcome_OUTCOME_LOSE] == p.Selections-1:
-				default:
-					t.Errorf("step %d: the result of %s/%s is %v, want one winner or every selection void", step, eventID, result.GetMarketId(), outcomes)
-				}
-			}
+			markets += len(results)
+			void += checkEndedEvent(t, step, eventID, results, p)
 		}
 	}
 
@@ -212,13 +259,13 @@ func TestScenarioResultsOfAnEndedEvent(t *testing.T) {
 
 // The feed says nothing about an event during its silent window: the
 // round-robin skips it for exactly those steps, and takes it again after.
-func TestScenarioSkipsASilentEvent(t *testing.T) {
+func TestPick_skipsSilentEvent(t *testing.T) {
 	// Two events, both silent for five steps of their sixty: the first end
 	// is at the step 30, so within the steps below no event is replaced and
 	// the two windows stay the ones the scenario started with.
-	p := params{Events: 2, Markets: 1, Selections: 1, Lifetime: 60, Silence: 5, SilentParts: shareScale, RawOddsMin: 110, RawOddsMax: 800}
+	p := Params{Events: 2, Markets: 1, Selections: 1, Lifetime: 60, Silence: 5, SilentParts: shareScale, RawOddsMin: 110, RawOddsMax: 800}
 	const steps = 29
-	s := newScenario(5, p, standTopics())
+	s := New(5, p, standTopics())
 
 	slots := map[string]int{}
 	for slot, event := range s.live {
@@ -243,7 +290,7 @@ func TestScenarioSkipsASilentEvent(t *testing.T) {
 			}
 		}
 
-		records := s.nextStep()
+		records := s.Next()
 		got, known := slots[records[0].Key]
 		if !known {
 			t.Fatalf("step %d: the update is about the match %s, which is not one of the two events", step, records[0].Key)
@@ -256,9 +303,9 @@ func TestScenarioSkipsASilentEvent(t *testing.T) {
 	}
 }
 
-// A silent window lies inside the life of its event and ends before the
-// event does, whatever the silence of the configuration is.
-func TestScenarioSilentWindowFitsTheLife(t *testing.T) {
+// A silent window lies inside its event's life and ends before the event
+// does, whatever the configuration's silence is.
+func TestSilentWindow_fitsLife(t *testing.T) {
 	tests := []struct {
 		name                      string
 		silence, lifetime, events int
@@ -274,12 +321,12 @@ func TestScenarioSilentWindowFitsTheLife(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := params{
+			p := Params{
 				Events: tt.events, Markets: 1, Selections: 1,
 				Lifetime: tt.lifetime, Silence: tt.silence, SilentParts: tt.silentParts,
 				RawOddsMin: 110, RawOddsMax: 800,
 			}
-			s := newScenario(23, p, standTopics())
+			s := New(23, p, standTopics())
 			for slot, event := range s.live {
 				// The initial events were made at the step 0, so their life
 				// is the step they end at.
@@ -305,9 +352,9 @@ func TestScenarioSilentWindowFitsTheLife(t *testing.T) {
 	}
 }
 
-// The versions of a selection start at 1 and grow by one, unless the roll
-// sends the last message again or an older version.
-func TestScenarioVersionsOfASelection(t *testing.T) {
+// A selection's versions start at 1 and grow by one, unless the roll sends
+// the last message again or an older version.
+func TestOdds_versions(t *testing.T) {
 	tests := []struct {
 		name                    string
 		repeatParts, staleParts int
@@ -339,17 +386,17 @@ func TestScenarioVersionsOfASelection(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			// One event of one selection: every step is about it. Its life
 			// is longer than the steps below, so nothing ends.
-			p := params{
+			p := Params{
 				Events: 1, Markets: 1, Selections: 1, Lifetime: 100, Silence: 2,
 				RepeatParts: tt.repeatParts, StaleParts: tt.staleParts,
 				RawOddsMin: 110, RawOddsMax: 800,
 			}
-			s := newScenario(11, p, standTopics())
+			s := New(11, p, standTopics())
 
-			records := make([]record, 0, len(tt.wantVersions))
+			records := make([]Record, 0, len(tt.wantVersions))
 			versions := make([]int64, 0, len(tt.wantVersions))
 			for range tt.wantVersions {
-				step := withoutDescriptions(s.nextStep())
+				step := withoutDescriptions(s.Next())
 				if len(step) != 1 {
 					t.Fatalf("a step made %d messages, want one update of odds and nothing else", len(step))
 				}
@@ -368,14 +415,14 @@ func TestScenarioVersionsOfASelection(t *testing.T) {
 	}
 }
 
-// Raw odds are a decimal string with two decimals, inside the bounds of the
-// parameters: the feed holds them in hundredths and never as a float.
-func TestScenarioRawOddsAreDecimalStrings(t *testing.T) {
+// Raw odds are a decimal string with two decimals, inside the parameters'
+// bounds: the feed holds them in hundredths and never as a float.
+func TestRawOdds_decimalStrings(t *testing.T) {
 	p := testParams()
 	p.RawOddsMin, p.RawOddsMax = 110, 800
 	seen := map[string]bool{}
 
-	for _, r := range stepsOf(newScenario(13, p, standTopics()), 500) {
+	for _, r := range stepsOf(New(13, p, standTopics()), 500) {
 		odds, is := r.Event.(*feedv1.OddsReceived)
 		if !is {
 			continue
@@ -392,7 +439,7 @@ func TestScenarioRawOddsAreDecimalStrings(t *testing.T) {
 		}
 		units, _ := strconv.Atoi(integer)
 		hundredths, _ := strconv.Atoi(fraction)
-		if value := units*oddsScale + hundredths; value < p.RawOddsMin || value > p.RawOddsMax {
+		if value := units*OddsScale + hundredths; value < p.RawOddsMin || value > p.RawOddsMax {
 			t.Errorf("the raw odds %q are %d hundredths, want between %d and %d", text, value, p.RawOddsMin, p.RawOddsMax)
 		}
 	}
@@ -401,7 +448,7 @@ func TestScenarioRawOddsAreDecimalStrings(t *testing.T) {
 	}
 }
 
-// resultOf names a version of the result of a market in the tests of the
+// resultOf names a version of a market's result in the tests of the
 // corrections.
 type resultOf struct {
 	step     int
@@ -412,11 +459,11 @@ type resultOf struct {
 
 // versionsOfResults makes the steps of a scenario and returns the results it
 // published, by market and by version.
-func versionsOfResults(t *testing.T, s *scenario, steps int) map[string]map[int64]resultOf {
+func versionsOfResults(t *testing.T, s *Scenario, steps int) map[string]map[int64]resultOf {
 	t.Helper()
 	versions := map[string]map[int64]resultOf{}
 	for step := 1; step <= steps; step++ {
-		for _, r := range s.nextStep() {
+		for _, r := range s.Next() {
 			result, is := r.Event.(*feedv1.ResultReported)
 			if !is {
 				continue
@@ -441,11 +488,46 @@ func versionsOfResults(t *testing.T, s *scenario, steps int) map[string]map[int6
 	return versions
 }
 
-// RM-0009, the feed of the soak: a share of the markets gets a second
-// version of its result FEED_RESULT_CORRECTION_DELAY after the first, with
-// another outcome, under the same key and in the same topic. With no share
-// the feed corrects nothing; with all of it, every market once.
-func TestScenarioCorrectsAShareOfResults(t *testing.T) {
+// checkCorrection checks a market's versions of its result: version 1 is
+// there, and version 2, when there is one, comes delay steps later under
+// the same key in the same topic with another outcome that is a result. It
+// tells whether the market's correction was due within the steps, and
+// whether it came.
+func checkCorrection(t *testing.T, market string, of map[int64]resultOf, delay, steps int) (due, corrected bool) {
+	t.Helper()
+	first, hasFirst := of[1]
+	second, hasSecond := of[2]
+	if !hasFirst {
+		t.Fatalf("the market %s got version 2 without version 1", market)
+	}
+	if len(of) > 2 {
+		t.Errorf("the market %s got %d versions, want 2 at the most", market, len(of))
+	}
+	// A correction drawn near the end is still due.
+	if first.step+delay > steps {
+		return false, false
+	}
+	if !hasSecond {
+		return true, false
+	}
+	if second.step != first.step+delay || second.key != first.key || second.topic != first.topic {
+		t.Errorf("the market %s: version 1 at step %d, version 2 at step %d under key %s in %s; want it %d steps later under %s in %s",
+			market, first.step, second.step, second.key, second.topic, delay, first.key, first.topic)
+	}
+	if slices.Equal(first.outcomes, second.outcomes) {
+		t.Errorf("the market %s: version 2 has the outcomes of version 1, %v", market, first.outcomes)
+	}
+	if !isResult(second.outcomes) {
+		t.Errorf("the market %s: version 2 is %v, want one winner or every selection void", market, second.outcomes)
+	}
+	return true, true
+}
+
+// A share of the markets gets a second version of its result
+// FEED_RESULT_CORRECTION_DELAY after the first, with another outcome, under
+// the same key and in the same topic. With no share the feed corrects
+// nothing; with all of it, every market once.
+func TestResults_correctedShare(t *testing.T) {
 	const (
 		steps = 1000
 		delay = 7
@@ -465,38 +547,18 @@ func TestScenarioCorrectsAShareOfResults(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := params{Events: 3, Markets: 4, Selections: tt.selections, Lifetime: 30, Silence: 2, RawOddsMin: 110, RawOddsMax: 800,
+			p := Params{Events: 3, Markets: 4, Selections: tt.selections, Lifetime: 30, Silence: 2, RawOddsMin: 110, RawOddsMax: 800,
 				CorrectionParts: tt.parts, CorrectionDelay: delay}
-			versions := versionsOfResults(t, newScenario(17, p, standTopics()), steps)
+			versions := versionsOfResults(t, New(17, p, standTopics()), steps)
 
 			var settled, corrected int
 			for market, of := range versions {
-				first, hasFirst := of[1]
-				second, hasSecond := of[2]
-				if !hasFirst {
-					t.Fatalf("the market %s got version 2 without version 1", market)
+				due, came := checkCorrection(t, market, of, delay, steps)
+				if due {
+					settled++
 				}
-				if len(of) > 2 {
-					t.Errorf("the market %s got %d versions, want 2 at the most", market, len(of))
-				}
-				// A correction drawn near the end is still due.
-				if first.step+delay > steps {
-					continue
-				}
-				settled++
-				if !hasSecond {
-					continue
-				}
-				corrected++
-				if second.step != first.step+delay || second.key != first.key || second.topic != first.topic {
-					t.Errorf("the market %s: version 1 at step %d, version 2 at step %d under key %s in %s; want it %d steps later under %s in %s",
-						market, first.step, second.step, second.key, second.topic, delay, first.key, first.topic)
-				}
-				if slices.Equal(first.outcomes, second.outcomes) {
-					t.Errorf("the market %s: version 2 has the outcomes of version 1, %v", market, first.outcomes)
-				}
-				if !isResult(second.outcomes) {
-					t.Errorf("the market %s: version 2 is %v, want one winner or every selection void", market, second.outcomes)
+				if came {
+					corrected++
 				}
 			}
 			switch {
@@ -511,8 +573,8 @@ func TestScenarioCorrectsAShareOfResults(t *testing.T) {
 	}
 }
 
-// isResult tells whether the outcomes of a market are a result: one winner
-// and the rest lost, or every selection void.
+// isResult tells whether a market's outcomes are a result: one winner and
+// the rest lost, or every selection void.
 func isResult(outcomes []commonv1.Outcome) bool {
 	count := map[commonv1.Outcome]int{}
 	for _, outcome := range outcomes {
@@ -522,16 +584,16 @@ func isResult(outcomes []commonv1.Outcome) bool {
 		(count[commonv1.Outcome_OUTCOME_WIN] == 1 && count[commonv1.Outcome_OUTCOME_LOSE] == len(outcomes)-1)
 }
 
-// The corrections are part of the feed of a seed: two runs make the same
-// ones. A run that stops publishes the corrections still due after the
-// results of its live events, those of the live events included, and owes
-// nothing more.
-func TestScenarioCorrectionsAreReproducibleAndGoOutAtTheStop(t *testing.T) {
+// The corrections are part of a seed's feed: two runs make the same ones. A
+// run that stops publishes the corrections still due after the results of
+// its live events, those of the live events included, and owes nothing
+// more.
+func TestEndAll_corrections(t *testing.T) {
 	p := testParams()
 	p.Lifetime, p.CorrectionParts, p.CorrectionDelay = 100, shareScale, 500
 
-	first := stepsOf(newScenario(7, p, standTopics()), 400)
-	second := stepsOf(newScenario(7, p, standTopics()), 400)
+	first := stepsOf(New(7, p, standTopics()), 400)
+	second := stepsOf(New(7, p, standTopics()), 400)
 	if len(first) != len(second) {
 		t.Fatalf("two runs of the seed 7 made %d and %d messages", len(first), len(second))
 	}
@@ -541,9 +603,9 @@ func TestScenarioCorrectionsAreReproducibleAndGoOutAtTheStop(t *testing.T) {
 		}
 	}
 
-	s := newScenario(7, p, standTopics())
+	s := New(7, p, standTopics())
 	published := map[string]map[int64]bool{}
-	note := func(records []record) {
+	note := func(records []Record) {
 		for _, r := range records {
 			if result, is := r.Event.(*feedv1.ResultReported); is {
 				if published[result.GetMarketId()] == nil {
@@ -562,7 +624,7 @@ func TestScenarioCorrectionsAreReproducibleAndGoOutAtTheStop(t *testing.T) {
 			t.Fatalf("the market %s got its correction before its delay of %d steps", market, p.CorrectionDelay)
 		}
 	}
-	note(s.endAll())
+	note(s.EndAll())
 	for market, versions := range published {
 		if !versions[1] || !versions[2] {
 			t.Errorf("after the stop the market %s has the versions %v, want 1 and 2", market, versions)

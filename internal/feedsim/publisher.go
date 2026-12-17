@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
+	"github.com/MoloF/pocketbook/internal/feedsim/scenario"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/obs"
 )
@@ -30,7 +31,7 @@ const (
 	// broker that answers slowly is no reason to drop messages, and what a
 	// send did not get confirmed goes first in the next slot.
 	sendTimeout = 5 * time.Second
-	// watchdogPublisher is the name the sends are watched under (ADR-001).
+	// watchdogPublisher is the name the sends are watched under.
 	watchdogPublisher = "feed-publisher"
 )
 
@@ -54,9 +55,9 @@ type producer interface {
 // A tick its receiver was too late for is dropped by the ticker, and
 // nothing is caught up afterwards: a slot that was missed is a shortfall of
 // the run and never a burst, which would hide the pacing instead of showing
-// it (RM-0006 AC-01).
+// it.
 type publisher struct {
-	scenario *scenario
+	scenario *scenario.Scenario
 	producer producer
 	// rate is how many steps a second the publisher sends.
 	rate     int
@@ -80,14 +81,14 @@ type publisher struct {
 
 // newPublisher returns the publisher of a scenario. Nothing runs yet, and
 // no connection is open: a broker that is down shows in the first send.
-func newPublisher(s *scenario, p producer, t topics, rate int, logger *slog.Logger, watchdog *obs.Watchdog) *publisher {
+func newPublisher(s *scenario.Scenario, p producer, t scenario.Topics, rate int, logger *slog.Logger, watchdog *obs.Watchdog) *publisher {
 	published := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "feed_published_total",
 		Help: "Messages of the feed the brokers have confirmed, by topic.",
 	}, []string{"topic"})
 	// Every series exists from the start: a topic nothing was written to
 	// yet then reads zero on /metrics instead of being absent.
-	for _, topic := range []string{t.odds, t.results, t.events} {
+	for _, topic := range []string{t.Odds, t.Results, t.Events} {
 		published.WithLabelValues(topic)
 	}
 	return &publisher{
@@ -123,7 +124,7 @@ func (p *publisher) slot(ctx context.Context) error {
 
 	messages := p.tail
 	for range max(0, due-len(p.tail)) {
-		messages = append(messages, p.messages(p.scenario.nextStep())...)
+		messages = append(messages, p.messages(p.scenario.Next())...)
 	}
 	if len(messages) == 0 {
 		return nil
@@ -163,18 +164,17 @@ func (p *publisher) sendFailed(err error) {
 	p.logger.Error("feed messages not sent to Kafka", attrs...)
 }
 
-// finish publishes the result of every market that was still live when the
-// slots stopped, in one send under the deadline of ctx, which is what is
-// left of FEED_SHUTDOWN_TIMEOUT. A match the feed never reported a result
-// for would stay in the line of line-service for ever: see
-// scenario.endAll.
+// finish publishes the result of every market still live when the slots
+// stopped, in one send under ctx's deadline: what is left of
+// FEED_SHUTDOWN_TIMEOUT. A match the feed never reported a result for would
+// stay in line-service's line for ever: see scenario.Scenario.EndAll.
 //
 // It is called once, after run has returned, and before the producer is
 // closed. The messages the last slot did not get confirmed are not sent
 // again: that slot ended with the run, and the next run is a scenario of
 // its own.
 func (p *publisher) finish(ctx context.Context) {
-	messages := p.messages(p.scenario.endAll())
+	messages := p.messages(p.scenario.EndAll())
 	if len(messages) == 0 {
 		return
 	}
@@ -199,7 +199,7 @@ func (p *publisher) finish(ctx context.Context) {
 }
 
 // messages turns the records of a step into Kafka messages.
-func (p *publisher) messages(records []record) []kafkax.Message {
+func (p *publisher) messages(records []scenario.Record) []kafkax.Message {
 	messages := make([]kafkax.Message, 0, len(records))
 	for _, r := range records {
 		message, err := p.messageOf(r)
@@ -217,12 +217,12 @@ func (p *publisher) messages(records []record) []kafkax.Message {
 
 // messageOf is the Kafka message of a record. The two fields of the
 // envelope that name the delivery come from the clock here: a
-// deterministic event_id would make the inbox of a consumer take the second
-// run of a scenario on the same stand for a repeat of the first and drop
-// it. So does the start of a match in its description: the time of its
-// kick-off step in this run. A record without an event is a tombstone, a
-// message without a value.
-func (p *publisher) messageOf(r record) (kafkax.Message, error) {
+// deterministic event_id would make a consumer's inbox take a scenario's
+// second run on the same stand for a repeat of the first and drop it. So
+// does the start of a match in its description: the time of its kick-off
+// step in this run. A record without an event is a tombstone, a message
+// without a value.
+func (p *publisher) messageOf(r scenario.Record) (kafkax.Message, error) {
 	if r.Event == nil {
 		return kafkax.Message{Topic: r.Topic, Key: r.Key, EventType: r.EventType}, nil
 	}

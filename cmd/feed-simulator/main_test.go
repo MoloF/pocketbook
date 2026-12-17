@@ -353,7 +353,7 @@ func TestConfigFromEnv(t *testing.T) {
 // The addresses of the brokers cannot be emptied through the environment: an
 // empty value keeps the default. Their rule is checked on the configuration
 // itself.
-func TestValidateWithoutBrokers(t *testing.T) {
+func TestValidate_noBrokers(t *testing.T) {
 	cfg := defaultConfig
 	cfg.KafkaBrokers = nil
 
@@ -370,7 +370,7 @@ func TestValidateWithoutBrokers(t *testing.T) {
 // nowhere else. An empty list is the case to guard: the library behind
 // ConfigFromEnv reads the environment of the process when it is given no
 // environment of its own.
-func TestConfigFromEnvReadsOnlyItsArgument(t *testing.T) {
+func TestConfigFromEnv_onlyItsArgument(t *testing.T) {
 	// Valid values that are not the defaults: read by mistake, they would
 	// show in the result instead of failing it.
 	t.Setenv("FEED_SEED", "999")
