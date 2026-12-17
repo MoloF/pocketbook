@@ -7,8 +7,7 @@ import (
 	"time"
 )
 
-// The pool of a test is of the size asked, on a database of its own, and
-// is gone before its database is dropped.
+// A test's pool has the size asked and its own database.
 func TestNewPool(t *testing.T) {
 	stand, err := start(Config{RepoRoot: repoRoot, Postgres: &Postgres{Service: "wallet"}})
 	if err != nil {

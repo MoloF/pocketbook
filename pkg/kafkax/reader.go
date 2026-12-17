@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -26,10 +28,9 @@ const (
 	FromEnds
 )
 
-// The fetches of a Reader. The records of a fetch are in memory at once:
-// with the defaults of the client, 50 MB a fetch, reading a topic not
-// compacted yet took twice the memory of a service, and the process kept it.
-// A quarter of a MiB reads as fast.
+// A Reader's fetches. A fetch's records are in memory at once: with the
+// client's default of 50 MB a fetch, reading an uncompacted topic took twice
+// a service's memory, and the process kept it. A quarter MiB reads as fast.
 const (
 	readerFetchMaxWait  = 500 * time.Millisecond
 	readerFetchMaxBytes = 256 << 10
@@ -56,8 +57,8 @@ type ReaderConfig struct {
 	// the client would try for half a minute; the broker drops a group left
 	// behind once its session runs out.
 	LeaveTimeout time.Duration
-	// Options are added to the options of the client, after those of the
-	// reader: a test reaches the connections of the reader through them.
+	// Options are added after the reader's own client options: a test
+	// reaches the reader's connections through them.
 	Options []kgo.Opt
 }
 
@@ -148,9 +149,9 @@ func (r *Reader) options() []kgo.Opt {
 	return append(options, r.cfg.Options...)
 }
 
-// Ends returns the ends of the partitions, by topic and partition, as they
-// were when the reader first asked: it asks until Kafka answers, and later
-// calls return the same at once. With FromStart only the partitions that
+// Ends returns the partitions' ends, by topic and partition, as they were
+// when the reader first asked: it asks until Kafka answers, and later calls
+// return a copy of the same at once. With FromStart only the partitions that
 // hold records are there, the ends the reader has to come to; with FromEnds
 // a partition made later is not, and starts at its start. The error is the
 // one of ctx, done first.
@@ -166,7 +167,7 @@ func (r *Reader) Ends(ctx context.Context) (map[string]map[int32]int64, error) {
 			r.mu.Lock()
 			r.ends = ends
 			r.mu.Unlock()
-			return ends, nil
+			return r.knownEnds(), nil
 		}
 		if ctx.Err() == nil {
 			r.logger.Warn("the ends of the partitions are not known yet", "group", r.group, "topics", r.cfg.Topics, "error", err.Error())
@@ -177,10 +178,19 @@ func (r *Reader) Ends(ctx context.Context) (map[string]map[int32]int64, error) {
 	}
 }
 
+// knownEnds returns a copy of the ends, nil before they are known: the
+// reader goes on reading its own.
 func (r *Reader) knownEnds() map[string]map[int32]int64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.ends
+	if r.ends == nil {
+		return nil
+	}
+	ends := make(map[string]map[int32]int64, len(r.ends))
+	for topic, partitions := range r.ends {
+		ends[topic] = maps.Clone(partitions)
+	}
+	return ends
 }
 
 // askEnds asks Kafka once. The starts come first: a partition whose start
@@ -214,7 +224,7 @@ func (r *Reader) askEnds(ctx context.Context, admin *kadm.Client) (map[string]ma
 	return toReach, nil
 }
 
-// listed is the answer of a listing of offsets, or its first error.
+// listed returns a listing's offsets, or its first error.
 func listed(offsets kadm.ListedOffsets, err error) (kadm.ListedOffsets, error) {
 	if err == nil {
 		err = offsets.Error()
@@ -319,10 +329,22 @@ func (r *Reader) startAtEnds(ctx context.Context, assigned map[string]map[int32]
 	return assigned, nil
 }
 
+// DeadLetter writes a record the reader handed on to its topic's
+// dead-letter topic: its key, value and headers, and the reason in one more
+// header. What to do with a record the service cannot use is the service's
+// to decide, and a write that failed is the caller's to try again.
+func (r *Reader) DeadLetter(ctx context.Context, record *kgo.Record, reason string) error {
+	deadLetter := &kgo.Record{
+		Topic:   record.Topic + DLQSuffix,
+		Key:     record.Key,
+		Value:   record.Value,
+		Headers: append(slices.Clone(record.Headers), kgo.RecordHeader{Key: HeaderDLQReason, Value: []byte(reason)}),
+	}
+	return r.client.ProduceSync(ctx, deadLetter).FirstErr()
+}
+
 // Close leaves the group within LeaveTimeout and closes the client.
 func (r *Reader) Close() {
-	// A partition waiting for the reading to begin would hold up the leave.
-	r.start()
 	ctx, cancel := context.WithTimeout(context.Background(), r.cfg.LeaveTimeout)
 	defer cancel()
 	if err := r.client.LeaveGroupContext(ctx); err != nil {

@@ -2,10 +2,12 @@
 // passes one interceptor, with the health service beside the API, and the
 // refusals a client tells apart by their reason.
 //
-// The interceptor gives a call the server span of its trace, a deadline when
-// its caller set none, one log line and a recovery from a panic. The line
-// names the method, the code and the time, never the request or the answer:
-// they may carry personal data.
+// The interceptor gives a call its server span in the caller's trace, a
+// deadline when the caller set none, one log line and a recovery from a
+// panic. The line names the method, the code and the time, never the request
+// or the answer: they may carry personal data.
+//
+// Process plumbing (MEC-PACKAGES).
 package grpcx
 
 import (
@@ -95,9 +97,9 @@ func NewServer(listener net.Listener, cfg Config, logger *slog.Logger, tracer tr
 	return s, nil
 }
 
-// RegisterService registers a service of the API, as the generated Register
-// function of the service calls it; the health service answers for it from
-// then on. It is called before Serve.
+// RegisterService registers an API service; the service's generated
+// Register function calls it. The health service answers for the service
+// from then on. It is called before Serve.
 func (s *Server) RegisterService(desc *grpc.ServiceDesc, impl any) {
 	s.server.RegisterService(desc, impl)
 	s.services = append(s.services, desc.ServiceName)
@@ -197,8 +199,8 @@ func Refusal(code codes.Code, domain, reason, message string) error {
 	return detailed.Err()
 }
 
-// Reason returns the reason in the ErrorInfo of the status of err, "" when
-// it has none.
+// Reason returns the reason in the ErrorInfo of err's status, "" when it has
+// none.
 func Reason(err error) string {
 	for _, detail := range status.Convert(err).Details() {
 		if info, ok := detail.(*errdetails.ErrorInfo); ok {

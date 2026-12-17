@@ -1,11 +1,12 @@
-// Package pgcheck checks at the start of a service that the tables and the
-// indexes of a shared package are where the package's queries find them.
+// Package pgcheck checks at a service's start that a shared package's tables
+// and indexes are where the package's queries find them.
 //
-// The queries of a package name no schema: they find their tables in the
-// first schema of the search path of the role. That has to be the schema of
-// the service, never public, where the tables of every service that uses the
-// package would be the same tables. A service runs the check before it
-// starts and does not start on an error.
+// The queries name no schema: they find their tables in the first schema on
+// the role's search path. That has to be the service's schema, never public,
+// where every service using the package would share one set of tables. A
+// service runs the check before it starts and does not start on an error.
+//
+// Process plumbing (MEC-PACKAGES).
 package pgcheck
 
 import (
@@ -23,8 +24,8 @@ type DB interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// findRelations returns the schema of the role and which of the named
-// tables and indexes it holds, in one round trip.
+// findRelations returns the role's schema and which named tables and indexes
+// it holds, in one round trip.
 const findRelations = `
 SELECT coalesce(current_schema(), ''), coalesce(array_agg(c.relname::text), '{}')
 FROM pg_catalog.pg_class AS c
@@ -32,9 +33,9 @@ JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
 WHERE n.nspname = current_schema()
   AND c.relname = ANY($1::text[])`
 
-// Relations checks that the schema of the role db connects under is not
-// public and holds every one of relations, the tables and indexes the
-// package pkg needs. The error begins with pkg and names what is missing.
+// Relations checks that the schema db's role works in is not public and
+// holds all relations, the tables and indexes package pkg needs. The error
+// begins with pkg and names what is missing.
 func Relations(ctx context.Context, db DB, pkg string, relations []string) error {
 	var schema string
 	var found []string

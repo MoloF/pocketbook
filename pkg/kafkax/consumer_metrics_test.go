@@ -6,12 +6,13 @@ import (
 	"log/slog"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/types/known/wrapperspb"
+
+	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
 // The lag of the consumer: kafka_consumer_lag is above zero while the
@@ -59,17 +60,10 @@ func TestConsumerLag(t *testing.T) {
 	// The metric follows the handler by a moment: it is set after the
 	// handler has returned. It is read until it shows the value, as the
 	// tests of the service read a gauge of /metrics.
-	deadline := time.Now().Add(waitTimeout)
-	for {
+	standtest.Eventually(t, waitTimeout, "kafka_consumer_lag at 0 once everything is processed", func() bool {
 		lag, found := consumer.metric(t, "kafka_consumer_lag", labels)
-		if found && lag == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("kafka_consumer_lag = %v (served: %t) after everything is processed, want 0", lag, found)
-		}
-		time.Sleep(time.Millisecond)
-	}
+		return found && lag == 0
+	})
 
 	families, err := consumer.registry.Gather()
 	if err != nil {

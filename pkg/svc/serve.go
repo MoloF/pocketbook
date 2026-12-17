@@ -15,9 +15,9 @@ import (
 	"github.com/MoloF/pocketbook/pkg/obs"
 )
 
-// The timeouts of the server of /healthz and /metrics. Without them a client
-// that stops sending its request or reading the answer holds a connection
-// and a goroutine for as long as it likes.
+// The admin server's timeouts, for /healthz and /metrics. Without them a
+// client that stops sending its request or reading the answer holds a
+// connection and a goroutine as long as it likes.
 const (
 	adminReadTimeout  = 5 * time.Second
 	adminWriteTimeout = 10 * time.Second
@@ -53,9 +53,9 @@ type Process struct {
 	Ready func() bool
 	// Servers serve the requests, and stop first, in their order.
 	Servers []Server
-	// Background runs the loops of the process until its context is
-	// cancelled and returns once all of them have. An error it returns
-	// before that stops the process: a part it cannot run without failed.
+	// Background runs the process's loops until its context is cancelled
+	// and returns once all have. An error it returns before that stops the
+	// process: a part it cannot run without failed.
 	Background func(context.Context) error
 	// Close closes what the requests and the background worked through,
 	// once both have stopped, within the deadline of its context.
@@ -63,10 +63,14 @@ type Process struct {
 }
 
 // Serve runs the process until ctx is cancelled, a server fails or the
-// background fails, then stops it within ShutdownTimeout. The servers stop
-// taking requests and wait for those in flight; the background ends, at
-// once when ctx is cancelled and after the requests otherwise; the
-// resources close once both are done, and the telemetry stops last.
+// background fails, then stops it. The servers stop taking requests and wait
+// for those in flight; the background ends, at once when ctx is cancelled
+// and after the requests otherwise; the resources close once both are done,
+// and the telemetry stops last.
+//
+// The servers' wait fits in ShutdownTimeout. The resources and the
+// telemetry get the rest of it, and a resource with its own timer, such as a
+// pool's close, may outlast it.
 //
 // The listeners are closed by the time Serve returns. The error is the one
 // that stopped the process, else the first one of the stop.

@@ -138,7 +138,7 @@ func TestSendAfterALostAnswerConfirmsOnlyWhatIsWritten(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				producer = &Producer{client: client, sending: newTurn()}
+				producer = &Producer{client: client, sending: NewTurns(1)}
 			} else {
 				var err error
 				if producer, err = newProducer(ProducerConfig{Brokers: theStand.KafkaBrokers(t)}, lossy...); err != nil {

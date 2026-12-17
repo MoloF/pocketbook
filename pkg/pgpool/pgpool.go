@@ -1,13 +1,13 @@
-// Package pgpool opens the pool of PostgreSQL connections of a service and
-// closes it: with the limit the configuration sets, the database reached
-// once before the service starts, and a close that a hanging database
-// cannot hold up.
+// Package pgpool opens and closes a service's PostgreSQL connection pool:
+// with the limit the configuration sets, the database reached once before
+// the service starts, and a close that a hanging database cannot hold up.
 //
 // The connections lead to PgBouncer in transaction mode: each lends a server
 // connection for one transaction, so the pool keeps nothing in a session.
-// Every role has its own limit at every layer (RULE-CONNECTION-LIMITS-PER-ROLE).
+// Every role has its own limit at every layer. A connection string never
+// reaches an error: it holds a password.
 //
-// A connection string never reaches an error: it holds a password.
+// Process plumbing (MEC-PACKAGES, RULE-CONNECTION-LIMITS-PER-ROLE).
 package pgpool
 
 import (
@@ -45,8 +45,8 @@ type Config struct {
 // as they are needed, up to MaxConns, and keeps none open for nothing,
 // whatever the connection string asks.
 func Open(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
-	// The driver would take zero for "not set" and size the pool by the
-	// processors of the machine, past the limits of PgBouncer.
+	// The driver would read zero as unset and size the pool by the
+	// machine's processors, past PgBouncer's limits.
 	if cfg.MaxConns <= 0 {
 		return nil, fmt.Errorf("%s: a pool of %d connections: the limit must be positive", cfg.Variable, cfg.MaxConns)
 	}
@@ -58,8 +58,9 @@ func Open(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
 	}
 	config.MaxConns = cfg.MaxConns
 	config.MinConns = 0
+	config.MinIdleConns = 0
 
-	// The context of the pool is that of its creation only.
+	// ctx serves the pool's creation only.
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, fmt.Errorf("%s: create the pool of PostgreSQL connections: %w", cfg.Variable, err)

@@ -58,7 +58,7 @@ func TestSendIsBackByItsDeadlineWhenTheClientCannotLetGo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	producer := &Producer{client: client, sending: newTurn()}
+	producer := &Producer{client: client, sending: NewTurns(1)}
 	t.Cleanup(producer.Close)
 
 	if confirmed, err := producer.Send(ctx, messages(0)); err != nil || confirmed != 1 {

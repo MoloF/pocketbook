@@ -8,11 +8,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// NewPool gives the test a database of its own, as NewDatabase does, and a
-// pool to it of at most maxConns connections, under the role of the service
-// and through PgBouncer. The pool closes when the test ends, before its
-// database is dropped. pool.Config().ConnString() is the connection string,
-// for a service the test runs on the same database.
+// NewPool gives the test its own database, as NewDatabase does, and a pool
+// to it with at most maxConns connections, under the service's role and
+// through PgBouncer. The pool closes when the test ends, before the database
+// is dropped. pool.Config().ConnString() is the connection string, for a
+// service the test runs on the same database.
 func (s *Stand) NewPool(ctx context.Context, t testing.TB, maxConns int32) *pgxpool.Pool {
 	t.Helper()
 	config, err := pgxpool.ParseConfig(s.NewDatabase(ctx, t))
