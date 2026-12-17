@@ -18,6 +18,7 @@ import (
 	settlementv1 "github.com/MoloF/pocketbook/gen/pocketbook/settlement/v1"
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
+	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
 // RM-0009 AC-02 and AC-04 on wallet-service: the consumer of
@@ -41,7 +42,7 @@ func TestServiceAppliesSettlementsFromKafka(t *testing.T) {
 		topics:          topics,
 	})
 	wallet, health := clients(t, service)
-	waitFor(t, "the service serving", func() bool { return servingStatus(t, health) == healthpb.HealthCheckResponse_SERVING })
+	standtest.Eventually(t, 30*time.Second, "the service serving", func() bool { return servingStatus(t, health) == healthpb.HealthCheckResponse_SERVING })
 	playerApplied(t, pool, m.player)
 	if _, err := wallet.Deposit(ctx, &walletv1.DepositRequest{
 		BrandId: m.brand.String(), PlayerId: m.player.String(), IdempotencyKey: "top-up", Amount: "100", Currency: "USD",
@@ -66,7 +67,7 @@ func TestServiceAppliesSettlementsFromKafka(t *testing.T) {
 	publish(t, topics.settlements, m.player.String(), settled(bet, 1, commonv1.Outcome_OUTCOME_WIN, "18.5"))
 	publish(t, topics.settlements, m.player.String(), settled(bet, 2, commonv1.Outcome_OUTCOME_LOSE, "0"))
 
-	waitFor(t, "the bet settled by version 2", func() bool { return betAt(t, pool, bet, 2) })
+	standtest.Eventually(t, 30*time.Second, "the bet settled by version 2", func() bool { return betAt(t, pool, bet, 2) })
 	balance, err := wallet.GetBalance(ctx, &walletv1.GetBalanceRequest{BrandId: m.brand.String(), PlayerId: m.player.String(), Currency: "USD"})
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +126,7 @@ func TestServiceTriesASettlementAgainAfterATemporaryFailure(t *testing.T) {
 		topics:          topics,
 	})
 	wallet, health := clients(t, service)
-	waitFor(t, "the service serving", func() bool { return servingStatus(t, health) == healthpb.HealthCheckResponse_SERVING })
+	standtest.Eventually(t, 30*time.Second, "the service serving", func() bool { return servingStatus(t, health) == healthpb.HealthCheckResponse_SERVING })
 	playerApplied(t, pool, m.player)
 	if _, err := wallet.Deposit(ctx, &walletv1.DepositRequest{
 		BrandId: m.brand.String(), PlayerId: m.player.String(), IdempotencyKey: "top-up", Amount: "100", Currency: "USD",
@@ -155,7 +156,7 @@ func TestServiceTriesASettlementAgainAfterATemporaryFailure(t *testing.T) {
 		BetId:    bet, PlayerId: m.player.String(),
 		Outcome: commonv1.Outcome_OUTCOME_WIN, TargetPayout: "18.5", ResultVersion: 1,
 	})
-	waitFor(t, "the handler of the settlement waiting for the row of the bet, and its query cancelled", func() bool {
+	standtest.Eventually(t, 30*time.Second, "the handler of the settlement waiting for the row of the bet, and its query cancelled", func() bool {
 		var cancelled bool
 		err := pool.QueryRow(ctx, `
 			SELECT coalesce(bool_or(pg_cancel_backend(pid)), false) FROM pg_stat_activity
@@ -169,7 +170,7 @@ func TestServiceTriesASettlementAgainAfterATemporaryFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	waitFor(t, "the bet settled by version 1", func() bool { return betAt(t, pool, bet, 1) })
+	standtest.Eventually(t, 30*time.Second, "the bet settled by version 1", func() bool { return betAt(t, pool, bet, 1) })
 	balance, err := wallet.GetBalance(ctx, &walletv1.GetBalanceRequest{BrandId: m.brand.String(), PlayerId: m.player.String(), Currency: "USD"})
 	if err != nil {
 		t.Fatal(err)

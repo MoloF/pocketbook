@@ -235,7 +235,9 @@ func TestShutdownHoldsItsDeadline(t *testing.T) {
 // A client that stops in the middle of its request must not hold its
 // connection, and the goroutine behind it, for longer than readTimeout.
 func TestSlowClientIsDropped(t *testing.T) {
-	const slack = 3 * time.Second
+	// readTimeout is the ReadTimeout pkg/svc gives the server of /healthz
+	// and /metrics.
+	const readTimeout, slack = 5 * time.Second, 3 * time.Second
 
 	tests := []struct {
 		name string

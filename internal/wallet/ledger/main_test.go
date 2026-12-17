@@ -63,17 +63,7 @@ func testContext(t *testing.T) context.Context {
 func newDatabase(ctx context.Context, t *testing.T, conns int32) *pgxpool.Pool {
 	t.Helper()
 
-	config, err := pgxpool.ParseConfig(theStand.NewDatabase(ctx, t))
-	if err != nil {
-		t.Fatalf("parse the connection string: %v", err)
-	}
-	config.MaxConns = conns
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("create the pool: %v", err)
-	}
-	// Registered after the drop of the database, so it runs before it.
-	t.Cleanup(pool.Close)
+	pool := theStand.NewPool(ctx, t, conns)
 
 	// Holding every connection at once makes the pool open them all.
 	held := make([]*pgxpool.Conn, 0, conns)

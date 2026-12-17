@@ -95,16 +95,7 @@ func newFixture(t *testing.T) *fixture {
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	t.Cleanup(cancel)
 
-	config, err := pgxpool.ParseConfig(theStand.NewDatabase(ctx, t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	config.MaxConns = 20
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
+	pool := theStand.NewPool(ctx, t, 20)
 
 	f := &fixture{
 		t: t, ctx: ctx, pool: pool,
@@ -114,6 +105,7 @@ func newFixture(t *testing.T) *fixture {
 	f.line = NewLine(staleAfter, f.clock.Now)
 	f.line.StartFrom(map[int32]int64{})
 
+	var err error
 	f.server, err = NewServer(Config{
 		Currencies: []string{"USD", "EUR", "USDT"},
 		StakeMin:   mustAmount("1"),

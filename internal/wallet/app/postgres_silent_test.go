@@ -7,19 +7,21 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/MoloF/pocketbook/pkg/pgpool"
 )
 
 // A database that takes the connection and never answers must not keep the
 // service from giving up: the start has a deadline of its own,
-// connectTimeout. The connection string here is of the form .env.example
-// has, without connect_timeout, and the driver sets no limit by itself:
+// pgpool.ConnectTimeout. The connection string here has the form of
+// .env.example, without connect_timeout, and the driver sets no limit by itself:
 // without the deadline of the service the start would wait for ever.
 func TestServiceGivesUpOnADatabaseThatNeverAnswers(t *testing.T) {
 	const slack = 5 * time.Second
 
 	// Longer than the service may take: a start that outlives its deadline
 	// still ends, and the test says by how much.
-	ctx, cancel := context.WithTimeout(context.Background(), 3*connectTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*pgpool.ConnectTimeout)
 	defer cancel()
 
 	var listenConfig net.ListenConfig
@@ -46,8 +48,8 @@ func TestServiceGivesUpOnADatabaseThatNeverAnswers(t *testing.T) {
 	if strings.Contains(err.Error(), passwordOfTheTest) {
 		t.Errorf("the error shows the password of the connection string: %q", err.Error())
 	}
-	if elapsed < connectTimeout-time.Second || elapsed > connectTimeout+slack {
-		t.Errorf("serve returned after %s, want it to give the database %s and no more", elapsed, connectTimeout)
+	if elapsed < pgpool.ConnectTimeout-time.Second || elapsed > pgpool.ConnectTimeout+slack {
+		t.Errorf("serve returned after %s, want it to give the database %s and no more", elapsed, pgpool.ConnectTimeout)
 	}
 	if closeErr := listener.Close(); !errors.Is(closeErr, net.ErrClosed) {
 		t.Errorf("listener.Close() = %v, want it closed by serve already", closeErr)

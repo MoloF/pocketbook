@@ -5,32 +5,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
-	"net/http"
 	"time"
 
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
 	"github.com/MoloF/pocketbook/pkg/money"
 	"github.com/MoloF/pocketbook/pkg/obs"
+	"github.com/MoloF/pocketbook/pkg/svc"
 )
 
 // serviceName is the service.name of the spans: the name the service is
 // searched by in Tempo.
 const serviceName = "wallet"
-
-// Timeouts of the HTTP server. Without them a client that stops sending its
-// request or reading its response holds a connection and a goroutine for as
-// long as it likes.
-const (
-	// readTimeout covers the whole request, headers and body.
-	readTimeout = 5 * time.Second
-	// writeTimeout covers the response, from the end of the request headers.
-	writeTimeout = 10 * time.Second
-	// idleTimeout is how long a kept-alive connection may wait for its next
-	// request.
-	idleTimeout = time.Minute
-)
 
 // Config is the configuration of wallet-service. cmd/wallet fills it from the
 // environment by the tags: env names the variable of a field and envDefault
@@ -226,19 +212,13 @@ func (c Config) topicsOrStand() topics {
 }
 
 // Run serves until ctx is cancelled, then stops within cfg.ShutdownTimeout;
-// a database that hangs can add poolCloseTimeout to that.
+// a database that hangs can add pgpool.CloseTimeout to that.
 func Run(ctx context.Context, cfg Config) error {
-	var listenConfig net.ListenConfig
-	httpListener, err := listenConfig.Listen(ctx, "tcp", cfg.HTTPAddr)
+	listeners, err := svc.Listen(ctx, cfg.HTTPAddr, cfg.GRPCAddr)
 	if err != nil {
-		return fmt.Errorf("listen on %q: %w", cfg.HTTPAddr, err)
+		return err
 	}
-	grpcListener, err := listenConfig.Listen(ctx, "tcp", cfg.GRPCAddr)
-	if err != nil {
-		_ = httpListener.Close()
-		return fmt.Errorf("listen on %q: %w", cfg.GRPCAddr, err)
-	}
-	return serve(ctx, cfg, httpListener, grpcListener)
+	return serve(ctx, cfg, listeners[0], listeners[1])
 }
 
 // serve runs the service on the two listeners and closes them before
@@ -257,9 +237,8 @@ func serve(ctx context.Context, cfg Config, httpListener, grpcListener net.Liste
 		closeListeners()
 		return fmt.Errorf("set up telemetry: %w", err)
 	}
-	logger := telemetry.Logger
 
-	parts, err := open(ctx, cfg, telemetry)
+	parts, err := open(ctx, cfg, telemetry, grpcListener)
 	if err != nil {
 		closeListeners()
 		// No request was traced: there is nothing to export, only the
@@ -269,94 +248,18 @@ func serve(ctx context.Context, cfg Config, httpListener, grpcListener net.Liste
 		_ = stopTelemetry(stopCtx)
 		return err
 	}
-
-	// The background has a context of its own: it also has to stop when a
-	// server fails and ctx is never cancelled.
-	backgroundCtx, stopBackground := context.WithCancel(ctx)
-	backgroundDone := parts.startBackground(backgroundCtx)
-
-	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", telemetry.Middleware("GET /healthz", http.HandlerFunc(healthz)))
-	mux.Handle("GET /metrics", telemetry.MetricsHandler())
-
-	server := &http.Server{
-		Handler:      mux,
-		ReadTimeout:  readTimeout,
-		WriteTimeout: writeTimeout,
-		IdleTimeout:  idleTimeout,
-		// net/http reports its own errors as plain text on stderr unless it
-		// is given a logger; the service has one JSON log stream.
-		ErrorLog: slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
-	}
-
-	// serveErr and grpcErr are written by the goroutines below and read only
-	// after served and grpcServed are closed.
-	var serveErr, grpcErr error
-	served, grpcServed := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(served)
-		serveErr = server.Serve(httpListener)
-	}()
-	go func() {
-		defer close(grpcServed)
-		grpcErr = serveGRPC(parts.grpc, grpcListener)
-	}()
-	logger.Info("wallet-service started", "addr", httpListener.Addr().String(), "grpc_addr", grpcListener.Addr().String())
-
-	select {
-	case <-served:
-		// Serve returns before ctx is cancelled only if it has failed.
-	case <-grpcServed:
-	case <-ctx.Done():
-	}
-	logger.Info("wallet-service stopping")
-
-	// ctx is already cancelled, so the shutdown runs on a deadline of its
-	// own, shared by the servers and the telemetry.
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
-	defer cancel()
-
-	// What was started last stops first: the requests, then the background,
-	// then the pools they read through.
-	grpcStopped := stopGRPC(shutdownCtx, parts.grpc, parts.health)
-	shutdownErr := server.Shutdown(shutdownCtx)
-	if shutdownErr != nil {
-		// The deadline passed with requests still in flight. Their
-		// connections are closed so that nothing outlives the service.
-		_ = server.Close()
-	}
-	<-served
-	<-grpcServed
-
-	// A piece of work in flight is cancelled with its query and returns at
-	// once. The pools close only after it: every connection has to be back.
-	stopBackground()
-	<-backgroundDone
-	parts.close(logger)
-
-	// Spans that could not be exported in time are lost. That is reported
-	// but is not a failure of the service: it has stopped as asked.
-	if err := stopTelemetry(shutdownCtx); err != nil {
-		logger.Warn("spans not exported before shutdown", "error", err.Error())
-	}
-
-	// Serve returns http.ErrServerClosed when it is stopped by Shutdown, and
-	// serveGRPC nothing when the gRPC server is stopped.
-	if !errors.Is(serveErr, http.ErrServerClosed) {
-		return fmt.Errorf("serve http: %w", serveErr)
-	}
-	if grpcErr != nil {
-		return fmt.Errorf("serve grpc: %w", grpcErr)
-	}
-	if shutdownErr != nil {
-		return fmt.Errorf("stop http server: %w", shutdownErr)
-	}
-	if !grpcStopped {
-		return errors.New("stop grpc server: requests still in flight at the deadline")
-	}
-	return nil
-}
-
-func healthz(w http.ResponseWriter, _ *http.Request) {
-	w.WriteHeader(http.StatusOK)
+	// The calls stop first, then the background, then the pools they read
+	// through: a piece of work in flight is cancelled with its query, and
+	// every connection is back before its pool closes.
+	return svc.Serve(ctx, svc.Process{
+		Name:            "wallet-service",
+		StartAttrs:      []any{"addr", httpListener.Addr().String(), "grpc_addr", grpcListener.Addr().String()},
+		Telemetry:       telemetry,
+		StopTelemetry:   stopTelemetry,
+		ShutdownTimeout: cfg.ShutdownTimeout,
+		Admin:           httpListener,
+		Servers:         []svc.Server{parts.grpc},
+		Background:      parts.run,
+		Close:           func(context.Context) { parts.close(telemetry.Logger) },
+	})
 }

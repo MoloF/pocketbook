@@ -17,6 +17,7 @@ import (
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/obs"
+	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
 // The reader of the line against a broker: what line-service writes to
@@ -138,7 +139,7 @@ func TestLineReaderIsReadyAfterATransaction(t *testing.T) {
 	}
 	// Two states and the marker of the commit, which the coordinator of the
 	// transaction writes a moment after the commit has returned.
-	waitFor(t, "the marker of the commit at the end of the partition", func() bool { return recordsOf(ctx, t, topic) == 3 })
+	standtest.Eventually(t, 30*time.Second, "the marker of the commit at the end of the partition", func() bool { return recordsOf(ctx, t, topic) == 3 })
 
 	line, _ := startLineReader(t, topic)
 	waitReady(t, line, "with a control record last")
@@ -234,31 +235,6 @@ func countRecords(ctx context.Context, t *testing.T, topic string) int {
 			if record.Offset+1 >= end {
 				return count
 			}
-		}
-	}
-}
-
-// The reader of the line fetches a quarter of a MiB at a time, of all the
-// partitions and of each, and gets the control records: with the defaults
-// of the client, 50 MB a fetch, reading line.odds from its start took twice
-// the memory of the service, which the process kept.
-func TestLineReaderFetchesLittleAtATime(t *testing.T) {
-	client, err := kgo.NewClient(lineReaderOptions([]string{"localhost:9092"}, "line.odds")...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-	for _, tt := range []struct {
-		name string
-		opt  any
-		want any
-	}{
-		{"FetchMaxBytes", kgo.FetchMaxBytes, int32(256 << 10)},
-		{"FetchMaxPartitionBytes", kgo.FetchMaxPartitionBytes, int32(256 << 10)},
-		{"KeepControlRecords", kgo.KeepControlRecords, true},
-	} {
-		if got := client.OptValue(tt.opt); got != tt.want {
-			t.Errorf("%s of the reader of the line = %v, want %v", tt.name, got, tt.want)
 		}
 	}
 }

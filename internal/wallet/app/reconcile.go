@@ -68,40 +68,35 @@ func (r *reconciler) metrics() []prometheus.Collector {
 // cancelled. A check that takes longer than the interval delays the next
 // one: two never run at the same time.
 func (r *reconciler) run(ctx context.Context) {
-	ticker := time.NewTicker(r.interval)
-	defer ticker.Stop()
-	for {
-		r.check(ctx)
-		select {
-		case <-ticker.C:
-		case <-ctx.Done():
-			return
-		}
-	}
+	r.watchdog.Every(ctx, r.loop(), r.reconcile, r.failed)
 }
 
 // check makes one pass over the ledger. Nothing it runs into stops the
 // service: the next pass may well succeed.
 func (r *reconciler) check(ctx context.Context) {
-	passCtx, cancel := context.WithTimeout(ctx, r.timeout)
-	defer cancel()
-	end := r.watchdog.Begin(watchdogLoop, r.timeout)
-	defer end()
+	r.watchdog.Pass(ctx, r.loop(), r.reconcile, r.failed)
+}
 
-	found, err := ledger.Reconcile(passCtx, r.pool)
-	switch {
-	case err == nil:
-	case ctx.Err() != nil:
-		// The service is stopping and took the pass with it.
-		return
-	case errors.Is(err, context.DeadlineExceeded):
+func (r *reconciler) loop() obs.Loop {
+	return obs.Loop{Name: watchdogLoop, Interval: r.interval, Timeout: r.timeout, AtOnce: true}
+}
+
+// failed says why a check did not run to its end; the metrics keep what the
+// last one found.
+func (r *reconciler) failed(err error) {
+	if errors.Is(err, context.DeadlineExceeded) {
 		r.logger.Error("ledger check ran out of time", "timeout", r.timeout.String(), "error", err.Error())
 		return
-	default:
-		r.logger.Error("ledger check failed", "error", err.Error())
-		return
 	}
+	r.logger.Error("ledger check failed", "error", err.Error())
+}
 
+// reconcile checks the invariants once and publishes what it found.
+func (r *reconciler) reconcile(ctx context.Context) error {
+	found, err := ledger.Reconcile(ctx, r.pool)
+	if err != nil {
+		return err
+	}
 	r.violations.Set(float64(found.Total()))
 	r.lastSuccess.SetToCurrentTime()
 	if found.Total() > 0 {
@@ -111,4 +106,5 @@ func (r *reconciler) check(ctx context.Context) {
 			"currencies", found.Currencies,
 		)
 	}
+	return nil
 }

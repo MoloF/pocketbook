@@ -14,6 +14,7 @@ import (
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
 	"github.com/MoloF/pocketbook/internal/wallet/betting/betdb"
 	"github.com/MoloF/pocketbook/internal/wallet/ledger"
+	"github.com/MoloF/pocketbook/pkg/grpcx"
 	"github.com/MoloF/pocketbook/pkg/money"
 	"github.com/MoloF/pocketbook/pkg/outbox"
 )
@@ -65,9 +66,9 @@ func (s *Server) SettleBetManually(ctx context.Context, req *walletv1.SettleBetM
 	case errors.Is(err, errNoSuchBet):
 		return nil, status.Error(codes.NotFound, "no such bet")
 	case errors.Is(err, errBetVoided):
-		return nil, refusal(codes.FailedPrecondition, ReasonBetVoided, "the bet is voided and is not settled any more")
+		return nil, grpcx.Refusal(codes.FailedPrecondition, errorDomain, ReasonBetVoided, "the bet is voided and is not settled any more")
 	case errors.Is(err, errSettledByHandElse):
-		return nil, refusal(codes.FailedPrecondition, ReasonAlreadySettledManually, "the bet is settled by hand with another outcome")
+		return nil, grpcx.Refusal(codes.FailedPrecondition, errorDomain, ReasonAlreadySettledManually, "the bet is settled by hand with another outcome")
 	case err != nil:
 		return nil, s.internal(ctx, "SettleBetManually", err)
 	}

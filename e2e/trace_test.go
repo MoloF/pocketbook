@@ -189,20 +189,11 @@ func names(spans []sdktrace.ReadOnlySpan) []string {
 // address and the pool of the database.
 func startWallet(ctx context.Context, t *testing.T, provider trace.TracerProvider, logger *slog.Logger, brand, player, selection uuid.UUID) (string, *pgxpool.Pool) {
 	t.Helper()
-	config, err := pgxpool.ParseConfig(theStand.NewDatabase(ctx, t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	config.MaxConns = 4
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
+	pool := theStand.NewPool(ctx, t, 4)
 
 	line := betting.NewLine(5*time.Second, time.Now)
 	line.StartFrom(map[int32]int64{})
-	err = line.Apply(&linev1.LineUpdated{
+	err := line.Apply(&linev1.LineUpdated{
 		Envelope:     &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: 1},
 		SelectionId:  selection.String(),
 		Odds:         "1.85",
@@ -236,18 +227,21 @@ func startWallet(ctx context.Context, t *testing.T, provider trace.TracerProvide
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, _ := walletapp.NewGRPCServer(api, logger, provider.Tracer("wallet"), 5*time.Second, 64)
 	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := walletapp.NewGRPCServer(listener, api, logger, provider.Tracer("wallet"), 5*time.Second, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
-		_ = server.Serve(listener)
+		_ = server.Serve()
 	}()
 	t.Cleanup(func() {
-		server.Stop()
+		_ = server.Shutdown(context.Background())
 		<-served
 	})
 	return listener.Addr().String(), pool
