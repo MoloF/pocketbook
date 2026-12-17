@@ -42,10 +42,11 @@ answer. What works:
   per version that settles the bets of a market a page at a time, `BetSettled` through the
   outbox, a late bet settled on arrival; `bin/dlq` lists a dead-letter topic and sends its
   messages back (see [Settlement](#settlement));
-- BFF, `internal/bff`: the REST API of the stage, tokens of Keycloak checked by keys
-  held in memory, the table of the rights of the four roles, a limit of requests per
-  player in Redis, the catalog from Redis, the calls of `wallet-service` and the tickets
-  of realtime-service in `pkg/ticket` (see [BFF](#bff));
+- BFF, `internal/bff/{access,httpapi,realm,catalog,ratelimit,redisclient,grpcclient}`:
+  the REST API of the stage, tokens of Keycloak checked by keys held in memory, the table
+  of the rights of the four roles, a limit of requests per player in Redis, the catalog
+  from Redis, the calls of `wallet-service` and the tickets of realtime-service in
+  `pkg/ticket` (see [BFF](#bff));
 - realtime-service, `internal/realtime/{line,personal,hub,wsapi,events}`: a WebSocket
   entered with a ticket of BFF, three commands, snapshots and deltas of the line with a
   `seq` per topic, a bounded queue per client in which a new delta of a selection replaces
@@ -3006,7 +3007,12 @@ judges such a file by its modification time and a checkout makes it new.
 | `internal/line/events/` | The transport: the consumer of the feed and the reading back of `line.odds` and `feed.events`. |
 | `cmd/feed-simulator/`, `internal/feedsim/` | The feed simulator: its configuration, the publisher at its rate, wired and run. |
 | `internal/feedsim/scenario/` | The domain of the feed: the scenario of a seed, the stories and names of its matches, and its numbers read as integers. |
-| `cmd/bff/`, `internal/bff/` | BFF: the REST API, the tokens and the rights of the roles, the limit of requests, the catalog, the calls of the wallet and the tickets. |
+| `cmd/bff/`, `internal/bff/` | BFF: its configuration, the parts wired and run. |
+| `internal/bff/access/` | The domain: who a token names, the roles and the table of their rights, and root. |
+| `internal/bff/httpapi/` | The transport: the route table, the checks in their order, the cookies and CSRF, the handlers, and the one table that turns a refused gRPC call into a REST answer. |
+| `internal/bff/realm/` | Keycloak: the keys of the realm, the logins of the players through the admin API, and the grants and logouts of the sign-in and staff clients. |
+| `internal/bff/catalog/`, `internal/bff/ratelimit/`, `internal/bff/redisclient/` | Redis: the catalog read, the limits of requests and the lock of wrong passwords, and the client with its pool. |
+| `internal/bff/grpcclient/` | The connections to `wallet-service` and `player-service`: a deadline and a client span on every call. |
 | `cmd/realtime/`, `internal/realtime/` | realtime-service: its configuration, the parts wired and run, and the stop in shares of its timeout. |
 | `internal/realtime/line/`, `internal/realtime/personal/` | The domain: the copy of the line with its topics, snapshots and deltas; the personal events and whom each is for. |
 | `internal/realtime/hub/` | The scenarios: the hub with its topics, their `seq` and subscribers, the slots of the connections and each client's queue. |
