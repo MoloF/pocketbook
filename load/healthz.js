@@ -11,6 +11,9 @@
 //   DURATION      length of the run, for example 300s
 //   HANG_TIMEOUT  a request with no reply within this time is a hang
 //   SUMMARY       file the result is written to
+//   RETRY_TRIES, RETRY_FIRST_MS, RETRY_CEILING_MS
+//                 how a sign-in or a renewal BFF answered 503 is repeated:
+//                 the harness repeats its own the same way
 //
 // The users of the catalog come in the environment of k6, never on its
 // command line: CATALOG_USERS, email:password pairs separated by commas, of
@@ -22,7 +25,9 @@
 
 import http from 'k6/http';
 import exec from 'k6/execution';
+import { sleep } from 'k6';
 import { Counter, Trend } from 'k6/metrics';
+import { firstRenewal, retryPause } from './tokens.js';
 
 // A request that got anything but 200, a hang included; for an event of
 // the catalog, 404 is no error: the event ended since its list was read.
@@ -34,11 +39,20 @@ const hangs = new Counter('healthz_hangs');
 const requests = new Counter('scenario_requests');
 const duration = new Trend('scenario_duration', true);
 const gone = new Counter('catalog_events_gone');
+// Sign-in and renewal repeats after a 503, by route: no errors unless the
+// last try fails too.
+const repeats = {
+  '/signin': new Counter('signin_retries'),
+  '/token/refresh': new Counter('refresh_retries'),
+};
 
 // Error code k6 gives a request that ran into its timeout.
 const REQUEST_TIMEOUT = 1050;
-// A token is renewed this long before it expires.
+// A token is renewed this long before it expires at the latest.
 const RENEW_BEFORE_MS = 60000;
+const RETRY_TRIES = Number(__ENV.RETRY_TRIES);
+const RETRY_FIRST_MS = Number(__ENV.RETRY_FIRST_MS);
+const RETRY_CEILING_MS = Number(__ENV.RETRY_CEILING_MS);
 
 const users = (__ENV.CATALOG_USERS || '')
   .split(',')
@@ -48,6 +62,15 @@ const users = (__ENV.CATALOG_USERS || '')
     return { email: pair.slice(0, at), password: pair.slice(at + 1) };
   });
 const throughBFF = users.length > 0;
+// A missing number would make NaN, and NaN would stop every repeat without
+// a word: the run would then count each 503 as an error.
+if (throughBFF) {
+  for (const [name, value] of Object.entries({ RETRY_TRIES, RETRY_FIRST_MS, RETRY_CEILING_MS })) {
+    if (!Number.isInteger(value) || value <= 0) {
+      throw new Error(`${name} is ${__ENV[name]}, want a positive integer`);
+    }
+  }
+}
 
 export const options = {
   scenarios: {
@@ -71,31 +94,65 @@ export const options = {
   summaryTrendStats: ['med', 'p(95)', 'p(99)', 'max'],
 };
 
-// signIn returns the tokens of a user from a route of BFF: POST /signin by
-// its email and password, or POST /token/refresh by the refresh token of
-// the ones before. A sign-in that fails is an error of the run and returns
-// null; the request it was for is not sent.
+// signIn returns a user's tokens from a BFF route: POST /signin by email and
+// password, or POST /token/refresh by the previous refresh token. BFF
+// answers 503 when its Keycloak call does not fit BFF_KEYCLOAK_TIMEOUT, the
+// wait for one of its two connections included, or when its limit on
+// token-free routes is full; a client repeats the request then. A sign-in
+// whose last try fails is a run error and returns null; the request it was
+// for is not sent.
 function signIn(route, body) {
-  const response = http.post(`${__ENV.BASE_URL}${route}`, JSON.stringify(body), {
-    responseType: 'text',
-    timeout: __ENV.HANG_TIMEOUT,
-    headers: { 'Content-Type': 'application/json' },
-    tags: { name: route },
-  });
-  if (response.status !== 200) {
-    errors.add(1);
-    return null;
+  for (let tries = 1; ; tries++) {
+    const response = http.post(`${__ENV.BASE_URL}${route}`, JSON.stringify(body), {
+      responseType: 'text',
+      timeout: __ENV.HANG_TIMEOUT,
+      headers: { 'Content-Type': 'application/json' },
+      tags: { name: route },
+    });
+    if (response.status === 503 && tries < RETRY_TRIES) {
+      sleep(retryPause(tries, RETRY_FIRST_MS, RETRY_CEILING_MS) / 1000);
+      repeats[route].add(1);
+      continue;
+    }
+    if (response.status !== 200) {
+      errors.add(1);
+      return null;
+    }
+    const answer = response.json();
+    const issuedAt = Date.now();
+    return {
+      access: answer.access_token,
+      refresh: answer.refresh_token,
+      issuedAt,
+      expiresAt: issuedAt + answer.expires_in * 1000,
+    };
   }
-  const answer = response.json();
-  return {
-    access: answer.access_token,
-    refresh: answer.refresh_token,
-    expiresAt: Date.now() + answer.expires_in * 1000,
-  };
 }
 
 function byPassword(user) {
   return signIn('/signin', { brand_id: __ENV.CATALOG_BRAND, email: user.email, password: user.password });
+}
+
+// withFirstRenewal gives tokens signed in by a password the time of their
+// first renewal, drawn for this virtual user (firstRenewal).
+function withFirstRenewal(token) {
+  if (token === null) {
+    return null;
+  }
+  return Object.assign({}, token, {
+    renewAt: firstRenewal(token.issuedAt, token.expiresAt, RENEW_BEFORE_MS, Math.random()),
+  });
+}
+
+// renew renews the tokens by their refresh token; the renewed ones are
+// renewed again a period later, which keeps the renewals as far apart as
+// their first ones were.
+function renew(token) {
+  const renewed = signIn('/token/refresh', { refresh_token: token.refresh });
+  if (renewed !== null) {
+    renewed.renewAt = renewed.expiresAt - RENEW_BEFORE_MS;
+  }
+  return renewed;
 }
 
 // setup signs every user in once; each virtual user renews its own copies
@@ -117,15 +174,15 @@ export default function (data) {
     return;
   }
   if (tokens === null) {
-    tokens = data.tokens.map((token) => (token === null ? null : Object.assign({}, token)));
+    tokens = data.tokens.map(withFirstRenewal);
   }
   const which = exec.scenario.iterationInTest % tokens.length;
   // A user without a token signs in by its password again; one whose
-  // token is about to expire renews it.
+  // time of renewal has come renews it.
   if (tokens[which] === null) {
-    tokens[which] = byPassword(users[which]);
-  } else if (Date.now() > tokens[which].expiresAt - RENEW_BEFORE_MS) {
-    tokens[which] = signIn('/token/refresh', { refresh_token: tokens[which].refresh });
+    tokens[which] = withFirstRenewal(byPassword(users[which]));
+  } else if (Date.now() >= tokens[which].renewAt) {
+    tokens[which] = renew(tokens[which]);
   }
   if (tokens[which] === null) {
     return;
@@ -177,6 +234,8 @@ export function handleSummary(data) {
     hangs: count(data, 'healthz_hangs'),
     dropped: count(data, 'dropped_iterations'),
     events_gone: count(data, 'catalog_events_gone'),
+    signin_retries: count(data, 'signin_retries'),
+    refresh_retries: count(data, 'refresh_retries'),
     latency_ms: {
       p50: latency.med,
       p95: latency['p(95)'],

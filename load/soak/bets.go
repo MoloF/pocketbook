@@ -773,11 +773,15 @@ func percentiles(durations []time.Duration) latency {
 	slices.Sort(sorted)
 
 	at := func(percent int) float64 {
-		// The rank of the percentile, rounded up, counted from 1.
-		rank := (len(sorted)*percent + 99) / 100
-		return milliseconds(sorted[rank-1])
+		return milliseconds(sorted[nearestRank(len(sorted), percent)-1])
 	}
 	return latency{P50: at(50), P95: at(95), P99: at(99), Worst: milliseconds(sorted[len(sorted)-1])}
+}
+
+// nearestRank is a percentile's rank among n sorted values, rounded up and
+// counted from 1.
+func nearestRank(n, percent int) int {
+	return (n*percent + 99) / 100
 }
 
 func milliseconds(d time.Duration) float64 {

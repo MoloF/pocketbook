@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -108,7 +107,7 @@ type siteScraped struct {
 	// LoopDelay is the histogram of the delay of the event loop since the
 	// start of the site: cumulative counts by upper bound, as /metrics
 	// gives them. Nothing resets it; a run takes its own window.
-	LoopDelay []loopBucket `json:"loop_delay"`
+	LoopDelay []histogramBucket `json:"loop_delay"`
 	// LoopDelayMaxSeconds is the greatest delay of the loop since the start
 	// of the site, exact where a bucket only bounds it.
 	LoopDelayMaxSeconds float64 `json:"loop_delay_max_seconds"`
@@ -156,87 +155,44 @@ func parseSiteMetrics(body io.Reader) (siteScraped, error) {
 		return siteScraped{}, errors.New("/metrics has no counter web_watchdog_stalls_total")
 	}
 	state.WatchdogStalls = stalls.GetMetric()[0].GetCounter().GetValue()
-	delay := families["site_event_loop_delay_seconds"]
-	if delay == nil || len(delay.GetMetric()) != 1 || delay.GetMetric()[0].GetHistogram() == nil {
-		return siteScraped{}, errors.New("/metrics has no histogram site_event_loop_delay_seconds")
-	}
-	histogram := delay.GetMetric()[0].GetHistogram()
-	for _, bucket := range histogram.GetBucket() {
-		state.LoopDelay = append(state.LoopDelay, loopBucket{UpperBound: bucket.GetUpperBound(), Count: float64(bucket.GetCumulativeCount())})
-	}
-	if n := len(state.LoopDelay); n == 0 || !math.IsInf(state.LoopDelay[n-1].UpperBound, 1) {
-		state.LoopDelay = append(state.LoopDelay, loopBucket{UpperBound: math.Inf(1), Count: float64(histogram.GetSampleCount())})
+	if state.LoopDelay, err = histogramOf(families, "site_event_loop_delay_seconds"); err != nil {
+		return siteScraped{}, err
 	}
 	return state, nil
-}
-
-// loopBucket is a bucket of the histogram of the delay of the loop: how
-// many delays were at most UpperBound seconds.
-type loopBucket struct {
-	UpperBound float64 `json:"-"`
-	Count      float64 `json:"count"`
-}
-
-// MarshalJSON writes the bound of +Inf as a string, which JSON can hold.
-func (b loopBucket) MarshalJSON() ([]byte, error) {
-	bound := strconv.FormatFloat(b.UpperBound, 'g', -1, 64)
-	return json.Marshal(struct {
-		Le    string  `json:"le"`
-		Count float64 `json:"count"`
-	}{bound, b.Count})
 }
 
 // loopBeyondMs is the delay a run reports when one was beyond the last
 // bound of the histogram, 30 s: a minute, past every budget.
 const loopBeyondMs = 60_000
 
-// loopDelayOf takes the p99 and the worst of the delays of the loop between
-// two readings of its histogram, in ms: each is the bound of the first
-// bucket that holds that share of the delays, so at most that.
-func loopDelayOf(first, last []loopBucket) (p99Ms, worstMs float64) {
-	if len(first) != len(last) || len(last) == 0 {
-		return 0, 0
-	}
-	total := last[len(last)-1].Count - first[len(first)-1].Count
-	if total <= 0 {
-		return 0, 0
-	}
-	boundMs := func(i int) float64 {
-		if math.IsInf(last[i].UpperBound, 1) {
-			return loopBeyondMs
-		}
-		return last[i].UpperBound * 1000
-	}
-	p99Ms, worstMs = -1, -1
-	for i := range last {
-		held := last[i].Count - first[i].Count
-		if p99Ms < 0 && held >= 0.99*total {
-			p99Ms = boundMs(i)
-		}
-		if worstMs < 0 && held >= total {
-			worstMs = boundMs(i)
-		}
-	}
-	return p99Ms, worstMs
-}
-
 // proxyMemory reads the memory of the container web-proxy, as docker stats
 // gives it: "12.5MiB / 7.75GiB".
 func proxyMemory(ctx context.Context, cfg config) (float64, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	id, err := exec.CommandContext(ctx, "docker", "compose", "--env-file", cfg.EnvFile, "--file", cfg.ComposeFile, "ps", "--quiet", "web-proxy").Output()
+	id, err := standContainer(ctx, cfg, "web-proxy")
 	if err != nil {
-		return 0, fmt.Errorf("find the container web-proxy: %w", err)
+		return 0, err
 	}
-	if strings.TrimSpace(string(id)) == "" {
-		return 0, errors.New("the container web-proxy is not running: run `make up`")
-	}
-	out, err := exec.CommandContext(ctx, "docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", strings.TrimSpace(string(id))).Output()
+	out, err := exec.CommandContext(ctx, "docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", id).Output()
 	if err != nil {
 		return 0, fmt.Errorf("read the memory of web-proxy: %w", err)
 	}
 	return parseMemUsage(string(out))
+}
+
+// standContainer finds the id of a compose service's running container on
+// the stand.
+func standContainer(ctx context.Context, cfg config, service string) (string, error) {
+	out, err := exec.CommandContext(ctx, "docker", "compose", "--env-file", cfg.EnvFile, "--file", cfg.ComposeFile, "ps", "--quiet", service).Output()
+	if err != nil {
+		return "", fmt.Errorf("find the container %s: %w", service, err)
+	}
+	id := strings.TrimSpace(string(out))
+	if id == "" {
+		return "", fmt.Errorf("the container %s is not running: run `make up`", service)
+	}
+	return id, nil
 }
 
 var memUsagePattern = regexp.MustCompile(`^\s*([0-9.]+)\s*(B|KiB|MiB|GiB|kB|MB|GB)\s*/`)
@@ -373,7 +329,7 @@ func measureSite(samples []chainSample, run time.Duration, pages *sitePages) (*s
 	o.MallocedSlopeMiBPerMin, _ = theilSen(lastTwoThirds(malloced, run))
 	o.HeapUsedSlopeMiBPerMin, _ = theilSen(lastTwoThirds(heapUsed, run))
 	if first != nil {
-		o.LoopDelayP99Ms, o.LoopDelayWorstMs = loopDelayOf(first.LoopDelay, last.LoopDelay)
+		o.LoopDelayP99Ms, o.LoopDelayWorstMs = boundsMs(first.LoopDelay, last.LoopDelay, loopBeyondMs)
 		// The bucket of the worst delay bounds it within three times. The
 		// greatest delay since the start of the site is exact, but counts
 		// the start too, before the first sample. The lesser of the two

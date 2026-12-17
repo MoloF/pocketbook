@@ -169,6 +169,8 @@
       "player_projection_mismatches": 0,
       "player_signup_retries": 3,
       "player_erase_retries": 3,
+      "signin_retries": 3,
+      "refresh_retries": 3,
       "pii_canary_hits": 0,
 
       "site_ttfb_p50_ms": 25,
@@ -300,6 +302,8 @@
       "player_projection_mismatches": 0,
       "player_signup_retries": 3,
       "player_erase_retries": 3,
+      "signin_retries": 3,
+      "refresh_retries": 3,
       "pii_canary_hits": 0
     }
   },

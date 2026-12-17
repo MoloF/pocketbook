@@ -64,6 +64,8 @@ type chainRun struct {
 	siteMetricsURL   string
 	readProxyMemory  func(context.Context) (float64, error)
 	playerMetricsURL string
+	// keycloak reads Keycloak's container once the players sign in.
+	keycloak *keycloakWatch
 	// programs are the names the footprints of the processes are read
 	// under, the names of their programs.
 	programs programNames
@@ -209,6 +211,7 @@ func (c *chainRun) take(ctx context.Context, client *http.Client, loadStarted ti
 		logger.Printf("%s: sample of the chain failed: %v", at.Round(time.Second), err)
 		return nil
 	}
+	taken.Keycloak = c.keycloak.last()
 	c.samples = append(c.samples, taken)
 	return &c.samples[len(c.samples)-1]
 }

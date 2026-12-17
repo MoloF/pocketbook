@@ -55,7 +55,7 @@ const allBudgets = `{
 	"player_goroutines_slope_per_min": 1, "player_goroutines_peak": 300,
 	"player_latency_p99_ms": 200, "signin_latency_p99_ms": 1000, "player_outbox_age_worst_s": 1, "player_pool_acquire_wait_s": 1,
 	"player_events_lost": 0, "player_projection_mismatches": 0,
-	"player_signup_retries": 3, "player_erase_retries": 3, "pii_canary_hits": 0,
+	"player_signup_retries": 3, "player_erase_retries": 3, "signin_retries": 3, "refresh_retries": 3, "pii_canary_hits": 0,
 	"site_ttfb_p50_ms": 25, "site_ttfb_p95_ms": 75, "site_ttfb_p99_ms": 175, "site_5xx_share": 0,
 	"site_memory_slope_mib_per_min": 1, "site_heap_slope_mib_per_min": 1, "site_memory_peak_mib": 500,
 	"site_loop_delay_p99_ms": 100, "site_loop_delay_worst_ms": 700, "site_watchdog_stalls": 0,
@@ -541,6 +541,8 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "player_projection_mismatches"},
 		{missing: "player_signup_retries"},
 		{missing: "player_erase_retries"},
+		{missing: "signin_retries"},
+		{missing: "refresh_retries"},
 		{missing: "pii_canary_hits"},
 		// The site and web-proxy, RM-100001.
 		{missing: "site_ttfb_p50_ms"},
@@ -555,7 +557,7 @@ func TestSoakWithoutOneBudgetIsRefused(t *testing.T) {
 		{missing: "site_watchdog_stalls"},
 		{missing: "proxy_memory_slope_mib_per_min"},
 	}
-	if len(tests) != len(limits) || len(tests) != 119 || len(tests) != len(budgets{}.named()) {
+	if len(tests) != len(limits) || len(tests) != 121 || len(tests) != len(budgets{}.named()) {
 		t.Fatalf("%d budgets are left out in turn, want each of the %d", len(tests), len(limits))
 	}
 
@@ -587,8 +589,8 @@ func TestSoakCIWithoutOneBudgetIsRefused(t *testing.T) {
 	for _, budget := range (budgets{}).ofSite() {
 		delete(limits, budget.name)
 	}
-	if len(limits) != 108 {
-		t.Fatalf("%d budgets besides the site's, want 108", len(limits))
+	if len(limits) != 110 {
+		t.Fatalf("%d budgets besides the site's, want 110", len(limits))
 	}
 	// soakCIWithout writes a budgets file whose soak-ci sets every budget
 	// except the site's and the one named.
@@ -737,7 +739,7 @@ func TestTheBudgetsOfTheBetsAndOfTheChain(t *testing.T) {
 		{name: "the chain", of: (budgets{}).ofChain(), count: 23},
 		{name: "realtime-service", of: (budgets{}).ofRealtime(), count: 17},
 		{name: "the settlement", of: (budgets{}).ofSettlement(), count: 12},
-		{name: "player-service and the canary", of: (budgets{}).ofPlayer(), count: 14},
+		{name: "player-service and the canary", of: (budgets{}).ofPlayer(), count: 16},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
