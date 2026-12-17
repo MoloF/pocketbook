@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MoloF/pocketbook/internal/settlement"
+	"github.com/MoloF/pocketbook/pkg/svc"
 )
 
 const dsnOfTheTest = "postgres://settlement:secret@db.example:6432/settlement"
@@ -69,10 +70,10 @@ func TestConfigFromEnv(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := configFromEnv(tt.environ)
+			got, err := svc.ConfigFromEnv[settlement.Config](tt.environ)
 			if tt.wantInErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantInErr) {
-					t.Fatalf("configFromEnv error = %v, want one with %s", err, tt.wantInErr)
+					t.Fatalf("ConfigFromEnv error = %v, want one with %s", err, tt.wantInErr)
 				}
 				if strings.Contains(err.Error(), "secret") {
 					t.Errorf("the error shows the connection string: %q", err.Error())
@@ -83,7 +84,7 @@ func TestConfigFromEnv(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("configFromEnv = %+v, want %+v", got, tt.want)
+				t.Errorf("ConfigFromEnv = %+v, want %+v", got, tt.want)
 			}
 		})
 	}
@@ -101,7 +102,7 @@ func TestDefaultsAreTheValuesOfEnvExample(t *testing.T) {
 			environ = append(environ, line)
 		}
 	}
-	got, err := configFromEnv(environ)
+	got, err := svc.ConfigFromEnv[settlement.Config](environ)
 	if err != nil {
 		t.Fatal(err)
 	}

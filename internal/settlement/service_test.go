@@ -38,12 +38,8 @@ func serviceTopics(ctx context.Context, t *testing.T) topics {
 // the test ends, and returns a pool on its database.
 func startService(ctx context.Context, t *testing.T, tops topics) *pgxpool.Pool {
 	t.Helper()
-	dsn := theStand.NewDatabase(ctx, t)
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
+	pool := theStand.NewPool(ctx, t, 10)
+	dsn := pool.Config().ConnString()
 	cfg := Config{
 		AdminAddr:            "127.0.0.1:0",
 		TracesEndpoint:       "http://127.0.0.1:1/v1/traces",
