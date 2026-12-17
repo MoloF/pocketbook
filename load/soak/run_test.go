@@ -954,7 +954,7 @@ func TestRunRefuses(t *testing.T) {
 				h.cfg.WorkerDSN = "postgres://wallet@db/wallet_worker"
 				h.cfg.LoadDSN = "user=wallet password = " + passwordOfTheTest + " host"
 			},
-			wantErr: "WALLET_LOAD_POSTGRES_DSN is not a connection string of PostgreSQL",
+			wantErr: "WALLET_LOAD_POSTGRES_DSN: not a connection string of PostgreSQL",
 		},
 		{
 			name:    "bets on a database that is down",
@@ -967,7 +967,7 @@ func TestRunRefuses(t *testing.T) {
 				h.cfg.WorkerDSN = "postgres://wallet@db/wallet_worker"
 				h.cfg.LoadDSN = "postgres://wallet:" + passwordOfTheTest + "@" + freeAddr(t) + "/pocketbook?sslmode=disable"
 			},
-			wantErr: "the database of the stand does not answer",
+			wantErr: "WALLET_LOAD_POSTGRES_DSN: reach PostgreSQL",
 		},
 		{
 			// The stand-in service has no gRPC API: a service that never
