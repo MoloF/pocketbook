@@ -132,9 +132,8 @@ linters:
           deny:
             - pkg: github.com/MoloF/pocketbook/internal/
               desc: a service must not import the internal/ of another service
-          # The service is one package, internal/settlement itself, and the
-          # code sqlc generates under it: `$` allows that path exactly, the
-          # other entry the packages under it.
+          # The service package is internal/settlement itself: `$` allows
+          # that path exactly, the other entry its layers under it.
           allow:
             - github.com/MoloF/pocketbook/internal/settlement$
             - github.com/MoloF/pocketbook/internal/settlement/
