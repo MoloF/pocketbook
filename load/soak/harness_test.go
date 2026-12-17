@@ -4,7 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,56 +17,13 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/MoloF/pocketbook/load/soak/chain"
+	"github.com/MoloF/pocketbook/load/soak/harness"
+	"github.com/MoloF/pocketbook/load/soak/measure"
+	"github.com/MoloF/pocketbook/load/soak/soaktest"
+	"github.com/MoloF/pocketbook/load/soak/verdict"
 )
-
-// A sample the service did not give fails the run even when every budget
-// holds: a slope over a series with a hole in it proves nothing.
-func TestRunFailsWhenASampleIsMissed(t *testing.T) {
-	tests := []struct {
-		name string
-		// missed is the number of the sample the service does not give.
-		missed string
-	}{
-		{name: "the first sample", missed: "1"},
-		{name: "a sample in the middle of the load", missed: "5"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			h := newHarness(t, "smoke", shortSmoke)
-			t.Setenv(k6SummaryEnv, cleanSummary)
-			t.Setenv(serviceFailScrapeEnv, tt.missed)
-			// A stand-in built with the race detector would otherwise sleep
-			// for a second before each clean exit.
-			t.Setenv("GORACE", "atexit_sleep_ms=0")
-
-			passed, err := h.run(context.Background(), t)
-			if err != nil {
-				t.Fatalf("run: %v", err)
-			}
-			if passed {
-				t.Error("a run with a missed sample passed")
-			}
-
-			written := h.report(t)
-			if written == nil {
-				t.Fatal("no report was written")
-			}
-			if written.Passed {
-				t.Error("report says the run passed")
-			}
-			// The budgets hold: the missed sample alone fails the run.
-			if got := failed(written.Checks); got != "" {
-				t.Errorf("report shows exceeded checks %q, want none", got)
-			}
-			if len(written.Failures) != 1 ||
-				!strings.HasPrefix(written.Failures[0], "1 of ") ||
-				!strings.Contains(written.Failures[0], "samples failed") {
-				t.Errorf("report names failures %q, want only the one missed sample", written.Failures)
-			}
-		})
-	}
-}
 
 // harnessProcess is the harness started as a process of its own, the way
 // `make load` starts it, with stand-ins for the service and k6.
@@ -89,13 +49,13 @@ func newHarnessProcess(t *testing.T, profileName, profiles string, env []string,
 	t.Cleanup(collector.Close)
 
 	h := &harnessProcess{
-		serviceAddr: freeAddr(t),
+		serviceAddr: soaktest.FreeAddr(t),
 		reportsDir:  filepath.Join(t.TempDir(), "reports"),
 	}
 	args := []string{
 		harnessArg,
 		"-profile", profileName,
-		"-budgets", writeBudgets(t, profiles),
+		"-budgets", soaktest.WriteBudgets(t, profiles),
 		"-script", "healthz.js",
 		"-service", self,
 		"-service-addr", h.serviceAddr,
@@ -115,10 +75,10 @@ func newHarnessProcess(t *testing.T, profileName, profiles string, env []string,
 // answers.
 func (h *harnessProcess) serviceAnswers() bool {
 	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: time.Second}
-	return answers(context.Background(), client, "http://"+h.serviceAddr+"/healthz") == nil
+	return harness.Answers(context.Background(), client, "http://"+h.serviceAddr+"/healthz") == nil
 }
 
-// exitCode returns the exit code behind the error of Run or Wait.
+// exitCode returns the exit code behind an error of Run or Wait.
 func exitCode(t *testing.T, err error) int {
 	t.Helper()
 	var exitErr *exec.ExitError
@@ -133,9 +93,9 @@ func exitCode(t *testing.T, err error) int {
 	}
 }
 
-// RM-0001 AC-06: the exit code is all that `make load` and CI see of a run. Only a
-// run within its budgets ends with 0; an exceeded budget and a run there was
-// nothing to judge in end with a code that is not 0.
+// The exit code is all `make load` and CI see of a run. Only a run within
+// its budgets ends with 0; an exceeded budget, and a run with nothing to
+// judge, end with another code.
 func TestExitCode(t *testing.T) {
 	// The harness samples the service every 5 s here, as under `make load`,
 	// so the load lasts long enough for two samples in its last two thirds.
@@ -143,7 +103,7 @@ func TestExitCode(t *testing.T) {
 		withinBudgets = `{"smoke": {"rate": 10, "duration": "12s", "budgets": {"errors": 0, "memory_peak_mib": 200}}}`
 		// The stand-in service reports 28 MiB.
 		memoryOverBudget = `{"smoke": {"rate": 10, "duration": "12s", "budgets": {"errors": 0, "memory_peak_mib": 20}}}`
-		shortSoak        = `{"soak": {` + soakRates + `, "duration": "4m59s", "budgets": ` + allBudgets + `}}`
+		shortSoak        = `{"soak": {` + soaktest.SoakRates + `, "duration": "4m59s", "budgets": ` + soaktest.AllBudgets + `}}`
 		// withinBudgets with the RSS slope budget added to it.
 		shortWithRSSSlope = `{"smoke": {"rate": 10, "duration": "12s", "budgets": {"errors": 0, "memory_peak_mib": 200, "memory_slope_mib_per_min": 1}}}`
 	)
@@ -199,7 +159,7 @@ func TestExitCode(t *testing.T) {
 			name:       "a stand that is down",
 			profile:    "smoke",
 			profiles:   withinBudgets,
-			flags:      []string{"-collector-health", "http://" + freeAddr(t) + "/"},
+			flags:      []string{"-collector-health", "http://" + soaktest.FreeAddr(t) + "/"},
 			wantOutput: []string{"the stand is not up, run `make up` first"},
 		},
 		{
@@ -247,7 +207,7 @@ func TestExitCode(t *testing.T) {
 // A signal to the harness process, as the terminal sends on Ctrl-C and CI
 // when a job is cancelled, ends the run as a failed one and leaves nothing
 // running.
-func TestSignalStopsTheHarnessAndWhatItStarted(t *testing.T) {
+func TestRun_signal(t *testing.T) {
 	tests := []struct {
 		name   string
 		signal syscall.Signal
@@ -262,48 +222,14 @@ func TestSignalStopsTheHarnessAndWhatItStarted(t *testing.T) {
 			t.Parallel()
 
 			h := newHarnessProcess(t, "smoke", longSmoke, []string{k6SummaryEnv + "=" + cleanSummary})
-			stdout, err := h.cmd.StdoutPipe()
-			if err != nil {
-				t.Fatalf("pipe: %v", err)
-			}
-			if err := h.cmd.Start(); err != nil {
-				t.Fatalf("start the harness: %v", err)
-			}
-			t.Cleanup(func() { _ = h.cmd.Process.Kill() })
-
-			// The lines are read as they come: the one that says the service
-			// is up tells when there is something to stop.
-			serviceUp := make(chan struct{})
-			printed := make(chan string, 1)
-			go func() {
-				var all strings.Builder
-				seen := false
-				lines := bufio.NewScanner(stdout)
-				for lines.Scan() {
-					all.WriteString(lines.Text() + "\n")
-					if !seen && strings.Contains(lines.Text(), "wallet-service is up") {
-						seen = true
-						close(serviceUp)
-					}
-				}
-				printed <- all.String()
-			}()
-
-			var output string
-			select {
-			case <-serviceUp:
-			case output = <-printed:
-				_ = h.cmd.Wait()
-				t.Fatalf("the harness exited before it started the service:\n%s", output)
-			case <-time.After(time.Minute):
-				t.Fatal("the harness has not started the service in a minute")
-			}
+			printed := startUntilServiceUp(t, h)
 
 			interrupted := time.Now()
 			if err := h.cmd.Process.Signal(tt.signal); err != nil {
 				t.Fatalf("signal the harness: %v", err)
 			}
 			// The pipe ends when the harness exits.
+			var output string
 			select {
 			case output = <-printed:
 			case <-time.After(time.Minute):
@@ -325,4 +251,155 @@ func TestSignalStopsTheHarnessAndWhatItStarted(t *testing.T) {
 			}
 		})
 	}
+}
+
+// startUntilServiceUp starts the harness process and returns once it has
+// started the service, when there is something to stop. The channel gets
+// everything the harness printed once it exits.
+func startUntilServiceUp(t *testing.T, h *harnessProcess) <-chan string {
+	t.Helper()
+	stdout, err := h.cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	if err := h.cmd.Start(); err != nil {
+		t.Fatalf("start the harness: %v", err)
+	}
+	t.Cleanup(func() { _ = h.cmd.Process.Kill() })
+
+	// The lines are read as they come: the one that says the service is up
+	// tells when there is something to stop.
+	serviceUp := make(chan struct{})
+	printed := make(chan string, 1)
+	go func() {
+		var all strings.Builder
+		seen := false
+		lines := bufio.NewScanner(stdout)
+		for lines.Scan() {
+			all.WriteString(lines.Text() + "\n")
+			if !seen && strings.Contains(lines.Text(), "wallet-service is up") {
+				seen = true
+				close(serviceUp)
+			}
+		}
+		printed <- all.String()
+	}()
+
+	select {
+	case <-serviceUp:
+	case output := <-printed:
+		_ = h.cmd.Wait()
+		t.Fatalf("the harness exited before it started the service:\n%s", output)
+	case <-time.After(time.Minute):
+		t.Fatal("the harness has not started the service in a minute")
+	}
+	return printed
+}
+
+// harnessRun is a harness run a test prepares: a stand that answers, a free
+// address for every process it starts, and the test binary in every role.
+type harnessRun struct {
+	cfg chain.Config
+}
+
+func newHarness(t *testing.T, profileName, profiles string) *harnessRun {
+	t.Helper()
+	t.Setenv(childEnv, "1")
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("path of the test binary: %v", err)
+	}
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(collector.Close)
+
+	return &harnessRun{cfg: chain.Config{
+		Profile:            profileName,
+		BudgetsPath:        soaktest.WriteBudgets(t, profiles),
+		ScriptPath:         "healthz.js",
+		ServicePath:        self,
+		ServiceAddr:        soaktest.FreeAddr(t),
+		ServiceGRPCAddr:    soaktest.FreeAddr(t),
+		LinePath:           self,
+		LineAddr:           soaktest.FreeAddr(t),
+		FeedPath:           self,
+		FeedAddr:           soaktest.FreeAddr(t),
+		K6Path:             self,
+		TracesEndpoint:     "http://127.0.0.1:4318/v1/traces",
+		CollectorHealthURL: collector.URL,
+		ReportsDir:         filepath.Join(t.TempDir(), "reports"),
+		SpansDir:           t.TempDir(),
+		SampleEvery:        20 * time.Millisecond,
+		ReconcileEvery:     20 * time.Millisecond,
+		// The end-of-run waits are the service's own numbers: the tests use
+		// short ones, as with the ledger checks.
+		LineRemoveAfter:   200 * time.Millisecond,
+		CatalogSyncEvery:  20 * time.Millisecond,
+		KafkaBroker:       theStand.KafkaBrokers(t)[0],
+		RedisAddr:         theStand.RedisAddr(t),
+		RedisUser:         "line_load",
+		RedisKeys:         soaktest.AdminScan(t, theStand),
+		RedisPoolSize:     2,
+		RedisPassword:     theStand.RedisPassword(t, "line_load"),
+		LineRedisPassword: theStand.RedisPassword(t, "line"),
+		LineNamesTTL:      "6h",
+	}}
+}
+
+// run runs the harness and fails the test if it leaves any of the processes
+// it started running.
+func (h *harnessRun) run(ctx context.Context, t *testing.T) (passed bool, err error) {
+	t.Helper()
+	passed, err = run(ctx, h.cfg, log.New(io.Discard, "", 0))
+
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: time.Second}
+	for name, addr := range map[string]string{
+		measure.WalletProcess: h.cfg.ServiceAddr,
+		measure.LineProcess:   h.cfg.LineAddr,
+		measure.FeedProcess:   h.cfg.FeedAddr,
+	} {
+		if harness.Answers(context.Background(), client, "http://"+addr+"/healthz") == nil {
+			t.Errorf("%s still answers after the run: the harness left it running", name)
+		}
+	}
+	return passed, err
+}
+
+// report returns the report the run has written, or nil if there is none.
+func (h *harnessRun) report(t *testing.T) *writtenReport {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(h.cfg.ReportsDir, h.cfg.Profile+"-*Z.json"))
+	if err != nil {
+		t.Fatalf("look for the report: %v", err)
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	data, err := os.ReadFile(paths[0])
+	if err != nil {
+		t.Fatalf("read the report: %v", err)
+	}
+	var written writtenReport
+	if err := json.Unmarshal(data, &written); err != nil {
+		t.Fatalf("report %s is not JSON: %v", paths[0], err)
+	}
+	markdown, err := os.ReadFile(strings.TrimSuffix(paths[0], ".json") + ".md")
+	if err != nil {
+		t.Fatalf("read the Markdown report: %v", err)
+	}
+	written.markdown = string(markdown)
+	return &written
+}
+
+// writtenReport is the part of a report file the tests look at.
+type writtenReport struct {
+	Passed   bool             `json:"passed"`
+	Failures []string         `json:"failures"`
+	Checks   []verdict.Check  `json:"checks"`
+	Samples  []any            `json:"samples"`
+	Outcome  *measure.Outcome `json:"outcome"`
+
+	markdown string
 }
