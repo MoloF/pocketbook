@@ -1,6 +1,6 @@
 ---
 id: MEC-CONTRACTS
-rev: 12
+rev: 13
 class: canon
 tier: 2
 title: "Контракты"
@@ -21,10 +21,10 @@ links:
 
 | Сервис | Методы |
 | --- | --- |
-| wallet-service | `PlaceBet`, `GetBet`, `ListBets`, `VoidBet`, `GetBalance`, `Deposit`, `GetBrand`, `GetPublicBrand`, `UpdateBrand`, `SettleBetManually`, `ListEntries` |
+| wallet-service | `PlaceBet`, `GetBet`, `ListBets`, `VoidBet`, `GetBalance`, `Deposit`, `GetBrand`, `GetPublicBrand`, `UpdateBrand`, `SettleBetManually`, `ListEntries`, `ListBrands` |
 | player-service | `Register`, `RecordLogin`, `FinishRegistration`, `FindPlayer`, `ListPlayers`, `GetProfile`, `SetLimits`, `SubmitKyc`, `Erase` |
 
-У line-service, settlement-service и realtime-service gRPC нет. Каждый вызов несёт `brand_id` и `player_id`, контекст трейса едет в метаданных. Оба — поля запроса, а не метаданные; в `GetBet`, `ListBets`, `VoidBet`, `SettleBetManually` и `ListEntries` `player_id` пуст, когда BFF действует за сотрудника, и сервис тогда фильтрует по бренду (DEC-100044); `ListEntries` сотрудника по игроку называет в `player_id` того игрока, чьи операции он читает. В `FindPlayer` `player_id` пуст всегда: до поиска игрок не известен. `GetBrand` и `UpdateBrand` игрока не называют, `GetPublicBrand` — ни игрока, ни бренда: страница сайта знает только свой хост.
+У line-service, settlement-service и realtime-service gRPC нет. Каждый вызов несёт `brand_id` и `player_id`, контекст трейса едет в метаданных. Оба — поля запроса, а не метаданные; в `GetBet`, `ListBets`, `VoidBet`, `SettleBetManually` и `ListEntries` `player_id` пуст, когда BFF действует за сотрудника, и сервис тогда фильтрует по бренду (DEC-100044); `ListEntries` сотрудника по игроку называет в `player_id` того игрока, чьи операции он читает. В `FindPlayer` `player_id` пуст всегда: до поиска игрок не известен. `GetBrand` и `UpdateBrand` игрока не называют, `GetPublicBrand` — ни игрока, ни бренда: страница сайта знает только свой хост. `ListBrands` (DEC-100193) не называет ни бренда, ни игрока: это бренды с настройками, из которых root выбирает свой, по id, страницами — по умолчанию 20, не больше 100; чужой `page_token` — `INVALID_ARGUMENT`.
 
 Запросы кошелька называют валюту (DEC-100077): `currency` в `PlaceBet` и `Deposit`, и в `GetBalance`, где пустая валюта значит «все балансы игрока». Баланс — деньги игрока в одной валюте, у игрока по балансу на каждую валюту, в которой у него были деньги; между балансами ничего не конвертируется. Ответ `GetBalance` несёт `balances` по валютам. Поля только добавлены, номера прежних не тронуты.
 
@@ -73,7 +73,7 @@ links:
 
 `FindPlayer` (RM-0010) BFF вызывает при входе игрока по почте (DEC-100145) и при поиске сотрудника `POST /admin/players/search` (DEC-100169). player-service ищет живого игрока бренда только по слепому индексу почты (MEC-PII) и отвечает одним `player_id`: ничего не расшифровывается, персональных данных в ответе нет. Вызов только читает, ключа идемпотентности у него нет. Игрока с этой почтой в бренде нет, он стёрт, бренд не UUID или почта не адрес — на всё один ответ `NOT_FOUND`, чтобы ответ не говорил, что из этого случилось; BFF отвечает на него тем же 401, что и на неверный пароль (DEC-100145).
 
-Поиск сотрудника называет его в `actor_id` — `sub` токена, от 1 до 255 байт, — и `actor_role` — `support`, `finance` или `admin`; у входа оба поля пусты. Найденного игрока поиск пишет в журнал с целью `staff_search` своей транзакцией, и ответ несёт ещё `PlayerSummary` (MEC-PII, PR-100397). Одно поле без другого, негодный `actor_id` или роль не сотрудника — `INVALID_ARGUMENT`. `ListPlayers` (DEC-100169) отдаёт страницу живых игроков бренда с завершённой регистрацией, новые первыми. `PlayerSummary` — игрок без персональных данных: полный `player_id` и `masked_id` — `pl_` и шесть последних знаков id (PR-100397); ничего не расшифровывается.
+Поиск сотрудника называет его в `actor_id` — `sub` токена, от 1 до 255 байт, — и `actor_role` — `support`, `finance`, `admin` или `root`; у входа оба поля пусты. Найденного игрока поиск пишет в журнал с целью `staff_search` своей транзакцией, и ответ несёт ещё `PlayerSummary` (MEC-PII, PR-100397). Одно поле без другого, негодный `actor_id` или роль не сотрудника — `INVALID_ARGUMENT`. `ListPlayers` (DEC-100169) отдаёт страницу живых игроков бренда с завершённой регистрацией, новые первыми. `PlayerSummary` — игрок без персональных данных: полный `player_id` и `masked_id` — `pl_` и шесть последних знаков id (PR-100397); ничего не расшифровывается.
 
 Отказ player-service — статус gRPC. Причину, которая различает отказы одного кода, несёт `google.rpc.ErrorInfo` с доменом `player.pocketbook`, и BFF отдаёт её клиенту как `code` (DEC-100144). Текст статуса значений запроса не цитирует. Отказ `RecordLogin` клиенту не передаётся: регистрация не завершена, BFF отвечает 503 `SIGNUP_NOT_FINISHED`.
 
