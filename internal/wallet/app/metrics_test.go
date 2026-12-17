@@ -15,7 +15,7 @@ import (
 // the same on every run.
 func TestOpen_metrics(t *testing.T) {
 	telemetry := obs.New(io.Discard, noop.NewTracerProvider())
-	p, err := open(t.Context(), withDatabase(t, Config{topics: standTopics()}), telemetry)
+	p, err := open(t.Context(), withDatabase(t, Config{topics: standTopics()}), telemetry, listen(t))
 	if err != nil {
 		t.Fatal(err)
 	}

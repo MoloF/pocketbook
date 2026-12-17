@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/MoloF/pocketbook/pkg/pgpool"
 )
 
 // A service that cannot reach its database does not start: it says why,
@@ -47,7 +49,7 @@ func TestServiceDoesNotStartWithoutItsDatabase(t *testing.T) {
 		},
 		{
 			// connect_timeout, in seconds, keeps the test short: the
-			// service itself would wait for connectTimeout.
+			// service itself would wait for pgpool.ConnectTimeout.
 			name:      "a server that takes the connection and never answers",
 			dsn:       "postgres://wallet:" + passwordOfTheTest + "@" + silentServer(t) + "/pocketbook?sslmode=disable&connect_timeout=1",
 			wantInErr: "reach PostgreSQL",
@@ -84,8 +86,8 @@ func TestServiceDoesNotStartWithoutItsDatabase(t *testing.T) {
 			if strings.Contains(err.Error(), passwordOfTheTest) {
 				t.Errorf("the error shows the password of the connection string: %q", err.Error())
 			}
-			if elapsed := time.Since(started); elapsed > connectTimeout/2 {
-				t.Errorf("serve returned after %s, want it not to wait for the %s it gives a database to answer", elapsed, connectTimeout)
+			if elapsed := time.Since(started); elapsed > pgpool.ConnectTimeout/2 {
+				t.Errorf("serve returned after %s, want it not to wait for the %s it gives a database to answer", elapsed, pgpool.ConnectTimeout)
 			}
 			if closeErr := listener.Close(); !errors.Is(closeErr, net.ErrClosed) {
 				t.Errorf("listener.Close() = %v, want it closed by serve already", closeErr)
@@ -138,7 +140,7 @@ func TestServiceStopsWhileItsDatabaseHangs(t *testing.T) {
 	if err != nil {
 		t.Errorf("service stopped with %v, want nil: connections it could not close are a warning", err)
 	}
-	if elapsed > poolCloseTimeout+slack {
+	if elapsed > pgpool.CloseTimeout+slack {
 		t.Errorf("the service returned %s after it was told to stop, want it not to wait for a database that hangs", elapsed)
 	}
 }

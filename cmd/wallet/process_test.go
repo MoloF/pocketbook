@@ -26,7 +26,9 @@ import (
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/MoloF/pocketbook/internal/wallet/app"
 	"github.com/MoloF/pocketbook/pkg/standtest"
+	"github.com/MoloF/pocketbook/pkg/svc"
 )
 
 // runMainEnv makes the test binary run main and nothing else: the tests
@@ -652,17 +654,17 @@ func TestDefaultsMatchEnvExample(t *testing.T) {
 		}
 	}
 
-	defaults, err := configFromEnv([]string{
+	defaults, err := svc.ConfigFromEnv[app.Config]([]string{
 		"WALLET_POSTGRES_DSN=" + example["WALLET_POSTGRES_DSN"],
 		"WALLET_WORKER_POSTGRES_DSN=" + example["WALLET_WORKER_POSTGRES_DSN"],
 		"WALLET_SETTLEMENT_POSTGRES_DSN=" + example["WALLET_SETTLEMENT_POSTGRES_DSN"],
 	})
 	if err != nil {
-		t.Fatalf("configFromEnv with the connection strings of .env.example alone: %v", err)
+		t.Fatalf("ConfigFromEnv with the connection strings of .env.example alone: %v", err)
 	}
-	fromExample, err := configFromEnv(exampleEnviron)
+	fromExample, err := svc.ConfigFromEnv[app.Config](exampleEnviron)
 	if err != nil {
-		t.Fatalf("configFromEnv with .env.example: %v", err)
+		t.Fatalf("ConfigFromEnv with .env.example: %v", err)
 	}
 
 	tests := []struct {

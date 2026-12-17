@@ -40,26 +40,13 @@ func newKeyCleanup(pool *pgxpool.Pool, every time.Duration, logger *slog.Logger,
 // cancelled. A pass that failed is not repeated before the next one: the
 // keys wait.
 func (c *keyCleanup) run(ctx context.Context) {
-	ticker := time.NewTicker(c.every)
-	defer ticker.Stop()
-	for {
-		c.pass(ctx)
-		select {
-		case <-ticker.C:
-		case <-ctx.Done():
-			return
-		}
-	}
-}
-
-func (c *keyCleanup) pass(ctx context.Context) {
-	passCtx, cancel := context.WithTimeout(ctx, keyCleanupTimeout)
-	defer cancel()
-	end := c.watchdog.Begin(watchdogKeys, keyCleanupTimeout)
-	defer end()
-
-	deleted, err := idem.Cleanup(passCtx, c.pool, keyCleanupBatch)
-	if err != nil && ctx.Err() == nil {
-		c.logger.Warn("the cleanup of the idempotency keys failed, the next pass tries again", "deleted", deleted, "error", err.Error())
-	}
+	var deleted int64
+	c.watchdog.Every(ctx, obs.Loop{Name: watchdogKeys, Interval: c.every, Timeout: keyCleanupTimeout, AtOnce: true},
+		func(ctx context.Context) (err error) {
+			deleted, err = idem.Cleanup(ctx, c.pool, keyCleanupBatch)
+			return err
+		},
+		func(err error) {
+			c.logger.Warn("the cleanup of the idempotency keys failed, the next pass tries again", "deleted", deleted, "error", err.Error())
+		})
 }

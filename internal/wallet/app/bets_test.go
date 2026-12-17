@@ -26,6 +26,7 @@ import (
 	playerv1 "github.com/MoloF/pocketbook/gen/pocketbook/player/v1"
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
+	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
 // The bets as the service takes them: its copy of the line read from
@@ -144,22 +145,10 @@ func servingStatus(t *testing.T, health healthpb.HealthClient) healthpb.HealthCh
 	return response.GetStatus()
 }
 
-// waitFor asks until the answer is true, for 30 seconds at most.
-func waitFor(t *testing.T, what string, done func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for !done() {
-		if time.Now().After(deadline) {
-			t.Fatalf("not within 30 s: %s", what)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-}
-
 // playerApplied waits until the projection of the service has the player.
 func playerApplied(t *testing.T, pool *pgxpool.Pool, player uuid.UUID) {
 	t.Helper()
-	waitFor(t, "the player in the projection", func() bool { return applied(t, pool, player) })
+	standtest.Eventually(t, 30*time.Second, "the player in the projection", func() bool { return applied(t, pool, player) })
 }
 
 // RM-0005, DEC-100112: the service reads the line and the players from their
@@ -186,7 +175,7 @@ func TestServiceTakesABetAndPublishesItsEvents(t *testing.T) {
 	})
 	wallet, health := clients(t, service)
 
-	waitFor(t, "the service serving", func() bool { return servingStatus(t, health) == healthpb.HealthCheckResponse_SERVING })
+	standtest.Eventually(t, 30*time.Second, "the service serving", func() bool { return servingStatus(t, health) == healthpb.HealthCheckResponse_SERVING })
 	playerApplied(t, pool, m.player)
 	if _, err := wallet.Deposit(ctx, &walletv1.DepositRequest{
 		BrandId: m.brand.String(), PlayerId: m.player.String(), IdempotencyKey: "top-up", Amount: "100", Currency: "USD",
@@ -300,7 +289,7 @@ func TestBackgroundCannotTakeTheConnectionsOfBets(t *testing.T) {
 		keyCleanup:            100 * time.Millisecond,
 	})
 	wallet, health := clients(t, service)
-	waitFor(t, "the service serving", func() bool { return servingStatus(t, health) == healthpb.HealthCheckResponse_SERVING })
+	standtest.Eventually(t, 30*time.Second, "the service serving", func() bool { return servingStatus(t, health) == healthpb.HealthCheckResponse_SERVING })
 	playerApplied(t, pool, m.player)
 	if _, err := wallet.Deposit(ctx, &walletv1.DepositRequest{
 		BrandId: m.brand.String(), PlayerId: m.player.String(), IdempotencyKey: "top-up", Amount: "100", Currency: "USD",
@@ -311,7 +300,7 @@ func TestBackgroundCannotTakeTheConnectionsOfBets(t *testing.T) {
 	if _, err := wallet.PlaceBet(ctx, m.bet("1")); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the outbox empty", func() bool { return pending(t, pool) == 0 })
+	standtest.Eventually(t, 30*time.Second, "the outbox empty", func() bool { return pending(t, pool) == 0 })
 
 	console, err := pgx.Connect(ctx, bouncer.Stats())
 	if err != nil {
@@ -339,7 +328,7 @@ func TestBackgroundCannotTakeTheConnectionsOfBets(t *testing.T) {
 		}
 		holders = append(holders, holder)
 	}
-	waitFor(t, "a client of the background waiting in PgBouncer", func() bool {
+	standtest.Eventually(t, 30*time.Second, "a client of the background waiting in PgBouncer", func() bool {
 		return poolOf(t, console, "wallet_worker").waiting > 0
 	})
 
@@ -390,9 +379,9 @@ func TestBackgroundCannotTakeTheConnectionsOfBets(t *testing.T) {
 		_ = holder.Close(ctx)
 	}
 	holders = nil
-	waitFor(t, "the outbox empty once the background is let go", func() bool { return pending(t, pool) == 0 })
-	waitFor(t, "the new player in the projection", func() bool { return applied(t, pool, newcomer.player) })
-	waitFor(t, "the key past its time deleted", func() bool { return keyLeft(t, pool) == 0 })
+	standtest.Eventually(t, 30*time.Second, "the outbox empty once the background is let go", func() bool { return pending(t, pool) == 0 })
+	standtest.Eventually(t, 30*time.Second, "the new player in the projection", func() bool { return applied(t, pool, newcomer.player) })
+	standtest.Eventually(t, 30*time.Second, "the key past its time deleted", func() bool { return keyLeft(t, pool) == 0 })
 	service.waitForGauge(t, lastCheck, func(value float64) bool { return value > checkedBefore })
 }
 

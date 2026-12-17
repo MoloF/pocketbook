@@ -12,13 +12,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
 	"github.com/MoloF/pocketbook/internal/wallet/betting/betdb"
+	"github.com/MoloF/pocketbook/pkg/grpcx"
 	"github.com/MoloF/pocketbook/pkg/money"
+	"github.com/MoloF/pocketbook/pkg/pagetoken"
 )
 
 // The settings of a brand (DEC-100166): what the site of the brand shows,
@@ -68,16 +69,6 @@ var (
 	brandDomain = regexp.MustCompile(brandDomainFormat)
 	brandLocale = regexp.MustCompile(brandLocaleFormat)
 )
-
-// refusal is a status with the reason of the refusal in its ErrorInfo.
-func refusal(code codes.Code, reason, message string) error {
-	plain := status.New(code, message)
-	detailed, err := plain.WithDetails(&errdetails.ErrorInfo{Reason: reason, Domain: errorDomain})
-	if err != nil {
-		return plain.Err()
-	}
-	return detailed.Err()
-}
 
 // currencyRule is the bounds of a stake in a currency: those of the
 // currency of the brand, or of the configuration for a brand without
@@ -176,9 +167,11 @@ func (s *Server) ListBrands(ctx context.Context, req *walletv1.ListBrandsRequest
 	if err != nil {
 		return nil, err
 	}
-	after, valid := readIDToken(req.GetPageToken(), uuid.Nil)
-	if !valid {
-		return nil, invalid("page_token %q is not one ListBrands gave", req.GetPageToken())
+	after := uuid.Nil
+	if token := req.GetPageToken(); token != "" {
+		if after, err = pagetoken.DecodeID(token); err != nil {
+			return nil, invalid("page_token %q is not one ListBrands gave", token)
+		}
 	}
 	// One more than the page: whether there is a next page.
 	rows, err := betdb.New().ListBrands(ctx, s.pool, betdb.ListBrandsParams{AfterID: after, PageSize: size + 1})
@@ -188,7 +181,7 @@ func (s *Server) ListBrands(ctx context.Context, req *walletv1.ListBrandsRequest
 	response := &walletv1.ListBrandsResponse{}
 	if len(rows) > int(size) {
 		rows = rows[:size]
-		response.NextPageToken = idToken(rows[len(rows)-1].ID)
+		response.NextPageToken = pagetoken.EncodeID(rows[len(rows)-1].ID)
 	}
 	for _, row := range rows {
 		response.Brands = append(response.Brands, &walletv1.BrandSummary{BrandId: row.ID.String(), Name: row.Name, Domain: row.Domain})
@@ -314,9 +307,9 @@ func (s *Server) UpdateBrand(ctx context.Context, req *walletv1.UpdateBrandReque
 	var pgErr *pgconn.PgError
 	switch {
 	case errors.Is(err, errStaleVersion):
-		return nil, refusal(codes.Aborted, ReasonStaleVersion, "the settings of the brand have another version now: read them again")
+		return nil, grpcx.Refusal(codes.Aborted, errorDomain, ReasonStaleVersion, "the settings of the brand have another version now: read them again")
 	case errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == brandsDomainIndex:
-		return nil, refusal(codes.AlreadyExists, ReasonDomainTaken, "another brand has this domain")
+		return nil, grpcx.Refusal(codes.AlreadyExists, errorDomain, ReasonDomainTaken, "another brand has this domain")
 	case err != nil:
 		return nil, s.internal(ctx, "UpdateBrand", err)
 	}

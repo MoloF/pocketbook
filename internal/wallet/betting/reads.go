@@ -2,10 +2,7 @@ package betting
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +16,7 @@ import (
 	"github.com/MoloF/pocketbook/internal/wallet/betting/betdb"
 	"github.com/MoloF/pocketbook/internal/wallet/ledger"
 	"github.com/MoloF/pocketbook/pkg/money"
+	"github.com/MoloF/pocketbook/pkg/pagetoken"
 )
 
 // The size of a page of ListBets: what a request that names none gets, and
@@ -82,13 +80,14 @@ func (s *Server) ListBets(ctx context.Context, req *walletv1.ListBetsRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	afterAt, afterID, err := readPageToken(req.GetPageToken())
-	if err != nil {
-		return nil, err
-	}
-	// The end of the period is where the first page starts: a bet accepted
-	// at it or later comes before the first one listed.
-	if req.GetPageToken() == "" && filter.to != nil {
+	afterAt, afterID := firstPageAt, firstPageID
+	if token := req.GetPageToken(); token != "" {
+		if afterAt, afterID, err = pagetoken.Decode(token); err != nil {
+			return nil, invalid("page_token %q is not one ListBets gave", token)
+		}
+	} else if filter.to != nil {
+		// The end of the period is where the first page starts: a bet
+		// accepted at it or later comes before the first one listed.
 		afterAt, afterID = *filter.to, uuid.Nil
 	}
 
@@ -136,7 +135,7 @@ func (s *Server) ListBets(ctx context.Context, req *walletv1.ListBetsRequest) (*
 	if len(bets) > int(size) {
 		bets = bets[:size]
 		last := bets[len(bets)-1]
-		response.NextPageToken = pageToken(last.AcceptedAt, last.ID)
+		response.NextPageToken = pagetoken.Encode(last.AcceptedAt, last.ID)
 	}
 	response.Bets = make([]*betv1.Bet, len(bets))
 	for i, bet := range bets {
@@ -246,53 +245,4 @@ func pageSizeOf(requested int32) (int32, error) {
 	default:
 		return min(requested, maxPageSize), nil
 	}
-}
-
-// idToken is where the next page of a list ordered by id starts: after id.
-func idToken(id uuid.UUID) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(id.String()))
-}
-
-// readIDToken reads a token of idToken; the first page starts after start.
-func readIDToken(token string, start uuid.UUID) (uuid.UUID, bool) {
-	if token == "" {
-		return start, true
-	}
-	decoded, err := base64.RawURLEncoding.DecodeString(token)
-	if err != nil {
-		return uuid.Nil, false
-	}
-	id, err := uuid.ParseBytes(decoded)
-	return id, err == nil
-}
-
-// pageToken is where the next page starts: after the last bet of this one,
-// by the moment of its acceptance, in microseconds as the database keeps it,
-// and its id.
-func pageToken(acceptedAt time.Time, id uuid.UUID) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatInt(acceptedAt.UnixMicro(), 10) + "_" + id.String()))
-}
-
-func readPageToken(token string) (time.Time, uuid.UUID, error) {
-	if token == "" {
-		return firstPageAt, firstPageID, nil
-	}
-	refused := invalid("page_token %q is not one ListBets gave", token)
-	decoded, err := base64.RawURLEncoding.DecodeString(token)
-	if err != nil {
-		return time.Time{}, uuid.Nil, refused
-	}
-	micros, id, found := strings.Cut(string(decoded), "_")
-	if !found {
-		return time.Time{}, uuid.Nil, refused
-	}
-	at, err := strconv.ParseInt(micros, 10, 64)
-	if err != nil {
-		return time.Time{}, uuid.Nil, refused
-	}
-	betID, err := uuid.Parse(id)
-	if err != nil {
-		return time.Time{}, uuid.Nil, refused
-	}
-	return time.UnixMicro(at).UTC(), betID, nil
 }
