@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MoloF/pocketbook/internal/player"
+	"github.com/MoloF/pocketbook/pkg/svc"
 )
 
 const (
@@ -73,10 +74,10 @@ func TestConfigFromEnv(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := configFromEnv(tt.environ)
+			got, err := svc.ConfigFromEnv[player.Config](tt.environ)
 			if tt.wantInErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantInErr) {
-					t.Fatalf("configFromEnv error = %v, want one with %s", err, tt.wantInErr)
+					t.Fatalf("ConfigFromEnv error = %v, want one with %s", err, tt.wantInErr)
 				}
 				for _, secret := range []string{"secret", masterOfTest, indexOfTheTest} {
 					if strings.Contains(err.Error(), secret) {
@@ -89,7 +90,7 @@ func TestConfigFromEnv(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("configFromEnv = %+v, want %+v", got, tt.want)
+				t.Errorf("ConfigFromEnv = %+v, want %+v", got, tt.want)
 			}
 		})
 	}
@@ -108,7 +109,7 @@ func TestDefaultsAreTheValuesOfEnvExample(t *testing.T) {
 			environ = append(environ, line)
 		}
 	}
-	got, err := configFromEnv(environ)
+	got, err := svc.ConfigFromEnv[player.Config](environ)
 	if err != nil {
 		t.Fatal(err)
 	}

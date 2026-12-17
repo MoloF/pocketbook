@@ -8,54 +8,40 @@ package player
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
 	"slices"
-	"sync"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/health"
 
+	"github.com/MoloF/pocketbook/pkg/grpcx"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/obs"
 	"github.com/MoloF/pocketbook/pkg/outbox"
+	"github.com/MoloF/pocketbook/pkg/pgpool"
 	"github.com/MoloF/pocketbook/pkg/pii"
+	"github.com/MoloF/pocketbook/pkg/svc"
 )
 
 // serviceName is the service.name of the spans.
 const serviceName = "player"
 
-// Timeouts of the HTTP server of /healthz and /metrics. Without them a
-// client that stops sending its request or reading its response holds a
-// connection and a goroutine for as long as it likes.
-const (
-	readTimeout  = 5 * time.Second
-	writeTimeout = 10 * time.Second
-	idleTimeout  = time.Minute
-)
+// poolName is the name of the pool in the label pool of its metrics, as
+// wallet-service names its pools.
+const poolName = "player"
 
 // Run serves until ctx is cancelled, then stops within cfg.ShutdownTimeout;
-// a database that hangs can add poolCloseTimeout to that.
+// a database that hangs can add pgpool.CloseTimeout to that.
 func Run(ctx context.Context, cfg Config) error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	var listenConfig net.ListenConfig
-	admin, err := listenConfig.Listen(ctx, "tcp", cfg.AdminAddr)
+	listeners, err := svc.Listen(ctx, cfg.AdminAddr, cfg.GRPCAddr)
 	if err != nil {
-		return fmt.Errorf("listen on %q: %w", cfg.AdminAddr, err)
+		return err
 	}
-	grpcListener, err := listenConfig.Listen(ctx, "tcp", cfg.GRPCAddr)
-	if err != nil {
-		_ = admin.Close()
-		return fmt.Errorf("listen on %q: %w", cfg.GRPCAddr, err)
-	}
-	return serve(ctx, cfg, admin, grpcListener)
+	return serve(ctx, cfg, listeners[0], listeners[1])
 }
 
 // serve runs the service on the two listeners and closes them before
@@ -71,90 +57,33 @@ func serve(ctx context.Context, cfg Config, admin, grpcListener net.Listener) er
 		closeListeners()
 		return fmt.Errorf("set up telemetry: %w", err)
 	}
-	logger := telemetry.Logger
-	defer func() {
+	p, err := open(ctx, cfg, telemetry, grpcListener)
+	if err != nil {
+		closeListeners()
 		stopCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 		defer cancel()
 		if err := stopTelemetry(stopCtx); err != nil {
-			logger.Warn("spans not exported before shutdown", "error", err.Error())
+			telemetry.Logger.Warn("spans not exported before shutdown", "error", err.Error())
 		}
-	}()
-
-	p, err := open(ctx, cfg, telemetry)
-	if err != nil {
-		closeListeners()
 		return err
 	}
-
-	// The background has a context of its own: it also has to stop when a
-	// server fails and ctx is never cancelled.
-	backgroundCtx, stopBackground := context.WithCancel(ctx)
-	backgroundDone := p.startBackground(backgroundCtx)
-
-	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", telemetry.Middleware("GET /healthz", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		// The service keeps nothing in memory it could lose or still have
-		// to read: it is ready as long as it runs.
-		w.WriteHeader(http.StatusOK)
-	})))
-	mux.Handle("GET /metrics", telemetry.MetricsHandler())
-	server := &http.Server{
-		Handler:      mux,
-		ReadTimeout:  readTimeout,
-		WriteTimeout: writeTimeout,
-		IdleTimeout:  idleTimeout,
-		ErrorLog:     slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
-	}
-
-	var serveErr, grpcErr error
-	served, grpcServed := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(served)
-		serveErr = server.Serve(admin)
-	}()
-	go func() {
-		defer close(grpcServed)
-		grpcErr = serveGRPC(p.grpc, grpcListener)
-	}()
-	logger.Info("player-service started", "admin_addr", admin.Addr().String(), "grpc_addr", grpcListener.Addr().String())
-
-	select {
-	case <-ctx.Done():
-	case <-served:
-		// Serve returns before ctx is cancelled only if it has failed.
-	case <-grpcServed:
-	}
-	logger.Info("player-service stopping")
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
-	defer cancel()
-	// What was started last stops first: the calls, then the relay, then
-	// the pool they work through.
-	grpcStopped := stopGRPC(shutdownCtx, p.grpc, p.health)
-	shutdownErr := server.Shutdown(shutdownCtx)
-	if shutdownErr != nil {
-		_ = server.Close()
-	}
-	<-served
-	<-grpcServed
-
-	stopBackground()
-	<-backgroundDone
-	p.close()
-
-	if !errors.Is(serveErr, http.ErrServerClosed) {
-		return fmt.Errorf("serve http: %w", serveErr)
-	}
-	if grpcErr != nil {
-		return fmt.Errorf("serve grpc: %w", grpcErr)
-	}
-	if shutdownErr != nil {
-		return fmt.Errorf("stop http server: %w", shutdownErr)
-	}
-	if !grpcStopped {
-		return errors.New("stop grpc server: calls still in flight at the deadline")
-	}
-	return nil
+	// The service keeps nothing in memory it could lose or still have to
+	// read: it is ready as long as it runs. The calls stop first, then the
+	// relay, then the pool they work through.
+	return svc.Serve(ctx, svc.Process{
+		Name:            "player-service",
+		StartAttrs:      []any{"admin_addr", admin.Addr().String(), "grpc_addr", grpcListener.Addr().String()},
+		Telemetry:       telemetry,
+		StopTelemetry:   stopTelemetry,
+		ShutdownTimeout: cfg.ShutdownTimeout,
+		Admin:           admin,
+		Servers:         []svc.Server{p.grpc},
+		Background: func(ctx context.Context) error {
+			p.relay.Run(ctx)
+			return nil
+		},
+		Close: func(context.Context) { p.close() },
+	})
 }
 
 // parts are the pieces of the service that run between its start and its
@@ -163,16 +92,15 @@ type parts struct {
 	pool     *pgxpool.Pool
 	producer *kafkax.Producer
 	relay    *outbox.Relay
-	grpc     *grpc.Server
-	health   *health.Server
+	grpc     *grpcx.Server
 	logger   *slog.Logger
 }
 
 // open derives the keys, connects the service to its database, checks that
 // the table of the outbox is in its schema, and prepares the relay and the
-// API, with the metrics on /metrics and a watchdog over the loops of the
-// relay. Nothing runs yet. On an error nothing is left open.
-func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry) (p *parts, err error) {
+// API on grpcListener, with the metrics on /metrics and a watchdog over the
+// loops of the relay. Nothing runs yet. On an error nothing is left open.
+func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry, grpcListener net.Listener) (p *parts, err error) {
 	logger := telemetry.Logger
 	p = &parts{logger: logger}
 	defer func() {
@@ -186,10 +114,11 @@ func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry) (p *parts, 
 	if err != nil {
 		return p, err
 	}
-	if p.pool, err = openPool(ctx, cfg.PostgresDSN, cfg.PostgresPoolMaxConns); err != nil {
+	p.pool, err = pgpool.Open(ctx, pgpool.Config{DSN: cfg.PostgresDSN, Variable: "PLAYER_POSTGRES_DSN", MaxConns: cfg.PostgresPoolMaxConns})
+	if err != nil {
 		return p, err
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, connectTimeout)
+	checkCtx, cancel := context.WithTimeout(ctx, pgpool.ConnectTimeout)
 	defer cancel()
 	if err := outbox.Check(checkCtx, p.pool); err != nil {
 		return p, err
@@ -207,10 +136,13 @@ func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry) (p *parts, 
 	}
 	service := NewService(p.pool, keys, cfg.topicOrStand(), cfg.Currencies, cfg.MaxInFlight)
 	service.signupTTL = cfg.SignupTTL
-	p.grpc, p.health = NewGRPCServer(service, logger, telemetry.Tracer(), cfg.GRPCDefaultTimeout, cfg.GRPCMaxConcurrentStreams, cfg.GRPCMaxMessageBytes)
+	p.grpc, err = NewGRPCServer(grpcListener, service, logger, telemetry.Tracer(), cfg.GRPCDefaultTimeout, cfg.GRPCMaxConcurrentStreams, cfg.GRPCMaxMessageBytes)
+	if err != nil {
+		return p, err
+	}
 
 	metrics := slices.Concat(
-		poolMetrics(p.pool),
+		pgpool.Collectors(p.pool, poolName),
 		p.relay.Collectors(),
 		watchdog.Collectors(),
 	)
@@ -220,26 +152,13 @@ func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry) (p *parts, 
 	return p, nil
 }
 
-// startBackground starts the relay in a goroutine of its own, and returns a
-// channel that is closed when it has returned after ctx is cancelled.
-func (p *parts) startBackground(ctx context.Context) <-chan struct{} {
-	var group sync.WaitGroup
-	group.Go(func() { p.relay.Run(ctx) })
-	done := make(chan struct{})
-	go func() {
-		group.Wait()
-		close(done)
-	}()
-	return done
-}
-
 // close closes what open opened, the producer and the pool; what was never
 // opened is skipped.
 func (p *parts) close() {
 	if p.producer != nil {
 		p.producer.Close()
 	}
-	if p.pool != nil && !closePool(p.pool) {
-		p.logger.Warn("PostgreSQL connections not closed before shutdown", "pool", poolName, "waited", poolCloseTimeout.String())
+	if p.pool != nil && !pgpool.Close(p.pool) {
+		p.logger.Warn("PostgreSQL connections not closed before shutdown", "pool", poolName, "waited", pgpool.CloseTimeout.String())
 	}
 }

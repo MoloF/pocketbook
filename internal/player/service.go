@@ -4,11 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel/trace"
-	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -27,8 +24,10 @@ import (
 	commonv1 "github.com/MoloF/pocketbook/gen/pocketbook/common/v1"
 	playerv1 "github.com/MoloF/pocketbook/gen/pocketbook/player/v1"
 	"github.com/MoloF/pocketbook/internal/player/playerdb"
+	"github.com/MoloF/pocketbook/pkg/grpcx"
 	"github.com/MoloF/pocketbook/pkg/money"
 	"github.com/MoloF/pocketbook/pkg/outbox"
+	"github.com/MoloF/pocketbook/pkg/pagetoken"
 	"github.com/MoloF/pocketbook/pkg/pii"
 )
 
@@ -241,7 +240,7 @@ func (s *Service) Register(ctx context.Context, req *playerv1.RegisterRequest) (
 				return err
 			}
 		default:
-			return refusal(codes.AlreadyExists, ReasonEmailTaken, "another player of the brand has this email")
+			return grpcx.Refusal(codes.AlreadyExists, errorDomain, ReasonEmailTaken, "another player of the brand has this email")
 		}
 		inserted, err := q.InsertPlayer(ctx, tx, playerdb.InsertPlayerParams{
 			PlayerID: playerID, BrandID: brandID, Currency: currency, FullName: sealedName, Email: sealedEmail, SignupKeyHash: keyHash[:],
@@ -255,16 +254,16 @@ func (s *Service) Register(ctx context.Context, req *playerv1.RegisterRequest) (
 				return err
 			}
 			if state.ErasedAt != nil {
-				return refusal(codes.FailedPrecondition, ReasonPlayerErased, "the player was erased")
+				return grpcx.Refusal(codes.FailedPrecondition, errorDomain, ReasonPlayerErased, "the player was erased")
 			}
-			return refusal(codes.AlreadyExists, ReasonPlayerExists, "the player is registered")
+			return grpcx.Refusal(codes.AlreadyExists, errorDomain, ReasonPlayerExists, "the player is registered")
 		}
 		if err := q.InsertKey(ctx, tx, playerdb.InsertKeyParams{PlayerID: playerID, Wrapped: wrapped}); err != nil {
 			return err
 		}
 		err = q.InsertIndex(ctx, tx, playerdb.InsertIndexParams{PlayerID: playerID, BrandID: brandID, EmailHmac: index})
 		if isViolationOf(err, indexConstraint) {
-			return refusal(codes.AlreadyExists, ReasonEmailTaken, "another player of the brand has this email")
+			return grpcx.Refusal(codes.AlreadyExists, errorDomain, ReasonEmailTaken, "another player of the brand has this email")
 		}
 		if err != nil {
 			return err
@@ -753,9 +752,12 @@ func (s *Service) ListPlayers(ctx context.Context, req *playerv1.ListPlayersRequ
 	case size > maxPlayersPage:
 		size = maxPlayersPage
 	}
-	afterAt, afterID, err := readPlayersPage(req.GetPageToken())
-	if err != nil {
-		return nil, err
+	afterAt, afterID := firstPlayersPageAt, uuid.Nil
+	if token := req.GetPageToken(); token != "" {
+		var err error
+		if afterAt, afterID, err = pagetoken.Decode(token); err != nil {
+			return nil, status.Error(codes.InvalidArgument, "page_token: not one ListPlayers gave")
+		}
 	}
 	done, err := s.turn(ctx)
 	if err != nil {
@@ -772,7 +774,7 @@ func (s *Service) ListPlayers(ctx context.Context, req *playerv1.ListPlayersRequ
 	if len(rows) > int(size) {
 		rows = rows[:size]
 		last := rows[len(rows)-1]
-		response.NextPageToken = playersPage(last.CreatedAt, last.PlayerID)
+		response.NextPageToken = pagetoken.Encode(last.CreatedAt, last.PlayerID)
 	}
 	for _, row := range rows {
 		summary, err := summaryOf(row)
@@ -810,37 +812,6 @@ func maskedID(playerID string) string {
 
 // The first page of ListPlayers starts after every player.
 var firstPlayersPageAt = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
-
-// playersPage is where the next page of ListPlayers starts: after the last
-// player of this one, by the moment of its registration, in microseconds
-// as the database keeps it, and its id.
-func playersPage(createdAt time.Time, playerID uuid.UUID) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatInt(createdAt.UnixMicro(), 10) + "_" + playerID.String()))
-}
-
-func readPlayersPage(token string) (time.Time, uuid.UUID, error) {
-	if token == "" {
-		return firstPlayersPageAt, uuid.Nil, nil
-	}
-	refused := status.Error(codes.InvalidArgument, "page_token: not one ListPlayers gave")
-	decoded, err := base64.RawURLEncoding.DecodeString(token)
-	if err != nil {
-		return time.Time{}, uuid.Nil, refused
-	}
-	micros, id, found := strings.Cut(string(decoded), "_")
-	if !found {
-		return time.Time{}, uuid.Nil, refused
-	}
-	at, err := strconv.ParseInt(micros, 10, 64)
-	if err != nil {
-		return time.Time{}, uuid.Nil, refused
-	}
-	playerID, err := uuid.Parse(id)
-	if err != nil {
-		return time.Time{}, uuid.Nil, refused
-	}
-	return time.UnixMicro(at).UTC(), playerID, nil
-}
 
 // FindByEmail returns the live player of the brand with this email whose
 // registration is finished, by the blind index alone: no field is
@@ -950,16 +921,6 @@ func traceID(ctx context.Context) string {
 		return span.TraceID().String()
 	}
 	return ""
-}
-
-// refusal is a status with the reason of the refusal in its ErrorInfo.
-func refusal(code codes.Code, reason, message string) error {
-	plain := status.New(code, message)
-	detailed, err := plain.WithDetails(&errdetails.ErrorInfo{Reason: reason, Domain: errorDomain})
-	if err != nil {
-		return plain.Err()
-	}
-	return detailed.Err()
 }
 
 // isViolationOf tells the error of the unique index or the constraint named.

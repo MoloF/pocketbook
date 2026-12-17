@@ -2,9 +2,7 @@ package player
 
 import (
 	"context"
-	"errors"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -13,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/twmb/franz-go/pkg/kgo"
-	"go.opentelemetry.io/otel/trace/noop"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -163,38 +160,4 @@ func header(r *kgo.Record, name string) string {
 		}
 	}
 	return ""
-}
-
-// The stop of the service can beat the start of its gRPC server to the
-// listener: the service stopped the server before Serve registered the
-// listener, because ctx was cancelled or the HTTP server failed. grpc-go
-// then answers grpc.ErrServerStopped, which is the stop the service itself
-// asked for and not a failure to serve, and closes the listener the stop
-// of the service promises to leave closed.
-func TestServeGRPCStartedAfterTheStop(t *testing.T) {
-	server, healthServer := NewGRPCServer(
-		playerv1.UnimplementedPlayerServiceServer{},
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-		noop.NewTracerProvider().Tracer(""),
-		time.Minute,
-		2,
-		16<<10,
-	)
-	if !stopGRPC(context.Background(), server, healthServer) {
-		t.Fatal("stopGRPC reported calls in flight on a server that never served")
-	}
-
-	var listenConfig net.ListenConfig
-	listener, err := listenConfig.Listen(context.Background(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	if err := serveGRPC(server, listener); err != nil {
-		t.Errorf("serveGRPC after the stop = %v, want a clean stop", err)
-	}
-	// serve closes both of its listeners before it returns; on this path
-	// only Serve closes this one.
-	if _, err := listener.Accept(); !errors.Is(err, net.ErrClosed) {
-		t.Errorf("listener.Accept() = %v, want it closed by serveGRPC", err)
-	}
 }
