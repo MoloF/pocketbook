@@ -215,6 +215,7 @@ linters:
             - "**/internal/realtime/personal/**"
             - "**/internal/line/line/**"
             - "**/internal/feedsim/scenario/**"
+            - "**/internal/bff/access/**"
           deny:
             - pkg: github.com/jackc/pgx
               desc: a domain package reaches no database; the store does
@@ -251,6 +252,18 @@ linters:
               desc: the transport reaches the database through the scenarios of app/
             - pkg: github.com/MoloF/pocketbook/internal/line/catalog
               desc: the transport never writes the catalog; the service syncs it from the line
+
+        #     BFF has no database, and its HTTP transport reaches Redis only
+        #     through the catalog reader and the counters. The rule leaves the
+        #     transport's tests out: they write the catalog and watch the
+        #     counters' keys as line-service and an operator would.
+        bff-transport-no-redis:
+          files:
+            - "**/internal/bff/httpapi/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/redis/go-redis
+              desc: the HTTP transport reaches Redis through the catalog reader and the counters
 
         # 4. The BFF has no Kafka client, neither the library nor the
         #    project's wrapper around it.
