@@ -184,8 +184,8 @@ linters:
           deny:
             - pkg: github.com/MoloF/pocketbook/internal/
               desc: a service must not import the internal/ of another service
-          # The service is one package, internal/realtime itself: `$`
-          # allows that path exactly, the other entry the packages under it.
+          # The service package is internal/realtime itself: `$` allows
+          # that path exactly, the other entry its layers under it.
           allow:
             - github.com/MoloF/pocketbook/internal/realtime$
             - github.com/MoloF/pocketbook/internal/realtime/
