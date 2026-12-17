@@ -7,8 +7,16 @@ import (
 	"testing"
 )
 
+// leakChecked is a TestMain file that meets the leak check, for the cases
+// about the other rules.
+func leakChecked(pkg string) string {
+	return "package " + pkg + "\n\nimport (\n\t\"testing\"\n\n\t\"go.uber.org/goleak\"\n)\n\n" +
+		"func TestMain(m *testing.M) { goleak.VerifyTestMain(m) }\n"
+}
+
 func TestCheck(t *testing.T) {
 	const ledger = "package ledger\n\ntype Ledger struct{}\n\nfunc (l *Ledger) post() {}\n"
+	const noLeakCheck = ": want a TestMain that calls goleak.VerifyTestMain or standtest.Run"
 	tests := []struct {
 		name  string
 		files map[string]string
@@ -20,9 +28,13 @@ func TestCheck(t *testing.T) {
 				"pkg/ledger/ledger.go": ledger,
 				"pkg/ledger/ledger_test.go": `package ledger
 
-import "testing"
+import (
+	"testing"
 
-func TestMain(m *testing.M)          {}
+	"go.uber.org/goleak"
+)
+
+func TestMain(m *testing.M)          { goleak.VerifyTestMain(m) }
 func TestLedger(t *testing.T)        {}
 func TestPost_negative(t *testing.T) {}
 func Testable()                      {}
@@ -34,28 +46,31 @@ func Testable()                      {}
 			files: map[string]string{
 				"internal/wallet/ledger.go":      ledger,
 				"internal/wallet/ledger_test.go": "package ledger\n\nimport \"testing\"\n\nfunc TestBalance(t *testing.T) {}\n",
+				"internal/wallet/main_test.go":   leakChecked("ledger"),
 			},
 			want: []string{"internal/wallet/ledger_test.go:5: test TestBalance: Balance is not declared in the package"},
 		},
 		{
 			name: "only the form outside internal and pkg",
 			files: map[string]string{
-				"cmd/app/main_test.go": `package main
+				"cmd/app/app_test.go": `package main
 
 import "testing"
 
 func TestBalance(t *testing.T)      {}
 func TestBalance_Zero(t *testing.T) {}
 `,
+				"cmd/app/main_test.go": leakChecked("main"),
 			},
-			want: []string{"cmd/app/main_test.go:6: test TestBalance_Zero: want TestX or TestX_condition"},
+			want: []string{"cmd/app/app_test.go:6: test TestBalance_Zero: want TestX or TestX_condition"},
 		},
 		{
 			name: "a sentence for a name",
 			files: map[string]string{
-				"cmd/app/main_test.go": "package main\n\nimport \"testing\"\n\nfunc TestLedgerRejectsANegativeAmountOfMoneyAtOnce(t *testing.T) {}\n",
+				"cmd/app/app_test.go":  "package main\n\nimport \"testing\"\n\nfunc TestLedgerRejectsANegativeAmountOfMoneyAtOnce(t *testing.T) {}\n",
+				"cmd/app/main_test.go": leakChecked("main"),
 			},
-			want: []string{"cmd/app/main_test.go:5: test TestLedgerRejectsANegativeAmountOfMoneyAtOnce: 45 characters, at most 40"},
+			want: []string{"cmd/app/app_test.go:5: test TestLedgerRejectsANegativeAmountOfMoneyAtOnce: 45 characters, at most 40"},
 		},
 		{
 			name: "canon IDs on one line of the package doc",
@@ -86,6 +101,91 @@ func TestBalance_Zero(t *testing.T) {}
 				"pkg/ledger/ledger.go:1: DEC-100001: decisions, stages and criteria stay out of code",
 				"pkg/ledger/ledger.go:1: RM-0001: decisions, stages and criteria stay out of code",
 				"pkg/ledger/ledger.go:1: AC-01: decisions, stages and criteria stay out of code",
+			},
+		},
+		{
+			name: "a test package without TestMain",
+			files: map[string]string{
+				"cmd/app/app_test.go":  "package main\n\nimport \"testing\"\n\nfunc TestApp(t *testing.T) {}\n",
+				"cmd/app/flag_test.go": "package main\n\nimport \"testing\"\n\nfunc TestFlag(t *testing.T) {}\n",
+			},
+			want: []string{"cmd/app/app_test.go:1: package cmd/app" + noLeakCheck},
+		},
+		{
+			name: "a TestMain that only runs the tests",
+			files: map[string]string{
+				"e2e/flow_test.go": "package e2e\n\nimport \"testing\"\n\nfunc TestFlow(t *testing.T) {}\n",
+				"e2e/main_test.go": `package e2e
+
+import (
+	"os"
+	"testing"
+)
+
+func TestMain(m *testing.M) { os.Exit(m.Run()) }
+`,
+			},
+			want: []string{"e2e/main_test.go:8: package e2e" + noLeakCheck},
+		},
+		{
+			name: "the stand in the external test package",
+			files: map[string]string{
+				"pkg/ledger/ledger.go":      ledger,
+				"pkg/ledger/ledger_test.go": "package ledger\n\nimport \"testing\"\n\nfunc TestLedger(t *testing.T) {}\n",
+				"pkg/ledger/main_test.go": `package ledger_test
+
+import (
+	"os"
+	"testing"
+
+	"github.com/MoloF/pocketbook/pkg/standtest"
+)
+
+func TestMain(m *testing.M) {
+	os.Exit(standtest.Run(m, standtest.Config{}, func(*standtest.Stand) {}))
+}
+`,
+			},
+		},
+		{
+			name: "goleak under another name",
+			files: map[string]string{
+				"proto/main_test.go": `package proto_test
+
+import (
+	"testing"
+
+	leak "go.uber.org/goleak"
+)
+
+func TestMain(m *testing.M) { leak.VerifyTestMain(m) }
+`,
+			},
+		},
+		{
+			name: "goleak imported, its check not called",
+			files: map[string]string{
+				"internal/wallet/main_test.go": `package wallet
+
+import (
+	"os"
+	"testing"
+
+	"go.uber.org/goleak"
+)
+
+func TestMain(m *testing.M) {
+	_ = goleak.IgnoreCurrent()
+	os.Exit(m.Run())
+}
+`,
+			},
+			want: []string{"internal/wallet/main_test.go:10: package internal/wallet" + noLeakCheck},
+		},
+		{
+			name: "tests of the build's tools",
+			files: map[string]string{
+				"tools/app/app_test.go": "package main\n\nimport \"testing\"\n\nfunc TestApp(t *testing.T) {}\n",
 			},
 		},
 	}

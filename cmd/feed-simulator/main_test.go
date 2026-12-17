@@ -6,9 +6,15 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/goleak"
+
 	"github.com/MoloF/pocketbook/internal/feedsim"
 	"github.com/MoloF/pocketbook/pkg/svc"
 )
+
+func TestMain(m *testing.M) {
+	goleak.VerifyTestMain(m)
+}
 
 // seedOfTheTest is the seed of the scenario for the tests that only read the
 // configuration: nothing is published from it.
