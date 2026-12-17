@@ -282,6 +282,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100197](records/DEC/DEC-100197.md) 1) svc.Main(name, run) читает конфиг библиотекой env: внутри svc stdlib, pkg/obs и env. svc.Ser… · docs · accepted
 - [DEC-100198](records/DEC/DEC-100198.md) Два блока во второй половине 12b · docs · accepted
 - [DEC-100199](records/DEC/DEC-100199.md) Дописать канон · docs · accepted
+- [DEC-100200](records/DEC/DEC-100200.md) 1) Пакеты: internal/wallet (service.go, parts.go: Config, Validate, сборка, Run через pkg/svc; фоновы… · docs · accepted
 
 ## Specs
 
