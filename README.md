@@ -3,26 +3,278 @@
 A bet acceptance and settlement core in Go. The project rests on one rule: money and
 events are neither lost nor duplicated, whatever fails.
 
-**Status: stage 10 of 11, the player and its personal data.** `player-service` is the
-one place of the personal data of the players, and keeps it only encrypted: every field
-is sealed with a data key of its player, an email is found by a blind index without a
-decryption, every read is written to a journal, and an erasure destroys the key while the
-bets and the ledger keep the player by its id; a canary searches every log, span, topic
-and table of a load run for the marked data of its players (see
-[Player and PII](#player-and-pii)). A bet ends in its payout: `settlement-service`
-settles the accepted bets of a market by every version of its result, and
-`wallet-service` moves only the difference to what a bet has paid, so a corrected result
-and a late event change neither the status nor the money (see [Settlement](#settlement)).
-A client sees the line and its own events over WebSocket from `realtime`, which the core
-neither calls nor waits for. A bet goes from a REST request to a posting in the ledger:
-`bff` takes the request with a token of Keycloak, checks the role and the limit of the
-player and calls `wallet-service` over gRPC in one trace. `feed-simulator` publishes a
-reproducible feed of odds and results, `line-service` turns it into the line in memory,
-writes it to `line.odds` and keeps a catalog of the matches in Redis, which BFF serves,
-and `wallet-service` takes a bet against its copy of that line: it checks the bet against its copies of the line
-and of the player, and writes the idempotency key, the bet, the hold of its stake and the
-events `BetAccepted` and `BalanceChanged` in one transaction; Kafka starts after the
-answer. What works:
+Stages 1–11 are done, stage 12 is in progress, and stage 13 is next (see
+[Stages](#stages)).
+
+## Architecture
+
+Pocketbook is seven Go services in one module, a web layer in `web/` and shared blocks in
+`pkg/`. `bff`, `wallet`, `settlement`, `line`, `player` and `feed-simulator` form the
+core. `realtime` is the outer contour: the core neither calls it nor waits for it. The
+services share one PostgreSQL instance, and each has its own schema and role.
+
+The guarantees come from six mechanisms that work only together: a double-entry ledger,
+a transactional outbox, idempotency keys with a consumer inbox, bet status as a
+projection of latches, Kafka as the log, and observability with PII isolation.
+
+### Services and flows
+
+```mermaid
+flowchart TB
+    browser(["Browser"])
+
+    subgraph web["Web layer"]
+        proxy["web-proxy<br/>one origin per brand"]
+        site["Site server<br/>React SSR"]
+        backoffice["Back-office<br/>React SPA"]
+    end
+
+    subgraph core["Core"]
+        feed["feed-simulator"]
+        line["line-service"]
+        bff["BFF<br/>REST, cookies, RBAC"]
+        player["player-service<br/>personal data"]
+        wallet["wallet-service<br/>bets and ledger"]
+        settlement["settlement-service"]
+    end
+
+    subgraph outer["Outer contour"]
+        realtime["realtime-service<br/>WebSocket"]
+    end
+
+    subgraph infra["Infrastructure"]
+        keycloak["Keycloak"]
+        redis[("Redis")]
+        pgbouncer["PgBouncer<br/>transaction mode"]
+        postgres[("PostgreSQL<br/>schema per service")]
+    end
+
+    browser -->|"pages, /api, /ws"| proxy
+    proxy -->|"pages"| site
+    proxy -->|"static files"| backoffice
+    proxy -->|"/api: REST + cookies"| bff
+    site -->|"REST, open routes"| bff
+    proxy -->|"/ws: WebSocket + ticket"| realtime
+
+    bff -->|"gRPC Register, Erase, ..."| player
+    bff -->|"gRPC PlaceBet, VoidBet, ..."| wallet
+    bff -->|"keys, sign-in, logins"| keycloak
+    bff -->|"catalog, rate limits"| redis
+
+    player --> pgbouncer
+    wallet --> pgbouncer
+    settlement --> pgbouncer
+    pgbouncer --> postgres
+
+    feed -.->|"feed.odds, feed.results, feed.events"| line
+    feed -.->|"feed.results"| settlement
+    line -->|"catalog"| redis
+    line -.->|"line.odds"| wallet
+    line -.->|"line.odds"| realtime
+    player -.->|"player.events"| wallet
+    wallet -.->|"bet.events"| settlement
+    settlement -.->|"settlement.events"| wallet
+    wallet -.->|"bet.events, wallet.events"| realtime
+```
+
+Solid arrows are requests: HTTP, gRPC and connections to the stores. Dotted arrows are
+Kafka topics, from the service that writes a topic to the services that read it.
+
+- **BFF is the only door for requests.** web-proxy gives each brand and the back-office
+  one origin: `/api/` goes to BFF, `/ws` to realtime-service, pages to the site server,
+  and the back-office is static files. realtime-service only pushes events and takes
+  subscription commands; every action goes to BFF. BFF checks the token, the role and
+  the player's rate limit. It holds no business rule, no balance cache and no Kafka
+  client. The browser keeps its tokens in HttpOnly cookies that BFF sets. The site server
+  holds no token and calls only BFF's open routes.
+- **A bet is one transaction.** BFF calls `PlaceBet` on wallet-service over gRPC, in the
+  same trace as the REST request. wallet-service checks the bet against its in-memory
+  line copy and its player projection. Then it writes the idempotency key, the bet, the
+  stake's hold and the events `BetAccepted` and `BalanceChanged` in one transaction.
+  Kafka starts after the answer: the outbox relay sends the events.
+- **Domain services never call each other.** gRPC comes only from BFF; everything else
+  travels as Kafka events, and each reader keeps the projection it needs.
+- **The line.** feed-simulator publishes a reproducible feed: odds, results and match
+  descriptions. line-service keeps the line in memory, writes every change to
+  `line.odds`, and syncs the catalog to Redis, where BFF reads it.
+- **Settlement.** settlement-service reads results from `feed.results` and accepted bets
+  from `bet.events`, and writes `BetSettled` to `settlement.events`. wallet-service moves
+  only the difference to what a bet has already paid, so a corrected result or a late
+  event changes neither the status nor the money.
+- **Personal data stays in player-service**, each field sealed with the player's own
+  key. `PlayerUpdated` carries none of it. An erasure destroys the key; the bets and the
+  ledger keep the player by its id. Keycloak holds only a login named by the
+  `player_id`.
+- **realtime-service** pushes the line and a player's own bet and balance events over
+  WebSocket. A client enters with a ticket that BFF signs and realtime-service checks with
+  the key they share (`pkg/ticket`). It has no database, no Redis and no gRPC.
+- **Stores.** wallet-service, settlement-service and player-service reach PostgreSQL
+  through PgBouncer in transaction mode. Every role has its own connection limits on
+  every layer, and the migrations go to PostgreSQL directly. A service queries only its
+  own schemas: `wallet` and `bet`, `settlement`, `player`. One Redis serves BFF and
+  line-service, each as its own ACL user. BFF checks a token by Keycloak's keys held in
+  memory, without a call to Keycloak.
+
+### Layers inside a service
+
+A service has the layers it needs and no more (ADR-100025). Its root package,
+`internal/<service>`, holds the configuration and assembles the parts;
+`cmd/<service>/main.go` is one call to `svc.Main`.
+
+```mermaid
+flowchart TB
+    main["cmd/#lt;service#gt;<br/>main calls svc.Main"]
+
+    subgraph service["internal/#lt;service#gt;"]
+        root["Root<br/>config, wiring, Run"]
+        transport["Transport<br/>grpcapi, httpapi,<br/>wsapi, events"]
+        app["Scenarios<br/>app, or hub<br/>in realtime"]
+        store["Store and adapters<br/>sqlc queries,<br/>Redis, Keycloak"]
+        domain["Domain<br/>types and rules"]
+    end
+
+    pkg["pkg/<br/>shared blocks"]
+    clients(["pgx, franz-go,<br/>grpc, net/http,<br/>go-redis"])
+    database(["pgx, store,<br/>sqlc packages"])
+
+    main --> root
+    root --> transport
+    transport --> app
+    transport --> domain
+    app --> store
+    app --> domain
+    store --> domain
+    service -->|"any layer"| pkg
+
+    domain --x|"domain-no-clients"| clients
+    transport --x|"transport-no-database"| database
+```
+
+An arrow is an import; the root also imports every layer it wires, and the diagram
+leaves those arrows out. Every arrow exists in the code, so an import against one closes
+a cycle, and Go refuses to compile it. Two imports compile and still break a layer;
+depguard rejects them in `make lint` (crossed arrows). `domain-no-clients` keeps pgx,
+franz-go, grpc, net/http and go-redis out of a domain package. `transport-no-database`
+keeps pgx and the store's queries out of the transport: it reaches the database only
+through a scenario. Each rule has a fixture in `testdata/boundaries` that it must
+reject. A third rule, `pkg-no-internal`, keeps `pkg/` from importing a service.
+
+| Service | Transport | Scenarios | Domain | Store and adapters |
+| --- | --- | --- | --- | --- |
+| wallet-service | `grpcapi`, `events` | `app` | `betting` | `store`; `ledger`, the money module |
+| player-service | `grpcapi` | `app` | `profile` | `store` |
+| settlement-service | `events` | `app` | `settle` | `store` |
+| line-service | `events` | `app` | `line` | `catalog`, in Redis |
+| realtime-service | `wsapi`, `events` | `hub` | `line`, `personal` | none: no database |
+| feed-simulator | none | none: the root runs the publisher | `scenario` | none |
+| BFF | `httpapi` | none | `access` | `realm` (Keycloak), `catalog`, `ratelimit` and `redisclient` (Redis), `grpcclient` |
+
+A package appears where there is something to separate. BFF is transport by nature: its
+handlers call the adapters directly. `internal/wallet/ledger` is the money module: its
+rules and its own SQL run in the caller's transaction, and it imports neither `betting`
+nor `store` (`ledger-no-betting`). The hot path stays one transaction (ADR-100012): a
+function is split into steps, the transaction is not.
+
+### Shared blocks in `pkg/`
+
+A mechanism or a piece of process plumbing is written once, here. Services keep their
+configuration, their projections, the fate of a message they cannot read and their
+domain rules (MEC-PACKAGES).
+
+| Block | Contract | Used by |
+| --- | --- | --- |
+| `pkg/svc` | `Main` reads the config from the environment, validates it, traps SIGINT and SIGTERM and returns the exit code. `Serve` serves `/healthz` and `/metrics`, runs the servers and the background, and stops them in one order: requests, background, resources, telemetry. | All seven services. realtime-service takes `Main`, `Listen` and `AdminHandler` and runs its staged stop itself. |
+| `pkg/pgpool` | A PostgreSQL pool with an explicit limit, one ping at the start, a close that a hung database cannot hold up, and the `db_pool_*` metrics. A connection string never reaches an error. | wallet-service, settlement-service, player-service, `load/soak`. Denied to BFF and realtime-service. |
+| `pkg/grpcx` | A gRPC server whose interceptor gives every call its server span, a default deadline, one log line and panic recovery. Health answers `NOT_SERVING` until the service is ready and from the start of its stop. `Refusal` and `Reason` carry a refusal's reason in `ErrorInfo`. | wallet-service and player-service; BFF reads `Reason`. Denied to settlement-service and realtime-service. |
+| `pkg/kafkax` | `Producer` sends a batch in order within the caller's deadline. `Consumer` hands events to typed handlers on workers that keep each key's order, with a bounded queue in front of every worker, retries in place and dead-letter topics. `Reader` reads topics in a group of its own without commits, from the start or from the ends. `Turns` lets at most n pieces of work use the database at once; the rest wait for a turn, not for a pool connection. | Producer: the five services that write events. Consumer: wallet-service, settlement-service, line-service. Reader: wallet-service, line-service, realtime-service. Turns: wallet-service, settlement-service, player-service. `bin/dlq` lists and replays dead letters. |
+| `pkg/obs` | JSON logs that carry the trace and mask personal data, Prometheus metrics, OpenTelemetry traces, and a watchdog for work that hangs. `Watchdog.Every` runs a ticker loop with a deadline per pass. `obstest` checks a service's metric names against its list. | All seven services. `Watchdog.Every`: wallet-service, line-service, BFF, feed-simulator. |
+| `pkg/outbox` | `Add` writes an event into `outbox_events` in the caller's transaction: the two commit together or not at all. A `Relay` sends pending events to Kafka in order under a lease and marks only what Kafka confirmed. Owns its tables and migrations; `outboxtest` is its contract as tests. | wallet-service, settlement-service, player-service |
+| `pkg/inbox` | `Record`, a handler's first statement, puts the `event_id` into `inbox` in the handler's transaction; the primary key lets each event in once per consumer. Owns its table; `inboxtest` is its contract as tests. | wallet-service, settlement-service |
+| `pkg/idem` | An API's idempotency keys in `idempotency_keys`: the key, its request hash and the stored answer, written in the request's transaction. A busy key waits at most `Wait`, then `ErrBusy`; the same key with another request is `ErrKeyReused`; `Cleanup` deletes expired keys in batches. Owns its table; `idemtest` is its contract as tests. | wallet-service |
+| `pkg/latch` | A status as a projection of latches: `Status` takes the first set latch by priority, `Transition` sets one with a conditional `UPDATE` that changes no row when the latch, or one that forbids it, is set. | wallet-service, for the bet status |
+| `pkg/pgcheck` | The start check of a package with tables: they lie in the role's schema, and that is not `public`. | `pkg/outbox`, `pkg/inbox`, `pkg/idem` |
+| `pkg/pagetoken` | A page cursor as an opaque string, by time and id or by id alone. A string it did not make is `ErrToken`. | wallet-service, player-service |
+| `pkg/money` | `Amount`, the exact decimal every sum of money goes through. It is never built from a float nor turned into one; `MulTrunc` is the one function that drops digits. | wallet-service, settlement-service, line-service, realtime-service, player-service, `load/soak` |
+| `pkg/pii` | Keys derived from two secrets, a data key per player wrapped by the master key, fields sealed with AES-256-GCM, the email's blind index, `String`, which prints `***`, and `ReplaceAttr`, which masks personal attributes in logs. | player-service; BFF holds request bodies as `pii.String`; `pkg/obs` masks with it |
+| `pkg/ticket` | The realtime-service ticket `v1.<payload>.<signature>`: player, brand, 30 s of life, HMAC-SHA256 under a shared key. A ticket without a player is a brand guest's. | BFF signs, realtime-service checks |
+| `pkg/standtest` | PostgreSQL behind PgBouncer, Kafka and Redis in containers, with the stand's images and settings; a database and topics per test; `NewPool` and `Eventually`; static checks of the stand's limits. | Tests only |
+
+### Decisions and the code style
+
+The rules behind the diagrams are MEC-ARCH-RULES,
+[`docs/spec/architecture/rules.md`](docs/spec/architecture/rules.md), in Russian. Each
+fixed decision has an ADR in [`docs/adr`](docs/adr). The ones that shape the
+architecture:
+
+- [ADR-100025](docs/adr/ADR-100025-code-structure-service-layers-process-plumbing-in-pkg.md):
+  layers inside a service, process plumbing in `pkg/`.
+- [ADR-001](docs/adr/ADR-001-stability-soak-policy.md): stability first; soak runs, a
+  robust memory slope and loop watchdogs.
+- [ADR-100001](docs/adr/ADR-100001-shared-code-one-go-module.md): one Go module,
+  mechanisms in `pkg/`, import boundaries held by the linter.
+- [ADR-100009](docs/adr/ADR-100009-service-communication-kafka-events-only.md): services
+  talk only through Kafka events.
+- [ADR-100012](docs/adr/ADR-100012-hot-path-one-service-one-transaction.md): one service
+  accepts a bet in one transaction.
+- [ADR-100008](docs/adr/ADR-100008-event-delivery-outbox-inbox-own-relay.md): a
+  transactional outbox and inbox, with a relay of our own.
+- [ADR-100005](docs/adr/ADR-100005-typed-contracts-protobuf-buf.md): typed contracts in
+  Protobuf, checked by buf; fields are only added.
+- [ADR-100006](docs/adr/ADR-100006-money-numeric-double-entry.md): money in
+  `numeric(36,18)`, double entry, entries only added.
+- [ADR-100013](docs/adr/ADR-100013-bet-status-latches-status-column-projection.md): bet
+  status as a projection of latches.
+- [ADR-100007](docs/adr/ADR-100007-data-one-postgresql-schema-role-per-service.md) and
+  [ADR-100010](docs/adr/ADR-100010-data-pgbouncer-transaction-mode-limits-per-role.md):
+  one PostgreSQL with a schema and a role per service; PgBouncer in transaction mode,
+  with limits per role on every layer.
+- [ADR-100016](docs/adr/ADR-100016-bff-rest-keycloak-jwt-roles-grpc-redis.md): BFF takes
+  REST and calls gRPC, checks Keycloak tokens in memory, and uses the shared Redis.
+- [ADR-100017](docs/adr/ADR-100017-realtime-websocket-outer-contour-bff-ticket.md):
+  realtime-service outside the core, entered by a BFF ticket.
+- [ADR-100014](docs/adr/ADR-100014-line-in-memory-catalog-shared-redis.md): the line in
+  memory, restored from `line.odds`; the catalog in Redis.
+- [ADR-100019](docs/adr/ADR-100019-settlement-signed-difference-debt-retry-in-place.md):
+  a new result version moves the signed difference.
+- [ADR-100020](docs/adr/ADR-100020-pii-encryption-in-application-crypto-shredding-blind-index.md):
+  PII encrypted in the application, erased by crypto-shredding.
+- [ADR-100021](docs/adr/ADR-100021-web-layer-react-router-one-origin-cookies-from-bff.md):
+  the web layer, one origin per brand, sign-in in cookies that BFF sets.
+- [ADR-100003](docs/adr/ADR-100003-observability-first-collector-sampling.md): logs,
+  metrics and traces from the first service.
+
+The code style is the practice PRA-ENG-CODE-STYLE,
+[`docs/spec/practices/engineering/code-style.md`](docs/spec/practices/engineering/code-style.md),
+in Russian. A doc comment opens with a summary, a comment gives a reason, the code names
+no task or review, and a test is named `TestX` or `TestX_condition`. `make style`, the
+first step of `make lint`, checks what a machine can: complexity and length thresholds,
+clones across packages, comments, test names and file length, each with a fixture.
+`STYLE_EXCEPTIONS` in the `Makefile` lists the directories not yet brought to the style.
+The list only shrinks; `load/soak` is the last entry.
+
+### Stages
+
+The plan is thirteen stages in [`docs/features`](docs/features), in Russian, each with
+its acceptance criteria. Stage 13 keeps its old file name,
+`stage-11-stand-and-proof.md`: two stages were put before it.
+
+| Stage | Result | Status |
+| --- | --- | --- |
+| 1. Skeleton and observability | Local stand in one command; an empty service with health, metrics and traces; CI | Done |
+| 2. Contracts | gRPC and Kafka event contracts in `proto/`; a breaking change fails CI | Done |
+| 3. Ledger | Double-entry ledger with property and concurrency tests | Done |
+| 4. Shared packages | Outbox, inbox and the Kafka consumer with per-key order | Done |
+| 5. Bet placement | A bet, its hold and its events in one transaction | Done |
+| 6. Feed and line | Feed simulator and line-service | Done |
+| 7. BFF | REST, Keycloak JWT and roles; a bet travels from REST to a ledger entry | Done |
+| 8. Realtime | WebSocket push of odds and personal events | Done |
+| 9. Settlement | Settlement in batches, resettlement by signed differences | Done |
+| 10. Player and PII | Field encryption, blind index, crypto-shredding, a canary test | Done |
+| 11. Site and back-office | The brands' site with SSR and the back-office, through BFF only, sign-in in cookies | Done |
+| 12. Backend structure | Layers inside every service, process plumbing in `pkg/`, the code style checked in `make lint` | In progress: parts 12a–12f bring the rules, the shared blocks and the layers; part 12g splits the soak program |
+| 13. Stand and proof | Full stand in kind through Terraform, dashboards, alerts, load report, failure scenarios | Next |
+
+## What works
 
 - a local stand in one command: PostgreSQL with the schemas, the roles and the tables of
   `wallet-service`, `settlement-service` and `player-service`, PgBouncer in transaction
@@ -30,54 +282,56 @@ answer. What works:
   the eight topics of the services and the dead-letter topics of their consumers, Redis
   with a user and a pool of its own for every program, Keycloak with the realm
   `pocketbook` and the observability stack;
-- player-service, `internal/player/{profile,app,store,grpcapi}`: registration, the
-  profile, the daily limit, the stub of KYC and the erasure over gRPC from BFF, the fields
-  sealed by `pkg/pii` with AES-256-GCM and a data key per player, the blind index of the
-  email, the journal of every read, and `PlayerUpdated` without personal data through its
-  outbox to `player.events`; BFF serves it as `/me`, signs a player up and in by its
-  email, and keeps in Keycloak only an opaque login of its `player_id`, which it removes
-  with the player (see [Player and PII](#player-and-pii));
-- settlement-service, `internal/settlement/{settle,app,store,events}`: the results of the
-  feed with their versions, the projection of the accepted bets from `bet.events`, a job
-  per version that settles the bets of a market a page at a time, `BetSettled` through the
-  outbox, a late bet settled on arrival; `bin/dlq` lists a dead-letter topic and sends its
-  messages back (see [Settlement](#settlement));
-- BFF, `internal/bff/{access,httpapi,realm,catalog,ratelimit,redisclient,grpcclient}`:
-  the REST API of the stage, tokens of Keycloak checked by keys held in memory, the table
-  of the rights of the four roles, a limit of requests per player in Redis, the catalog
-  from Redis, the calls of `wallet-service` and the tickets of realtime-service in
-  `pkg/ticket` (see [BFF](#bff));
-- realtime-service, `internal/realtime/{line,personal,hub,wsapi,events}`: a WebSocket
-  entered with a ticket of BFF, three commands, snapshots and deltas of the line with a
-  `seq` per topic, a bounded queue per client in which a new delta of a selection replaces
-  the waiting one, a slow client closed with 1013, the personal events of `bet.events` and
-  `wallet.events` for their player and brand only, and a stop that closes every client
-  with 1001; no database, no Redis, no gRPC (see [Realtime](#realtime));
+- the web layer, `web/`: the brands' site with SSR and the back-office behind
+  `web-proxy`, sign-in in cookies that BFF sets; `make demo` runs it for a person and
+  `make e2e` tests it in Chromium (see [Try it by hand](#try-it-by-hand));
+- player-service: registration, the profile, the daily limit, the stub of KYC and the
+  erasure over gRPC from BFF, the fields sealed by `pkg/pii` with AES-256-GCM and a data
+  key per player, the blind index of the email, the journal of every read, and
+  `PlayerUpdated` without personal data through its outbox to `player.events`; BFF serves
+  it as `/me`, signs a player up and in by its email, and keeps in Keycloak only an opaque
+  login of its `player_id`, which it removes with the player (see
+  [Player and PII](#player-and-pii));
+- settlement-service: the results of the feed with their versions, the projection of the
+  accepted bets from `bet.events`, a job per version that settles the bets of a market a
+  page at a time, `BetSettled` through the outbox, a late bet settled on arrival;
+  `bin/dlq` lists a dead-letter topic and sends its messages back (see
+  [Settlement](#settlement));
+- BFF: the REST API, tokens of Keycloak checked by keys held in memory, the rights of five
+  roles, root among them, a limit of requests per player in Redis, the catalog from
+  Redis, its calls to `wallet-service` and `player-service`, and the tickets of
+  realtime-service in `pkg/ticket` (see [BFF](#bff));
+- realtime-service: a WebSocket entered with a ticket of BFF, three commands, snapshots
+  and deltas of the line with a `seq` per topic, a bounded queue per client in which a new
+  delta of a selection replaces the waiting one, a slow client closed with 1013, the
+  personal events of `bet.events` and `wallet.events` for their player and brand only,
+  and a stop that closes every client with 1001; no database, no Redis, no gRPC (see
+  [Realtime](#realtime));
 - the ledger, `internal/wallet/ledger`: double-entry accounts in `numeric(36,18)`, seven
   operations, each idempotent by its key, a balance per player and currency, and the
   money type `pkg/money` that has no float in it;
-- the bets, `internal/wallet/{betting,app,store,grpcapi,events}`: the gRPC API `PlaceBet`, `GetBet`, `ListBets`,
-  `VoidBet`, `GetBalance` and `Deposit`, the rules of a bet with their six refusals, the
-  copy of the line in memory read from `line.odds`, the projection of the players in
-  `bet.player_projection` read from `player.events`, and the settlements of
-  `settlement.events` applied under the lock of the row of a bet (see [Bets](#bets));
-- the shared packages: `pkg/outbox` writes an event in the transaction of the change it
-  tells of and a relay carries it to Kafka, `pkg/kafkax` is the producer and a consumer
-  that keeps the order of a key over several workers, `pkg/inbox` keeps a consumer from
-  processing an event twice, `pkg/idem` keeps the idempotency keys of an API, `pkg/latch`
-  keeps a status as a projection of its latches. `wallet-service` runs the relay and the
-  consumer of `player.events` itself, on a pool of connections of its own, and the
-  consumer of `settlement.events` on another;
+- the bets in wallet-service: the gRPC API `PlaceBet`, `GetBet`, `ListBets`, `VoidBet`,
+  `GetBalance` and `Deposit`, with the calls behind the site and the back-office; the
+  rules of a bet with their six refusals, the copy of the line in memory read from
+  `line.odds`, the projection of the players in `bet.player_projection` read from
+  `player.events`, and the settlements of `settlement.events` applied under the lock of
+  the row of a bet (see [Bets](#bets));
+- the shared blocks of `pkg/`, written once (see
+  [Shared blocks in `pkg/`](#shared-blocks-in-pkg)): the outbox, the inbox, the
+  idempotency keys, the latches, the Kafka producer, consumer and reader, and the start,
+  stop, pools and gRPC server of every service. `wallet-service` runs the relay and the
+  consumer of `player.events` on a pool of connections of its own, and the consumer of
+  `settlement.events` on another;
 - the service checks the invariants of the ledger in the background and publishes what
   it finds as metrics, next to `/healthz`, `/metrics`, a trace for every HTTP request and
   JSON logs that carry the trace identifiers; a watchdog reports a loop that hangs;
-- the line, `internal/feedsim/scenario` and `internal/line/{line,app,catalog,events}`: a
-  feed simulator whose scenario is a function of its seed, and line-service, which applies
-  an update only over an older version of the feed, puts the margin on the odds, decides
-  the status of a market itself, forgets a closed market with tombstones, reads the line
-  back from `line.odds` at every start and keeps the catalog in Redis (see [Line](#line));
+- the line: a feed simulator whose scenario is a function of its seed, and line-service,
+  which applies an update only over an older version of the feed, puts the margin on the
+  odds, decides the status of a market itself, forgets a closed market with tombstones,
+  reads the line back from `line.odds` at every start and keeps the catalog in Redis (see
+  [Line](#line));
 - the contracts the services talk through, in `proto/`: the gRPC API of
-  `wallet-service` and `player-service` and the nine Kafka events, with the Go code
+  `wallet-service` and `player-service` and the ten Kafka events, with the Go code
   generated from them and a check that rejects a breaking change;
 - a smoke and a soak load profile that run the chain feed-simulator, line-service,
   wallet-service, BFF and realtime-service and place bets through BFF with the tokens of
@@ -91,6 +345,8 @@ answer. What works:
   fails when a recorded budget is exceeded, a key gets two answers, an event or an update
   of the feed is lost, BFF never answers 401, 403 or 429 where it must, or a probe of
   realtime-service never gets its 1013 or its 1008;
+- the code style held by `make style`, the first step of `make lint`, and the layers of
+  every service held by depguard (see [Layers inside a service](#layers-inside-a-service));
 - a kind cluster created through Terraform, the first layer of the full stand;
 - CI that runs all of the above on every pull request.
 
@@ -235,14 +491,16 @@ goes to PostgreSQL directly. The load harness has `WALLET_LOAD_POSTGRES_DSN`, to
 of its own, `wallet_load`: it runs under the role of the service, and must not take the
 connections of the service either. The role `settlement` has two:
 `SETTLEMENT_POSTGRES_DSN`, to its alias `settlement`, and
-`SETTLEMENT_POSTGRES_MIGRATE_DSN`, to PostgreSQL directly.
+`SETTLEMENT_POSTGRES_MIGRATE_DSN`, to PostgreSQL directly. The role `player` has two as
+well: `PLAYER_POSTGRES_DSN`, to its alias `player`, and `PLAYER_POSTGRES_MIGRATE_DSN`,
+to PostgreSQL directly.
 
 Every role has limits of its own on every layer, written out and not left to a default,
 so that no service can take the connections of another, and every client of a role has
 its own within those of the role. There is no reserve pool: a limit is the most a client
 gets. Every alias belongs to one user: `deploy/compose/pgbouncer/pg_hba.conf` lets the
-user `wallet` in to its four aliases, the user `settlement` in to its one and the account
-of the console in to the console, and refuses anyone else, so the limits of an alias are
+user `wallet` in to its four aliases, the users `settlement` and `player` in to one each
+and the account of the console in to the console, and refuses anyone else, so the limits of an alias are
 those of one user. The aliases of a user fit into the limits of the user, and the users
 into `max_client_conn` of PgBouncer. For the role `wallet`:
 
@@ -266,6 +524,11 @@ For the role `settlement`:
 | Alias `settlement` in PgBouncer | `deploy/compose/pgbouncer/pgbouncer.ini` | 40 clients (4 replicas of 10), 10 server connections |
 | User `settlement` in PgBouncer | same | 40 clients, 10 server connections |
 | Role `settlement` in PostgreSQL | `deploy/compose/postgres/init.sh` | `CONNECTION LIMIT 12`: the 10 of PgBouncer and 2 for the migrations |
+
+For the role `player`:
+
+| Layer | Where | Limit |
+| --- | --- | --- |
 | Pool of player-service | `PLAYER_POSTGRES_POOL_MAX_CONNS` | 5 connections a replica, `MinConns` 0: 2 calls at once (`PLAYER_MAX_IN_FLIGHT`, a turn each, the calls above wait for a turn within their deadline and not in the pool), the relay and the cleanup of the outbox, and 1 for a scrape of `/metrics`. The service refuses to start when the calls and the 3 do not fit |
 | Alias `player` in PgBouncer | `deploy/compose/pgbouncer/pgbouncer.ini` | 20 clients (4 replicas of 5), 5 server connections |
 | User `player` in PgBouncer | same | 20 clients, 5 server connections |
@@ -392,7 +655,7 @@ built by Terraform in three layers. Stage 1 has the beginning of the first layer
 | `infra/envs/local/01-platform/` | The layer `make infra-up` applies: it calls the module and pins Terraform and the provider. |
 
 The operators, Kafka, PostgreSQL, the observability stack and the services join in
-stage 11.
+stage 13.
 
 ```bash
 make infra-up
@@ -723,14 +986,12 @@ To move to another version:
 ## Contracts
 
 What the services say to each other is written down as Protobuf files in `proto/` and
-checked by buf: the gRPC API the BFF will call and the events that will travel through
-Kafka. Stage 2 has the contracts only: nothing implements a method or publishes an event
-yet.
+checked by buf: the gRPC API BFF calls and the events that travel through Kafka.
 
 | File in `proto/pocketbook/` | What it holds |
 | --- | --- |
-| `wallet/v1/wallet_service.proto` | `WalletService`: `PlaceBet`, `GetBet`, `ListBets`, `VoidBet`, `GetBalance`, `Deposit`. |
-| `player/v1/player_service.proto` | `PlayerService`: `Register`, `GetProfile`, `SetLimits`, `SubmitKyc`, `Erase`. |
+| `wallet/v1/wallet_service.proto` | `WalletService`: `PlaceBet`, `GetBet`, `ListBets`, `VoidBet`, `GetBalance`, `Deposit`, `SettleBetManually`, `ListEntries`, `GetBrand`, `UpdateBrand`, `GetPublicBrand`, `ListBrands`. |
+| `player/v1/player_service.proto` | `PlayerService`: `Register`, `RecordLogin`, `FinishRegistration`, `FindPlayer`, `ListPlayers`, `GetProfile`, `SetLimits`, `SubmitKyc`, `Erase`. |
 | `events.proto` in `feed/v1/`, `line/v1/`, `player/v1/`, `bet/v1/`, `wallet/v1/` and `settlement/v1/` | The events of the table below: every top-level message of these files is an event. In `line/v1/` and `wallet/v1/` the file also declares the enum its event uses. |
 | `common/v1/envelope.proto` | `Envelope`, the first field of every event. |
 | `common/v1/outcome.proto`, `common/v1/event_state.proto`, `bet/v1/bet.proto`, `player/v1/player.proto` | What methods and events share: the outcome, the state of a match, the bet, the profile and the limits of a player. |
@@ -785,23 +1046,26 @@ installs into `./bin` like every other tool.
   works on a fresh clone, without a database. It empties `gen/` and writes it again, so
   the code there is always what the contracts say now. A contract that does not compile
   stops it with the error of buf, and `gen/` stays as it was.
-- The same step generates the Go code of the SQL queries of wallet-service. sqlc reads
+- The same step generates the Go code of the SQL queries. sqlc reads
   `internal/wallet/sqlc.yaml`, checks every query in `internal/wallet/ledger/queries.sql`
-  against the tables the migrations create, and writes the package
-  `internal/wallet/ledger/ledgerdb`, which git ignores like `gen/`. A query that names a
-  column or a table the migrations do not create stops the step. The configuration is one
-  file per service, and sqlc knows only the tables listed in it: a query into the schema
-  of another service does not compile.
-- The two shared packages that own tables get the code of their queries the same way,
-  each from a configuration of its own: `pkg/outbox/sqlc.yaml` gives `pkg/outbox/outboxdb`
-  and `pkg/inbox/sqlc.yaml` gives `pkg/inbox/inboxdb`. Both are ignored by git.
-- `internal/wallet/sqlc_schema.sql` is one line, `CREATE SCHEMA wallet;`, read by sqlc
-  only. The migrations create no schema (the stand does), and sqlc has to be told the
-  schema exists.
+  and `internal/wallet/store/queries.sql` against the tables the migrations create, and
+  writes the packages `internal/wallet/ledger/ledgerdb` and
+  `internal/wallet/store/betdb`, which git ignores like `gen/`. settlement-service and
+  player-service do the same into `store/settlementdb` and `store/playerdb`. A query that
+  names a column or a table the migrations do not create stops the step. The
+  configuration is one file per service, and sqlc knows only the tables listed in it: a
+  query into the schema of another service does not compile.
+- The three shared packages that own tables get the code of their queries the same way,
+  each from a configuration of its own: `pkg/outbox/sqlc.yaml` gives `pkg/outbox/outboxdb`,
+  `pkg/inbox/sqlc.yaml` gives `pkg/inbox/inboxdb` and `pkg/idem/sqlc.yaml` gives
+  `pkg/idem/idemdb`. All are ignored by git.
+- `internal/<service>/sqlc_schema.sql` creates the schemas of a service, `wallet` and
+  `bet` for wallet-service, and is read by sqlc only. The migrations create no schema
+  (the stand does), and sqlc has to be told the schema exists.
 - Go and an editor generate nothing. On a fresh clone `go run ./cmd/wallet`,
   `go build ./...`, `go vet ./...`, a plain `go test ./...` and the editor stop at the
-  packages that import generated code: the service and the ledger, `pkg/outbox` and
-  `pkg/inbox`, the load harness, and
+  packages that import generated code: the services, `pkg/outbox`, `pkg/inbox` and
+  `pkg/idem`, the load harness, and
   `proto`, the tests of the contracts. Go reports `no required module provides package
   github.com/MoloF/pocketbook/internal/wallet/ledger/ledgerdb`, or the same for
   `.../gen/pocketbook/bet/v1` at the import in `proto/contracts_test.go`, and advises
@@ -812,12 +1076,9 @@ installs into `./bin` like every other tool.
   with `make: *** [proto] Error 1` and exit code 2, because it has nothing to compare the
   contracts with: the generation succeeded, the check did not run.
   `git fetch origin main:main` creates the branch.
-- Run `go mod tidy` only while `gen/` and the three packages of query code are there.
-  The tests of the contracts, the ledger and the shared packages import the generated
-  packages, and without them the command fails. The generated gRPC code is also
-  what makes `google.golang.org/grpc` a direct dependency in `go.mod`: no other file
-  imports it yet. The module was in `go.mod` before the contracts, as an indirect
-  dependency that the OTLP trace exporter requires.
+- Run `go mod tidy` only while `gen/` and the packages of query code are there. The
+  services, their tests and the tests of the contracts import the generated packages,
+  and without them the command fails.
 
 ### Changing a contract
 
@@ -953,7 +1214,7 @@ violations": it changes neither metric and writes one line of the level `ERROR`,
 check failed` or `ledger check ran out of time`. The first metric alone could not tell a
 sound ledger from a check that does not run, which is what the second one is for: it
 stops growing. A check that finds violations writes `ledger invariants are broken` with
-the three counts. There is no alert on either metric yet; the alerts come in stage 11.
+the three counts. There is no alert on either metric yet; the alerts come in stage 13.
 
 A check that is still running 5 s after its timeout is reported by the watchdog of the
 service: see [Shared packages](#shared-packages).
@@ -1498,10 +1759,9 @@ core neither calls it nor waits for it, and a bet is taken while it is down (see
 [When realtime-service is down](#when-realtime-service-is-down)). It has no database, no
 Redis and no gRPC, and writes nowhere; the linter holds it (`realtime-own-internal-only`
 and `realtime-no-redis-postgres-grpc` in `.golangci.yml`, with a fixture in
-`testdata/boundaries/internal/realtime`). Its layers are the other services':
-`internal/realtime` wires and runs it, `line` and `personal` are the domain, `hub` the
-scenarios, one hub per instance under its lock, and `wsapi` and `events` the transport.
-It has no database, so no `store`.
+`testdata/boundaries/internal/realtime`). Its packages are in
+[Layers inside a service](#layers-inside-a-service); its scenarios are one hub per
+instance, under the hub's lock.
 
 **Address.** `GET ws://127.0.0.1:8086/ws?ticket=<ticket>`, and `/healthz` and `/metrics`
 apart on `127.0.0.1:8087`. A client takes its ticket from BFF, `POST /realtime/ticket`,
@@ -1738,9 +1998,8 @@ player by its random `player_id`. It serves `PlayerService` to BFF and writes
 `PlayerUpdated`, without personal data, through its outbox to `player.events`, where
 wallet-service keeps its projection. It reads no topic and calls nobody; no Redis and no
 part of another service (`player-own-internal-only` and `player-no-redis` in
-`.golangci.yml`, with a fixture in `testdata/boundaries`). Its layers are wallet-service's:
-`internal/player` wires and runs it, `profile` is the domain, `app` the scenarios,
-`store` the queries and `grpcapi` the transport.
+`.golangci.yml`, with a fixture in `testdata/boundaries`). Its packages are in
+[Layers inside a service](#layers-inside-a-service).
 
 | Table | What it keeps |
 | --- | --- |
@@ -1838,24 +2097,15 @@ and the tombstone whole and a new bet refused `PLAYER_BLOCKED`.
 
 ## Shared packages
 
-Three packages carry an event from the service that writes it to the service that
-processes it, and two more keep the answers of an API and the status of an entity.
-`wallet-service` runs a relay and the consumers of `player.events` and
-`settlement.events`, settlement-service a relay and the consumers of `feed.results`
-and `bet.events`. The inbox drops the repeats of `settlement.events` and `bet.events` in
-the transaction of their handlers. A result is recorded in the inbox too, but a repeat of
-it is not dropped: it carries on the job of its version, which the first delivery may have
-left unfinished.
-
-| Package | What it does |
-| --- | --- |
-| `pkg/outbox` | `Add` writes an event into the table `outbox_events` in the transaction of the change the event tells of: the two commit together or not at all. A `Relay` moves the events to Kafka. |
-| `pkg/kafkax` | The producer the relay sends with, and the consumer: a typed handler for every kind of event, workers that keep the order of a key, a bounded queue in front of every worker. |
-| `pkg/inbox` | `Record` is the first statement of a handler: the `event_id` goes into the table `inbox`, and the primary key of the table lets it in once. |
-| `pkg/idem` | The idempotency keys of an API, in the table `idempotency_keys`: the key with the hash of its request and, once it is answered, the answer, written in the transaction of the request. A key taken by another request waits for it at most `Wait`, then `ErrBusy`; the same key with another request is `ErrKeyReused`. `Cleanup` deletes the keys past their time in batches. |
-| `pkg/latch` | A status as a projection of latches: `Status` takes the first latch that is set by priority, `Transition` sets a latch with a conditional `UPDATE` that changes no row when the latch or one that forbids it is set. |
-| `pkg/obs` | The watchdog, next to the logs, metrics and traces of stage 1; the logger masks personal data by `pii.ReplaceAttr`. |
-| `pkg/pii` | The keys of player-service from its two secrets, data keys wrapped by the master key, fields sealed with AES-256-GCM, the blind index of an email, `String`, which prints `***`, and `ReplaceAttr` with the names of personal attributes. |
+The contract of every block is in [Shared blocks in `pkg/`](#shared-blocks-in-pkg).
+This section shows how the delivery packages keep theirs: three carry an event from the
+service that writes it to the service that processes it, and two more keep the answers
+of an API and the status of an entity. `wallet-service` runs a relay and the consumers of
+`player.events` and `settlement.events`, settlement-service a relay and the consumers of
+`feed.results` and `bet.events`. The inbox drops the repeats of `settlement.events` and
+`bet.events` in the transaction of their handlers. A result is recorded in the inbox too,
+but a repeat of it is not dropped: it carries on the job of its version, which the first
+delivery may have left unfinished.
 
 What they guarantee, and how:
 
@@ -1966,14 +2216,14 @@ variables, `WALLET_IDEMPOTENCY_WAIT` and `WALLET_IDEMPOTENCY_TTL`.
 | `load/healthz.budgets.json`, `load/soak/bets.go` | The bets of the load: 50 a second in the soak and 10 in the smoke, on 500 selections, by 100 players in USD, EUR and USDT. |
 | `deploy/compose/compose.yaml`, `pkg/standtest` | PostgreSQL with `fsync=off`, on the stand and in the tests. |
 
-### Not in this stage
+### Not built yet
 
 - A retry topic with a delayed second attempt: not built at all, it would break the
   order of a key (DEC-100135). The command that sends messages back from a dead-letter
   topic is `bin/dlq` (see [Settlement](#settlement)).
 - Shards of the relay: one relay sends for the whole table.
 - The cleanup of the inbox: nothing deletes its rows yet.
-- Kafka in the kind cluster: stage 11.
+- Kafka in the kind cluster: stage 13.
 
 One known limit of the consumer is written down in the package comment of `pkg/kafkax`: a
 message that is retried for ever, on a worker that gets no other message of its
@@ -2987,24 +3237,23 @@ judges such a file by its modification time and a checkout makes it new.
 | `internal/wallet/store/` | The bets' SQL in `queries.sql` and its rows turned into the domain's types. |
 | `internal/wallet/grpcapi/`, `internal/wallet/events/` | The transport: the gRPC API with the health service, the reader of `line.odds` and the consumers of `player.events` and `settlement.events`. |
 | `internal/wallet/ledger/` | The ledger: the seven operations, the balances, their SQL in `queries.sql`, the reconciliation. |
+| `internal/wallet/migrations/`, `internal/wallet/sqlc.yaml` | The migrations of the service, and how sqlc turns its queries into Go code. |
 | `cmd/player/`, `internal/player/` | player-service: its configuration, the pool, the relay of `player.events`, `/healthz` and `/metrics`, wired and run; its migrations and how sqlc turns its queries into Go code. |
 | `internal/player/profile/` | The domain of the players: the personal fields and their limits, the statuses and KYC, the journal's readers and the refusals. |
 | `internal/player/app/` | The scenarios: the calls of `PlayerService`, each on a turn, a write of several statements in one transaction; the fields sealed and opened by `pkg/pii`, `PlayerUpdated` in the outbox. |
 | `internal/player/store/` | The players' SQL in `queries.sql`, its rows turned into the domain's types. |
 | `internal/player/grpcapi/` | The transport: the gRPC API with the health service; a request read into a scenario, an error turned into its code. |
-| `pkg/pii/` | The encryption, the blind index and the masks of personal data. |
 | `cmd/settlement/`, `internal/settlement/` | settlement-service: its configuration, `/healthz` and `/metrics`, the pool and the relay, wired and run; its migrations and how sqlc turns its queries into Go code. |
 | `internal/settlement/settle/` | The domain of the settlement: a result with its version, an accepted bet, the payout, and the events that can never be processed. |
 | `internal/settlement/app/` | The scenarios: a result kept and its job run a page at a time, the projection of the accepted bets, `BetSettled` through the outbox. |
 | `internal/settlement/store/` | The settlement's SQL in `queries.sql` and its rows turned into the domain's types. |
 | `internal/settlement/events/` | The transport: the consumers of `feed.results` and `bet.events`. |
-| `cmd/dlq/` | `bin/dlq`: the list of a dead-letter topic and the replay of its messages. |
-| `internal/wallet/migrations/`, `internal/wallet/sqlc.yaml` | The migrations of the service, and how sqlc turns its queries into Go code. |
 | `cmd/line/`, `internal/line/` | The `line` service: its configuration, `/healthz` and `/metrics`, the producer, the consumer of the feed and the client of Redis, wired and run. |
 | `internal/line/line/` | The domain of the line: the line in memory and its rules, the margin, the statuses, the pass that suspends and forgets, the descriptions, the offers and names the catalog writes, and the messages that can never be applied. |
 | `internal/line/app/` | The scenarios: an update, a result and a pass decided by the line, written to `line.odds` as `LineUpdated` and kept once Kafka has them; a description kept beside the line. |
 | `internal/line/catalog/` | The catalog in Redis: the offers, the index and the names of the history written in one `MULTI`. |
 | `internal/line/events/` | The transport: the consumer of the feed and the reading back of `line.odds` and `feed.events`. |
+| `internal/line/linetest/` | What the tests of line-service share: the feed's messages about a test match. |
 | `cmd/feed-simulator/`, `internal/feedsim/` | The feed simulator: its configuration, the publisher at its rate, wired and run. |
 | `internal/feedsim/scenario/` | The domain of the feed: the scenario of a seed, the stories and names of its matches, and its numbers read as integers. |
 | `cmd/bff/`, `internal/bff/` | BFF: its configuration, the parts wired and run. |
@@ -3018,53 +3267,27 @@ judges such a file by its modification time and a checkout makes it new.
 | `internal/realtime/hub/` | The scenarios: the hub with its topics, their `seq` and subscribers, the slots of the connections and each client's queue. |
 | `internal/realtime/wsapi/`, `internal/realtime/events/` | The transport: the handshake by ticket and the two goroutines of a connection; the readers of `line.odds` and of the personal events. |
 | `internal/realtime/realtimetest/` | What the tests of realtime-service share: tickets, a WebSocket client, the hub and the endpoint on a test server, a producer. |
+| `cmd/dlq/` | `bin/dlq`: the list of a dead-letter topic and the replay of its messages. |
+| `pkg/` | The shared blocks: see [Shared blocks in `pkg/`](#shared-blocks-in-pkg). A package with tables holds its migrations and its contract as tests: `outboxtest/`, `inboxtest/`, `idemtest/`. |
 | `e2e/` | The tests that put a request through more than one service: a bet as one trace from REST to the ledger, a bet taken while realtime-service is down, bets settled across a killed settlement-service, an erasure that leaves the money whole and bets taken while player-service is down. |
 | `web/ui/` | The design system of the web layer: the tokens, the components, money as decimal strings, the BFF client, and the names of the catalog, the brand settings and the bet status the site and the back-office share. |
 | `web/site/` | The site of the brands: React Router with SSR, its Node server with `/healthz`, `/metrics` and the watchdog. |
 | `web/backoffice/` | The back-office: a single-page app of React Router, built into static files that `web-proxy` serves. |
 | `web/e2e/` | The end-to-end tests of the site and the back-office, Playwright through `web-proxy`. |
-| `pkg/outbox/` | The outbox: `Add`, the relay, the migrations of its tables, and its contract as tests in `outboxtest/`. |
-| `pkg/inbox/` | The inbox: `Record`, the migration of its table, and its contract as tests in `inboxtest/`. |
-| `pkg/idem/` | The idempotency keys of an API, the migration of their table, and its contract as tests in `idemtest/`. |
-| `pkg/latch/` | A status as a projection of latches, and the conditional transition that sets one. |
-| `pkg/kafkax/` | The Kafka producer, the consumer with workers by key, and the reading and replay of a dead-letter topic. |
-| `pkg/standtest/` | PostgreSQL, Kafka and Redis in containers for the tests, and the static checks of the limits of the stand. |
-| `pkg/money/` | The money type. |
-| `pkg/obs/` | Logs, metrics and traces shared by all services, and the watchdog. |
+| `web/lint/` | The fixtures each lint rule of the web layer must reject. |
 | `proto/` | The contracts, gRPC services and Kafka events, and the tests of the contracts. |
 | `gen/`, `internal/wallet/ledger/ledgerdb/`, `internal/wallet/store/betdb/`, `internal/settlement/store/settlementdb/`, `internal/player/store/playerdb/`, `pkg/idem/idemdb/`, `pkg/outbox/outboxdb/`, `pkg/inbox/inboxdb/` | The Go code generated from the contracts and from the SQL queries. Not in the repository: `make proto`, `make test`, `make lint` and `make load` write it. |
 | `buf.yaml`, `buf.gen.yaml` | The lint and breaking rules buf applies to the contracts, and how the Go code is generated. |
 | `deploy/compose/` | The local stand and the configuration of its containers; `postgres/init.sh` creates the roles and the schemas of the services, `pgbouncer/` holds the aliases and their limits, `kafka/topics.sh` declares the topics, `redis/` holds the limits and the users of Redis. |
 | `infra/` | Terraform: the full stand in kind. |
 | `load/` | The k6 scenario, the budgets and the harness that starts the chain, places the bets, publishes the players, reads the feed, the line and the events, and judges a run. |
+| `tools/` | Programs `make` runs and nothing deploys: `tools/codestyle` checks test names and spec IDs in comments, `tools/testcount` counts the passed tests. |
+| `.golangci.yml`, `.golangci.style.yml`, `.golangci.style-tests.yml` | The import boundaries and the rules on money, UUIDs and plumbing; the code style thresholds for production code and for tests. |
+| `testdata/` | Lint fixtures, each breaking a rule on purpose: `make lint` requires every one to be rejected. |
 | `.github/workflows/ci.yml` | CI. |
 | `docs/spec/` | How the system works: domains and mechanisms (in Russian). |
-| `docs/features/` | The plan: stages `RM-0001` to `RM-0011` with acceptance criteria (in Russian). |
+| `docs/features/` | The plan: thirteen stages with their acceptance criteria (in Russian). |
 | `docs/adr/` | Architecture decision records. |
+| `docs/records/` | Decision records, one file each (in Russian). |
 | `docs/index.md` | Generated index of the documentation. |
 | `specengine.toml` | Schema of the documentation, checked by `spec check`. |
-
-## What it will be
-
-Seven services in one Go module: `bff`, `wallet`, `settlement`, `line`, `player` and
-`feed-simulator` in the core, `realtime` in the outer contour. They share one PostgreSQL
-instance with a schema per service, talk to each other only through Kafka events, and are
-reached from outside only through the BFF.
-
-The guarantees come from six mechanisms that work only together: a double-entry ledger, a
-transactional outbox, idempotency keys with a consumer inbox, bet status as a projection
-of latches, Kafka as the log, and observability with PII isolation.
-
-| Stage | Result |
-| --- | --- |
-| 1. Skeleton and observability | Local stand in one command; an empty service with health, metrics and traces; CI |
-| 2. Contracts | gRPC and Kafka event contracts in `proto/`, breaking changes fail CI |
-| 3. Ledger | Double-entry ledger with property and concurrency tests |
-| 4. Shared packages | Outbox, inbox and the Kafka consumer with per-key ordering |
-| 5. Bet placement | A bet, its hold and its events in one transaction |
-| 6. Feed and line | Feed simulator and the line service |
-| 7. BFF | REST, Keycloak JWT and roles; a bet travels from REST to a ledger entry |
-| 8. Realtime | WebSocket push of odds and personal events |
-| 9. Settlement | Settlement in batches, re-settlement by signed deltas |
-| 10. Player and PII | Field encryption, blind index, crypto-shredding, a canary test |
-| 11. Stand and proof | Full stand in kind through Terraform, dashboards, alerts, load report, failure scenarios |
