@@ -1,6 +1,6 @@
 ---
 id: MEC-REPOSITORY
-rev: 13
+rev: 14
 class: canon
 tier: 2
 title: "Репозиторий"
@@ -19,21 +19,31 @@ links:
 pocketbook/
   cmd/{bff,feed-simulator,line,wallet,settlement,player}/   # core
   cmd/realtime/                                             # outer contour: WebSocket push, subscription commands only
-  internal/<service>/{domain,app,adapters}/   # projections live here, per service
+  cmd/dlq/                                                  # the DLQ command of make dlq (MEC-KAFKA)
+  internal/<service>/service.go               # Config, Validate, wiring of the parts, Run through pkg/svc
+  internal/<service>/<domain>/                # types and rules: stdlib, pkg/money, pkg/latch, uuid; event types where a projection applies an event
+  internal/<service>/app/                     # scenarios, one function per operation, each with its transaction
+  internal/<service>/store/                   # sqlc queries and rows to domain types, where the service has a database
+  internal/<service>/{grpcapi,httpapi,events}/   # transport, where requests or events come in: to a scenario's command, an error to a code
   internal/<service>/migrations/              # the service's own SQL migrations: one directory and one goose history; a shared package has a history of its own
   internal/<service>/sqlc.yaml                # sqlc: one configuration per service; the generated query code is not in git
   internal/wallet/{betting,ledger}/           # two modules, one transaction; ledger never imports betting
-  pkg/{money,outbox,inbox,idem,latch,kafkax,obs,pii,standtest}/
+  pkg/{money,outbox,inbox,idem,latch,kafkax,obs,pii,standtest,ticket}/
+  pkg/{svc,pgpool,grpcx,pgcheck,pagetoken}/   # process plumbing written once: built by part 12b of RM-100002 (MEC-PACKAGES)
   pkg/<package>/{migrations/,sqlc.yaml}       # a shared package that owns tables: its own goose history and sqlc configuration
   proto/                 # gRPC and Kafka event contracts, buf lint + buf breaking
   gen/                   # generated Go types; not in git: generated from proto/ before a build
   deploy/{compose,helm}/
   infra/                 # Terraform
   load/                  # k6 scenarios and the soak program load/soak
+  tools/                 # programs make runs and nothing deploys: tools/codestyle, tools/testcount
+  testdata/              # lint fixtures, each breaking a rule on purpose (PRA-ENG-BOUNDARIES, PRA-ENG-CODE-STYLE)
   web/                   # web layer: a pnpm workspace (MEC-WEB): ui/, site/, backoffice/, e2e/ and lint/
   .github/workflows/     # CI: the workflow ci.yml
   docs/{spec,features,adr,records,runbooks}/   # the spec is Russian, ADRs and runbooks English
 ```
+
+Слои сервиса — ADR-100025. Пакет появляется там, где есть что разделять: домен и сценарии — у каждого сервиса, `store/` — где есть база, транспорт — где приходят запросы или события. Зависимости идут в одну сторону, транспорт → `app/` → домен и `store/`; обе границы держит depguard с фикстурами, как только у сервиса появляются эти пакеты (PRA-ENG-BOUNDARIES). Сервисы получают раскладку по частям этапа 12 (RM-100002): пока часть не дошла до сервиса, его код лежит, как прежде: плоский пакет, у wallet-service — `app`, `betting` и `ledger`. `cmd/` — программы, которые запускают; `tools/` — программы, которые запускает `make`: проверка стиля и счёт тестов.
 
 Миграции самого сервиса лежат в его каталоге; каталога `migrations/` верхнего уровня нет. У wallet-service две схемы, `wallet` и `bet`: их миграции лежат в одной папке и применяются одной историей. У остальных сервисов с базой по одной схеме. Миграции общего пакета (outbox, inbox) лежат в самом пакете: команда миграций применяет их в схему сервиса отдельной историей, со своей таблицей версий на пакет (MEC-PACKAGES).
 
@@ -62,11 +72,13 @@ pocketbook/
 
 ## Команды
 
-`make up`, `down`, `test`, `lint`, `proto`, `migrate`, `load`, `infra-up`, `infra-down` работают с первого этапа и не ломаются позже (PRA-ENG-MAKE); `make e2e` и `make demo` — с этапа 11 (RM-100001).
+`make up`, `down`, `test`, `lint`, `proto`, `migrate`, `load`, `infra-up`, `infra-down` работают с первого этапа и не ломаются позже (PRA-ENG-MAKE); `make e2e` и `make demo` — с этапа 11 (RM-100001), `make style` — с этапа 12 (RM-100002).
 
 - `make up` после готовности стенда объявляет топики (MEC-INFRA) и применяет миграции тем же `make migrate`; повторный `make migrate` ничего не применяет (DEC-100076).
 - `make migrate` подключается так же, как сервис: под ролью сервиса, по его строке подключения (`WALLET_POSTGRES_DSN` у wallet-service). В строке пароль, поэтому она приходит через окружение и не попадает в командную строку (DEC-100063). Для каждого сервиса сначала применяются истории его общих пакетов, затем его собственная (MEC-PACKAGES). Переменная `MIGRATIONS_ROOT` называет дерево, из которого берутся миграции; по умолчанию это сам репозиторий. Последним шагом, после миграций, команда даёт настройки брендам стенда из `deploy/compose/wallet/brands.sql` (MEC-INFRA, DEC-100175) — только с деревом самого репозитория: файлу нужны его таблицы. С другим деревом она применяет его миграции без этого шага и говорит, что он ждёт `make migrate` этого дерева. Бренд с настройками повтор не трогает; неудачный шаг валит команду.
 - `make test` требует Docker: тесты поднимают PostgreSQL, Kafka и Redis в контейнерах (PRA-ENG-TESTS-WITH-CODE).
+- `make test` пропускает вывод `go test -race -json ./...` через `tools/testcount`: тот печатает его как обычный `go test` и падает, если прошедших тестов и подтестов меньше `PASSED_TESTS_BASELINE` в `Makefile`. Изменение, которое убирает тесты нарочно, снижает это число в том же коммите (PRA-STYLE-TEST-NAMES).
+- `make lint` начинается с `make style` — стиля Go-кода с фикстурами (PRA-ENG-CODE-STYLE): golangci-lint с `.golangci.style.yml` и `.golangci.style-tests.yml`, dupl, поиск номеров процесса, `tools/codestyle` и длина файла. Каталоги из `STYLE_EXCEPTIONS` в `Makefile` он пропускает; список только сокращается (PRA-STYLE-CHECKS).
 - `make lint` и `make test` идут и по `web/` (раздел «Веб-слой»), поэтому им нужны pnpm и Node из `web/.nvmrc`.
 - `make load` с RM-100001 собирает и сервер сайта, `pnpm --dir web/site run build`, и запускает его в прогоне со ставками, а с 11e собирает и back-office, `pnpm --dir web/backoffice run build`, — его отдаёт прокси (MEC-INFRA); поэтому ему тоже нужны pnpm и Node (PRA-ENG-SOAK-SCENARIO).
 - `make e2e` — `make load PROFILE=e2e`: профиль e2e программы выдержки гоняет тесты `web/e2e` против стенда `make up` (MEC-WEB, раздел «e2e»); `E2E_GREP` — шаблон имён тестов без пробела. Браузер ставится один раз: `pnpm --dir web/e2e exec playwright install chromium`.
@@ -84,13 +96,13 @@ pnpm не ставит версию пакета моложе своего ми�
 
 ## Порядок работ
 
-Двенадцать этапов плана — документы `docs/features/stage-NN-*.md`: `RM-0001`…`RM-0010`, этап 11 `RM-100001` и этап 12 `RM-0011`; критерии готовности этапа — его разделы `AC-NN`. Этапы 1–7 доводят ставку от REST-запроса до проводки в ledger, этапы 8–12 добавляют realtime, расчёт, PII, сайт и back-office и доказательства.
+Тринадцать этапов плана — документы `docs/features/stage-NN-*.md`: `RM-0001`…`RM-0010`, этап 11 `RM-100001`, этап 12 `RM-100002` и этап 13 `RM-0011`; критерии готовности этапа — его разделы `AC-NN`. Этапы 1–7 доводят ставку от REST-запроса до проводки в ledger, этапы 8–13 добавляют realtime, расчёт, PII, сайт и back-office, структуру кода и доказательства.
 
 ## CI
 
 Workflow один — `ci`, файл `.github/workflows/ci.yml`. В нём три задания:
 
-- `checks` — линтер с границами импортов и проверками Terraform, тесты с `-race`, контракты buf, линт с фикстурами и тесты `web/`. Тестам нужен Docker раннера: они сами поднимают и убирают контейнеры PostgreSQL, Kafka и Redis. pnpm — из `packageManager` в `web/package.json`, Node — из `web/.nvmrc`, хранилище pnpm кэшируется по `web/pnpm-lock.yaml`;
+- `checks` — линтер со стилем кода, границами импортов и проверками Terraform, тесты с `-race` и их счётом, контракты buf, линт с фикстурами и тесты `web/`. Тестам нужен Docker раннера: они сами поднимают и убирают контейнеры PostgreSQL, Kafka и Redis. pnpm — из `packageManager` в `web/package.json`, Node — из `web/.nvmrc`, хранилище pnpm кэшируется по `web/pnpm-lock.yaml`;
 - `stand` — стенд с миграциями, нагрузка и выдержка, кластер kind. С RM-100001 нагрузка собирает и запускает сервер сайта, поэтому `stand` ставит pnpm и Node так же, как `checks`; лог сайта и итог k6 его страниц уходят с отчётами;
 - `web-e2e` — с RM-100001, рядом со `stand` на своём стенде, не дольше 45 минут: `make up`, браузер Playwright с его системными библиотеками, кэш браузера по `web/pnpm-lock.yaml`, `make e2e`. Трассы упавших тестов, журнал прокси, отчёт и логи профиля e2e — `load/reports/e2e-*` — уходят артефактом `web-e2e` при любом исходе, и после отмены тоже, как отчёты `stand`.
 
