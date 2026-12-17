@@ -474,6 +474,13 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	}
 
 	loadCtx, stopLoads := context.WithCancel(ctx)
+	// Keycloak signs the players in and renews their tokens: its container
+	// is read beside the chain samples while the load runs.
+	var keycloak *keycloakWatch
+	if bets != nil {
+		keycloak = watchKeycloak(loadCtx, cfg, logger)
+		chain.keycloak = keycloak
+	}
 	var betsEnded chan struct{}
 	if bets != nil {
 		betsEnded = make(chan struct{})
@@ -881,6 +888,9 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 			err = measured.Player.fromSamples(chainSamples, time.Duration(p.Duration))
 		}
 		measured.Canary = searched
+		if keycloak != nil {
+			measured.Keycloak = keycloak.measured(chainSamples)
+		}
 		if err == nil && site != nil {
 			var pages *sitePages
 			if siteK6 != nil {
@@ -1645,7 +1655,8 @@ func withoutVariables(environ []string, variables ...string) []string {
 
 // k6Args is the command line of k6: baseURL is the service without bets,
 // BFF with them, through which k6 signs its users in. The users and their
-// brand reach it in its environment.
+// brand reach it in its environment. Its users repeat a sign-in and a
+// renewal BFF answered 503 as the players of the harness do.
 func k6Args(cfg config, p profile, baseURL, summaryPath string) []string {
 	return []string{
 		"run",
@@ -1657,6 +1668,9 @@ func k6Args(cfg config, p profile, baseURL, summaryPath string) []string {
 		"--env", "RATE=" + strconv.Itoa(p.Rate),
 		"--env", "DURATION=" + time.Duration(p.Duration).String(),
 		"--env", "HANG_TIMEOUT=" + hangAfter.String(),
+		"--env", "RETRY_TRIES=" + strconv.Itoa(retryTries),
+		"--env", "RETRY_FIRST_MS=" + strconv.FormatInt(retryFirst.Milliseconds(), 10),
+		"--env", "RETRY_CEILING_MS=" + strconv.FormatInt(retryCeiling.Milliseconds(), 10),
 		"--env", "SUMMARY=" + summaryPath,
 		cfg.ScriptPath,
 	}

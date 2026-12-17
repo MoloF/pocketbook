@@ -31,6 +31,10 @@ type k6Summary struct {
 	// virtual users were still waiting for replies.
 	Dropped   int     `json:"dropped"`
 	LatencyMs latency `json:"latency_ms"`
+	// SigninRetries and RefreshRetries are k6 users' repeats of POST /signin
+	// and POST /token/refresh after a 503.
+	SigninRetries  int `json:"signin_retries"`
+	RefreshRetries int `json:"refresh_retries"`
 }
 
 type latency struct {
@@ -105,6 +109,9 @@ type chainSample struct {
 	Player *playerScraped
 	// Site is nil before the site runs, and in a run without bets.
 	Site *siteScraped
+	// Keycloak is its container's latest reading; nil before the first,
+	// after a failed one, and in a run without bets.
+	Keycloak *keycloakReading
 }
 
 // outcome is what a run measured, in the units of the budgets.
@@ -118,6 +125,10 @@ type outcome struct {
 	RatePerSecond float64 `json:"rate_per_second"`
 	RateShare     float64 `json:"rate_share"`
 	LatencyMs     latency `json:"latency_ms"`
+	// SigninRetries and RefreshRetries are k6 users' repeats; k6 signs in
+	// and renews only in a run with bets.
+	SigninRetries  int `json:"signin_retries"`
+	RefreshRetries int `json:"refresh_retries"`
 	// The memory of the service, and its goroutines: the slopes are taken
 	// over the last two thirds of the run, the peaks over all of it.
 	memoryOutcome
@@ -170,6 +181,8 @@ type outcome struct {
 	// does not run; Canary as well, or when the run did not reach it.
 	Player *playerOutcome `json:"player"`
 	Canary *canaryOutcome `json:"canary"`
+	// Keycloak is nil when the profile places no bets: no player signs in.
+	Keycloak *keycloakOutcome `json:"keycloak,omitempty"`
 }
 
 // settlementOutcome is what settlement-service and the settlement of the
@@ -424,7 +437,19 @@ type bffOutcome struct {
 	// is a request the limit let through uncounted.
 	RateLimitFailures float64 `json:"rate_limit_failures"`
 	RedisPoolTimeouts float64 `json:"redis_pool_timeouts"`
+	// The load's Keycloak calls: how many waited for a connection, the wait
+	// at p99 and worst, each a histogram bound, so at most that; and the
+	// token-free requests refused at once, BFF_OPEN_MAX_IN_FLIGHT full.
+	// Nothing judges them.
+	KeycloakWaits       float64 `json:"keycloak_connection_waits"`
+	KeycloakWaitP99Ms   float64 `json:"keycloak_connection_wait_p99_ms"`
+	KeycloakWaitWorstMs float64 `json:"keycloak_connection_wait_worst_ms"`
+	OpenOverloaded      float64 `json:"open_overloaded"`
 }
+
+// keycloakWaitBeyondMs is the wait a run reports past the last bound of
+// BFF's histogram, 2.5 s, which only a longer BFF_KEYCLOAK_TIMEOUT allows.
+const keycloakWaitBeyondMs = 5000
 
 // bffRedisPool is the name the pool of Redis of BFF is judged under.
 const bffRedisPool = "bff redis"
@@ -435,10 +460,15 @@ func measureBFF(samples []chainSample, run time.Duration) (*bffOutcome, error) {
 	var b bffOutcome
 	var memory memoryTrack
 	var goroutines []point
+	var first, last *bffScraped
 	for _, s := range samples {
 		if s.BFF == nil {
 			continue
 		}
+		if first == nil {
+			first = s.BFF
+		}
+		last = s.BFF
 		memory.add(s.At, memoryReading{rss: s.BFF.RSSBytes, footprint: s.BFF.FootprintBytes, heap: s.BFF.HeapInuseBytes})
 		// Every request BFF is serving holds goroutines while it is
 		// served: they are taken off before the minimum, as the owner
@@ -450,6 +480,13 @@ func measureBFF(samples []chainSample, run time.Duration) (*bffOutcome, error) {
 		b.RedisPoolTimeouts = max(b.RedisPoolTimeouts, s.BFF.PoolTimeouts)
 		if s.BFF.RedisMax > 0 {
 			b.RedisPoolPeakShare = max(b.RedisPoolPeakShare, s.BFF.RedisInUse/s.BFF.RedisMax)
+		}
+	}
+	if first != nil {
+		b.OpenOverloaded = last.OpenOverloaded - first.OpenOverloaded
+		b.KeycloakWaitP99Ms, b.KeycloakWaitWorstMs = boundsMs(first.KeycloakWaits, last.KeycloakWaits, keycloakWaitBeyondMs)
+		if n := len(last.KeycloakWaits); n > 0 && n == len(first.KeycloakWaits) {
+			b.KeycloakWaits = last.KeycloakWaits[n-1].Count - first.KeycloakWaits[n-1].Count
 		}
 	}
 	var ok bool
@@ -588,6 +625,8 @@ func measure(p profile, summary k6Summary, samples []sample, bets *betsOutcome, 
 		Hangs:              summary.Hangs,
 		Dropped:            summary.Dropped,
 		LatencyMs:          summary.LatencyMs,
+		SigninRetries:      summary.SigninRetries,
+		RefreshRetries:     summary.RefreshRetries,
 		PoolInUsePeakShare: map[string]float64{},
 		PoolAcquireWaits:   map[string]float64{},
 		PoolAcquireWaitS:   map[string]float64{},
@@ -910,6 +949,9 @@ func judge(b budgets, o outcome) []check {
 		atMost("player projection mismatches", "players", float64(pl.ProjectionMismatches), b.PlayerProjectionMismatches)
 		atMost("player signup retries", "repeats", float64(pl.SignUpRetries), b.PlayerSignupRetries)
 		atMost("player erase retries", "repeats", float64(pl.EraseRetries), b.PlayerEraseRetries)
+		// Their budgets count the harness's and k6's repeats together.
+		atMost("signin retries", "repeats", float64(pl.SigninRetries+o.SigninRetries), b.SigninRetries)
+		atMost("refresh retries", "repeats", float64(pl.RefreshRetries+o.RefreshRetries), b.RefreshRetries)
 	}
 	// The canary judges every run that places bets: a run that did not get
 	// to it has failed already.

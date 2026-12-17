@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"testing"
 	"time"
 )
@@ -25,6 +26,8 @@ func TestTheSamplesOfBFFReachItsOutcome(t *testing.T) {
 			got: func(o *bffOutcome) float64 { return o.RateLimitFailures }, want: 3},
 		{name: "timeouts of the pool of Redis", set: func(b *bffScraped) { b.PoolTimeouts = 2 }, counter: true,
 			got: func(o *bffOutcome) float64 { return o.RedisPoolTimeouts }, want: 2},
+		{name: "token-free requests refused at once", set: func(b *bffScraped) { b.OpenOverloaded = 118 }, counter: true,
+			got: func(o *bffOutcome) float64 { return o.OpenOverloaded }, want: 118},
 		{name: "stalls of the watchdog", set: func(b *bffScraped) { b.WatchdogStalls = 1 }, counter: true,
 			got: func(o *bffOutcome) float64 { return o.WatchdogStalls }, want: 1},
 		{name: "the peak of the memory", set: func(b *bffScraped) { b.RSSBytes = 90 * bytesInMiB },
@@ -53,5 +56,29 @@ func TestTheSamplesOfBFFReachItsOutcome(t *testing.T) {
 				t.Errorf("the outcome of BFF says %v, want %v from its samples", got, tt.want)
 			}
 		})
+	}
+}
+
+// BFF's wait for a Keycloak connection is what its histogram gained over
+// the load: the calls before the load, at the sign-ups, do not count.
+func TestTheKeycloakWaitsOfBFFOverTheLoad(t *testing.T) {
+	flat := func(time.Duration) float64 { return 30 }
+	samples := fiveMinutesOfChainSamples(flat, flat)
+	middle := len(samples) / 2
+	for i, s := range samples {
+		// 100 quick waits at the sign-ups; then 890 more within 10 ms and
+		// 110 that queued up to 750 ms.
+		s.BFF.KeycloakWaits = []histogramBucket{{0.01, 100}, {0.75, 100}, {math.Inf(1), 100}}
+		if i >= middle {
+			s.BFF.KeycloakWaits = []histogramBucket{{0.01, 990}, {0.75, 1100}, {math.Inf(1), 1100}}
+		}
+	}
+	outcome, err := measureBFF(samples, 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.KeycloakWaits != 1000 || outcome.KeycloakWaitP99Ms != 750 || outcome.KeycloakWaitWorstMs != 750 {
+		t.Fatalf("%v waits, p99 %v ms, worst %v ms; want 1000, 750 and 750",
+			outcome.KeycloakWaits, outcome.KeycloakWaitP99Ms, outcome.KeycloakWaitWorstMs)
 	}
 }

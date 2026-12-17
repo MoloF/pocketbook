@@ -64,6 +64,9 @@ type realm struct {
 	// phases draws the first renewal of every token (firstRenewal), from
 	// the seed of the run once it is given (seedRenewals).
 	phases *mathrand.Rand
+	// pause is the wait before a renewal's repeat (retryPause); a test sets
+	// its own.
+	pause func(repeat int) time.Duration
 
 	// brand is the id of the organization of the run.
 	brand string
@@ -78,6 +81,8 @@ type realm struct {
 	// tokens are by the user name: the sub of the token, the player_id of
 	// a player, which the harness knows a user by.
 	tokens map[string]*session
+	// refreshRepeats counts the renewals through BFF sent again after a 503.
+	refreshRepeats int
 }
 
 // session is the token of a user and what renews it. A player is known to
@@ -116,6 +121,7 @@ func newRealm(baseURL, secret, signinSecret string, client *http.Client) *realm 
 		baseURL: strings.TrimSuffix(baseURL, "/"), secret: secret, signinSecret: signinSecret, client: client,
 		tokens: map[string]*session{}, ids: map[string]string{},
 		phases: mathrand.New(mathrand.NewPCG(0, renewalStream)),
+		pause:  retryPause,
 	}
 	r.renewals = sync.NewCond(&r.mu)
 	return r
@@ -201,12 +207,28 @@ func (r *realm) callWith(ctx context.Context, client *http.Client, method, targe
 		return err
 	}
 	if response.StatusCode != want {
-		return fmt.Errorf("%s %s: status %d, want %d", method, path.Base(request.URL.Path), response.StatusCode, want)
+		return &statusError{call: method + " " + path.Base(request.URL.Path), status: response.StatusCode, want: want}
 	}
 	if into != nil {
 		return json.Unmarshal(answer, into)
 	}
 	return nil
+}
+
+// statusError is an answer of another status than the call wanted.
+type statusError struct {
+	call         string
+	status, want int
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("%s: status %d, want %d", e.call, e.status, e.want)
+}
+
+// unavailable says whether the call failed with an answer 503.
+func unavailable(err error) bool {
+	var answered *statusError
+	return errors.As(err, &answered) && answered.status == http.StatusServiceUnavailable
 }
 
 // adminCall is a call of the admin API of the realm that creates something;
@@ -531,8 +553,12 @@ func (r *realm) beginErasure(id string) bool {
 // refreshRoute is the route of BFF that renews the tokens of a player.
 const refreshRoute = "/token/refresh"
 
-// refreshThroughBFF renews the tokens of a player through POST
-// /token/refresh of BFF: a new access token and a new refresh token.
+// refreshThroughBFF renews a player's tokens through BFF's POST
+// /token/refresh: a new access token and a new refresh token. BFF answers
+// 503 when its Keycloak call does not fit BFF_KEYCLOAK_TIMEOUT, the wait for
+// one of its two connections included, or when its limit on token-free
+// routes is full; a client repeats the renewal then (whileUnavailable), and
+// every repeat is counted.
 func (r *realm) refreshThroughBFF(ctx context.Context, bffURL, refresh string) (tokenAnswer, error) {
 	body, err := json.Marshal(map[string]string{"refresh_token": refresh})
 	if err != nil {
@@ -542,13 +568,30 @@ func (r *realm) refreshThroughBFF(ctx context.Context, bffURL, refresh string) (
 	client := r.bffClient
 	r.mu.Unlock()
 	var answer tokenAnswer
-	if err := r.callWith(ctx, client, http.MethodPost, bffURL+refreshRoute, "", "application/json", bytes.NewReader(body), http.StatusOK, &answer); err != nil {
+	whileUnavailable(ctx, r.pause, func() bool {
+		answer = tokenAnswer{}
+		err = r.callWith(ctx, client, http.MethodPost, bffURL+refreshRoute, "", "application/json", bytes.NewReader(body), http.StatusOK, &answer)
+		return unavailable(err)
+	}, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.refreshRepeats++
+	})
+	if err != nil {
 		return tokenAnswer{}, err
 	}
 	if answer.AccessToken == "" || answer.RefreshToken == "" {
 		return tokenAnswer{}, errors.New("the answer holds no access token and refresh token")
 	}
 	return answer, nil
+}
+
+// refreshRetries is how many renewals through BFF were repeated after a
+// 503.
+func (r *realm) refreshRetries() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.refreshRepeats
 }
 
 // failRefresh counts a renewal through BFF that failed as an error of the

@@ -194,8 +194,11 @@ func (s chainSample) MarshalJSON() ([]byte, error) {
 		PlayerWatchdogStalls  *float64 `json:"player_watchdog_stalls,omitempty"`
 		// The site and web-proxy, once the site runs.
 		Site *siteScraped `json:"site,omitempty"`
+		// The container of Keycloak, once it is read.
+		Keycloak *keycloakReading `json:"keycloak,omitempty"`
 	}{
 		Site:                     s.Site,
+		Keycloak:                 s.Keycloak,
 		AtSeconds:                rounded(s.At.Seconds()),
 		LineRSSMiB:               rounded(s.Line.RSSBytes / bytesInMiB),
 		LineFootprintMiB:         rounded(s.Line.FootprintBytes / bytesInMiB),
@@ -598,7 +601,9 @@ func (r report) markdown() string {
 			b.WriteString("\n## Players\n\n")
 			b.WriteString("| What | Value |\n| --- | --- |\n")
 			fmt.Fprintf(&b, "| Players registered, erased | %d, %d |\n", pl.Registered, pl.Erased)
-			fmt.Fprintf(&b, "| Repeats after a 503: POST /signup, DELETE /me | %d, %d |\n", pl.SignUpRetries, pl.EraseRetries)
+			fmt.Fprintf(&b, "| Repeats after a 503: POST /signup, DELETE /me, POST /signin, POST /token/refresh | %d, %d, %d, %d |\n",
+				pl.SignUpRetries, pl.EraseRetries, pl.SigninRetries, pl.RefreshRetries)
+			fmt.Fprintf(&b, "| k6 users' repeats after a 503: POST /signin, POST /token/refresh | %d, %d |\n", o.SigninRetries, o.RefreshRetries)
 			fmt.Fprintf(&b, "| Limits set, of them changed; profiles read | %d, %d; %d |\n", pl.LimitsSet, pl.LimitChanges, pl.Reads)
 			fmt.Fprintf(&b, "| /me latency p50 / p95 / p99 / worst, ms | %s / %s / %s / %s |\n",
 				number(pl.LatencyMs.P50), number(pl.LatencyMs.P95), number(pl.LatencyMs.P99), number(pl.LatencyMs.Worst))
@@ -624,7 +629,14 @@ func (r report) markdown() string {
 			b.WriteString("their login are gone and a sign-in by their email is refused. Every version\n")
 			b.WriteString("the calls caused must reach player.events, and the projection of\n")
 			b.WriteString("wallet-service must hold every player at its version, erased or not, with\n")
-			b.WriteString("its limit.\n")
+			b.WriteString("its limit. A sign-up, an erasure, a sign-in or a renewal BFF answers 503 is\n")
+			b.WriteString("repeated, as a client repeats it; a repeat that succeeds is no error, and the\n")
+			b.WriteString("repeats have budgets of their own. Each k6 virtual user first renews its\n")
+			b.WriteString("token copy at a point of the token's life it draws itself.\n")
+		}
+
+		if k := o.Keycloak; k != nil {
+			keycloakSection(&b, k, o.BFF)
 		}
 
 		if c := o.Canary; c != nil {
@@ -794,6 +806,42 @@ func rounded(value float64) float64 {
 		return 0
 	}
 	return r
+}
+
+// keycloakSection writes what Keycloak's container and BFF's Keycloak calls
+// came to. Nothing here is judged.
+func keycloakSection(b *strings.Builder, k *keycloakOutcome, bff *bffOutcome) {
+	b.WriteString("\n## Keycloak, not judged\n\n")
+	b.WriteString("| What | Value |\n| --- | --- |\n")
+	fmt.Fprintf(b, "| Container readings; failed: docker stats, metrics | %d; %d, %d |\n", k.Readings, k.StatsFailures, k.MetricsFailures)
+	if k.Readings > 0 {
+		fmt.Fprintf(b, "| CPU, %% of one CPU: p50 / p95 / peak; the peak's second into the load | %s / %s / %s; %s |\n",
+			number(k.CPUPercentP50), number(k.CPUPercentP95), number(k.CPUPercentPeak), number(k.CPUPeakAtS))
+		fmt.Fprintf(b, "| Container memory: first, last, peak, MiB | %s, %s, %s |\n",
+			number(k.MemoryFirstMiB), number(k.MemoryLastMiB), number(k.MemoryPeakMiB))
+	}
+	if gc := k.GC; gc != nil {
+		fmt.Fprintf(b, "| JVM collector pauses over the load: count, s in all, longest s | %s, %s, %s |\n",
+			number(gc.Count), number(gc.Seconds), number(gc.LongestSeconds))
+	}
+	if k.FirstFailure != "" {
+		fmt.Fprintf(b, "| First failed reading | %s |\n", k.FirstFailure)
+	}
+	if bff != nil {
+		fmt.Fprintf(b, "| BFF's Keycloak calls over the load; connection wait p99 / worst, ms, at most | %s; %s / %s |\n",
+			number(bff.KeycloakWaits), number(bff.KeycloakWaitP99Ms), number(bff.KeycloakWaitWorstMs))
+		fmt.Fprintf(b, "| Token-free requests BFF refused at once over the load, BFF_OPEN_MAX_IN_FLIGHT full | %s |\n", number(bff.OpenOverloaded))
+	}
+	b.WriteString("\nKeycloak signs the players in and renews their tokens for BFF. Every 5 s\n")
+	b.WriteString("the harness reads Keycloak's container by docker stats, and the JVM's\n")
+	b.WriteString("collector pauses from /metrics on Keycloak's management port; the longest\n")
+	b.WriteString("pause is the greatest jvm_gc_pause_seconds_max a reading saw. BFF answers\n")
+	b.WriteString("503 to a sign-in or a renewal when its Keycloak call does not fit\n")
+	b.WriteString("BFF_KEYCLOAK_TIMEOUT, the wait for one of its two connections included, or\n")
+	b.WriteString("when its limit on token-free routes is full. The connection wait comes from\n")
+	b.WriteString("BFF's histogram, bff_keycloak_connection_wait_seconds: a wait near the\n")
+	b.WriteString("timeout means the calls queued for the two connections, short waits beside\n")
+	b.WriteString("failed calls mean Keycloak itself was slow.\n")
 }
 
 // memoryRows writes the memory rows of a process: the judged memory

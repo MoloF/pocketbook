@@ -392,6 +392,13 @@ type budgets struct {
 	// requests (review #4 of T-0015).
 	PlayerSignupRetries *float64 `json:"player_signup_retries,omitempty"`
 	PlayerEraseRetries  *float64 `json:"player_erase_retries,omitempty"`
+	// SigninRetries and RefreshRetries are how many times a run may repeat
+	// a POST /signin and a POST /token/refresh BFF answered 503, the
+	// harness's players and k6's users together. Each is a floor chosen by
+	// analogy with the sign-ups and the erasures, before any run measured
+	// them.
+	SigninRetries  *float64 `json:"signin_retries,omitempty"`
+	RefreshRetries *float64 `json:"refresh_retries,omitempty"`
 	// PIICanaryHits is the number of places the canary may find the marker
 	// of the personal data of the run in: the logs, the spans, Kafka and
 	// the tables (MEC-PII).
@@ -526,6 +533,8 @@ func (b budgets) named() []namedBudget {
 		{"player_projection_mismatches", b.PlayerProjectionMismatches},
 		{"player_signup_retries", b.PlayerSignupRetries},
 		{"player_erase_retries", b.PlayerEraseRetries},
+		{"signin_retries", b.SigninRetries},
+		{"refresh_retries", b.RefreshRetries},
 		{"pii_canary_hits", b.PIICanaryHits},
 		{"site_ttfb_p50_ms", b.SiteTTFBP50Ms},
 		{"site_ttfb_p95_ms", b.SiteTTFBP95Ms},
@@ -594,6 +603,8 @@ func (b budgets) ofPlayer() []namedBudget {
 		{"player_projection_mismatches", b.PlayerProjectionMismatches},
 		{"player_signup_retries", b.PlayerSignupRetries},
 		{"player_erase_retries", b.PlayerEraseRetries},
+		{"signin_retries", b.SigninRetries},
+		{"refresh_retries", b.RefreshRetries},
 		{"pii_canary_hits", b.PIICanaryHits},
 	}
 }

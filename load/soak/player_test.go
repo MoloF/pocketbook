@@ -178,7 +178,9 @@ func TestPlayerAndCanaryAreJudged(t *testing.T) {
 	o := outcome{Player: healthyPlayer(), Canary: healthyCanary()}
 	judged := 0
 	for _, c := range judge(b, o) {
-		if strings.HasPrefix(c.Name, "player ") || strings.HasPrefix(c.Name, "PII ") {
+		// Sign-in and renewal repeats count k6's users too, so their checks
+		// are named after their budgets alone.
+		if strings.HasPrefix(c.Name, "player ") || strings.HasPrefix(c.Name, "PII ") || strings.HasSuffix(c.Name, " retries") {
 			judged++
 			if !c.Pass {
 				t.Errorf("a healthy run fails %s: %+v", c.Name, c)
@@ -189,23 +191,37 @@ func TestPlayerAndCanaryAreJudged(t *testing.T) {
 		t.Errorf("%d checks of player-service and the canary, want one for each of its %d budgets", judged, len(b.ofPlayer()))
 	}
 	// Three repeats of each are the floor of a run; a fourth of one fails
-	// its budget and not the other.
+	// its budget and not the others. Sign-in and renewal repeats count the
+	// harness's players and k6's users together.
 	for _, tt := range []struct {
-		signUps, erasures int
-		failing           string
+		name                       string
+		signUps, erasures          int
+		signIns, refreshes         int
+		signInsOfK6, refreshesOfK6 int
+		failing                    string
 	}{
-		{signUps: 3, erasures: 3},
-		{signUps: 4, erasures: 0, failing: "player signup retries"},
-		{signUps: 0, erasures: 4, failing: "player erase retries"},
+		{name: "three of each", signUps: 3, erasures: 3, signIns: 3, refreshes: 3},
+		{name: "a fourth sign-up", signUps: 4, failing: "player signup retries"},
+		{name: "a fourth erasure", erasures: 4, failing: "player erase retries"},
+		{name: "a fourth sign-in", signIns: 4, failing: "signin retries"},
+		{name: "a fourth renewal", refreshes: 4, failing: "refresh retries"},
+		{name: "three of k6", signInsOfK6: 3, refreshesOfK6: 3},
+		{name: "sign-ins by the harness and k6", signIns: 2, signInsOfK6: 2, failing: "signin retries"},
+		{name: "renewals by the harness and k6", refreshes: 1, refreshesOfK6: 3, failing: "refresh retries"},
 	} {
-		o.Player.SignUpRetries, o.Player.EraseRetries = tt.signUps, tt.erasures
-		for _, c := range judge(b, o) {
-			if strings.HasSuffix(c.Name, " retries") && c.Pass == (c.Name == tt.failing) {
-				t.Errorf("%d repeats of the sign-up and %d of the erasure: %s passes %v", tt.signUps, tt.erasures, c.Name, c.Pass)
+		t.Run(tt.name, func(t *testing.T) {
+			o.Player.SignUpRetries, o.Player.EraseRetries = tt.signUps, tt.erasures
+			o.Player.SigninRetries, o.Player.RefreshRetries = tt.signIns, tt.refreshes
+			o.SigninRetries, o.RefreshRetries = tt.signInsOfK6, tt.refreshesOfK6
+			for _, c := range judge(b, o) {
+				if strings.HasSuffix(c.Name, " retries") && c.Pass == (c.Name == tt.failing) {
+					t.Errorf("%s passes %v, want %q alone to fail", c.Name, c.Pass, tt.failing)
+				}
 			}
-		}
+		})
 	}
-	o.Player.SignUpRetries, o.Player.EraseRetries = 0, 0
+	o.Player.SignUpRetries, o.Player.EraseRetries, o.Player.SigninRetries, o.Player.RefreshRetries = 0, 0, 0, 0
+	o.SigninRetries, o.RefreshRetries = 0, 0
 	o.Canary.Hits = 1
 	o.Player.EventsLost = 1
 	o.Player.WatchdogStalls = 1

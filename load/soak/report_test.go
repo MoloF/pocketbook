@@ -28,6 +28,11 @@ func soakReport(t *testing.T) report {
 	}
 	measured.Player, measured.Canary = healthyPlayer(), healthyCanary()
 	measured.Site = healthySite()
+	measured.Keycloak = &keycloakOutcome{
+		Readings: 60, CPUPercentP50: 40, CPUPercentP95: 120, CPUPercentPeak: 210.5, CPUPeakAtS: 245,
+		MemoryFirstMiB: 900, MemoryLastMiB: 950.25, MemoryPeakMiB: 960,
+		GC: &gcPauses{Count: 30, Seconds: 0.42, LongestSeconds: 0.031},
+	}
 	checks := judge(p.Budgets, measured)
 	return report{
 		Profile:          p.Name,
@@ -328,6 +333,18 @@ func TestMarkdownReport(t *testing.T) {
 	withoutPgBouncer.Outcome.PgBouncer, withoutPgBouncer.PgBouncerSamples = nil, nil
 	withoutPgBouncer.Checks = judge(soakOfFiveMinutes().Budgets, *withoutPgBouncer.Outcome)
 
+	// Keycloak fell behind for a moment: the sign-ins and the renewals were
+	// repeated, by the harness and by k6, and its container could not be
+	// read.
+	repeated := soakReport(t)
+	repeated.Outcome.Player.SigninRetries, repeated.Outcome.Player.RefreshRetries = 2, 1
+	repeated.Outcome.SigninRetries, repeated.Outcome.RefreshRetries = 2, 0
+	repeated.Outcome.Keycloak = &keycloakOutcome{StatsFailures: 1, FirstFailure: "the container keycloak is not running"}
+	repeated.Outcome.BFF.KeycloakWaits, repeated.Outcome.BFF.KeycloakWaitP99Ms, repeated.Outcome.BFF.KeycloakWaitWorstMs = 1200, 750, 1000
+	repeated.Outcome.BFF.OpenOverloaded = 118
+	repeated.Checks = judge(soakOfFiveMinutes().Budgets, *repeated.Outcome)
+	repeated.Passed = allPass(repeated.Checks)
+
 	// A run with nothing measured: the service crashed under load.
 	crashed := soakReport(t)
 	crashed.Passed, crashed.Outcome, crashed.Checks = false, nil, nil
@@ -386,8 +403,19 @@ func TestMarkdownReport(t *testing.T) {
 				"| restore line-service, s | 1.5 | <= 10 | ok |",
 				"| line selections peak wallet-service, selections | 500 | <= 800 | ok |",
 				"| feed rate, % of target | 100 | >= 95 | ok |",
+				"| Repeats after a 503: POST /signup, DELETE /me, POST /signin, POST /token/refresh | 0, 0, 0, 0 |",
+				"| k6 users' repeats after a 503: POST /signin, POST /token/refresh | 0, 0 |",
+				"| signin retries, repeats | 0 | <= 3 | ok |",
+				"| refresh retries, repeats | 0 | <= 3 | ok |",
+				"## Keycloak, not judged",
+				"| Container readings; failed: docker stats, metrics | 60; 0, 0 |",
+				"| CPU, % of one CPU: p50 / p95 / peak; the peak's second into the load | 40 / 120 / 210.5; 245 |",
+				"| Container memory: first, last, peak, MiB | 900, 950.25, 960 |",
+				"| JVM collector pauses over the load: count, s in all, longest s | 30, 0.42, 0.031 |",
+				"| BFF's Keycloak calls over the load; connection wait p99 / worst, ms, at most | 0; 0 / 0 |",
+				"| Token-free requests BFF refused at once over the load, BFF_OPEN_MAX_IN_FLIGHT full | 0 |",
 			},
-			wantAbsent:    []string{"EXCEEDED", "## Failures", "First error", "First violation"},
+			wantAbsent:    []string{"EXCEEDED", "## Failures", "First error", "First violation", "First failed reading"},
 			wantRows:      61,
 			wantChainRows: 61,
 		},
@@ -405,6 +433,24 @@ func TestMarkdownReport(t *testing.T) {
 				"| idempotency violations, keys | 1 | <= 0 | EXCEEDED |",
 				"| events lost, events | 1 | <= 0 | EXCEEDED |",
 			},
+			wantRows:      61,
+			wantChainRows: 61,
+		},
+		{
+			name:   "a soak whose sign-ins and renewals were repeated",
+			report: repeated,
+			want: []string{
+				"# Load report: soak, FAIL",
+				"| Repeats after a 503: POST /signup, DELETE /me, POST /signin, POST /token/refresh | 0, 0, 2, 1 |",
+				"| k6 users' repeats after a 503: POST /signin, POST /token/refresh | 2, 0 |",
+				"| signin retries, repeats | 4 | <= 3 | EXCEEDED |",
+				"| refresh retries, repeats | 1 | <= 3 | ok |",
+				"| Container readings; failed: docker stats, metrics | 0; 1, 0 |",
+				"| First failed reading | the container keycloak is not running |",
+				"| BFF's Keycloak calls over the load; connection wait p99 / worst, ms, at most | 1200; 750 / 1000 |",
+				"| Token-free requests BFF refused at once over the load, BFF_OPEN_MAX_IN_FLIGHT full | 118 |",
+			},
+			wantAbsent:    []string{"| CPU, % of one CPU", "JVM collector pauses"},
 			wantRows:      61,
 			wantChainRows: 61,
 		},
@@ -652,6 +698,8 @@ func TestShippedBudgetsAreTheRecordedOnes(t *testing.T) {
 				"player_projection_mismatches":    0,
 				"player_signup_retries":           3,
 				"player_erase_retries":            3,
+				"signin_retries":                  3,
+				"refresh_retries":                 3,
 				"pii_canary_hits":                 0,
 				// The site and web-proxy, RM-100001 (MEC-WEB, «Выдержка»).
 				"site_ttfb_p50_ms":               25,

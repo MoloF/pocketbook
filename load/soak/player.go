@@ -211,8 +211,10 @@ type meRun struct {
 	client *http.Client
 	realm  *realm
 	brand  uuid.UUID
-	// key makes the Idempotency-Key of a sign-up; a test sets its own.
-	key func() string
+	// key makes the Idempotency-Key of a sign-up, and pause the wait before
+	// a repeat (retryPause); a test sets its own.
+	key   func() string
+	pause func(repeat int) time.Duration
 	// token is the marker of the run: every personal value of the run holds
 	// it. It is never printed or written by the harness.
 	token string
@@ -236,8 +238,9 @@ type meRun struct {
 	limitChanges int
 	reads        int
 	erased       int
-	// retries are the repeats of a sign-up or an erasure BFF answered 503,
-	// by route: a client repeats them, and the repeat finishes them.
+	// retries are the repeats of a sign-up, an erasure or a sign-in BFF
+	// answered 503, by route: a client repeats them, and the repeat
+	// finishes them.
 	retries map[string]int
 	// failures are the reasons the players fail the run beyond their
 	// budgets: an erasure that did not take.
@@ -251,6 +254,7 @@ func newMeRun(url string, client *http.Client, r *realm, brand uuid.UUID, token,
 	m := &meRun{
 		url: url, client: client, realm: r, brand: brand, token: token, runName: runName, tally: tally,
 		key:     func() string { return uuid.Must(uuid.NewV7()).String() },
+		pause:   retryPause,
 		retries: map[string]int{},
 	}
 	state := func(i int) *meState {
@@ -390,11 +394,14 @@ func (m *meRun) signUp(ctx context.Context) error {
 // signInByEmail signs the player in through BFF by its email: the access
 // token must be one of its player_id, with a refresh token that lives
 // longer. The realm keeps them, and BFF renews them. The tokens are read,
-// never printed.
+// never printed. BFF answers 503 when its Keycloak call does not fit
+// BFF_KEYCLOAK_TIMEOUT, the wait for one of its two connections included, or
+// when its limit on token-free routes is full; a client repeats the sign-in
+// then.
 func (m *meRun) signInByEmail(ctx context.Context, s *meState, password string) error {
-	status, answer, err := m.send(ctx, http.MethodPost, signinRoute, uuid.Nil, map[string]string{
+	status, answer, err := m.sendRetried(ctx, http.MethodPost, signinRoute, uuid.Nil, map[string]string{
 		"brand_id": m.brand.String(), "email": s.email, "password": password,
-	})
+	}, nil)
 	if err != nil {
 		return err
 	}
@@ -455,9 +462,9 @@ func (m *meRun) signInOne(ctx context.Context) {
 // email of nobody with the same answer: it tells nothing of which.
 func (m *meRun) refusedAlike(ctx context.Context) error {
 	refusal := func(email string) (int, []byte, error) {
-		return m.send(ctx, http.MethodPost, "/signin", uuid.Nil, map[string]string{
+		return m.sendRetried(ctx, http.MethodPost, signinRoute, uuid.Nil, map[string]string{
 			"brand_id": m.brand.String(), "email": email, "password": "not-the-password",
-		})
+		}, nil)
 	}
 	wrongStatus, wrong, err := refusal(m.players[0].email)
 	if err != nil {
@@ -628,50 +635,77 @@ func (m *meRun) erase(ctx context.Context, s *meState, bets *betLoad, pool *pgxp
 	}
 	// The index of its email is gone with it: the sign-in by the email is
 	// refused as an email of nobody is.
-	status, _, err = m.send(ctx, http.MethodPost, "/signin", uuid.Nil, map[string]string{
+	status, _, err = m.sendRetried(ctx, http.MethodPost, signinRoute, uuid.Nil, map[string]string{
 		"brand_id": m.brand.String(), "email": s.email, "password": "not-the-password",
-	})
+	}, nil)
 	if err != nil || status != http.StatusUnauthorized {
 		fail("POST /signin by the email after the erasure: status %d, %v; want 401", status, err)
 	}
 	m.realm.forget(s.id.String())
 }
 
-// The repeats of a client, after BFF answered 503 to a sign-up or an
-// erasure: retryTries in all, the first repeat after retryFirst, every next
-// one after twice as long, up to retryCeiling.
+// The repeats of a client after BFF answered 503 to a sign-up, an erasure,
+// a sign-in or a renewal: retryTries in all, the first repeat after
+// retryFirst, every next one after twice as long, up to retryCeiling. k6
+// repeats the sign-ins and the renewals of its users by the same numbers
+// (k6Args).
 const (
 	retryTries   = 5
 	retryFirst   = 250 * time.Millisecond
 	retryCeiling = 4 * time.Second
 )
 
+// retryPause is how long a client waits before its repeat-th repeat.
+func retryPause(repeat int) time.Duration {
+	pause := retryFirst
+	for range repeat - 1 {
+		pause = min(2*pause, retryCeiling)
+	}
+	return pause
+}
+
+// whileUnavailable sends a request through send, which reports whether BFF
+// answered it 503, until BFF answers otherwise or retryTries were sent,
+// waiting pause(n) before the n-th repeat and calling repeated as it sends
+// one. The end of ctx ends the repeats, and a repeat never sent is never
+// counted.
+func whileUnavailable(ctx context.Context, pause func(repeat int) time.Duration, send func() bool, repeated func()) {
+	for try := 1; send() && try < retryTries; try++ {
+		timer := time.NewTimer(pause(try))
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		repeated()
+	}
+}
+
 // accountNotRemoved is the code of a 503 of DELETE /me after which the
 // player is erased and its login is still in the realm.
 const accountNotRemoved = "ACCOUNT_NOT_REMOVED"
 
 // sendRetried sends the request until BFF answers it with anything but 503,
-// as a client repeats a sign-up or an erasure that did not finish: the same
-// body and headers, the Idempotency-Key of a sign-up among them, retryTries
-// at the most. Every repeat is counted under its route; the run counts a
-// failure only by the last answer, which it returns.
+// as a client repeats a request that did not finish (whileUnavailable): the
+// same body and headers, the Idempotency-Key of a sign-up among them. Every
+// repeat is counted under its route; the run counts a failure only by the
+// last answer, which it returns.
 func (m *meRun) sendRetried(ctx context.Context, method, path string, player uuid.UUID, body any, headers map[string]string) (int, []byte, error) {
-	wait := retryFirst
-	for try := 1; ; try++ {
-		status, answer, err := m.sendWith(ctx, method, path, player, body, headers)
-		if status != http.StatusServiceUnavailable || try == retryTries {
-			return status, answer, err
-		}
+	var status int
+	var answer []byte
+	var err error
+	whileUnavailable(ctx, m.pause, func() bool {
+		status, answer, err = m.sendWith(ctx, method, path, player, body, headers)
+		return status == http.StatusServiceUnavailable
+	}, func() {
 		m.mu.Lock()
+		defer m.mu.Unlock()
 		m.retries[method+" "+path]++
-		m.mu.Unlock()
-		select {
-		case <-time.After(wait):
-		case <-ctx.Done():
-			return status, answer, err
-		}
-		wait = min(2*wait, retryCeiling)
-	}
+	})
+	return status, answer, err
 }
 
 // noteErasure notes what the last answer of DELETE /me says of the player:
@@ -961,14 +995,18 @@ type playerMeasured struct {
 	Reads        int     `json:"reads"`
 	LatencyMs    latency `json:"latency_ms"`
 	// SignIns are the sign-ins by an email through POST /signin, at the
-	// sign-up and under the load, and SigninLatencyMs their time.
+	// sign-up and under the load, their repeats among them, and
+	// SigninLatencyMs their time.
 	SignIns         int     `json:"sign_ins"`
 	SigninLatencyMs latency `json:"signin_latency_ms"`
-	// SignUpRetries and EraseRetries are the repeats of POST /signup and of
-	// DELETE /me after a 503, as a client repeats them: they are no errors,
-	// unless the last try fails too.
-	SignUpRetries int `json:"signup_retries"`
-	EraseRetries  int `json:"erase_retries"`
+	// SignUpRetries, EraseRetries, SigninRetries and RefreshRetries are the
+	// repeats of POST /signup, DELETE /me, POST /signin and POST
+	// /token/refresh after a 503, as a client repeats them: they are no
+	// errors, unless the last try fails too.
+	SignUpRetries  int `json:"signup_retries"`
+	EraseRetries   int `json:"erase_retries"`
+	SigninRetries  int `json:"signin_retries"`
+	RefreshRetries int `json:"refresh_retries"`
 	// EventsExpected are the versions the calls of the harness caused,
 	// EventsLost those the reader of player.events did not see.
 	EventsExpected       int    `json:"events_expected"`
@@ -1001,6 +1039,7 @@ func (m *meRun) judge(ctx context.Context, watch *playerWatch, pool *pgxpool.Poo
 	if errors.Is(err, errInterrupted) {
 		return measured, err
 	}
+	measured.RefreshRetries = m.realm.refreshRetries()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	measured.Registered = len(expected)
@@ -1008,6 +1047,7 @@ func (m *meRun) judge(ctx context.Context, watch *playerWatch, pool *pgxpool.Poo
 	measured.LatencyMs = percentiles(m.latencies)
 	measured.SignIns, measured.SigninLatencyMs = len(m.signInTimes), percentiles(m.signInTimes)
 	measured.SignUpRetries, measured.EraseRetries = m.retries[http.MethodPost+" /signup"], m.retries[http.MethodDelete+" /me"]
+	measured.SigninRetries = m.retries[http.MethodPost+" "+signinRoute]
 	return measured, readErr
 }
 

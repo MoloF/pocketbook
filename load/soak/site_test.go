@@ -52,7 +52,7 @@ func TestParseSiteMetrics(t *testing.T) {
 	want := siteScraped{
 		RSSBytes: 104857600, HeapUsedBytes: 41943040, HeapAfterMajorGCBytes: 16777216, ExternalBytes: 2097152, ArrayBuffersBytes: 1048576, MallocedBytes: 524288,
 		WatchdogStalls: 1, CatalogAgeSeconds: 0.8,
-		LoopDelay: []loopBucket{{0.01, 90}, {0.05, 99}, {math.Inf(1), 100}}, LoopDelayMaxSeconds: 0.032,
+		LoopDelay: []histogramBucket{{0.01, 90}, {0.05, 99}, {math.Inf(1), 100}}, LoopDelayMaxSeconds: 0.032,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("parseSiteMetrics = %+v, want %+v", got, want)
@@ -91,7 +91,7 @@ func TestMeasureSiteJudgesALeak(t *testing.T) {
 		leaked := 2 * at.Minutes() * bytesInMiB
 		samples = append(samples, chainSample{At: at, Site: &siteScraped{
 			RSSBytes: 100*bytesInMiB + leaked, FootprintBytes: 100*bytesInMiB + leaked, HeapUsedBytes: 30*bytesInMiB + leaked, HeapAfterMajorGCBytes: 16*bytesInMiB + leaked,
-			LoopDelay: []loopBucket{{0.01, at.Seconds() * 50}, {0.05, at.Seconds() * 50}, {math.Inf(1), at.Seconds() * 50}}, ProxyMemoryBytes: 12 * bytesInMiB,
+			LoopDelay: []histogramBucket{{0.01, at.Seconds() * 50}, {0.05, at.Seconds() * 50}, {math.Inf(1), at.Seconds() * 50}}, ProxyMemoryBytes: 12 * bytesInMiB,
 		}})
 	}
 	site, err := measureSite(samples, run, &sitePages{Pages: 1000, ServerErrs: 1, TTFBMs: latency{P50: 5}})
@@ -142,12 +142,12 @@ func TestTheProfilesOfTheSite(t *testing.T) {
 // The p99 and the worst of the delay of the loop come from the buckets the
 // run added between its first and its last sample: what the site did
 // before the run does not count, and a scrape by Prometheus takes nothing.
-func TestLoopDelayOf(t *testing.T) {
+func TestBoundsMs(t *testing.T) {
 	bounds := []float64{0.01, 0.05, 1, 30, math.Inf(1)}
-	histogram := func(counts ...float64) []loopBucket {
-		buckets := make([]loopBucket, len(bounds))
+	histogram := func(counts ...float64) []histogramBucket {
+		buckets := make([]histogramBucket, len(bounds))
 		for i := range bounds {
-			buckets[i] = loopBucket{bounds[i], counts[i]}
+			buckets[i] = histogramBucket{bounds[i], counts[i]}
 		}
 		return buckets
 	}
@@ -155,7 +155,7 @@ func TestLoopDelayOf(t *testing.T) {
 	before := histogram(10, 10, 10, 15, 15)
 	tests := []struct {
 		name         string
-		last         []loopBucket
+		last         []histogramBucket
 		p99, worstMs float64
 	}{
 		{"all within 10 ms", histogram(1010, 1010, 1010, 1015, 1015), 10, 10},
@@ -166,7 +166,7 @@ func TestLoopDelayOf(t *testing.T) {
 		{"no delay measured", before, 0, 0},
 	}
 	for _, tt := range tests {
-		p99, worst := loopDelayOf(before, tt.last)
+		p99, worst := boundsMs(before, tt.last, loopBeyondMs)
 		if p99 != tt.p99 || worst != tt.worstMs {
 			t.Errorf("%s: p99 %v, worst %v; want %v and %v", tt.name, p99, worst, tt.p99, tt.worstMs)
 		}
@@ -205,7 +205,7 @@ func TestMeasureSiteTakesTheWorstDelayOfTheLoop(t *testing.T) {
 			}
 			samples = append(samples, chainSample{At: at, Site: &siteScraped{
 				RSSBytes: 100 * bytesInMiB, FootprintBytes: 100 * bytesInMiB, HeapUsedBytes: 30 * bytesInMiB,
-				LoopDelay:           []loopBucket{{0.05, fast}, {1, slow}, {math.Inf(1), slow}},
+				LoopDelay:           []histogramBucket{{0.05, fast}, {1, slow}, {math.Inf(1), slow}},
 				LoopDelayMaxSeconds: tt.greatest,
 			}})
 		}

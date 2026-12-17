@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -194,17 +196,33 @@ watchdog_stalls_total{loop="jwks-refresh"} 0
 bff_rate_limit_failures_total 3
 # TYPE bff_redis_pool_timeouts_total counter
 bff_redis_pool_timeouts_total 2
+# TYPE bff_open_requests_overloaded_total counter
+bff_open_requests_overloaded_total 118
+# TYPE bff_keycloak_connection_wait_seconds histogram
+bff_keycloak_connection_wait_seconds_bucket{le="0.01"} 900
+bff_keycloak_connection_wait_seconds_bucket{le="0.75"} 990
+bff_keycloak_connection_wait_seconds_bucket{le="+Inf"} 1000
+bff_keycloak_connection_wait_seconds_sum 80
+bff_keycloak_connection_wait_seconds_count 1000
 `
 	got, err := parseBFFMetrics(strings.NewReader(text))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := bffScraped{RSSBytes: 31457280, HeapInuseBytes: 8 * bytesInMiB, Goroutines: 25, RequestsInFlight: 4, WatchdogStalls: 1, RedisInUse: 2, RedisMax: 8, RateLimitFailures: 3, PoolTimeouts: 2}
-	if got != want {
+	want := bffScraped{
+		RSSBytes: 31457280, HeapInuseBytes: 8 * bytesInMiB, Goroutines: 25, RequestsInFlight: 4, WatchdogStalls: 1, RedisInUse: 2, RedisMax: 8,
+		RateLimitFailures: 3, PoolTimeouts: 2, OpenOverloaded: 118,
+		KeycloakWaits: []histogramBucket{{0.01, 900}, {0.75, 990}, {math.Inf(1), 1000}},
+	}
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("parseBFFMetrics = %+v, want %+v", got, want)
 	}
-	// A gauge or a counter that is gone would pass its budget.
-	for _, gone := range []string{"bff_redis_pool_max_connections 8", "bff_rate_limit_failures_total 3", "bff_redis_pool_timeouts_total 2"} {
+	// A gauge, a counter or a histogram that is gone would pass its budget
+	// or hide its row.
+	for _, gone := range []string{
+		"bff_redis_pool_max_connections 8", "bff_rate_limit_failures_total 3", "bff_redis_pool_timeouts_total 2",
+		"bff_open_requests_overloaded_total 118", "# TYPE bff_keycloak_connection_wait_seconds histogram",
+	} {
 		if _, err := parseBFFMetrics(strings.NewReader(strings.Replace(text, gone, "", 1))); err == nil {
 			t.Errorf("parseBFFMetrics without %q = nil error, want one", gone)
 		}
