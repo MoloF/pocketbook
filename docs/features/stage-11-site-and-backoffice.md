@@ -1,6 +1,6 @@
 ---
 id: RM-100001
-rev: 3
+rev: 4
 class: spec
 status: draft
 title: "Этап 11. Сайт и back-office"
@@ -36,6 +36,7 @@ links:
 - Описание событий: топик `feed.events` и `EventDescribed` от feed-simulator, чтение и восстановление в line-service, поля описания в `CatalogEvent`, словарь `catalog:selection:*` (PR-100345).
 - wallet-service: настройки бренда — `wallet.brands`, `wallet.brand_currencies`, `GetBrand`, `UpdateBrand` — и границы ставки по валюте бренда в `PlaceBet` и `Deposit` (PR-100346); `refuse_higher_odds` (PR-100347); `SettleBetManually` (PR-100348); фильтры `ListBets` и `ListEntries` (PR-100349). BFF: `GET /admin/brand`, `PUT /admin/brand`, `POST /admin/bets/{id}/settle`, `GET /entries`.
 - player-service: `ListPlayers` без персональных данных; BFF: `GET /admin/players`, `POST /admin/players/search` (PR-100349).
+- Часть 11f — root, сотрудник всех брендов (DEC-100192, DEC-100193): роль realm `root`; бренд root — параметр `brand_id` каждого запроса бренда, проверенный BFF; `GET /admin/brands` и `ListBrands` кошелька; роль `root` в журнале player-service; выбор бренда и колонка «Бренд» в back-office.
 
 Стабильность (PRA-ENG-STABILITY, ADR-001):
 
@@ -46,7 +47,7 @@ links:
 
 ## Не входит
 
-- Сотрудник нескольких брендов и выбор «Все бренды»; сводки с суммами и плитка «Выплачено за 7 дней»: отчёты вне рамок (PR-100349).
+- Сотрудник нескольких организаций и выбор «Все бренды»: root работает в одном бренде за раз (DEC-100193); сводки с суммами и плитка «Выплачено за 7 дней»: отчёты вне рамок (PR-100349).
 - Правка линии из back-office: приостановка рынка, ручные коэффициенты.
 - Цвета темы, которые вводят в back-office: тема бренда — имя палитры токенов (PR-100346).
 - Английский интерфейс: локаль бренда задаёт только формат чисел и дат. Мобильные приложения.
@@ -60,11 +61,11 @@ MEC-WEB, MEC-BFF, MEC-REALTIME, MEC-LINE, MEC-CONTRACTS, MEC-BET-PLACEMENT, MEC-
 
 ## Решения этапа
 
-Записи владельца с рабочими ответами: PR-100341 (стек), PR-100342 (один источник на бренд и доверенный прокси), PR-100343 (вход в браузере игрока и сотрудника), PR-100344 (публичная часть и гостевой билет), PR-100345 (описание событий), PR-100346 (настройки бренда), PR-100347 (рост коэффициента), PR-100348 (ручной расчёт), PR-100349 (объём back-office), PR-100350 (пять pull request). ADR в том же pull request, что и решение (PRA-ENG-DOCS): веб-слой — React Router, SSR сайта и SPA back-office, один источник на бренд, вход в cookie от BFF; настройки бренда в wallet-service; ручной расчёт в wallet-service; описание событий из фида.
+Записи владельца с рабочими ответами: PR-100341 (стек), PR-100342 (один источник на бренд и доверенный прокси), PR-100343 (вход в браузере игрока и сотрудника), PR-100344 (публичная часть и гостевой билет), PR-100345 (описание событий), PR-100346 (настройки бренда), PR-100347 (рост коэффициента), PR-100348 (ручной расчёт), PR-100349 (объём back-office), PR-100350 (пять pull request); root части 11f — DEC-100192, DEC-100193. ADR в том же pull request, что и решение (PRA-ENG-DOCS): веб-слой — React Router, SSR сайта и SPA back-office, один источник на бренд, вход в cookie от BFF; настройки бренда в wallet-service; ручной расчёт в wallet-service; описание событий из фида; root — сотрудник всех брендов с брендом в запросе (ADR-100024).
 
 ## Критерии готовности
 
-Этап сдаётся пятью pull request по PR-100350: 11a — вход и прокси, 11b — описание событий, 11c — кошелёк и игрок, 11d — сайт, 11e — back-office; критерий называет свой. Критерий проверяется автоматическим тестом, если не помечен как ручная проверка. Браузерные тесты — Playwright в Chromium против стенда compose через прокси, в CI тоже.
+Этап сдаётся шестью pull request: 11a — вход и прокси, 11b — описание событий, 11c — кошелёк и игрок, 11d — сайт, 11e — back-office по PR-100350 и 11f — root по DEC-100192; критерий называет свой. Критерий проверяется автоматическим тестом, если не помечен как ручная проверка. Браузерные тесты — Playwright в Chromium против стенда compose через прокси, в CI тоже.
 
 ### Сайт без JavaScript показывает линию своего бренда {#AC-100001 done=false}
 
@@ -118,6 +119,10 @@ MEC-WEB, MEC-BFF, MEC-REALTIME, MEC-LINE, MEC-CONTRACTS, MEC-BET-PLACEMENT, MEC-
 
 11d. Профиль soak `make load` гонит сервер сайта и прокси запросами страниц обоих брендов и завершается ненулевым кодом при превышении бюджета. Бюджеты — худшее выдержек на ноутбуке и CI × 2–3 (PRA-BUDGETS-RULE): доля 5xx — 0; TTFB p50 — 25 мс, p95 — 75 мс, p99 — 175 мс; наклон памяти процесса (footprint на macOS, RSS на Linux) и живой кучи V8, после большой сборки, по Тейлу — Сену за последние две трети прогона — 1 МиБ/мин; пик памяти — 500 МиБ; задержка цикла событий p99 — 100 мс, худшая — 700 мс; срабатываний сторожа — 0; наклон памяти прокси — 1 МиБ/мин. Профиль smoke судит долю 5xx — 0, срабатывания сторожа — 0 и худшую задержку цикла — 400 мс. Цикл событий, занятый 6 с, даёт строку error, файл отчёта со стеком и `web_watchdog_stalls_total` 1. Красят тест: утечка 2 МиБ/мин в обработчике страницы; снятый сторож.
 
+### Root видит и делает всё во всех брендах {#AC-100014 done=false}
+
+11f. Root входит в back-office только кодом с PKCE, `pocketbook-dev` по паролю — 401; `GET /session` — роли `[root]`, `brand_id` пуст. Без бренда back-office не делает запросов маршрутов бренда; список «Бренд» содержит Brand A и Brand B. В бренде A root видит ставку A и не видит B, колонка «Бренд» — «Brand A», ручной расчёт — 200 и защёлка `manual_settlement_at`; в бренде B — наоборот, возврат — 200, проводки и игрок B, сохранение настроек — 200. `GET /bets` root без `brand_id` — 400, со случайным UUID — 404. `support`, `finance` и `admin` с `brand_id` своего или чужого бренда — 403, возврат с `brand_id` бренда B — 403 и ставка не тронута, `GET /admin/brands` — 403. Токен с `root` и `player` — игрок своего бренда; запрос root в бренде — строка INFO `root request`. Красят тест: `root` убран из прав возврата; `brand_id` не root пропущен; бренд root из токена; не проверена версия бренда; root с игроком остаётся root; back-office не шлёт `brand_id`; root уходит в player-service как admin; снят `deny root`.
+
 ## Реализация
 
 Части слиты в `main` по одной (DEC-100170): 11a — [#22](https://github.com/MoloF/pocketbook/pull/22), 11b — [#24](https://github.com/MoloF/pocketbook/pull/24), 11c — [#27](https://github.com/MoloF/pocketbook/pull/27), 11d — [#28](https://github.com/MoloF/pocketbook/pull/28).
@@ -128,3 +133,5 @@ MEC-WEB, MEC-BFF, MEC-REALTIME, MEC-LINE, MEC-CONTRACTS, MEC-BET-PLACEMENT, MEC-
 
 - Страница live с 28 матчами слала подписки чаще предела команд realtime-service, получала 1008 и больше не подключалась. Теперь изменения подписок копятся и тратят команды из ведра страницы ниже предела сервера (MEC-WEB-UI, «Связь с realtime-service»).
 - Карточка live показывала только исход матча, а фид по умолчанию даёт тоталы и форы, и у матча без исхода матча коэффициентов не было. Теперь строка линии и карточка live берут главные рынки одним правилом: карточка — исход матча, а без него — тотал (MEC-WEB-UI, «Экраны и данные»).
+
+11f — root (ADR-100024): роль realm `root` и пользователь стенда `root`, подпоток `deny root` у `pocketbook-dev`; в BFF правило токена root, `right.acrossBrands`, слой бренда root в `guard`, `GET /admin/brands` и строка `root request` (`internal/bff/root.go`); `ListBrands` в wallet-service; роль `root` в журнале player-service — миграция `CHECK`; в back-office `?brand=`, функции `scoped` и `linked`, выбор бренда и колонка «Бренд». Тесты AC-100014: `internal/bff/root_test.go`, `web/e2e/tests/root.spec.ts`, `pkg/standtest/keycloak_test.go`, экраны root — тесты Vitest в `web/backoffice/app`.
