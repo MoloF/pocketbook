@@ -1,6 +1,6 @@
 ---
 id: MEC-REPOSITORY
-rev: 12
+rev: 13
 class: canon
 tier: 2
 title: "Репозиторий"
@@ -30,7 +30,7 @@ pocketbook/
   deploy/{compose,helm}/
   infra/                 # Terraform
   load/                  # k6 scenarios and the soak program load/soak
-  web/                   # web layer: a pnpm workspace (MEC-WEB): ui/, site/, e2e/ and lint/; backoffice/ from stage 11e
+  web/                   # web layer: a pnpm workspace (MEC-WEB): ui/, site/, backoffice/, e2e/ and lint/
   .github/workflows/     # CI: the workflow ci.yml
   docs/{spec,features,adr,records,runbooks}/   # the spec is Russian, ADRs and runbooks English
 ```
@@ -62,24 +62,25 @@ pocketbook/
 
 ## Команды
 
-`make up`, `down`, `test`, `lint`, `proto`, `migrate`, `load`, `infra-up`, `infra-down` работают с первого этапа и не ломаются позже (PRA-ENG-MAKE); `make e2e` — с этапа 11 (RM-100001).
+`make up`, `down`, `test`, `lint`, `proto`, `migrate`, `load`, `infra-up`, `infra-down` работают с первого этапа и не ломаются позже (PRA-ENG-MAKE); `make e2e` и `make demo` — с этапа 11 (RM-100001).
 
 - `make up` после готовности стенда объявляет топики (MEC-INFRA) и применяет миграции тем же `make migrate`; повторный `make migrate` ничего не применяет (DEC-100076).
 - `make migrate` подключается так же, как сервис: под ролью сервиса, по его строке подключения (`WALLET_POSTGRES_DSN` у wallet-service). В строке пароль, поэтому она приходит через окружение и не попадает в командную строку (DEC-100063). Для каждого сервиса сначала применяются истории его общих пакетов, затем его собственная (MEC-PACKAGES). Переменная `MIGRATIONS_ROOT` называет дерево, из которого берутся миграции; по умолчанию это сам репозиторий. Последним шагом, после миграций, команда даёт настройки брендам стенда из `deploy/compose/wallet/brands.sql` (MEC-INFRA, DEC-100175) — только с деревом самого репозитория: файлу нужны его таблицы. С другим деревом она применяет его миграции без этого шага и говорит, что он ждёт `make migrate` этого дерева. Бренд с настройками повтор не трогает; неудачный шаг валит команду.
 - `make test` требует Docker: тесты поднимают PostgreSQL, Kafka и Redis в контейнерах (PRA-ENG-TESTS-WITH-CODE).
 - `make lint` и `make test` идут и по `web/` (раздел «Веб-слой»), поэтому им нужны pnpm и Node из `web/.nvmrc`.
-- `make load` с RM-100001 собирает и сервер сайта, `pnpm --dir web/site run build`, и запускает его в прогоне со ставками, поэтому ему тоже нужны pnpm и Node (PRA-ENG-SOAK-SCENARIO).
+- `make load` с RM-100001 собирает и сервер сайта, `pnpm --dir web/site run build`, и запускает его в прогоне со ставками, а с 11e собирает и back-office, `pnpm --dir web/backoffice run build`, — его отдаёт прокси (MEC-INFRA); поэтому ему тоже нужны pnpm и Node (PRA-ENG-SOAK-SCENARIO).
 - `make e2e` — `make load PROFILE=e2e`: профиль e2e программы выдержки гоняет тесты `web/e2e` против стенда `make up` (MEC-WEB, раздел «e2e»); `E2E_GREP` — шаблон имён тестов без пробела. Браузер ставится один раз: `pnpm --dir web/e2e exec playwright install chromium`.
+- `make demo` — `make load PROFILE=demo`: вся система для ручной проверки — сервисы, сайты обоих брендов и back-office за прокси стенда `make up` — без нагрузки и бюджетов, до Ctrl+C (PRA-ENG-SOAK-SCENARIO, раздел «Профиль demo»).
 
 ## Веб-слой
 
-`web/` — рабочее пространство pnpm (DEC-100161, MEC-WEB). Версии закреплены: pnpm — `packageManager` в `web/package.json`, 12.29.0; Node — `web/.nvmrc`, 26.15.0, и `engines` того же файла, `>=26.15.0 <27`; пакеты — `web/pnpm-lock.yaml`, и `make` ставит их с `--frozen-lockfile`. Пакетов три: `web/ui` — токены, шрифты, компоненты, деньги и клиент BFF; `web/site` — сайт с SSR; `web/e2e` — тесты Playwright 1.66.0 в Chromium через прокси стенда; `web/backoffice` приходит с 11e. `node_modules`, сборка сайта, типы маршрутов React Router, логи и следы прогонов e2e в git не попадают.
+`web/` — рабочее пространство pnpm (DEC-100161, MEC-WEB). Версии закреплены: pnpm — `packageManager` в `web/package.json`, 12.29.0; Node — `web/.nvmrc`, 26.15.0, и `engines` того же файла, `>=26.15.0 <27`; пакеты — `web/pnpm-lock.yaml`, и `make` ставит их с `--frozen-lockfile`. Пакетов четыре: `web/ui` — токены, шрифты, компоненты, деньги, клиент BFF и общее сайта и back-office: подписи каталога, настройки бренда, статус и выплата ставки; `web/site` — сайт с SSR; `web/backoffice` — SPA back-office; `web/e2e` — тесты Playwright 1.66.0 в Chromium через прокси стенда. `node_modules`, сборки сайта и back-office, типы маршрутов React Router, логи и следы прогонов e2e в git не попадают.
 
-Типы пакеты проверяют TypeScript 7 (`tsc --noEmit`, у сайта после `react-router typegen`). В корне `web/` стоит TypeScript 6 только для парсера ESLint `@typescript-eslint/parser`: его диапазон версий TypeScript 7 не принимает, а типов ни одно правило линта не читает. Шрифты Inter и Unbounded — переменные шрифты `@fontsource-variable/inter` и `@fontsource-variable/unbounded`, которые сборка сайта кладёт рядом со своими файлами: сайт не ходит за шрифтами на чужой источник. Метрики сервера сайта — немного постоянных рядов, и `/metrics` пишется руками, без prom-client.
+Типы пакеты проверяют TypeScript 7 (`tsc --noEmit`, у сайта и back-office после `react-router typegen`). В корне `web/` стоит TypeScript 6 только для парсера ESLint `@typescript-eslint/parser`: его диапазон версий TypeScript 7 не принимает, а типов ни одно правило линта не читает. Шрифты Inter и Unbounded — переменные шрифты `@fontsource-variable/inter` и `@fontsource-variable/unbounded`, которые сборка сайта кладёт рядом со своими файлами: сайт не ходит за шрифтами на чужой источник. Метрики сервера сайта — немного постоянных рядов, и `/metrics` пишется руками, без prom-client.
 
 pnpm не ставит версию пакета моложе своего минимального возраста релиза (`minimumReleaseAge`). Восемь закреплённых версий моложе него и названы в `minimumReleaseAgeExclude` файла `web/pnpm-workspace.yaml`: `@types/react@19.3.4` и семь пакетов `@typescript-eslint/*@8.76.0` — `parser`, `project-service`, `scope-manager`, `tsconfig-utils`, `types`, `typescript-estree`, `visitor-keys`. Исключение временное: когда версиям исполнится этот возраст, список убирают.
 
-`make lint`, `make test`, `make load` и `make e2e` начинаются с шага `web-ready`: Node другой старшей версии, чем в `web/.nvmrc`, останавливает команду с сообщением, как переключиться, — pnpm о чужом `engines` только предупреждает, а CI берёт Node из `web/.nvmrc`; без pnpm команда говорит, что поставить, и тоже падает. Затем шаг ставит пакеты, а `make lint` и `make test` зовут `lint` и `test` каждого пакета, у которого они есть; линт пакета — проверка его типов. После них `make lint` гонит ESLint и stylelint по всему `web/` и проверяет, что каждая фикстура `web/lint/fixtures` отвергнута ровно столько раз, сколько нарушает правила (PRA-ENG-BOUNDARIES).
+`make lint`, `make test`, `make load`, `make e2e` и `make demo` начинаются с шага `web-ready`: Node другой старшей версии, чем в `web/.nvmrc`, останавливает команду с сообщением, как переключиться, — pnpm о чужом `engines` только предупреждает, а CI берёт Node из `web/.nvmrc`; без pnpm команда говорит, что поставить, и тоже падает. Затем шаг ставит пакеты, а `make lint` и `make test` зовут `lint` и `test` каждого пакета, у которого они есть; линт пакета — проверка его типов. После них `make lint` гонит ESLint и stylelint по всему `web/` и проверяет, что каждая фикстура `web/lint/fixtures` отвергнута ровно столько раз, сколько нарушает правила (PRA-ENG-BOUNDARIES).
 
 ## Порядок работ
 
