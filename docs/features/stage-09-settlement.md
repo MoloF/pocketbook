@@ -1,6 +1,6 @@
 ---
 id: RM-0009
-rev: 4
+rev: 5
 class: spec
 status: shipped
 shipped: "2026-12-12"
@@ -105,7 +105,7 @@ ADR-100019: перерасчёт знаковой разницей вместо 
 | AC-100001 | `TestVoidBet`, `TestVoidBet_notFound` в `internal/wallet/app`; `TestStaffVoidsABetOfItsBrand` в BFF; в выдержке — возвраты до и после расчёта |
 | AC-100002 | `TestReplayIsAppliedOnceByTheGroupThatFailed` в `cmd/dlq`; `TestReplaySendsTheMessageBackAsItCame`, `TestReplayRefuses`, `TestListDeadLetters` в `pkg/kafkax` |
 
-Сверх критериев: `TestMulTrunc`, `TestPayout`; `TestBetWhosePayoutOverflowsIsLeftOut`, `TestBetLeftOutOnARetriedPageIsCountedOnce`, `TestLeftOutSeriesExistsFromTheStart` (DEC-100138); `TestBalance_versionPerChange`, `TestLockAccounts_behindUncommitted`, `TestInsertOperation_wrongRows`, `TestSettle_resultWithLatch`, `TestSettle_operationByPayout`; `TestAHangingPageIsAStallOfItsLoop`; `TestConfigValidate`; `TestSettlementHandlers`, `TestPoolMetricsCountTheAcquiresThatWaited`; `TestConsumerReadsAMessageLargerThanItsFetch`; лимиты и порчи `pkg/standtest`.
+Сверх критериев: `TestMulTrunc`, `TestPayout`; `TestBetWhosePayoutOverflowsIsLeftOut`, `TestBetLeftOutOnARetriedPageIsCountedOnce`, `TestLeftOutSeriesExistsFromTheStart` (DEC-100138); `TestBalance_versionPerChange`, `TestLockAccounts_behindUncommitted`, `TestInsertOperation_wrongRows`, `TestSettle_resultWithLatch`, `TestSettle_operationByPayout`; `TestAHangingPageIsAStallOfItsLoop`; `TestConfigValidate`; `TestSettlementHandlers`; `TestCollectors_waits` в `pkg/pgpool`; `TestConsumerReadsAMessageLargerThanItsFetch`; лимиты и порчи `pkg/standtest`.
 
 ### Числа выдержки
 
