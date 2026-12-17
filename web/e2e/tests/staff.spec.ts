@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { backOffice, brandAID, fetchFromPage } from './stand.js';
+import { expect, test } from '@playwright/test';
+import { backOffice, brandAID, fetchFromPage, signInAtTheRealm } from './stand.js';
 
 // MEC-WEB: the staff signs in to the back-office with a code of the client
 // pocketbook-bff-staff and PKCE S256. The realm asks for the password on its
@@ -7,15 +7,6 @@ import { backOffice, brandAID, fetchFromPage } from './stand.js';
 // back-office.
 
 const password = process.env.KEYCLOAK_TEST_USER_PASSWORD ?? '';
-
-// signInAtTheRealm goes through the pages of the realm: the user name, then
-// the password.
-async function signInAtTheRealm(page: Page, username: string): Promise<void> {
-  await page.locator('#username').fill(username);
-  await page.locator('#kc-login').click();
-  await page.locator('#password').fill(password);
-  await page.locator('#kc-login').click();
-}
 
 test('a member of the staff signs in with a code and PKCE', async ({ page, context }) => {
   expect(password, 'make e2e hands KEYCLOAK_TEST_USER_PASSWORD over').not.toBe('');
