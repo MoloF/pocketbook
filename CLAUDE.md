@@ -75,6 +75,7 @@ make up          # локальный стенд: PostgreSQL, Kafka, Redis, Keyc
 make down
 make test        # go test -race ./... и тесты web/ (pnpm)
 make lint        # линтер и границы импортов, линт web/
+make style       # стиль Go-кода с фикстурами; первый шаг make lint
 make proto       # генерация в gen/ (не в git), затем buf lint и buf breaking
 make migrate     # goose по сервисам
 make load        # сценарии k6; профиль soak пишет отчёт выдержки
@@ -90,6 +91,13 @@ spec check       # формат спеки
 
 Тесты пишутся вместе с кодом: table-driven, интеграционные на testcontainers, `-race`
 всегда включён. Параметры из таблиц «Значения по умолчанию» выносятся в конфигурацию.
+
+**Стиль кода** — PRA-ENG-CODE-STYLE и ADR-100025: в сервисе слои — домен, сценарии `app/`,
+`store/` и транспорт; обвязка процесса — блоки `pkg/` (MEC-PACKAGES). В комментарии нет
+номеров задач, карточек, записей очереди и кругов ревью; ID канона — только строкой в
+описании пакета. Тест — `TestX` или `TestX_condition` до 40 знаков. Каталоги, ещё не
+приведённые к стилю, — `STYLE_EXCEPTIONS` в `Makefile`, список только сокращается;
+`make test` падает, если прошедших тестов меньше `PASSED_TESTS_BASELINE`.
 
 ## Язык
 
