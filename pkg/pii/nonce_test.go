@@ -5,12 +5,11 @@ import (
 	"testing"
 )
 
-// T-0015 AC-01: every sealing draws a nonce of its own. The same value
-// sealed again for the same player and field, and the same data key wrapped
-// again, come out with another nonce and other bytes: GCM that meets one
-// nonce twice under one key gives away the XOR of the two values and the
-// key of its tag. Two data keys differ too.
-func TestEverySealingDrawsANonceOfItsOwn(t *testing.T) {
+// Every sealing draws a fresh nonce: the same value sealed again for the
+// same player and field, and the same data key wrapped again, come out as
+// other bytes. GCM that meets a nonce twice under one key leaks the XOR of
+// both values and its tag key. Two data keys differ too.
+func TestSeal_freshNonce(t *testing.T) {
 	keys := testKeys(t)
 	dataKey, err := NewDataKey()
 	if err != nil {

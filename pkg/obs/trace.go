@@ -18,9 +18,9 @@ import (
 // Collector that accepts a batch and never answers is given up on after it.
 const exportTimeout = 10 * time.Second
 
-// newExporter returns the exporter that sends spans to the Collector over
-// OTLP/HTTP. It opens no connection: a Collector that is down does not stop
-// the service from starting.
+// newExporter returns an exporter that sends spans to the Collector over
+// OTLP/HTTP. It opens no connection, so a Collector that is down does not
+// stop the service from starting.
 func newExporter(ctx context.Context, endpoint string) (*otlptrace.Exporter, error) {
 	// The exporter keeps its default endpoint when it is given a URL it
 	// cannot use, so the URL is checked here.
@@ -35,18 +35,17 @@ func newExporter(ctx context.Context, endpoint string) (*otlptrace.Exporter, err
 	// A batch gets one attempt on a connection of its own.
 	client := &http.Client{
 		// No keep-alive: a kept connection would sit idle between batches
-		// and outlive the shutdown of the service, together with the
-		// goroutines that watch it.
+		// and, with its goroutines, outlive the service's shutdown.
 		Transport: &http.Transport{DisableKeepAlives: true},
 		Timeout:   exportTimeout,
 	}
 	exporter, err := otlptracehttp.New(ctx,
 		otlptracehttp.WithEndpointURL(endpoint),
 		otlptracehttp.WithHTTPClient(client),
-		// No retries. By default a batch that cannot be delivered is retried
-		// for up to a minute, and that wait would hold the shutdown of the
-		// service for its whole deadline whenever the Collector is down. A
-		// failed batch is dropped instead: traces are not worth a slow stop.
+		// No retries. By default an undeliverable batch is retried for up
+		// to a minute, which would hold the service's shutdown for its whole
+		// deadline whenever the Collector is down. A failed batch is dropped
+		// instead: traces are not worth a slow stop.
 		otlptracehttp.WithRetry(otlptracehttp.RetryConfig{Enabled: false}),
 	)
 	if err != nil {
@@ -55,9 +54,9 @@ func newExporter(ctx context.Context, endpoint string) (*otlptrace.Exporter, err
 	return exporter, nil
 }
 
-// newTracerProvider returns the provider that hands every span to exporter in
-// batches. The batch queue is bounded and drops spans when it is full, so a
-// slow or absent Collector costs spans, never memory or request time.
+// newTracerProvider returns a provider that hands every span to exporter in
+// batches. The batch queue is bounded and drops spans when full, so a slow
+// or absent Collector costs spans, never memory or request time.
 func newTracerProvider(exporter sdktrace.SpanExporter, serviceName string) *sdktrace.TracerProvider {
 	return sdktrace.NewTracerProvider(
 		sdktrace.WithBatcher(exporter),

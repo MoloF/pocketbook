@@ -1,8 +1,8 @@
 // Package obstest holds a service to the metrics it exposes: their names,
 // help, units and labels are kept in the testdata of its package, so a change
-// that drops or renames one fails a test.
+// that drops or renames one fails a test. Only tests import it.
 //
-// Only tests import it.
+// Test plumbing (MEC-PACKAGES, MEC-OBSERVABILITY).
 package obstest
 
 import (

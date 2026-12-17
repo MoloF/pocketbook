@@ -1,13 +1,13 @@
-// Package ticket signs and checks the tickets BFF gives a player for
-// realtime-service: a ticket lets one WebSocket in for Lifetime after it was
-// signed, as the player and the brand of the token it was issued for. A
-// ticket with no player is the ticket of a guest of the brand, who signed
-// in nowhere: it lets the line in and no personal event (DEC-100172).
+// Package ticket signs and checks the tickets BFF hands out for
+// realtime-service: a ticket admits one WebSocket for Lifetime, on behalf
+// of the player and brand whose token it was issued for. A ticket without a
+// player is a brand guest's: it opens the line and no personal event.
 //
-// A ticket is three parts joined by dots: the version v1, the payload as
-// base64url JSON and the HMAC-SHA256 of the first two parts under the key
-// both services share (REALTIME_TICKET_KEY), also base64url. Both sides take
-// the time from their caller, so a test sets the clock.
+// A ticket is v1.<payload>.<signature>: base64url JSON and its HMAC-SHA256
+// under the key both services share. Both sides take the time from the
+// caller, so a test sets the clock.
+//
+// Shared package (MEC-PACKAGES, MEC-REALTIME).
 package ticket
 
 import (
@@ -22,10 +22,10 @@ import (
 )
 
 const (
-	// Lifetime is how long a ticket is taken after it was signed.
+	// Lifetime is how long a ticket is accepted after signing.
 	Lifetime = 30 * time.Second
-	// MinKeyLength is the shortest key a Signer takes, in bytes: the length
-	// of the hash of HMAC-SHA256.
+	// MinKeyLength is the shortest key a Signer takes, in bytes: the
+	// HMAC-SHA256 output size.
 	MinKeyLength = sha256.Size
 	// maxLength bounds what Verify reads: a ticket is a few hundred bytes,
 	// and the text comes from a client.
@@ -34,8 +34,8 @@ const (
 )
 
 var (
-	// ErrInvalid means the text is not a ticket of this key: malformed, of
-	// another version or with a signature that does not match.
+	// ErrInvalid means the text is not a ticket under this key: malformed,
+	// another version or a signature that does not match.
 	ErrInvalid = errors.New("ticket: invalid")
 	// ErrExpired means the ticket was valid and its Lifetime is over.
 	ErrExpired = errors.New("ticket: expired")
@@ -43,25 +43,25 @@ var (
 
 // Claims is what a ticket says.
 type Claims struct {
-	// PlayerID and BrandID are those of the token the ticket was issued
-	// for; PlayerID is empty in the ticket of a guest.
+	// PlayerID and BrandID come from the token the ticket was issued for;
+	// a guest's ticket has no PlayerID.
 	PlayerID string
 	BrandID  string
-	// Expires is when the ticket stops being taken.
+	// Expires is when the ticket stops being accepted.
 	Expires time.Time
-	// SessionExpires is when the token the ticket was issued for expires:
-	// realtime-service ends the session then. A guest has no token: BFF
-	// gives its session a lifetime of its own.
+	// SessionExpires is when the ticket's token expires, and
+	// realtime-service ends the session with it. A guest has no token, so
+	// BFF picks the guest session's lifetime.
 	SessionExpires time.Time
 }
 
-// Guest reports whether the ticket is that of a guest: no player, so no
-// personal event.
+// Guest reports whether the ticket is a guest's: no player, so no personal
+// event.
 func (c Claims) Guest() bool {
 	return c.PlayerID == ""
 }
 
-// payload is the JSON of the second part. Times are Unix milliseconds.
+// payload is the second part's JSON. Times are Unix milliseconds.
 type payload struct {
 	PlayerID       string `json:"player_id"`
 	BrandID        string `json:"brand_id"`
@@ -74,8 +74,8 @@ type Signer struct {
 	key []byte
 }
 
-// NewSigner returns a Signer of the key, which must be MinKeyLength bytes
-// at least.
+// NewSigner returns a Signer for key, which must be at least MinKeyLength
+// bytes.
 func NewSigner(key []byte) (*Signer, error) {
 	if len(key) < MinKeyLength {
 		return nil, fmt.Errorf("ticket: the key has %d bytes, want %d at least", len(key), MinKeyLength)
@@ -83,8 +83,8 @@ func NewSigner(key []byte) (*Signer, error) {
 	return &Signer{key: key}, nil
 }
 
-// Sign returns a ticket for the player and the brand, taken until now plus
-// Lifetime. An empty player signs the ticket of a guest of the brand.
+// Sign returns a ticket for the player and brand, accepted until now plus
+// Lifetime. An empty player signs a ticket for the brand's guest.
 func (s *Signer) Sign(playerID, brandID string, sessionExpires, now time.Time) (string, error) {
 	if brandID == "" {
 		return "", errors.New("ticket: the brand is required")
@@ -102,8 +102,8 @@ func (s *Signer) Sign(playerID, brandID string, sessionExpires, now time.Time) (
 	return signed + "." + base64.RawURLEncoding.EncodeToString(s.mac(signed)), nil
 }
 
-// Verify returns what the ticket says when it is a ticket of this key and
-// now is before its expiry; else ErrInvalid or ErrExpired.
+// Verify returns the ticket's claims when the ticket is signed under this
+// key and now is before its expiry; else ErrInvalid or ErrExpired.
 func (s *Signer) Verify(ticket string, now time.Time) (Claims, error) {
 	if len(ticket) > maxLength {
 		return Claims{}, ErrInvalid

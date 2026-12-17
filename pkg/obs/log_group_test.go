@@ -8,17 +8,15 @@ import (
 	"testing"
 )
 
-// A logger narrowed with WithGroup writes the identifiers of the trace as
-// top-level fields of the line, like any other logger, and never inside a
-// group. Everything else stays where slog puts it: the attributes of the call
-// and those added after a group lie in the group, the attributes added before
-// the first group at the top level.
-func TestGroupedLoggerWritesTraceIdentifiersAtTheTopLevel(t *testing.T) {
+// A logger narrowed with WithGroup writes the trace IDs as top-level fields,
+// like any other logger, never inside a group. Everything else stays where
+// slog puts it: the call's attributes and those added after a group lie in
+// the group, those added before the first group at the top level.
+func TestWithGroup_traceIDsTopLevel(t *testing.T) {
 	tests := []struct {
 		name   string
 		narrow func(*slog.Logger) *slog.Logger
-		// want is the line of the call below without time, level, msg and
-		// the identifiers.
+		// want is the call's line without time, level, msg and the IDs.
 		want map[string]any
 	}{
 		{
@@ -104,9 +102,9 @@ func TestGroupedLoggerWritesTraceIdentifiersAtTheTopLevel(t *testing.T) {
 	}
 }
 
-// Two loggers narrowed from the same grouped logger keep their own
-// attributes: neither writes into what the other remembers.
-func TestGroupedLoggersFromOneParentAreIndependent(t *testing.T) {
+// Two loggers narrowed from one grouped parent keep their own attributes:
+// neither writes into what the other remembers.
+func TestWithAttrs_siblings(t *testing.T) {
 	ctx := contextWithSpan(t)
 	var out bytes.Buffer
 	// Three steps after the first group: a slice grown by append would have

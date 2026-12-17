@@ -10,42 +10,39 @@ import (
 	"github.com/MoloF/pocketbook/pkg/pii"
 )
 
-// NewLogger returns the logger of the services, writing to w, for a line
-// written before telemetry is set up or after it failed: the same JSON lines
-// with the same masks of personal data as Telemetry.Logger.
+// NewLogger returns a logger writing to w for the lines before telemetry is
+// set up or after it failed: the same JSON lines and personal-data masks as
+// Telemetry.Logger.
 func NewLogger(w io.Writer) *slog.Logger {
 	return newLogger(w)
 }
 
 // newLogger returns a logger that writes one JSON object per line to w. An
-// attribute named as personal data is written masked, whichever service
-// logs it and however deep in a group (MEC-PII).
+// attribute named as personal data is masked, whichever service logs it and
+// however deep in a group.
 func newLogger(w io.Writer) *slog.Logger {
 	return slog.New(traceHandler{Handler: slog.NewJSONHandler(w, &slog.HandlerOptions{ReplaceAttr: pii.ReplaceAttr})})
 }
 
-// traceHandler adds trace_id and span_id of the span in the context to every
-// record, so a log line leads to its trace and a trace to its log lines.
+// traceHandler adds the context span's trace_id and span_id to every record,
+// so a log line leads to its trace and a trace to its log lines.
 //
-// The identifiers are always top-level fields of the line, also for a logger
-// narrowed with WithGroup: a line is then found by its trace_id in the same
-// way whichever logger wrote it.
+// The IDs are always top-level fields, even for a logger narrowed with
+// WithGroup, so a line is found by its trace_id whichever logger wrote it.
 type traceHandler struct {
-	// Handler is the JSON handler with every attribute and group of the
-	// logger applied.
+	// Handler is the JSON handler with all the logger's attributes and
+	// groups applied.
 	slog.Handler
 
-	// The two fields below are set only once the logger has a group.
-
-	// beforeGroups is the JSON handler as it was before the first group.
-	beforeGroups slog.Handler
-	// sinceFirstGroup lists the groups and attributes added from the first
-	// group on, in the order they were added.
+	// beforeGroups is the JSON handler as it was before the first group,
+	// and sinceFirstGroup the groups and attributes added since, in order.
+	// Both stay empty until the logger has a group.
+	beforeGroups    slog.Handler
 	sinceFirstGroup []narrowing
 }
 
-// narrowing is one WithGroup or WithAttrs call on a logger: either group or
-// attrs is set.
+// narrowing is one WithGroup or WithAttrs call: either group or attrs is
+// set.
 type narrowing struct {
 	group string
 	attrs []slog.Attr
@@ -60,19 +57,18 @@ func (h traceHandler) Handle(ctx context.Context, record slog.Record) error {
 	spanID := slog.String("span_id", spanContext.SpanID().String())
 
 	if h.beforeGroups == nil {
-		// No group: what is added to the record lands at the top level.
-		// A record may be shared with other handlers: change a copy.
+		// No group, so added attributes land at the top level. Another
+		// handler may share the record: change a copy.
 		record = record.Clone()
 		record.AddAttrs(traceID, spanID)
 		return h.Handler.Handle(ctx, record)
 	}
 
 	// With a group open, slog puts whatever is added to the record inside
-	// that group. So the identifiers are given to the handler as it was
-	// before the first group, and the groups and attributes that followed
-	// are applied to it again. This builds a handler for every line; the
-	// loggers without groups, which are the ones on the request path, do not
-	// come here.
+	// it. So the IDs go to the handler as it was before the first group,
+	// and the later groups and attributes are applied again. That builds a
+	// handler per line; the loggers on the request path have no groups and
+	// never get here.
 	handler := h.beforeGroups.WithAttrs([]slog.Attr{traceID, spanID})
 	for _, step := range h.sinceFirstGroup {
 		if step.group != "" {
@@ -116,8 +112,8 @@ func (h traceHandler) WithGroup(name string) slog.Handler {
 	return narrowed
 }
 
-// with returns the narrowings of h followed by step. It always copies: two
-// loggers narrowed from the same logger must not write into one shared slice.
+// with returns h's narrowings followed by step. It always copies: two
+// loggers narrowed from one parent must not write into a shared slice.
 func (h traceHandler) with(step narrowing) []narrowing {
 	steps := make([]narrowing, len(h.sinceFirstGroup)+1)
 	copy(steps, h.sinceFirstGroup)

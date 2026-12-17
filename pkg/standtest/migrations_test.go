@@ -14,11 +14,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// indexesOfTheScreens is the migration of wallet-service that builds the
-// indexes of the screens CONCURRENTLY and drops the index it replaces.
+// indexesOfTheScreens is wallet-service's migration that builds the screens'
+// indexes CONCURRENTLY and drops the index it replaces.
 const indexesOfTheScreens = "internal/wallet/migrations/20261215100100_indexes_of_the_screens.sql"
 
-// indexState is whether an index of the database is there and valid.
+// indexState is whether a database index is there and valid.
 type indexState struct {
 	exists, valid bool
 }
@@ -40,9 +40,9 @@ func stateOf(ctx context.Context, t *testing.T, conn *pgx.Conn, name string) ind
 	return state
 }
 
-// guardOf returns the statement of the migration that checks the new index
-// before the old one goes: the block between StatementBegin and
-// StatementEnd, empty when there is none.
+// guardOf returns the migration's statement that checks the new index before
+// the old one goes: the block between StatementBegin and StatementEnd, empty
+// when there is none.
 func guardOf(t *testing.T) string {
 	t.Helper()
 	content, err := os.ReadFile(repoRoot + "/" + indexesOfTheScreens)
@@ -60,64 +60,95 @@ func guardOf(t *testing.T) string {
 	return block
 }
 
-// A CREATE INDEX CONCURRENTLY that fails leaves its index INVALID, and
-// goose records no version. The rerun of the migration rebuilds such an
-// index instead of skipping it, and the index of the account alone, which
-// the new one replaces, is dropped only once the new one is valid: a rerun
-// that cannot build the new index leaves the old one, and the check of the
-// migration refuses to go on while the new one is invalid. Otherwise the
-// listing of the entries of a player would read the largest table of the
-// ledger through no index at all, on the pool the bets are placed with.
-//
-// The failed builds here are real ones: a unique index over duplicate rows,
-// under the names of the two indexes of the migration.
-func TestARerunOfTheMigrationsRebuildsAnIndexLeftInvalid(t *testing.T) {
-	stand, err := start(Config{
-		RepoRoot: repoRoot,
-		Postgres: &Postgres{Service: "wallet", Histories: ServiceHistories("wallet", "idem", "inbox", "outbox")},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := stand.terminate(); err != nil {
-			t.Error(err)
-		}
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-	database := databaseOf(t, stand.NewDatabase(ctx, t))
-	direct := stand.postgres.dsn(stand.postgres.service, stand.postgres.servicePassword, database)
-	conn, err := pgx.Connect(ctx, direct)
+// connectDirect gives the test a database and a connection to it under the
+// service's role that bypasses PgBouncer, as the migrations connect.
+func connectDirect(ctx context.Context, t *testing.T, stand *Stand) (conn *pgx.Conn, dsn string) {
+	t.Helper()
+	dsn = stand.postgres.dsn(stand.postgres.service, stand.postgres.servicePassword, databaseOf(t, stand.NewDatabase(ctx, t)))
+	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	exec := func(statement string, args ...any) {
-		t.Helper()
-		if _, err := conn.Exec(ctx, statement, args...); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
+	return conn, dsn
+}
+
+func mustExec(ctx context.Context, t *testing.T, conn *pgx.Conn, statement string, args ...any) {
+	t.Helper()
+	if _, err := conn.Exec(ctx, statement, args...); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+}
+
+// migrateWallet applies wallet-service's own history over dsn.
+func migrateWallet(ctx context.Context, t *testing.T, dsn string) error {
+	t.Helper()
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	return applyHistory(ctx, db, repoRoot, History{Dir: "internal/wallet/migrations", Table: "wallet.goose_db_version"})
+}
+
+// A CREATE INDEX CONCURRENTLY that fails leaves its index INVALID, and goose
+// records no version. The migration's rerun rebuilds such an index instead
+// of skipping it, and drops the account-only index the new one replaces only
+// once the new one is valid: a rerun that cannot build the new index leaves
+// the old one, and the migration's check refuses to go on while the new one
+// is invalid. Otherwise a player's entry listing would read the ledger's
+// largest table through no index at all, on the pool bets are placed with.
+//
+// The failed builds here are real: a unique index over duplicate rows, under
+// the names of the migration's two indexes.
+func TestApplyHistory_invalidIndexRebuilt(t *testing.T) {
+	stand := startStand(t, Config{
+		RepoRoot: repoRoot,
+		Postgres: &Postgres{Service: "wallet", Histories: ServiceHistories("wallet", "idem", "inbox", "outbox")},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	conn, direct := connectDirect(ctx, t, stand)
+
+	leaveIndexesInvalid(ctx, t, conn)
+
+	// The migration's check refuses to go on while the new index is INVALID.
+	if guard := guardOf(t); guard == "" {
+		t.Errorf("%s has no check between StatementBegin and StatementEnd before it drops the index of the account", indexesOfTheScreens)
+	} else if _, err := conn.Exec(ctx, guard); err == nil {
+		t.Errorf("the check of %s let an INVALID ledger_entries_account_tx_idx through", indexesOfTheScreens)
 	}
 
-	// The database as a build of the migration that failed left it: the
-	// version not recorded, the index of the account still there, and the
-	// two new indexes INVALID.
-	exec(`DELETE FROM wallet.goose_db_version WHERE version_id = 20261215100100`)
-	exec(`DROP INDEX wallet.ledger_entries_account_tx_idx`)
-	exec(`DROP INDEX bet.bets_brand_status_newest_idx`)
-	exec(`CREATE INDEX ledger_entries_account_id_idx ON wallet.ledger_entries (account_id)`)
+	rerunHeldUp(ctx, t, conn, direct)
+
+	// The rerun with nothing in its way rebuilds both indexes, valid and on
+	// their columns, and drops the account's index after them.
+	if err := migrateWallet(ctx, t, direct); err != nil {
+		t.Fatalf("the rerun of the migrations: %v", err)
+	}
+	checkRebuilt(ctx, t, conn)
+}
+
+// leaveIndexesInvalid brings the database to where the migration's failed
+// build left it: the version not recorded, the account's index still there
+// and the two new indexes INVALID.
+func leaveIndexesInvalid(ctx context.Context, t *testing.T, conn *pgx.Conn) {
+	t.Helper()
+	mustExec(ctx, t, conn, `DELETE FROM wallet.goose_db_version WHERE version_id = 20261215100100`)
+	mustExec(ctx, t, conn, `DROP INDEX wallet.ledger_entries_account_tx_idx`)
+	mustExec(ctx, t, conn, `DROP INDEX bet.bets_brand_status_newest_idx`)
+	mustExec(ctx, t, conn, `CREATE INDEX ledger_entries_account_id_idx ON wallet.ledger_entries (account_id)`)
 	var account int64
 	if err := conn.QueryRow(ctx, `
 		INSERT INTO wallet.accounts (brand_id, owner_id, kind, currency)
 		VALUES (uuidv7(), uuidv7(), 'cash', 'USD') RETURNING id`).Scan(&account); err != nil {
 		t.Fatal(err)
 	}
-	exec(`
+	mustExec(ctx, t, conn, `
 		WITH made AS (INSERT INTO wallet.ledger_tx (id, idempotency_key, kind) VALUES (uuidv7(), 'deposit:invalid', 'deposit') RETURNING id)
 		INSERT INTO wallet.ledger_entries (tx_id, account_id, amount) SELECT made.id, $1, side.amount FROM made, (VALUES (1::numeric), (-1::numeric)) AS side (amount)`,
 		account)
-	exec(`
+	mustExec(ctx, t, conn, `
 		INSERT INTO bet.bets (id, brand_id, player_id, idempotency_key, currency, stake, status, accepted_at)
 		SELECT uuidv7(), '01a2795b-0000-7000-8000-000000000001', uuidv7(), 'key-' || g, 'USD', 1, 'accepted', now()
 		FROM generate_series(1, 2) AS g`)
@@ -135,28 +166,13 @@ func TestARerunOfTheMigrationsRebuildsAnIndexLeftInvalid(t *testing.T) {
 			t.Fatalf("%s is %+v after its failed build, want there and INVALID", name, got)
 		}
 	}
+}
 
-	// The check of the migration refuses to go on while the new index is
-	// INVALID.
-	if guard := guardOf(t); guard == "" {
-		t.Errorf("%s has no check between StatementBegin and StatementEnd before it drops the index of the account", indexesOfTheScreens)
-	} else if _, err := conn.Exec(ctx, guard); err == nil {
-		t.Errorf("the check of %s let an INVALID ledger_entries_account_tx_idx through", indexesOfTheScreens)
-	}
-
-	migrate := func(dsn string) error {
-		t.Helper()
-		db, err := sql.Open("pgx", dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = db.Close() }()
-		return applyHistory(ctx, db, repoRoot, History{Dir: "internal/wallet/migrations", Table: "wallet.goose_db_version"})
-	}
-
-	// A rerun that cannot build the new index, the table of the entries
-	// held by another transaction past the lock_timeout of the migration,
-	// fails and leaves the index of the account where it is.
+// rerunHeldUp reruns the migration while another transaction holds the
+// entries table past the migration's lock_timeout: the rerun cannot build
+// the new index, fails, and leaves the account's index where it is.
+func rerunHeldUp(ctx context.Context, t *testing.T, conn *pgx.Conn, direct string) {
+	t.Helper()
 	holder, err := pgx.Connect(ctx, direct)
 	if err != nil {
 		t.Fatal(err)
@@ -176,21 +192,22 @@ func TestARerunOfTheMigrationsRebuildsAnIndexLeftInvalid(t *testing.T) {
 	query := impatient.Query()
 	query.Set("options", "-c lock_timeout=500ms")
 	impatient.RawQuery = query.Encode()
-	if err := migrate(impatient.String()); err == nil {
+	if err := migrateWallet(ctx, t, impatient.String()); err == nil {
 		t.Error("the rerun built the indexes while the table of the entries was held, want it to fail on the lock")
 	}
-	if old, replacement := stateOf(ctx, t, conn, "ledger_entries_account_id_idx"), stateOf(ctx, t, conn, "ledger_entries_account_tx_idx"); !old.exists && !replacement.valid {
+	old, replacement := stateOf(ctx, t, conn, "ledger_entries_account_id_idx"), stateOf(ctx, t, conn, "ledger_entries_account_tx_idx")
+	if !old.exists && !replacement.valid {
 		t.Errorf("after the failed rerun the index of the account is gone and its replacement is %+v: the entries of an account have no index", replacement)
 	}
 	if err := hold.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
+}
 
-	// The rerun with nothing in its way rebuilds both indexes, valid and of
-	// their columns, and drops the index of the account after them.
-	if err := migrate(direct); err != nil {
-		t.Fatalf("the rerun of the migrations: %v", err)
-	}
+// checkRebuilt wants both indexes valid on their columns, the account's
+// index dropped and the migration recorded.
+func checkRebuilt(ctx context.Context, t *testing.T, conn *pgx.Conn) {
+	t.Helper()
 	for _, index := range []struct{ name, definition string }{
 		{"ledger_entries_account_tx_idx", "CREATE INDEX ledger_entries_account_tx_idx ON wallet.ledger_entries USING btree (account_id, tx_id)"},
 		{"bets_brand_status_newest_idx", "CREATE INDEX bets_brand_status_newest_idx ON bet.bets USING btree (brand_id, status, accepted_at DESC, id DESC)"},
@@ -218,30 +235,17 @@ func TestARerunOfTheMigrationsRebuildsAnIndexLeftInvalid(t *testing.T) {
 	}
 }
 
-// The migration that lets root into the journal of player-service runs on a
-// journal that has rows: they pass its VALIDATE, the check ends up valid, and
-// it takes root and still refuses a role of nobody.
-func TestRootJoinsAJournalWithRows(t *testing.T) {
-	stand, err := start(Config{
+// The migration that lets root into player-service's access journal runs on
+// a journal with rows: they pass its VALIDATE, the check ends up valid, and
+// it takes root yet still refuses a role nobody has.
+func TestApplyHistory_journalWithRows(t *testing.T) {
+	stand := startStand(t, Config{
 		RepoRoot: repoRoot,
 		Postgres: &Postgres{Service: "player", Histories: ServiceHistories("player", "outbox")},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := stand.terminate(); err != nil {
-			t.Error(err)
-		}
-	})
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	direct := stand.postgres.dsn(stand.postgres.service, stand.postgres.servicePassword, databaseOf(t, stand.NewDatabase(ctx, t)))
-	conn, err := pgx.Connect(ctx, direct)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	conn, direct := connectDirect(ctx, t, stand)
 	write := func(actor, role, purpose string) error {
 		_, err := conn.Exec(ctx, `
 			INSERT INTO player.access_audit (player_id, actor_id, actor_role, purpose, trace_id)
@@ -249,8 +253,8 @@ func TestRootJoinsAJournalWithRows(t *testing.T) {
 		return err
 	}
 
-	// The journal before the migration: its check without root, and a row of
-	// every role it took.
+	// The journal before the migration: its check without root, and a row
+	// for every role it took.
 	for _, statement := range []string{
 		`DELETE FROM player.goose_db_version WHERE version_id = 20261217100000`,
 		`ALTER TABLE player.access_audit DROP CONSTRAINT access_audit_actor_role_check,

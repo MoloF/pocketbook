@@ -20,25 +20,25 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
-// KafkaImage is the image of the stand. A test of this package fails when
-// compose.yaml names another one.
+// KafkaImage is the stand's Kafka image; a test fails when compose.yaml
+// names another.
 const KafkaImage = "apache/kafka:4.4.0"
 
-// kafkaStartAttempts is how many times the broker is started when the port
-// chosen for it turns out to be taken.
+// kafkaStartAttempts bounds the starts when the port chosen for the broker
+// turns out to be taken.
 const kafkaStartAttempts = 3
 
-// topicPollInterval is how often the broker is asked whether a new topic is
+// topicPollInterval is how often createTopic asks whether a new topic is
 // ready.
 const topicPollInterval = 10 * time.Millisecond
 
-// kafkaEnvironment is the environment of the broker of the stand: the
-// variables of the service `kafka` in compose.yaml, with the port in place
-// of ${KAFKA_PORT:?}. A test of this package fails when the two differ.
+// kafkaEnvironment is the stand broker's environment: the kafka service's
+// variables in compose.yaml, with port in place of ${KAFKA_PORT:?}. A test
+// fails when the two differ.
 //
 // The broker listens inside the container on the port published on the
-// host: clients are sent to the advertised address after the first
-// connection, and that address has to work from the test.
+// host: after the first connection clients go to the advertised address,
+// which has to work from the test.
 func kafkaEnvironment(port string) map[string]string {
 	return map[string]string{
 		"KAFKA_NODE_ID":                                  "1",
@@ -57,18 +57,17 @@ func kafkaEnvironment(port string) map[string]string {
 	}
 }
 
-// kafkaStand is the Kafka broker of one test package.
+// kafkaStand is one test package's Kafka broker.
 type kafkaStand struct {
 	container *testcontainers.DockerContainer
-	address   string // the advertised address of the broker
+	address   string // advertised
 
-	topics atomic.Int64 // topics handed out so far, for their names
+	topics atomic.Int64 // counts the topics handed out, to name them
 }
 
-// startKafka starts the broker of the stand as a plain container. The
-// Kafka module of testcontainers cannot do it: it starts the broker with
-// the scripts of the Confluent image, which the image of the stand,
-// apache/kafka, does not have.
+// startKafka starts the stand's broker as a plain container. The
+// testcontainers Kafka module cannot: it runs the Confluent image's scripts,
+// which the stand's apache/kafka image lacks.
 func startKafka() (*kafkaStand, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
@@ -117,7 +116,7 @@ func startKafkaOnce(ctx context.Context) (*kafkaStand, error) {
 		return nil, errors.Join(err, testcontainers.TerminateContainer(s.container))
 	}
 
-	// The line in the log comes before the first client is served.
+	// The log line comes before the first client is served.
 	client, err := kgo.NewClient(kgo.SeedBrokers(s.address))
 	if err == nil {
 		err = client.Ping(ctx)
@@ -137,8 +136,8 @@ func (s *kafkaStand) terminate() error {
 }
 
 // freePort asks the system for a TCP port nobody listens on and gives it
-// back at once. The port has to be known before the broker starts, because
-// the broker is told its advertised address through its environment.
+// back at once. The broker learns its advertised address from its
+// environment, so the port has to be known before it starts.
 func freePort(ctx context.Context) (string, error) {
 	var config net.ListenConfig
 	listener, err := config.Listen(ctx, "tcp", "127.0.0.1:0")
@@ -153,15 +152,14 @@ func freePort(ctx context.Context) (string, error) {
 }
 
 // portIsTaken tells whether a container failed to start because another
-// program took its port between freePort and the start. Docker reports
-// that in the text of the error only.
+// program took its port after freePort. Docker says so only in the error
+// text.
 func portIsTaken(err error) bool {
 	text := err.Error()
 	return strings.Contains(text, "port is already allocated") || strings.Contains(text, "address already in use")
 }
 
-// KafkaBrokers returns the address of the broker: the seed a client is
-// configured with.
+// KafkaBrokers returns the broker's address, the seed a client takes.
 func (s *Stand) KafkaBrokers(t testing.TB) []string {
 	t.Helper()
 	if s.kafka == nil {
@@ -170,8 +168,8 @@ func (s *Stand) KafkaBrokers(t testing.TB) []string {
 	return []string{s.kafka.address}
 }
 
-// NewTopic creates a topic for the test, with a name no other test of the
-// package has, and returns the name.
+// NewTopic creates a topic under a name unique in the package and returns
+// the name.
 func (s *Stand) NewTopic(ctx context.Context, t testing.TB, partitions int32) string {
 	t.Helper()
 	if s.kafka == nil {
@@ -182,12 +180,11 @@ func (s *Stand) NewTopic(ctx context.Context, t testing.TB, partitions int32) st
 	return name
 }
 
-// NewTopicWith is NewTopic for a topic with settings of its own, such as
-// "max.message.bytes". The topic is created with them, so they hold from its
-// first message. A setting changed on a topic that exists holds only once
-// the broker has applied it, some time after it has answered: on a busy
-// machine a test that writes straight after the change writes under the old
-// setting.
+// NewTopicWith is NewTopic with settings of the topic's own, such as
+// "max.message.bytes", which hold from its first message. A setting changed
+// on an existing topic holds only once the broker applies it, some time
+// after it answers: on a busy machine a test writing straight after the
+// change writes under the old setting.
 func (s *Stand) NewTopicWith(ctx context.Context, t testing.TB, partitions int32, settings map[string]string) string {
 	t.Helper()
 	if s.kafka == nil {
@@ -198,9 +195,8 @@ func (s *Stand) NewTopicWith(ctx context.Context, t testing.TB, partitions int32
 	return name
 }
 
-// CreateTopic creates a topic under the given name: the topic a test needs
-// next to its own, such as the dead-letter topic of that one. It returns
-// once every partition of the topic has a leader.
+// CreateTopic creates a topic under the given name, such as the dead-letter
+// topic next to a test's own. It returns once every partition has a leader.
 func (s *Stand) CreateTopic(ctx context.Context, t testing.TB, name string, partitions int32) {
 	t.Helper()
 	s.createTopic(ctx, t, name, partitions, nil)
@@ -222,15 +218,15 @@ func (s *Stand) createTopic(ctx context.Context, t testing.TB, name string, part
 			configs[setting] = &value
 		}
 	}
-	// One replica: the stand of the tests is one broker.
+	// One replica: the tests' stand is one broker.
 	if _, err := admin.CreateTopic(ctx, partitions, 1, configs, name); err != nil {
 		t.Fatalf("create the topic %s: %v", name, err)
 	}
 
 	// A topic exists a moment before its partitions have leaders. A client
-	// that asks about it in that moment is told to come back, and the
-	// client library does not ask again for five seconds: a test would
-	// stand still for that long, one run in several.
+	// that asks in that moment is told to come back and does not ask again
+	// for five seconds: one run in several, a test would stand still that
+	// long.
 	for {
 		topics, err := admin.ListTopics(ctx, name)
 		if err == nil && hasLeaders(topics[name], partitions) {
@@ -248,14 +244,18 @@ func (s *Stand) createTopic(ctx context.Context, t testing.TB, name string, part
 // milliseconds, and the deadline only stops a test that would hang.
 const readDeadline = 60 * time.Second
 
-// ReadUntil reads the topic from its start until done says it has seen
-// enough, and fails the test when readDeadline passes first.
+// ReadUntil reads the topic from its start until done reports enough, and
+// fails the test when readDeadline passes first.
 func (s *Stand) ReadUntil(ctx context.Context, t testing.TB, topic string, done func([]*kgo.Record) bool) []*kgo.Record {
 	t.Helper()
 	client, err := kgo.NewClient(
 		kgo.SeedBrokers(s.KafkaBrokers(t)...),
 		kgo.ConsumeTopics(topic),
 		kgo.ConsumeStartOffset(kgo.NewOffset().AtStart()),
+		// A partition whose start is found after the others' is read only
+		// once their fetch in flight returns, and the broker holds an empty
+		// fetch this long, 5 s by default.
+		kgo.FetchMaxWait(100*time.Millisecond),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -263,18 +263,29 @@ func (s *Stand) ReadUntil(ctx context.Context, t testing.TB, topic string, done 
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(ctx, readDeadline)
 	defer cancel()
-	var records []*kgo.Record
+	var (
+		records []*kgo.Record
+		// A broker error is retried until the deadline, then named in the
+		// failure: it is usually why the records never came.
+		fetchErr error
+	)
 	for !done(records) {
 		fetches := client.PollFetches(ctx)
 		if ctx.Err() != nil {
+			if fetchErr != nil {
+				t.Fatalf("read %s: %d records before the deadline, then: %v", topic, len(records), fetchErr)
+			}
 			t.Fatalf("%s: %d records read before the deadline, not what the test waits for", topic, len(records))
+		}
+		if err := fetches.Err(); err != nil {
+			fetchErr = err
 		}
 		records = append(records, fetches.Records()...)
 	}
 	return records
 }
 
-// hasLeaders tells whether the broker serves every partition of the topic.
+// hasLeaders tells whether the broker serves all the topic's partitions.
 func hasLeaders(topic kadm.TopicDetail, partitions int32) bool {
 	if topic.Err != nil || len(topic.Partitions) != int(partitions) {
 		return false
