@@ -14,11 +14,11 @@ import (
 	"github.com/MoloF/pocketbook/pkg/obs"
 )
 
-// BFF serves nothing before it has read the keys of the realm: with a realm
-// that does not answer, Serve returns an error at once and neither the API
-// nor /healthz is served. A BFF that ran without keys would answer 401 to
-// every request while its /healthz said it was ready.
-func TestBFFIsNotServedBeforeItHasReadTheKeys(t *testing.T) {
+// BFF serves nothing before it has read the realm's keys: with a realm that
+// does not answer, Serve returns an error at once and neither the API nor
+// /healthz is served. A BFF that ran without keys would answer 401 to every
+// request while its /healthz said it was ready.
+func TestServe_keysFirst(t *testing.T) {
 	jwks := newJWKSServer(t)
 	jwks.Close()
 	listen := func() net.Listener {
@@ -32,8 +32,6 @@ func TestBFFIsNotServedBeforeItHasReadTheKeys(t *testing.T) {
 	api, admin := listen(), listen()
 	cfg := testConfig(jwks.URL)
 	cfg.HTTPAddr, cfg.AdminAddr = api.Addr().String(), admin.Addr().String()
-	cfg.WalletAddr = "127.0.0.1:1"
-	cfg.RedisAddr, cfg.RedisUser, cfg.RedisPassword = theStand.RedisAddr(t), "bff", theStand.RedisPassword(t, "bff")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
