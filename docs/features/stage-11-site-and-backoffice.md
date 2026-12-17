@@ -1,6 +1,6 @@
 ---
 id: RM-100001
-rev: 2
+rev: 3
 class: spec
 status: draft
 title: "Этап 11. Сайт и back-office"
@@ -120,4 +120,11 @@ MEC-WEB, MEC-BFF, MEC-REALTIME, MEC-LINE, MEC-CONTRACTS, MEC-BET-PLACEMENT, MEC-
 
 ## Реализация
 
-Заполняется после реализации: ссылки на пять pull request и тесты критериев.
+Части слиты в `main` по одной (DEC-100170): 11a — [#22](https://github.com/MoloF/pocketbook/pull/22), 11b — [#24](https://github.com/MoloF/pocketbook/pull/24), 11c — [#27](https://github.com/MoloF/pocketbook/pull/27), 11d — [#28](https://github.com/MoloF/pocketbook/pull/28).
+
+11e — back-office: `web/backoffice` (SPA React Router, сборку отдаёт web-proxy на `bo.localhost` с CSP по nonce), общие части — в `web/ui`. Тесты критериев: AC-100009 (экран) и AC-100010 — `web/e2e/tests/backoffice.spec.ts`, там же канарейка ответов и CSP прокси; AC-100011 — `web/e2e/tests/routes.check.ts` и `internal/bff/routes_test.go` (DEC-100190); AC-100012 (back-office) — axe и 44 × 44 в `backoffice.spec.ts`; экраны — тесты Vitest в `web/backoffice/app`. Выплата возвращённой ставки — её сумма, на сайте и в back-office (DEC-100191). `make demo` поднимает систему для ручной проверки (PRA-ENG-SOAK-SCENARIO, «Профиль demo»).
+
+Проба руками нашла на сайте две ошибки, исправленные в 11e:
+
+- Страница live с 28 матчами слала подписки чаще предела команд realtime-service, получала 1008 и больше не подключалась. Теперь изменения подписок копятся и тратят команды из ведра страницы ниже предела сервера (MEC-WEB-UI, «Связь с realtime-service»).
+- Карточка live показывала только исход матча, а фид по умолчанию даёт тоталы и форы, и у матча без исхода матча коэффициентов не было. Теперь строка линии и карточка live берут главные рынки одним правилом: карточка — исход матча, а без него — тотал (MEC-WEB-UI, «Экраны и данные»).
