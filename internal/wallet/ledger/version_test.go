@@ -68,7 +68,7 @@ func (p *player) entriesOn(op Operation) map[int64]int64 {
 // after each, the version of every account has grown by the number of its
 // entries in the operation, and the operation says it moved the balance
 // exactly when it has an entry on the cash or the hold.
-func TestEveryChangeOfABalanceRaisesItsVersionByOne(t *testing.T) {
+func TestBalance_versionPerChange(t *testing.T) {
 	p := newPlayer(t, 4)
 	released, lost, won, held, spent := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	steps := []struct {

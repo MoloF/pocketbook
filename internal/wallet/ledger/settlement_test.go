@@ -10,9 +10,9 @@ import (
 // in.
 const uniqueViolation = "23505"
 
-// Lose, Win and Resettle move money the way the table of MEC-LEDGER says.
+// Lose, Win and Resettle move money as the package doc's table says.
 // Every case starts with 100 in cash and a stake of 10 on hold.
-func TestSettlementMovesMoney(t *testing.T) {
+func TestWin_settlementsMoveMoney(t *testing.T) {
 	tests := []struct {
 		name string
 		// settle makes the calls of the case for the bet.
@@ -147,8 +147,8 @@ func TestSettlementMovesMoney(t *testing.T) {
 			operations: 4, entries: 10,
 		},
 		{
-			// DEC-100136: the void of a settled bet moves the difference
-			// between the stake and what the bet has paid.
+			// The void of a settled bet moves the difference between the
+			// stake and what the bet has paid.
 			name: "void after a win: the winnings above the stake go back",
 			settle: func(p *player, betID uuid.UUID) {
 				p.do(p.win(betID, 1, "10", "25"))
@@ -231,7 +231,7 @@ func TestSettlementMovesMoney(t *testing.T) {
 // that would bring it there. Every case starts with 100 in cash and two bets
 // of 10 on hold, so the hold account has money for a second, wrong
 // operation: it is the unique indexes that stop it, not an empty account.
-func TestWrongStatesAreRefused(t *testing.T) {
+func TestIsRefusal_wrongStates(t *testing.T) {
 	tests := []struct {
 		name string
 		// before makes the calls that bring the bet to its state.
@@ -452,7 +452,7 @@ func inUSD(p *player) *player {
 // resettlement that comes again is taken for a repeat even with another
 // payout, because the first payout cannot be read back. It still moves
 // nothing.
-func TestResettlementByTheSameVersionMovesNothing(t *testing.T) {
+func TestResettle_sameVersion(t *testing.T) {
 	p := newPlayer(t, 2)
 	betID := uuid.Must(uuid.NewV7())
 	p.do(p.deposit("100", "hundred"))
@@ -471,7 +471,7 @@ func TestResettlementByTheSameVersionMovesNothing(t *testing.T) {
 // The same wrong states, written straight into the table under the role of
 // the service, past the code of the ledger: the unique indexes refuse the
 // rows whoever inserts them.
-func TestDatabaseRefusesWrongRows(t *testing.T) {
+func TestInsertOperation_wrongRows(t *testing.T) {
 	p := newPlayer(t, 2)
 	released, lost, won := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	p.do(p.deposit("100", "hundred"))

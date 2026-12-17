@@ -11,11 +11,10 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
-// Every operation is a span of its caller, made by the tracer provider of
-// the caller's span: the trace of a bet reaches the ledger (RM-0007 AC-02).
-// The span names the kind of the operation and nothing about the player or
-// the money; a refusal is an answer and does not mark it as an error.
-func TestEveryOperationIsASpanOfItsCaller(t *testing.T) {
+// Every operation is a child span made by the caller's tracer provider, so
+// a bet's trace reaches the ledger. The span names the operation kind and
+// nothing about the player or the money; a refusal is an answer and does not mark it as an error.
+func TestStartSpan_childOfCaller(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
 	p := newPlayer(t, 2)

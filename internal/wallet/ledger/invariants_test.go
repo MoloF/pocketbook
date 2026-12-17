@@ -20,13 +20,12 @@ import (
 // checkInvariants reads the whole ledger and returns an error that names the
 // first invariant the data breaks:
 //
-//  1. the entries of every operation sum to zero and lie on accounts of one
-//     currency and of one brand, and only a resettlement or a void that
-//     changed nothing has none;
-//  2. the balance of every account of a player is the sum of its entries,
-//     and the balance of every house account is zero: a house account
-//     keeps no balance;
-//  3. the entries of every currency sum to zero. All entries together
+//  1. each operation's entries sum to zero and lie in one currency and one
+//     brand, and only a resettlement or a void that changed nothing has
+//     none;
+//  2. each player account's balance is its entries' sum, and each house
+//     account's balance is zero: a house account keeps no balance;
+//  3. each currency's entries sum to zero. All entries together
 //     prove nothing: ten too many in one currency and ten too few in
 //     another would cancel out;
 //  4. no account is below zero unless it is allowed to be.
@@ -98,24 +97,24 @@ func checkInvariants(ctx context.Context, pool *pgxpool.Pool) error {
 	return nil
 }
 
-// seedVariable names a seed for TestLedgerInvariants to run instead of its
-// own, to repeat a failure:
+// seedVariable names a seed for TestOperation_invariants to run instead of
+// its own, to repeat a failure:
 //
-//	LEDGER_SEED=42 go test -race -run TestLedgerInvariants ./internal/wallet/ledger
+//	LEDGER_SEED=42 go test -race -run TestOperation_invariants ./internal/wallet/ledger
 const seedVariable = "LEDGER_SEED"
 
 // stepsPerSeed is the length of one random sequence.
 const stepsPerSeed = 500
 
-// AC-01 of stage 3: after every operation of a random sequence the entries
-// of each operation sum to zero and the balance of each account is the sum
-// of its entries. The sequence draws from all six operations.
+// After each call of a random sequence, every operation's entries sum to
+// zero and every account's balance is its entries' sum. The sequence draws
+// from all six operations.
 //
 // The test also keeps its own books, the model below, and tells before each
 // call what the ledger must answer. The invariants alone would hold in a
 // ledger that moves the right amount to the wrong account, or that refuses
 // what it should accept.
-func TestLedgerInvariants(t *testing.T) {
+func TestOperation_invariants(t *testing.T) {
 	// Three sequences that are the same on every run, and one more that is
 	// new each time.
 	seeds := []uint64{1, 2, 3, uint64(time.Now().UnixNano())}
@@ -151,7 +150,7 @@ func TestLedgerInvariants(t *testing.T) {
 					}
 				}
 				if err != nil {
-					t.Fatalf("seed %d, step %d, %s: %v\nrun the sequence again with: %s=%d go test -race -run TestLedgerInvariants ./internal/wallet/ledger",
+					t.Fatalf("seed %d, step %d, %s: %v\nrun the sequence again with: %s=%d go test -race -run TestOperation_invariants ./internal/wallet/ledger",
 						seed, step, c, err, seedVariable, seed)
 				}
 			}
@@ -246,9 +245,9 @@ type modelOperation struct {
 	result Operation
 }
 
-// model is the books the test keeps beside the ledger: the rules of
-// MEC-LEDGER written down a second time, in memory and apart from the code
-// under test.
+// model is the books the test keeps beside the ledger: the ledger's rules
+// written down a second time, in memory and apart from the code under
+// test.
 type model struct {
 	// balances is what every account holds: for an account of a player
 	// its balance column, for a house account the sum of its entries.
@@ -293,8 +292,8 @@ func (c ledgerCall) storedKey() string {
 	}
 }
 
-// transfers is the table of MEC-LEDGER: what the call moves when it is
-// accepted as a new operation. For a resettlement it depends on what the
+// transfers is the package doc's operations table: what the call moves
+// when it is accepted as a new operation. For a resettlement it depends on what the
 // bet has paid and on the cash of the player.
 func (m *model) transfers(c ledgerCall) []modelTransfer {
 	cash, hold, debt := c.player(accountCash), c.player(accountHold), c.player(accountDebt)
@@ -437,9 +436,8 @@ func (m *model) debtors() int {
 	return n
 }
 
-// compare checks every account of the database against the model: the
-// balance column of an account of a player, the sum of the entries of a
-// house account.
+// compare checks every account in the database against the model: a player
+// account's balance column, a house account's entries summed.
 func (m *model) compare(ctx context.Context, pool *pgxpool.Pool) error {
 	rows, err := pool.Query(ctx, `
 		SELECT a.brand_id, a.owner_id, a.kind, a.currency, a.balance, coalesce(sum(e.amount), 0)

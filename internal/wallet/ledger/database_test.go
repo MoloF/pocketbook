@@ -37,11 +37,11 @@ func sqlState(err error) string {
 // the ledger from it, and the ledger has no other SQL.
 const queriesFile = "queries.sql"
 
-// Operations and entries are only added (MEC-LEDGER). The database does not
-// stand in the way of changing one: the role of the service owns the tables.
+// Operations and entries are only added. The database does not stand in
+// the way of changing one: the service's role owns the tables.
 // The rule holds because no query of the ledger breaks it, and this test
 // reads the queries to make sure.
-func TestQueriesOnlyAddOperationsAndEntries(t *testing.T) {
+func TestOperation_onlyAdded(t *testing.T) {
 	data, err := os.ReadFile(queriesFile)
 	if err != nil {
 		t.Fatal(err)
@@ -88,8 +88,8 @@ func TestQueriesOnlyAddOperationsAndEntries(t *testing.T) {
 	}
 }
 
-// splitQueries returns the SQL of every query of a file of sqlc, under the
-// name its "-- name:" line gives it, without the comments.
+// splitQueries returns each query's SQL in a sqlc file, under the name its
+// "-- name:" line gives it, without the comments.
 func splitQueries(file string) map[string]string {
 	queries := make(map[string]string)
 	name := ""
@@ -150,7 +150,7 @@ func checkOnlyAdds(sql string) error {
 // migrations run under it. Outside the schema it has nothing: the rule that
 // a service makes no query into the schema of another one is kept by the
 // database as well.
-func TestServiceRoleStaysInItsSchema(t *testing.T) {
+func TestAccount_roleInOwnSchema(t *testing.T) {
 	p := newPlayer(t, 2)
 	database := p.pool.Config().ConnConfig.Database
 
@@ -214,7 +214,7 @@ func TestServiceRoleStaysInItsSchema(t *testing.T) {
 // What keeps such an operation out is the code, which makes all the accounts
 // of an operation from one value. What finds one, should it appear, are the
 // invariants: counted by currency, the entries no longer sum to zero.
-func TestInvariantsCatchAnOperationAcrossCurrencies(t *testing.T) {
+func TestViolations_acrossCurrencies(t *testing.T) {
 	eur := newPlayer(t, 2)
 	usd := eur.in("USD")
 	eur.do(eur.deposit("100", "top-up in EUR"))
@@ -261,7 +261,7 @@ func TestInvariantsCatchAnOperationAcrossCurrencies(t *testing.T) {
 // An Amount goes into a numeric(36,18) column and comes back the same, at
 // both ends of what the column holds: the value passes through the driver
 // as the queries of the ledger pass it.
-func TestAmountRoundTripsThroughNumeric(t *testing.T) {
+func TestBalance_numericRoundTrip(t *testing.T) {
 	ctx := testContext(t)
 	pool := newDatabase(ctx, t, 2)
 

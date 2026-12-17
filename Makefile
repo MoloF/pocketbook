@@ -393,7 +393,6 @@ STYLE_EXCEPTIONS := \
 	internal/settlement \
 	internal/wallet/app \
 	internal/wallet/betting \
-	internal/wallet/ledger \
 	load/soak \
 	pkg/idem \
 	pkg/inbox \

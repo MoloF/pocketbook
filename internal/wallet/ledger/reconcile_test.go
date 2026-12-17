@@ -29,7 +29,7 @@ func reconcileFindsNothing(ctx context.Context, t *testing.T, pool *pgxpool.Pool
 // what the reconciliation exists for. Each row breaks a healthy ledger in
 // one way and tells what a pass must count. The role of the service owns
 // the tables, so the database lets every one of these statements through.
-func TestReconcileCountsWhatWasWrittenPastTheLedger(t *testing.T) {
+func TestReconcile_writtenPastLedger(t *testing.T) {
 	tests := []struct {
 		name string
 		// statements break the ledger. @forged is the id of a new
@@ -60,8 +60,8 @@ func TestReconcileCountsWhatWasWrittenPastTheLedger(t *testing.T) {
 			want: Violations{Balances: 1},
 		},
 		{
-			// The entry no longer matches the other entry of its operation,
-			// the balance of its account, or the rest of its currency.
+			// The entry no longer matches its operation's other entry, its
+			// account's balance, or the rest of its currency.
 			name: "an entry with another amount",
 			statements: []string{
 				`UPDATE wallet.ledger_entries SET amount = amount + 1
@@ -85,7 +85,7 @@ func TestReconcileCountsWhatWasWrittenPastTheLedger(t *testing.T) {
 		},
 		{
 			// Its entries sum to zero and the balances follow them: only
-			// the currencies give it away (DEC-100079).
+			// the currencies give it away.
 			name: "an operation that takes EUR and gives USD",
 			statements: []string{
 				`INSERT INTO wallet.ledger_tx (id, idempotency_key, kind) VALUES (@forged, 'forged', 'deposit')`,
@@ -101,7 +101,7 @@ func TestReconcileCountsWhatWasWrittenPastTheLedger(t *testing.T) {
 		{
 			// One currency, a sum of zero, balances that follow: only the
 			// brands give it away. Money does not pass from one brand to
-			// another (DEC-100085).
+			// another.
 			name: "an operation that takes EUR in one brand and gives EUR in another",
 			statements: []string{
 				`INSERT INTO wallet.ledger_tx (id, idempotency_key, kind) VALUES (@forged, 'forged', 'deposit')`,
@@ -122,7 +122,7 @@ func TestReconcileCountsWhatWasWrittenPastTheLedger(t *testing.T) {
 			want: Violations{Operations: 1},
 		},
 		{
-			// The one kind that may have none (DEC-100069).
+			// The one kind that may have none.
 			name: "a resettlement without entries",
 			statements: []string{
 				`INSERT INTO wallet.ledger_tx (id, idempotency_key, kind) VALUES (@forged, 'forged', 'resettlement')`,
@@ -196,7 +196,7 @@ func TestReconcileCountsWhatWasWrittenPastTheLedger(t *testing.T) {
 // query of the pass sees an operation whole or not at all. Players deposit,
 // hold and settle at once here, and each pass made meanwhile must find
 // nothing.
-func TestReconcileFindsNothingWhileOperationsRun(t *testing.T) {
+func TestReconcile_whileOperationsRun(t *testing.T) {
 	const (
 		players          = 8
 		betsOfEachPlayer = 40

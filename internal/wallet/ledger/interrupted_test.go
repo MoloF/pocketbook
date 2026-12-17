@@ -143,7 +143,7 @@ func interruptedOperations(bet, won uuid.UUID) []interruptedOperation {
 // commit: it is rolled back, its connection is cut, or its context is
 // cancelled before the commit. Nothing of the call stays, and the same call
 // made again is a new operation, not a repeat of the one that never was.
-func TestCallThatDidNotCommitLeavesNothing(t *testing.T) {
+func TestOperation_notCommitted(t *testing.T) {
 	bet, won := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 
 	ways := []struct {
@@ -219,7 +219,7 @@ func TestCallThatDidNotCommitLeavesNothing(t *testing.T) {
 // the server. The call returns an error that is not a refusal, nothing of it
 // stays, no session is left waiting, and the same call goes through when it
 // is made again.
-func TestCallCutWhileItWaitsLeavesNothing(t *testing.T) {
+func TestLockAccounts_cutWhileWaiting(t *testing.T) {
 	bet, won := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 
 	ways := []struct {
@@ -308,7 +308,7 @@ func TestCallCutWhileItWaitsLeavesNothing(t *testing.T) {
 // know whether the commit went through. The caller does what a caller does:
 // it makes the same call again until it is answered. In the end every
 // operation is in the ledger exactly once.
-func TestCallsCutAtRandomApplyOnceWhenRetried(t *testing.T) {
+func TestOperation_retriedAfterCuts(t *testing.T) {
 	const (
 		players = 6
 		cycles  = 15
@@ -344,31 +344,17 @@ func TestCallsCutAtRandomApplyOnceWhenRetried(t *testing.T) {
 					func(p *player) call { return p.resettle(bet, 2, "5") },
 				}
 				for _, step := range steps {
-					for attempt := 1; ; attempt++ {
-						allowed := time.Duration(random.Int64N(int64(maxTime)))
-						if attempt > patience {
-							allowed = testTimeout
-						}
-						ctx, cancel := context.WithTimeout(p.ctx, allowed)
-						caller := *p
-						caller.ctx = ctx
-						op, err := commit(ctx, p.pool, step(&caller))
-						cancel()
-
-						if err == nil {
-							if op.Repeated {
-								// An attempt that was cut had committed.
-								repeats.Add(1)
-							}
-							break
-						}
-						if isRefusal(err) || p.ctx.Err() != nil {
-							mu.Lock()
-							failures = append(failures, err)
-							mu.Unlock()
-							return
-						}
-						cuts.Add(1)
+					cut, repeated, err := retryCut(p, random, step, maxTime, patience)
+					cuts.Add(cut)
+					if repeated {
+						// An attempt that was cut had committed.
+						repeats.Add(1)
+					}
+					if err != nil {
+						mu.Lock()
+						failures = append(failures, err)
+						mu.Unlock()
+						return
 					}
 				}
 			}
@@ -393,4 +379,31 @@ func TestCallsCutAtRandomApplyOnceWhenRetried(t *testing.T) {
 	// Four operations a cycle: two entries each, and four for the win.
 	first.wantRows(players*cycles*4, players*cycles*10)
 	first.wantInvariants()
+}
+
+// retryCut makes the call again until it is answered, as a caller whose
+// call was cut does. Each attempt gets a random time below maxTime, and all
+// it needs once patience attempts were cut. It returns how many attempts
+// were cut and whether the answer was a repeat; err is a refusal or the end
+// of the test's context, which no retry mends.
+func retryCut(p *player, random *rand.Rand, step func(p *player) call, maxTime time.Duration, patience int) (cuts int64, repeated bool, err error) {
+	for attempt := 1; ; attempt++ {
+		allowed := time.Duration(random.Int64N(int64(maxTime)))
+		if attempt > patience {
+			allowed = testTimeout
+		}
+		ctx, cancel := context.WithTimeout(p.ctx, allowed)
+		caller := *p
+		caller.ctx = ctx
+		op, err := commit(ctx, p.pool, step(&caller))
+		cancel()
+
+		if err == nil {
+			return cuts, op.Repeated, nil
+		}
+		if isRefusal(err) || p.ctx.Err() != nil {
+			return cuts, false, err
+		}
+		cuts++
+	}
 }

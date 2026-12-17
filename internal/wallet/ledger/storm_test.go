@@ -24,7 +24,7 @@ import (
 //
 // A loss and a win by different versions have different keys: between them
 // stands only the index that lets a bet have one such operation.
-func TestOneBetManyOutcomesAtOnce(t *testing.T) {
+func TestNotInserted_manyOutcomesAtOnce(t *testing.T) {
 	const (
 		rounds = 10
 		each   = 3
@@ -129,7 +129,7 @@ func TestOneBetManyOutcomesAtOnce(t *testing.T) {
 // account is created and debited by calls that race. The cash never goes
 // below zero, and cash and debt together are short of exactly what the bet
 // no longer pays.
-func TestResettlementsIntoDebtAtOnce(t *testing.T) {
+func TestTakeBack_intoDebtAtOnce(t *testing.T) {
 	const versions = 30
 	p := newPlayer(t, parallelConns)
 	bet := uuid.Must(uuid.NewV7())
@@ -182,7 +182,7 @@ func TestResettlementsIntoDebtAtOnce(t *testing.T) {
 // find the money there and some do not, depending on which deposits got in
 // before them; whatever the order, each currency keeps its own books: the
 // cash is what came in less what was held, and the hold is what was held.
-func TestDepositsAndHoldsAtOnceKeepTheBooks(t *testing.T) {
+func TestReserve_depositsAtOnce(t *testing.T) {
 	const (
 		workers       = 40
 		callsOfWorker = 25
@@ -270,7 +270,7 @@ func TestDepositsAndHoldsAtOnceKeepTheBooks(t *testing.T) {
 // The hold accounts exist before the calls start. Otherwise the first call
 // would create them, the others would wait for that row to be committed, and
 // the calls would run one after another instead of meeting at the cash.
-func TestHoldOfAllTheCashAtOnce(t *testing.T) {
+func TestReserve_allTheCashAtOnce(t *testing.T) {
 	const holds = 20
 	eur := newPlayer(t, parallelConns)
 	usd := eur.in("USD")
@@ -299,7 +299,7 @@ func TestHoldOfAllTheCashAtOnce(t *testing.T) {
 // could hold: two players each deposit the largest amount of the column, and
 // the entries of the house account sum to twice that. The ledger stays
 // sound, and its checks still read it.
-func TestHouseEntriesMayExceedTheColumn(t *testing.T) {
+func TestIsHouse_entriesExceedColumn(t *testing.T) {
 	const largest = "999999999999999999.999999999999999999"
 	p := newPlayer(t, 2)
 	other := p.another()
@@ -335,7 +335,7 @@ func TestHouseEntriesMayExceedTheColumn(t *testing.T) {
 // and every call sets out to create them. Each account is created once,
 // every deposit is made, and no call fails over an account another call was
 // still creating.
-func TestFirstDepositsAtOnceOpenTheAccountsOnce(t *testing.T) {
+func TestOpenAccount_firstDepositsAtOnce(t *testing.T) {
 	tests := []struct {
 		name       string
 		players    int
@@ -358,23 +358,7 @@ func TestFirstDepositsAtOnceOpenTheAccountsOnce(t *testing.T) {
 				t.Fatalf("the ledger has %d accounts before the first deposit, want none", got)
 			}
 
-			// A wallet is a player in one currency.
-			var wallets []*player
-			var calls []call
-			for range tt.players {
-				p := first.another()
-				for _, currency := range tt.currencies {
-					wallet := p.in(currency)
-					wallets = append(wallets, wallet)
-					key := uuid.Must(uuid.NewV7()).String()
-					for range tt.perPlayer {
-						if !tt.sameKey {
-							key = uuid.Must(uuid.NewV7()).String()
-						}
-						calls = append(calls, wallet.deposit("3", key))
-					}
-				}
-			}
+			wallets, calls := firstDeposits(first, tt.players, tt.currencies, tt.perPlayer, tt.sameKey)
 			answers := count(atOnce(first.ctx, first.pool, calls))
 
 			answers.wantNoFailures(t)
@@ -405,16 +389,49 @@ func TestFirstDepositsAtOnceOpenTheAccountsOnce(t *testing.T) {
 	}
 }
 
-// A loss and the resettlements that correct it, asked for at once. A loss
-// locks the hold of the player and a resettlement the cash, so the two do
-// not wait for each other: a resettlement that does not find the loss
-// committed answers that the bet has no settlement, and its caller comes
-// back. Here the callers come back at once, so the resettlements get through
-// in the very moment the loss commits, two versions of them side by side.
-// None works from half a loss or from the sum the other one is changing: the
-// bet ends up paying what one of the two versions asked for, and the next
-// version pays exactly up to its own payout.
-func TestLossAndResettlementsAtOnce(t *testing.T) {
+// firstDeposits makes the deposits of new players in first's brand: perPlayer
+// deposits of 3 for each player in each currency, all under one key when
+// sameKey. A wallet is a player in one currency.
+func firstDeposits(first *player, players int, currencies []string, perPlayer int, sameKey bool) (wallets []*player, calls []call) {
+	for range players {
+		p := first.another()
+		for _, currency := range currencies {
+			wallet := p.in(currency)
+			wallets = append(wallets, wallet)
+			key := uuid.Must(uuid.NewV7()).String()
+			for range perPlayer {
+				if !sameKey {
+					key = uuid.Must(uuid.NewV7()).String()
+				}
+				calls = append(calls, wallet.deposit("3", key))
+			}
+		}
+	}
+	return wallets, calls
+}
+
+// untilSettled makes the call again for as long as the ledger answers that
+// the bet has no settlement, and counts those answers. It ends by the test
+// context's deadline at the latest: commit fails then.
+func untilSettled(p *player, c call) (op Operation, notSettled int, err error) {
+	for {
+		op, err = commit(p.ctx, p.pool, c)
+		if !errors.Is(err, ErrNotSettled) {
+			return op, notSettled, err
+		}
+		notSettled++
+	}
+}
+
+// A loss and the resettlements that correct it, asked for at once. A
+// resettlement that gets to the player's accounts before the loss answers
+// that the bet has no settlement, and its caller comes back at once, so the
+// resettlements get through the moment the loss commits, two versions of
+// them close behind each other. None works from half a loss or from the sum
+// the other one is changing: the bet ends up paying what one of the two
+// versions asked for, and the next version pays exactly up to its own
+// payout.
+func TestResettle_behindLossAtOnce(t *testing.T) {
 	const (
 		rounds = 15
 		each   = 3
@@ -443,15 +460,7 @@ func TestLossAndResettlementsAtOnce(t *testing.T) {
 		for i, c := range calls {
 			wg.Go(func() {
 				<-start
-				// Every goroutine ends by the deadline of the context of
-				// the test at the latest: commit fails then.
-				for {
-					operations[i], results[i] = commit(p.ctx, p.pool, c)
-					if !errors.Is(results[i], ErrNotSettled) {
-						return
-					}
-					notSettled[i]++
-				}
+				operations[i], notSettled[i], results[i] = untilSettled(p, c)
 			})
 		}
 		close(start)
@@ -510,11 +519,11 @@ func TestLossAndResettlementsAtOnce(t *testing.T) {
 // of the cash: it takes from the cash what is there at that moment, deposits
 // that got in before it included, and only the rest becomes debt.
 //
-// The entries tell whether that held. Every operation that changes the cash
-// of a player writes its entries while it holds the lock of that cash, so
-// the entries of the cash and of the debt, in the order they were written,
-// are the order the operations ran in.
-func TestDepositsAndResettlementsIntoDebtAtOnce(t *testing.T) {
+// The entries tell whether that held. Every operation that changes a
+// player's cash writes its entries while it holds the cash's lock, so the
+// cash and debt entries, in the order they were written, are the order the
+// operations ran in.
+func TestTakeBack_depositsAtOnce(t *testing.T) {
 	const (
 		deposits = 20
 		versions = 20

@@ -13,28 +13,27 @@ import (
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
-// party is whom an operation is about: a player, in one brand and in one
-// currency. Every account of the operation, the player's and the house's, is
-// made from this one value, so an operation has no second currency to name:
-// money never passes from one currency into another.
+// party is whom an operation is about: a player in one brand and one
+// currency. Every account of the operation, the player's and the house's,
+// is made from this one value, so money never passes between currencies.
 type party struct {
 	brandID  uuid.UUID
 	playerID uuid.UUID
 	currency string
 }
 
-// account returns the account of the player of the given kind.
+// account returns the player's account of the kind.
 func (p party) account(kind accountKind) account {
 	return account{brandID: p.brandID, ownerID: p.playerID, kind: kind, currency: p.currency}
 }
 
-// house returns the house account of the given kind, of the same brand and
-// in the same currency.
+// house returns the house account of the kind, in the party's brand and
+// currency.
 func (p party) house(kind accountKind) account {
 	return account{brandID: p.brandID, ownerID: houseOwnerID, kind: kind, currency: p.currency}
 }
 
-// account names a row of wallet.accounts by its unique key.
+// account names a wallet.accounts row by its unique key.
 type account struct {
 	brandID  uuid.UUID
 	ownerID  uuid.UUID
@@ -42,18 +41,16 @@ type account struct {
 	currency string
 }
 
-// isHouse reports whether the account belongs to the house. A house account
-// has entries and no balance: its balance column stays zero, so an
-// operation neither updates nor locks its row. Every bet of a brand touches
-// the same house account, and with a balance to keep they would all queue up
-// on that one row.
+// isHouse reports whether the house owns the account. A house account has
+// entries and no balance, so an operation neither updates nor locks its
+// row: every bet of a brand touches it, and they would all queue on it.
 func (a account) isHouse() bool {
 	return a.ownerID == houseOwnerID
 }
 
-// mayGoNegative reports whether the balance of the account may go below
-// zero. Only the debt of a player may: it is what a resettlement could not
-// take back from the cash.
+// mayGoNegative reports whether the balance may go below zero: only a
+// player's debt may, being what a resettlement could not take back from the
+// cash.
 func (a account) mayGoNegative() bool {
 	return a.kind == accountDebt
 }
@@ -64,95 +61,101 @@ type accountRow struct {
 	id int64
 }
 
-// transfer is one movement of money inside an operation: amount passes from
-// the account debit to the account credit and leaves two entries.
+// transfer moves a positive amount from debit to credit and leaves two
+// entries.
 type transfer struct {
 	debit  accountRow
 	credit accountRow
-	amount money.Amount // positive
+	amount money.Amount
 }
 
-// operation is what wallet.ledger_tx keeps about an operation.
+// operation is what wallet.ledger_tx keeps of an operation; key is stored
+// with its prefix.
 type operation struct {
-	kind operationKind
-	// key is the idempotency key as it is stored, with its prefix.
+	kind  operationKind
 	key   string
 	betID uuid.NullUUID
 }
 
-// post makes the operation out of the transfers in the transaction of the
-// caller, or returns the operation an earlier call with the same key made,
-// or refuses. Five of the seven operations go through it; Resettle and Void
-// work out their transfers only after their key is in, and follow the same
-// steps themselves (correct).
+// post makes the operation of the transfers, or returns the one an earlier
+// call with the same key made, or refuses. Resettle and Void work out their
+// transfers only after their key is in, and take the same steps in correct.
 //
-// balances holds the balances of the accounts the caller has locked. Every
-// account that can refuse a debit must be among them.
-func post(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, op operation, transfers []transfer, balances map[int64]money.Amount) (_ Operation, err error) {
+// balances holds the caller's locked accounts; every account that can
+// refuse a debit must be among them.
+func post(
+	ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries,
+	op operation, transfers []transfer, balances map[int64]money.Amount,
+) (_ Operation, err error) {
 	ctx, span := startSpan(ctx, op.kind)
 	defer func() { endSpan(span, err) }()
 
-	// A refusal has to come before the operation is inserted: operations
-	// are only added, so a row that is in cannot be taken out again, and a
-	// refusal must leave nothing behind. The balances were read under the
-	// lock, so what they say now still holds when the debit runs.
-	//
-	// Too little money can also mean a repeat: the first call took it.
+	// A refusal comes before the insert: operations are only added, so a
+	// row once in cannot be taken out, and a refusal leaves nothing. The
+	// balances were read under the lock and still hold when the debit runs.
 	if !covered(transfers, balances) {
-		first, found, err := earlier(ctx, tx, queries, op, transfers)
-		if err != nil || found {
-			return first, err
-		}
-		// Or the money of the bet has left the hold by another
-		// operation. The insert below would say so; without it the
-		// answer is read, which is safe for a refusal.
-		if op.kind.closesHold() {
-			closed, err := queries.BetHasOperation(ctx, tx, ledgerdb.BetHasOperationParams{
-				BetID: op.betID,
-				Kinds: []string{string(kindRelease), string(kindLoss), string(kindWin)},
-			})
-			if err != nil {
-				return Operation{}, fmt.Errorf("ledger: %s: look for the operation that closed the hold: %w", op.kind, err)
-			}
-			if closed {
-				return Operation{}, ErrHoldClosed
-			}
-		}
-		return Operation{}, ErrInsufficientFunds
+		return refuse(ctx, tx, queries, op, transfers)
 	}
 
-	// The unique indexes of wallet.ledger_tx decide whether the operation
-	// is new, not a query that looked and found nothing. Two calls with
-	// one key at once both come here: one inserts, the other waits for it
-	// to commit and then inserts nothing.
+	// The unique indexes decide whether the operation is new, not a lookup
+	// that found nothing: of two calls with one key at once, one inserts
+	// and the other waits for its commit and inserts nothing.
 	result, inserted, err := insertOperation(ctx, tx, queries, op)
 	if err != nil {
 		return Operation{}, err
 	}
 	if !inserted {
-		first, found, err := earlier(ctx, tx, queries, op, transfers)
-		if err != nil || found {
-			return first, err
-		}
-		// The key is free, so the insert ran into the other unique
-		// index: the bet has an operation that closed its hold.
-		if op.kind.closesHold() {
-			return Operation{}, ErrHoldClosed
-		}
-		return Operation{}, fmt.Errorf("ledger: %s: the operation was not inserted, and its key is free", op.kind)
+		return notInserted(ctx, tx, queries, op, transfers)
 	}
 
-	for _, t := range transfers {
-		if err := apply(ctx, tx, queries, op.kind, result.ID, t); err != nil {
-			return Operation{}, err
-		}
+	if err := applyAll(ctx, tx, queries, op.kind, result.ID, transfers); err != nil {
+		return Operation{}, err
 	}
 	result.BalanceMoved = movesBalance(transfers)
 	return result, nil
 }
 
-// movesBalance reports whether the transfers move money on the cash or the
-// hold account of the player: the two accounts of its balance.
+// refuse answers a call its locked balances do not cover. Too little money
+// can also mean a repeat, whose first call took it, or a bet whose money
+// another operation has taken out of the hold.
+func refuse(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, op operation, transfers []transfer) (Operation, error) {
+	first, found, err := earlier(ctx, tx, queries, op, transfers)
+	if err != nil || found {
+		return first, err
+	}
+	if !op.kind.closesHold() {
+		return Operation{}, ErrInsufficientFunds
+	}
+	// The insert would tell a closed hold; without it the answer is read,
+	// which is safe for a refusal.
+	closed, err := queries.BetHasOperation(ctx, tx, ledgerdb.BetHasOperationParams{
+		BetID: op.betID,
+		Kinds: []string{string(kindRelease), string(kindLoss), string(kindWin)},
+	})
+	if err != nil {
+		return Operation{}, fmt.Errorf("ledger: %s: look for the operation that closed the hold: %w", op.kind, err)
+	}
+	if closed {
+		return Operation{}, ErrHoldClosed
+	}
+	return Operation{}, ErrInsufficientFunds
+}
+
+// notInserted answers a call whose operation a unique index kept out: the
+// key is taken, or else the bet's hold is closed.
+func notInserted(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, op operation, transfers []transfer) (Operation, error) {
+	first, found, err := earlier(ctx, tx, queries, op, transfers)
+	if err != nil || found {
+		return first, err
+	}
+	if op.kind.closesHold() {
+		return Operation{}, ErrHoldClosed
+	}
+	return Operation{}, fmt.Errorf("ledger: %s: the operation was not inserted, and its key is free", op.kind)
+}
+
+// movesBalance reports whether the transfers move money on the player's
+// cash or hold, the two accounts of the balance.
 func movesBalance(transfers []transfer) bool {
 	for _, t := range transfers {
 		for _, a := range []accountRow{t.debit, t.credit} {
@@ -164,9 +167,8 @@ func movesBalance(transfers []transfer) bool {
 	return false
 }
 
-// covered reports whether the accounts hold enough for every debit of the
-// transfers, taken in their order. An account missing from balances counts
-// as empty.
+// covered reports whether the accounts hold enough for every debit, taken
+// in order. An account missing from balances counts as empty.
 func covered(transfers []transfer, balances map[int64]money.Amount) bool {
 	left := maps.Clone(balances)
 	if left == nil {
@@ -186,9 +188,9 @@ func covered(transfers []transfer, balances map[int64]money.Amount) bool {
 	return true
 }
 
-// insertOperation inserts the row of the operation. inserted is false when
-// a unique index of wallet.ledger_tx already has a row in its place; the
-// transaction is not harmed by that.
+// insertOperation inserts the operation's row. inserted is false when a
+// unique index already holds a row in its place, which does the transaction
+// no harm.
 func insertOperation(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, op operation) (result Operation, inserted bool, err error) {
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -209,10 +211,9 @@ func insertOperation(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, 
 	return Operation{ID: id, CreatedAt: createdAt}, true, nil
 }
 
-// earlier looks for the operation stored under the key of op. found is false
-// when there is none. When there is one, the answer is that operation if
-// this call asks for the same thing, the same kind and the same transfers,
-// and ErrKeyReused if it asks for another. It writes nothing.
+// earlier looks for the operation stored under op's key and writes nothing.
+// found is false when there is none. A stored operation of the same kind
+// and transfers is returned as a repeat; any other is ErrKeyReused.
 func earlier(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, op operation, transfers []transfer) (first Operation, found bool, err error) {
 	stored, err := queries.FindTxByKey(ctx, tx, op.key)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -222,8 +223,8 @@ func earlier(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, op opera
 		return Operation{}, false, fmt.Errorf("ledger: %s: look for the idempotency key: %w", op.kind, err)
 	}
 
-	// A loss, a win and a resettlement share their key, so the kind is
-	// compared too: a loss does not repeat a win.
+	// A loss, a win and a resettlement share their key: a loss does not
+	// repeat a win.
 	if stored.Kind != string(op.kind) {
 		return Operation{}, true, ErrKeyReused
 	}
@@ -245,13 +246,23 @@ func earlier(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, op opera
 	return Operation{ID: stored.ID, CreatedAt: stored.CreatedAt, Repeated: true}, true, nil
 }
 
-// apply moves the amount of one transfer and writes its two entries. The
-// accounts with a balance are locked by now, or, for a deposit, the only
-// one is locked by its update here.
+// applyAll applies the transfers in order under the operation id.
+func applyAll(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, kind operationKind, id uuid.UUID, transfers []transfer) error {
+	for _, t := range transfers {
+		if err := apply(ctx, tx, queries, kind, id, t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// apply moves one transfer's amount and writes its two entries. The
+// accounts with a balance are locked by now; a deposit's only one is locked
+// by its update here.
 func apply(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, kind operationKind, id uuid.UUID, t transfer) error {
-	// The accounts of an operation come from one party, so this does not
-	// happen. The database would not stop it: an entry does not know the
-	// currency of its account.
+	// One party makes every account of an operation, so this does not
+	// happen; the database would not stop it, as an entry does not know its
+	// account's currency.
 	if t.debit.currency != t.credit.currency || t.debit.brandID != t.credit.brandID {
 		return fmt.Errorf("ledger: %s: a transfer from %s to %s crosses a currency or a brand", kind, t.debit.kind, t.credit.kind)
 	}
@@ -260,9 +271,8 @@ func apply(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, kind opera
 		if err != nil {
 			return fmt.Errorf("ledger: %s: debit the %s account: %w", kind, t.debit.kind, err)
 		}
-		// The amount was there under the lock, and the operation is
-		// inserted already: this is not a refusal any more, the
-		// transaction has to be rolled back.
+		// The amount was there under the lock and the operation is in: this
+		// is no refusal any more, and the transaction must roll back.
 		if changed != 1 {
 			return fmt.Errorf("ledger: %s: the %s account refused a debit that its balance under the lock covered", kind, t.debit.kind)
 		}
@@ -288,15 +298,13 @@ func apply(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, kind opera
 	return nil
 }
 
-// checkHeld returns ErrNotHeld unless the hold of the bet put exactly this
-// amount on this hold account. The hold account is the one of the player
-// and the currency the caller names, so a bet held for another player, in
-// another currency or for another amount does not pass: without the check
-// the operation would take, from the hold account they share, the money of
-// the other bets of the player.
+// checkHeld returns ErrNotHeld unless the bet's hold put exactly this amount
+// on this hold account, the caller's player and currency. The hold account
+// is shared by the player's bets: without the check a wrong call would take
+// the other bets' money.
 //
-// It reads the entries of the hold, which never change, and so needs no
-// lock and does not get in the way of a repeat.
+// The hold's entries never change, so the read needs no lock and does not
+// get in a repeat's way.
 func checkHeld(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, op operation, hold accountRow, amount money.Amount) error {
 	held, err := queries.SumEntriesOfBet(ctx, tx, ledgerdb.SumEntriesOfBetParams{
 		BetID:      op.betID,
@@ -312,13 +320,10 @@ func checkHeld(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, op ope
 	return nil
 }
 
-// lockAccounts locks the rows of the accounts, the smaller id first, and
-// returns their balances. The order must not follow the direction of the
-// money: a hold debits the account a release credits, and two transactions
-// that lock the same pair of rows in opposite orders wait for each other
-// until PostgreSQL aborts one.
-//
-// Until the transaction ends no other operation changes these accounts.
+// lockAccounts locks the accounts' rows, the smaller id first, and returns
+// their balances. The order must not follow the money: a hold debits the
+// account a release credits, and two transactions locking one pair in
+// opposite orders wait for each other until PostgreSQL aborts one.
 func lockAccounts(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, kind operationKind, accounts ...accountRow) (map[int64]money.Amount, error) {
 	ids := make([]int64, len(accounts))
 	for i, a := range accounts {
@@ -338,8 +343,7 @@ func lockAccounts(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, kin
 	return balances, nil
 }
 
-// findAccount returns the row of the account; found is false when there is
-// no such account.
+// findAccount returns the account's row; found is false when there is none.
 func findAccount(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, kind operationKind, a account) (row accountRow, found bool, err error) {
 	id, err := queries.FindAccountID(ctx, tx, ledgerdb.FindAccountIDParams{
 		BrandID:  a.brandID,
@@ -356,7 +360,7 @@ func findAccount(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, kind
 	return accountRow{account: a, id: id}, true, nil
 }
 
-// openAccount returns the row of the account and creates it first when it
+// openAccount returns the account's row, creating the account first when it
 // is missing.
 func openAccount(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, kind operationKind, a account) (accountRow, error) {
 	row, found, err := findAccount(ctx, tx, queries, kind, a)

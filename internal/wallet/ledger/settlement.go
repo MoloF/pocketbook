@@ -12,12 +12,11 @@ import (
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
-// The settlement of a bet. Its first settlement is a loss or a win: it takes
-// the stake out of the hold, and a win pays out. Every later version of the
-// result is a resettlement: it moves only the difference between the new
-// payout and what was paid already. The caller knows which of the three to
-// call, because it keeps the bet; the database refuses a first settlement
-// that is not the first (ErrHoldClosed) and a second settlement by the same
+// A bet's first settlement is a loss or a win: it takes the stake out of the
+// hold, and a win pays out. Every later result version is a resettlement,
+// which moves only the difference between the new payout and what was paid.
+// The caller keeps the bet and knows which to call; the database refuses a
+// second first settlement (ErrHoldClosed) and a second settlement by one
 // version (ErrKeyReused, or the first operation again).
 
 // LoseParams are the arguments of Lose.
@@ -28,16 +27,14 @@ type LoseParams struct {
 	// Stake is the amount held for the bet. It must be positive.
 	Stake money.Amount
 	BetID uuid.UUID
-	// ResultVersion is the version of the result the bet is settled by, 1
-	// or more. With the bet it is the idempotency key of the settlement.
+	// ResultVersion is the result version the bet is settled by, 1 or more.
+	// With the bet it is the settlement's idempotency key.
 	ResultVersion int64
 }
 
-// Lose settles a bet that lost: the stake moves from the hold account of
-// the player to the house account of bets. The stake, the player and the
-// currency are those of the hold: it returns ErrNotHeld when the bet has no
-// such hold, and ErrHoldClosed when the bet was released or has its first
-// settlement.
+// Lose settles a lost bet: the stake moves from the player's hold to the
+// brand's bets account. Stake, player and currency must be the hold's:
+// ErrNotHeld otherwise, and ErrHoldClosed for a bet released or settled.
 func Lose(ctx context.Context, tx pgx.Tx, p LoseParams) (Operation, error) {
 	op := operation{kind: kindLoss, key: settlementKey(p.BetID, p.ResultVersion), betID: uuid.NullUUID{UUID: p.BetID, Valid: true}}
 	if err := errors.Join(checkPlayer(p.BrandID, p.PlayerID, p.Currency), checkSettlement(p.BetID, p.ResultVersion)); err != nil {
@@ -49,7 +46,7 @@ func Lose(ctx context.Context, tx pgx.Tx, p LoseParams) (Operation, error) {
 	return lose(ctx, tx, op, party{brandID: p.BrandID, playerID: p.PlayerID, currency: p.Currency}, p.Stake)
 }
 
-// lose is the work of Lose under the key of op, whatever made it.
+// lose is Lose's work under op's key, whoever made it.
 func lose(ctx context.Context, tx pgx.Tx, op operation, who party, stake money.Amount) (Operation, error) {
 	queries := ledgerdb.New()
 	hold, found, err := findAccount(ctx, tx, queries, op.kind, who.account(accountHold))
@@ -91,15 +88,14 @@ type WinParams struct {
 	// positive: a bet that pays nothing is a loss.
 	Payout money.Amount
 	BetID  uuid.UUID
-	// ResultVersion is the version of the result the bet is settled by, 1
-	// or more. With the bet it is the idempotency key of the settlement.
+	// ResultVersion is the result version the bet is settled by, 1 or more.
+	// With the bet it is the settlement's idempotency key.
 	ResultVersion int64
 }
 
-// Win settles a bet that won, in one operation of two transfers: the stake
-// moves from the hold account of the player to the house account of bets,
-// then the payout moves from that house account to the cash account of the
-// player, in the same currency. It refuses like Lose.
+// Win settles a won bet in one operation of two transfers: the stake from
+// the player's hold to the brand's bets account, then the payout from there
+// to the player's cash. It refuses like Lose.
 func Win(ctx context.Context, tx pgx.Tx, p WinParams) (Operation, error) {
 	op := operation{kind: kindWin, key: settlementKey(p.BetID, p.ResultVersion), betID: uuid.NullUUID{UUID: p.BetID, Valid: true}}
 	if err := errors.Join(checkPlayer(p.BrandID, p.PlayerID, p.Currency), checkSettlement(p.BetID, p.ResultVersion)); err != nil {
@@ -114,7 +110,7 @@ func Win(ctx context.Context, tx pgx.Tx, p WinParams) (Operation, error) {
 	return win(ctx, tx, op, party{brandID: p.BrandID, playerID: p.PlayerID, currency: p.Currency}, p.Stake, p.Payout)
 }
 
-// win is the work of Win under the key of op, whatever made it.
+// win is Win's work under op's key, whoever made it.
 func win(ctx context.Context, tx pgx.Tx, op operation, who party, stake, payout money.Amount) (Operation, error) {
 	queries := ledgerdb.New()
 	hold, found, err := findAccount(ctx, tx, queries, op.kind, who.account(accountHold))
@@ -151,39 +147,34 @@ type ResettleParams struct {
 	BrandID  uuid.UUID
 	PlayerID uuid.UUID
 	Currency string
-	// Payout is what the bet pays by the new version of the result, in
-	// all and not on top of what was paid: zero when the bet lost after
-	// all. It must not be negative.
+	// Payout is the bet's whole payout by the new result version, not an
+	// addition to what was paid: zero when the bet lost after all. It must
+	// not be negative.
 	Payout money.Amount
 	BetID  uuid.UUID
-	// ResultVersion is the new version of the result, 1 or more. With the
-	// bet it is the idempotency key of the resettlement.
+	// ResultVersion is the new result version, 1 or more. With the bet it
+	// is the resettlement's idempotency key.
 	ResultVersion int64
 }
 
-// Resettle corrects the settlement of a bet by a new version of its result.
-// It moves the difference between the new payout and what the operations of
-// the bet have paid so far: from the house account of bets to the cash
-// account of the player when the payout grew, back when it shrank. What the
-// cash does not hold of the amount to take back goes to the debt account of
-// the player, so a resettlement is never refused for want of money.
+// Resettle corrects a bet's settlement by a new result version. It moves
+// the difference between the new payout and what the bet's operations have
+// paid: from the brand's bets account to the player's cash when the payout
+// grew, back when it shrank. What the cash cannot give back goes to the
+// player's debt, so a resettlement is never refused for want of money.
 //
 // It returns ErrNotSettled when the bet has no first settlement for this
-// player in this currency, and ErrKeyReused when the version is the one the
-// bet was first settled by.
+// player and currency, and ErrKeyReused for the first settlement's version.
 //
-// The operation is stored even when the payout did not change and nothing
-// moves: it then has no entries, and its row keeps the version from being
-// applied to the bet a second time.
+// The operation is stored even when the payout did not change and it has
+// no entries: its row keeps the version from being applied twice.
 //
-// A repeat of a resettlement is recognised by the bet and the version
-// alone. Unlike the other operations it is not compared with the first
-// call: what the first call was asked to pay cannot be read back from the
-// difference it moved. A call for the same version with another payout
-// therefore gets the first operation back and moves nothing.
+// A repeat is known by bet and version alone and not compared with the
+// first call, whose payout the moved difference cannot give back: another
+// payout for the same version gets the first operation and moves nothing.
 func Resettle(ctx context.Context, tx pgx.Tx, p ResettleParams) (_ Operation, err error) {
 	op := operation{kind: kindResettlement, key: settlementKey(p.BetID, p.ResultVersion), betID: uuid.NullUUID{UUID: p.BetID, Valid: true}}
-	// Resettle does not go through post, so it starts the span itself.
+	// correct does not go through post, so the span starts here.
 	ctx, span := startSpan(ctx, op.kind)
 	defer func() { endSpan(span, err) }()
 	if err := errors.Join(checkPlayer(p.BrandID, p.PlayerID, p.Currency), checkSettlement(p.BetID, p.ResultVersion)); err != nil {
@@ -203,31 +194,26 @@ type ManualParams struct {
 	Currency string
 	// Stake is the amount held for the bet. It must be positive.
 	Stake money.Amount
-	// Payout is what the bet pays in all by the hand: zero for a loss, the
-	// stake for a void, the stake times the odds for a win. It must not be
-	// negative.
+	// Payout is the bet's whole payout by hand: zero for a loss, the stake
+	// for a void, stake times odds for a win. It must not be negative.
 	Payout money.Amount
 	// BetID is the bet, and the idempotency key of the settlement by hand:
 	// a bet is settled by hand once.
 	BetID uuid.UUID
-	// Settled tells whether the bet has its first settlement, by a result
-	// of the feed: the caller knows it, because it keeps the bet.
+	// Settled tells whether the bet has its first settlement by a feed
+	// result; the caller keeps the bet and knows.
 	Settled bool
 }
 
-// SettleManually settles a bet by hand (DEC-100168), under the key
-// "manual:<bet_id>". A bet without a settlement gets its first one, a loss
-// for a payout of zero and a win for any other, as Lose and Win make it. A
-// settled bet gets a resettlement to the payout, the signed difference to
-// what the bet has paid, as Resettle makes it: what the cash does not hold of
-// the amount to take back goes to the debt. It refuses as those do: a first
-// settlement of a bet whose hold is closed is ErrHoldClosed, a resettlement
-// of a bet that has no settlement ErrNotSettled.
+// SettleManually settles a bet by hand under the key "manual:<bet_id>". A
+// bet without a settlement gets its first one, a loss for a zero payout and
+// a win otherwise, made and refused as Lose and Win make them. A settled bet
+// gets a resettlement to the payout, made and refused as Resettle makes it,
+// the debt included.
 //
-// A repeat gets the first operation back and moves nothing. A call with
-// another payout than the first is not compared with it, as for Resettle:
-// the bet keeps its outcome by hand, and the caller refuses another one
-// before it comes here.
+// A repeat gets the first operation and moves nothing. As for Resettle,
+// another payout is not compared with the first: the caller refuses a
+// second outcome before it comes here.
 func SettleManually(ctx context.Context, tx pgx.Tx, p ManualParams) (_ Operation, err error) {
 	key := manualKeyPrefix + ":" + p.BetID.String()
 	betID := uuid.NullUUID{UUID: p.BetID, Valid: true}
@@ -262,23 +248,20 @@ type VoidParams struct {
 	BrandID  uuid.UUID
 	PlayerID uuid.UUID
 	Currency string
-	// BetID is the bet that is voided after its settlement, and the
-	// idempotency key of the void: a bet is voided once.
+	// BetID is the bet voided after its settlement, and the void's
+	// idempotency key: a bet is voided once.
 	BetID uuid.UUID
 }
 
-// Void returns the stake of a bet that is voided after it was settled
-// (DEC-100136). It moves the difference between the stake and what the
-// operations of the bet have paid so far, as Resettle does with a new
-// payout: from the house account of bets to the cash account of the player
-// when the bet paid less than its stake, back when it paid more, what the
-// cash does not hold going to the debt account. The stake is the one that
-// left the hold of the bet, read from the ledger.
+// Void returns the stake of a bet voided after its settlement. Like
+// Resettle with the stake as the payout, it moves the difference between the
+// stake and what the bet's operations have paid, the debt included; the
+// stake is what left the bet's hold, read from the ledger.
 //
-// It returns ErrNotSettled when the bet has no settlement for this player in
-// this currency: a bet that is not settled is voided with Release. The
-// operation is stored even when the bet paid exactly its stake and nothing
-// moves. A repeat gets the first operation back and moves nothing.
+// It returns ErrNotSettled for a bet without a settlement for this player
+// and currency, which Release voids instead. The operation is stored even
+// when the bet paid exactly its stake and nothing moves; a repeat gets the
+// first operation and moves nothing.
 func Void(ctx context.Context, tx pgx.Tx, p VoidParams) (_ Operation, err error) {
 	op := operation{kind: kindVoid, key: string(kindVoid) + ":" + p.BetID.String(), betID: uuid.NullUUID{UUID: p.BetID, Valid: true}}
 	ctx, span := startSpan(ctx, op.kind)
@@ -292,62 +275,16 @@ func Void(ctx context.Context, tx pgx.Tx, p VoidParams) (_ Operation, err error)
 	return correct(ctx, tx, op, party{brandID: p.BrandID, playerID: p.PlayerID, currency: p.Currency}, nil)
 }
 
-// correct is Resettle and Void: it brings what a settled bet has paid to a
-// target, the payout of a new version of the result or, when target is nil,
-// the stake of the bet. It stores the operation first, under its key, and
-// works out the transfers after: their amounts depend on what the bet has
-// paid, which a repeat must not move again.
+// correct is Resettle and Void: it brings what a settled bet has paid to
+// target, a new version's payout, or the stake when target is nil. It
+// stores the operation under its key first and works the transfers out
+// after: their amounts depend on what the bet has paid, which a repeat must
+// not move again.
 func correct(ctx context.Context, tx pgx.Tx, op operation, who party, target *money.Amount) (Operation, error) {
 	queries := ledgerdb.New()
-	// The stake of a settled bet left the hold account of its player, and
-	// the player has a cash account: the stake came from it.
-	hold, found, err := findAccount(ctx, tx, queries, op.kind, who.account(accountHold))
+	bet, err := lockSettledBet(ctx, tx, queries, op, who)
 	if err != nil {
 		return Operation{}, err
-	}
-	if !found {
-		return Operation{}, ErrNotSettled
-	}
-	cash, found, err := findAccount(ctx, tx, queries, op.kind, who.account(accountCash))
-	if err != nil {
-		return Operation{}, err
-	}
-	if !found {
-		return Operation{}, ErrNotSettled
-	}
-
-	// The lock on the cash account does two things beyond keeping the
-	// balance in one piece with the hold. It fixes the balance the debt is
-	// worked out from. And it puts the settlements of one bet in a row: a
-	// win and every correction lock this account before they read or
-	// change what the bet has paid, so no two of them work from the same
-	// sum.
-	balances, err := lockAccounts(ctx, tx, queries, op.kind, cash, hold)
-	if err != nil {
-		return Operation{}, err
-	}
-
-	// Read under the lock: only a correction of this player creates the
-	// debt account, and it holds the same lock while it does.
-	debt, hasDebt, err := findAccount(ctx, tx, queries, op.kind, who.account(accountDebt))
-	if err != nil {
-		return Operation{}, err
-	}
-
-	// What the first settlement took out of the hold: the stake, negative.
-	// A loss or a win still in flight holds the two accounts locked above:
-	// the lock has waited for it, and its entries are seen here. A bet that
-	// has none is ErrNotSettled.
-	heldOut, err := queries.SumEntriesOfBet(ctx, tx, ledgerdb.SumEntriesOfBetParams{
-		BetID:      op.betID,
-		Kinds:      []string{string(kindLoss), string(kindWin)},
-		AccountIds: []int64{hold.id},
-	})
-	if err != nil {
-		return Operation{}, fmt.Errorf("ledger: %s: look for the first settlement of the bet: %w", op.kind, err)
-	}
-	if heldOut.IsZero() {
-		return Operation{}, ErrNotSettled
 	}
 
 	result, inserted, err := insertOperation(ctx, tx, queries, op)
@@ -355,83 +292,171 @@ func correct(ctx context.Context, tx pgx.Tx, op operation, who party, target *mo
 		return Operation{}, err
 	}
 	if !inserted {
-		stored, err := queries.FindTxByKey(ctx, tx, op.key)
-		if err != nil {
-			return Operation{}, fmt.Errorf("ledger: %s: read the operation stored under the key: %w", op.kind, err)
-		}
-		// The version of the first settlement: that one is not corrected
-		// by itself.
-		if stored.Kind != string(op.kind) {
-			return Operation{}, ErrKeyReused
-		}
-		return Operation{ID: stored.ID, CreatedAt: stored.CreatedAt, Repeated: true}, nil
+		return storedCorrection(ctx, tx, queries, op)
 	}
 
-	goal := heldOut.Neg()
+	goal := bet.stake
 	if target != nil {
 		goal = *target
 	}
+	paid, err := bet.paid(ctx, tx, queries)
+	if err != nil {
+		return Operation{}, err
+	}
+	transfers, err := bet.transfersBy(ctx, tx, queries, goal.Sub(paid))
+	if err != nil {
+		return Operation{}, err
+	}
+	if err := applyAll(ctx, tx, queries, op.kind, result.ID, transfers); err != nil {
+		return Operation{}, err
+	}
+	result.BalanceMoved = movesBalance(transfers)
+	return result, nil
+}
 
-	// Paid so far: what the win and the corrections of the bet have put on
-	// the cash of the player, less what they took back from the cash and
-	// from the debt.
-	paidTo := []int64{cash.id}
-	if hasDebt {
-		paidTo = append(paidTo, debt.id)
+// settledBet is what a correction works from: the player's accounts, their
+// balances under the lock, and the stake the first settlement took out of
+// the hold.
+type settledBet struct {
+	op       operation
+	who      party
+	cash     accountRow
+	debt     accountRow
+	hasDebt  bool
+	balances map[int64]money.Amount
+	stake    money.Amount
+}
+
+// lockSettledBet locks the player's cash and hold and reads the bet's first
+// settlement; ErrNotSettled when there is none.
+func lockSettledBet(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, op operation, who party) (*settledBet, error) {
+	// A settled bet's stake left the player's hold, and came from the
+	// player's cash: both accounts exist.
+	hold, found, err := findAccount(ctx, tx, queries, op.kind, who.account(accountHold))
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, ErrNotSettled
+	}
+	cash, found, err := findAccount(ctx, tx, queries, op.kind, who.account(accountCash))
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, ErrNotSettled
+	}
+
+	// Besides keeping the balance whole, the lock on the cash fixes the
+	// balance the debt is worked out from, and queues the bet's settlements:
+	// a win and every correction take it before they read or change what
+	// the bet has paid, so no two work from the same sum.
+	balances, err := lockAccounts(ctx, tx, queries, op.kind, cash, hold)
+	if err != nil {
+		return nil, err
+	}
+
+	// Read under the lock: only a correction of this player creates the
+	// debt account, and it holds the same lock while it does.
+	debt, hasDebt, err := findAccount(ctx, tx, queries, op.kind, who.account(accountDebt))
+	if err != nil {
+		return nil, err
+	}
+
+	// The first settlement's entries on the hold, the stake negated. A loss
+	// or win still in flight holds the accounts locked above, so the lock
+	// waited for it and its entries are seen here.
+	heldOut, err := queries.SumEntriesOfBet(ctx, tx, ledgerdb.SumEntriesOfBetParams{
+		BetID:      op.betID,
+		Kinds:      []string{string(kindLoss), string(kindWin)},
+		AccountIds: []int64{hold.id},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("ledger: %s: look for the first settlement of the bet: %w", op.kind, err)
+	}
+	if heldOut.IsZero() {
+		return nil, ErrNotSettled
+	}
+	return &settledBet{
+		op: op, who: who, cash: cash, debt: debt, hasDebt: hasDebt,
+		balances: balances, stake: heldOut.Neg(),
+	}, nil
+}
+
+// storedCorrection answers a correction whose key is taken: the stored
+// operation as a repeat, or ErrKeyReused for the first settlement's own
+// version, which is never corrected by itself.
+func storedCorrection(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, op operation) (Operation, error) {
+	stored, err := queries.FindTxByKey(ctx, tx, op.key)
+	if err != nil {
+		return Operation{}, fmt.Errorf("ledger: %s: read the operation stored under the key: %w", op.kind, err)
+	}
+	if stored.Kind != string(op.kind) {
+		return Operation{}, ErrKeyReused
+	}
+	return Operation{ID: stored.ID, CreatedAt: stored.CreatedAt, Repeated: true}, nil
+}
+
+// paid sums what the bet has paid: its win and corrections on the player's
+// cash, less what they took back from the cash and the debt.
+func (b *settledBet) paid(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries) (money.Amount, error) {
+	paidTo := []int64{b.cash.id}
+	if b.hasDebt {
+		paidTo = append(paidTo, b.debt.id)
 	}
 	paid, err := queries.SumEntriesOfBet(ctx, tx, ledgerdb.SumEntriesOfBetParams{
-		BetID:      op.betID,
+		BetID:      b.op.betID,
 		Kinds:      []string{string(kindWin), string(kindResettlement), string(kindVoid)},
 		AccountIds: paidTo,
 	})
 	if err != nil {
-		return Operation{}, fmt.Errorf("ledger: %s: sum what the bet has paid: %w", op.kind, err)
+		return money.Amount{}, fmt.Errorf("ledger: %s: sum what the bet has paid: %w", b.op.kind, err)
 	}
+	return paid, nil
+}
 
-	difference := goal.Sub(paid)
+// transfersBy returns the transfers that move difference to the player:
+// none for zero, from the brand's bets account when positive, taken back
+// when negative.
+func (b *settledBet) transfersBy(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, difference money.Amount) ([]transfer, error) {
 	if difference.IsZero() {
-		return result, nil
+		return nil, nil
 	}
-	house, err := openAccount(ctx, tx, queries, op.kind, who.house(accountHouseBets))
+	house, err := openAccount(ctx, tx, queries, b.op.kind, b.who.house(accountHouseBets))
 	if err != nil {
-		return Operation{}, err
+		return nil, err
 	}
+	if difference.Sign() > 0 {
+		return []transfer{{debit: house, credit: b.cash, amount: difference}}, nil
+	}
+	return b.takeBack(ctx, tx, queries, house, difference.Neg())
+}
+
+// takeBack takes amount back to the house: from the cash as far as its
+// locked balance goes, the rest from the debt.
+func (b *settledBet) takeBack(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, house accountRow, amount money.Amount) ([]transfer, error) {
+	fromCash := amount
+	if b.balances[b.cash.id].Cmp(amount) < 0 {
+		fromCash = b.balances[b.cash.id]
+	}
+	fromDebt := amount.Sub(fromCash)
 
 	var transfers []transfer
-	if difference.Sign() > 0 {
-		transfers = []transfer{{debit: house, credit: cash, amount: difference}}
-	} else {
-		// Take back from the cash what it holds, and the rest from the
-		// debt account.
-		takeBack := difference.Neg()
-		fromCash := takeBack
-		if balances[cash.id].Cmp(takeBack) < 0 {
-			fromCash = balances[cash.id]
-		}
-		fromDebt := takeBack.Sub(fromCash)
-
-		if fromCash.Sign() > 0 {
-			transfers = append(transfers, transfer{debit: cash, credit: house, amount: fromCash})
-		}
-		if fromDebt.Sign() > 0 {
-			// The debt account is not locked beforehand. Only the
-			// corrections of this player change it, one at a time
-			// behind the lock on the cash; and its row is locked here
-			// after the cash, the same order for all of them.
-			if !hasDebt {
-				debt, err = openAccount(ctx, tx, queries, op.kind, who.account(accountDebt))
-				if err != nil {
-					return Operation{}, err
-				}
-			}
-			transfers = append(transfers, transfer{debit: debt, credit: house, amount: fromDebt})
+	if fromCash.Sign() > 0 {
+		transfers = append(transfers, transfer{debit: b.cash, credit: house, amount: fromCash})
+	}
+	if fromDebt.Sign() <= 0 {
+		return transfers, nil
+	}
+	// The debt account is not locked beforehand: only this player's
+	// corrections change it, one at a time behind the cash's lock, and its
+	// row is locked by the debit after the cash, in the same order for all.
+	debt := b.debt
+	if !b.hasDebt {
+		var err error
+		if debt, err = openAccount(ctx, tx, queries, b.op.kind, b.who.account(accountDebt)); err != nil {
+			return nil, err
 		}
 	}
-	for _, t := range transfers {
-		if err := apply(ctx, tx, queries, op.kind, result.ID, t); err != nil {
-			return Operation{}, err
-		}
-	}
-	result.BalanceMoved = movesBalance(transfers)
-	return result, nil
+	return append(transfers, transfer{debit: debt, credit: house, amount: fromDebt}), nil
 }
