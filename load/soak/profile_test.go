@@ -617,6 +617,44 @@ func TestSoakCIWithoutOneBudgetIsRefused(t *testing.T) {
 	}
 }
 
+// soak-ci always runs with SITE=off, which would drop its pages and its site
+// budgets without a word, so it may not set any of them.
+func TestSoakCIWithTheSiteIsRefused(t *testing.T) {
+	var limits map[string]float64
+	if err := json.Unmarshal([]byte(allBudgets), &limits); err != nil {
+		t.Fatal(err)
+	}
+	siteBudgets := (budgets{}).ofSite()
+	withoutSite := maps.Clone(limits)
+	for _, budget := range siteBudgets {
+		delete(withoutSite, budget.name)
+	}
+	soakCI := func(t *testing.T, rates string, values map[string]float64) string {
+		t.Helper()
+		set, err := json.Marshal(values)
+		if err != nil {
+			t.Fatalf("encode the budgets: %v", err)
+		}
+		return writeBudgets(t, `{"soak-ci": {`+rates+`, "duration": "5m", "budgets": `+string(set)+`}}`)
+	}
+
+	_, err := loadProfile(soakCI(t, soakCIRates+`, "site_rate": 20`, withoutSite), soakCIProfile)
+	if want := "site_rate is 20: soak-ci runs without the site"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("soak-ci with site pages: error %v, want it to contain %q", err, want)
+	}
+	for _, budget := range siteBudgets {
+		t.Run(budget.name, func(t *testing.T) {
+			withOne := maps.Clone(withoutSite)
+			withOne[budget.name] = limits[budget.name]
+			_, err := loadProfile(soakCI(t, soakCIRates, withOne), soakCIProfile)
+			want := "budget " + budget.name + " is set: soak-ci runs without the site"
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("loadProfile error = %v, want it to contain %q", err, want)
+			}
+		})
+	}
+}
+
 // soak-ci is the soak with latency budgets measured on CI: the same load
 // without the site, every other budget equal to the soak's, and no latency
 // budget below the soak's, which the laptop keeps.

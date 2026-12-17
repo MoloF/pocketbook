@@ -80,11 +80,11 @@ export HOST_GID := $(shell id -g)
 # Seconds `make up` waits for the containers to become ready.
 UP_TIMEOUT := 300
 
-# Profile of `make load`: smoke, soak or soak-ci (the CI soak, with latency
-# budgets measured on CI runners; it runs only with SITE=off), and the file
-# of the profiles and their budgets. Another file runs a profile of its own
-# length, a soak of ten minutes to tell a slow leak from the warm-up of a
-# process.
+# Profile of `make load`: smoke, soak, soak-ci (the CI soak, with latency
+# budgets measured on CI runners; it runs only with SITE=off), e2e or demo,
+# and the file of the profiles and their budgets. Another file runs a
+# profile of its own length, a soak of ten minutes to tell a slow leak from
+# the warm-up of a process.
 PROFILE ?= smoke
 BUDGETS ?= load/healthz.budgets.json
 # SITE=off runs the load without the site and skips its budgets.
