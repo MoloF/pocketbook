@@ -27,6 +27,7 @@ import (
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/obs"
+	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
 // The descriptions against Kafka and Redis: from feed.events to the
@@ -117,8 +118,8 @@ func TestDescriptionsReachTheCatalogAndAreReadBack(t *testing.T) {
 	}
 	publish(ctx, t, made.odds, oddsOf(odds...)...)
 	publish(ctx, t, made.events, m.description(2, commonv1.EventState_EVENT_STATE_LIVE, 1, 0, now))
-	waitFor(t, "the second description in the catalog", func() bool { return describedIn(ctx, t, admin, m, 1) != nil })
-	waitFor(t, "the five names of the history", func() bool { return len(namesOf(ctx, t, admin, m)) == 5 })
+	standtest.Eventually(t, waitTimeout, "the second description in the catalog", func() bool { return describedIn(ctx, t, admin, m, 1) != nil })
+	standtest.Eventually(t, waitTimeout, "the five names of the history", func() bool { return len(namesOf(ctx, t, admin, m)) == 5 })
 	for key, ttl := range namesOf(ctx, t, admin, m) {
 		if ttl <= cfg.NamesTTL-time.Minute || ttl > cfg.NamesTTL {
 			t.Errorf("%s lives %s, want the time to live LINE_NAMES_TTL, %s", key, ttl, cfg.NamesTTL)
@@ -133,8 +134,8 @@ func TestDescriptionsReachTheCatalogAndAreReadBack(t *testing.T) {
 	}
 	theStand.FlushRedis(ctx, t)
 	second := startService(t, cfg)
-	waitFor(t, "the description read back in the catalog", func() bool { return describedIn(ctx, t, admin, m, 1) != nil })
-	waitFor(t, "the names written again", func() bool { return len(namesOf(ctx, t, admin, m)) == 5 })
+	standtest.Eventually(t, waitTimeout, "the description read back in the catalog", func() bool { return describedIn(ctx, t, admin, m, 1) != nil })
+	standtest.Eventually(t, waitTimeout, "the names written again", func() bool { return len(namesOf(ctx, t, admin, m)) == 5 })
 	for key, ttl := range namesOf(ctx, t, admin, m) {
 		if ttl <= cfg.NamesTTL-time.Minute || ttl > cfg.NamesTTL {
 			t.Errorf("after the restart %s lives %s, want the time to live LINE_NAMES_TTL, %s", key, ttl, cfg.NamesTTL)
@@ -145,7 +146,7 @@ func TestDescriptionsReachTheCatalogAndAreReadBack(t *testing.T) {
 	}
 
 	publish(ctx, t, made.results, m.result(0), m.result(1))
-	waitFor(t, "the match out of the catalog", func() bool {
+	standtest.Eventually(t, waitTimeout, "the match out of the catalog", func() bool {
 		exists, err := admin.Exists(ctx, catalogEventPrefix+m.event.String()).Result()
 		return err == nil && exists == 0 && len(indexOf(ctx, t, admin)) == 0
 	})
@@ -183,7 +184,7 @@ func TestDescriptionsAreReadBackAfterTheLine(t *testing.T) {
 	publish(ctx, t, made.odds, oddsOf(odds...)...)
 	// Both matches in the line first: the old description of a match the
 	// line does not have yet is one the next pass forgets.
-	waitFor(t, "both matches in the index of the catalog", func() bool {
+	standtest.Eventually(t, waitTimeout, "both matches in the index of the catalog", func() bool {
 		index := indexOf(ctx, t, admin)
 		return slices.Contains(index, old.event) && slices.Contains(index, done.event)
 	})
@@ -192,7 +193,7 @@ func TestDescriptionsAreReadBackAfterTheLine(t *testing.T) {
 		done.description(1, commonv1.EventState_EVENT_STATE_LIVE, 1, 0, now))
 	publishTombstone(ctx, t, made.events, done.event)
 	for name, m := range map[string]match{"old": old, "done": done} {
-		waitFor(t, "the description of the match "+name+" in the catalog", func() bool { return describedIn(ctx, t, admin, m, 1) != nil })
+		standtest.Eventually(t, waitTimeout, "the description of the match "+name+" in the catalog", func() bool { return describedIn(ctx, t, admin, m, 1) != nil })
 	}
 	first.stop(t)
 
@@ -202,7 +203,7 @@ func TestDescriptionsAreReadBackAfterTheLine(t *testing.T) {
 	theStand.FlushRedis(ctx, t)
 	startService(t, cfg)
 	for name, m := range map[string]match{"old": old, "done": done} {
-		waitFor(t, "the description of the match "+name+" read back", func() bool { return describedIn(ctx, t, admin, m, 1) != nil })
+		standtest.Eventually(t, waitTimeout, "the description of the match "+name+" read back", func() bool { return describedIn(ctx, t, admin, m, 1) != nil })
 	}
 }
 
@@ -219,8 +220,10 @@ func TestTheReadingBackGoesToTheEndOverSeveralFetches(t *testing.T) {
 	}
 	defer producer.Close()
 	// Random bytes, which the compression of the producer cannot bring
-	// under one fetch; each record in a send of its own, a batch of its own.
-	big := make([]byte, restoreFetchMaxBytes+restoreFetchMaxBytes/2)
+	// under one fetch of the reader, a quarter of a MiB; each record in a
+	// send of its own, a batch of its own.
+	const fetchMaxBytes = 256 << 10
+	big := make([]byte, fetchMaxBytes+fetchMaxBytes/2)
 	if _, err := rand.Read(big); err != nil {
 		t.Fatal(err)
 	}
@@ -445,10 +448,10 @@ func TestDescriptionsTheLineCannotTakeGoToTheDeadLetterTopic(t *testing.T) {
 	}
 	publish(ctx, t, made.odds, oddsOf(odds...)...)
 
-	waitFor(t, "the description after the bad ones in the catalog", func() bool { return describedIn(ctx, t, admin, m, 1) != nil })
+	standtest.Eventually(t, waitTimeout, "the description after the bad ones in the catalog", func() bool { return describedIn(ctx, t, admin, m, 1) != nil })
 	// The repeat is the last message of the key: once it is counted, every
 	// message before it is handled.
-	waitFor(t, "the repeat counted stale", func() bool {
+	standtest.Eventually(t, waitTimeout, "the repeat counted stale", func() bool {
 		stale, _ := service.metric(t, "line_stale_descriptions_total")
 		return stale == 1
 	})

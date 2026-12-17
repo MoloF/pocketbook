@@ -206,6 +206,10 @@ type catalog struct {
 	timeout  time.Duration
 	logger   *slog.Logger
 	watchdog *obs.Watchdog
+	// whole makes the next sync write the whole catalog. It is set until a
+	// whole sync has succeeded: Redis away holds back the catalog, not the
+	// line.
+	whole bool
 
 	synced prometheus.Gauge
 }
@@ -219,6 +223,7 @@ func newCatalog(line *Line, client *redis.Client, interval, namesTTL, redisTimeo
 		timeout:  2 * redisTimeout,
 		logger:   logger,
 		watchdog: watchdog,
+		whole:    true,
 		synced: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "catalog_synced_timestamp_seconds",
 			Help: "When the catalog of matches in Redis was last found or made up to date with the line, as a Unix time.",
@@ -232,44 +237,32 @@ func (c *catalog) collectors() []prometheus.Collector {
 
 // first writes the whole catalog once, right after the line is read back,
 // and removes the entries of matches the line does not have: the catalog may
-// hold what an earlier run left. It reports whether the whole catalog is
-// still to be written: Redis away holds back the catalog, not the line.
-func (c *catalog) first(ctx context.Context) (whole bool) {
-	return !c.pass(ctx, true)
+// hold what an earlier run left.
+func (c *catalog) first(ctx context.Context) {
+	c.watchdog.Pass(ctx, c.loop(), c.syncNext, c.failed)
 }
 
-// run syncs the catalog every interval until ctx is cancelled. Until a
-// whole sync has succeeded, every sync is a whole one.
-func (c *catalog) run(ctx context.Context, whole bool) {
-	ticker := time.NewTicker(c.interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ticker.C:
-		case <-ctx.Done():
-			return
-		}
-		if c.pass(ctx, whole) {
-			whole = false
-		}
-	}
+// run syncs the catalog every interval until ctx is cancelled.
+func (c *catalog) run(ctx context.Context) {
+	c.watchdog.Every(ctx, c.loop(), c.syncNext, c.failed)
 }
 
-// pass is one sync under the watchdog. It reports whether the catalog is up
-// to date now.
-func (c *catalog) pass(ctx context.Context, whole bool) bool {
-	end := c.watchdog.Begin(watchdogCatalog, c.timeout)
-	defer end()
-	syncCtx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-	if err := c.sync(syncCtx, whole); err != nil {
-		if ctx.Err() == nil {
-			c.logger.Warn("the catalog of matches is not synced with Redis, it is tried again", "whole", whole, "error", err.Error())
-		}
-		return false
+func (c *catalog) loop() obs.Loop {
+	return obs.Loop{Name: watchdogCatalog, Interval: c.interval, Timeout: c.timeout}
+}
+
+// syncNext is one sync, a whole one while whole is set.
+func (c *catalog) syncNext(ctx context.Context) error {
+	if err := c.sync(ctx, c.whole); err != nil {
+		return err
 	}
+	c.whole = false
 	c.synced.SetToCurrentTime()
-	return true
+	return nil
+}
+
+func (c *catalog) failed(err error) {
+	c.logger.Warn("the catalog of matches is not synced with Redis, it is tried again", "whole", c.whole, "error", err.Error())
 }
 
 // sync writes the entries that are out of date, the index and the names

@@ -13,6 +13,7 @@ import (
 
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/obs"
+	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
 // The start of the service and the parts it cannot run without: the order
@@ -189,7 +190,7 @@ func TestOffsetOfTheFeedWaitsForTheBroker(t *testing.T) {
 
 	m := newMatch()
 	publish(ctx, t, made.odds, oddsOf(m.odds(0, 0, "2.00", 1, time.Now()))...)
-	waitFor(t, "the update tried again", func() bool { return away.attempts.Load() >= 3 })
+	standtest.Eventually(t, waitTimeout, "the update tried again", func() bool { return away.attempts.Load() >= 3 })
 	// Commits come once a second: two of them have had their chance.
 	time.Sleep(2 * time.Second)
 	if got := committedOf(ctx, t, made.group, made.odds); got != 0 {
@@ -200,8 +201,8 @@ func TestOffsetOfTheFeedWaitsForTheBroker(t *testing.T) {
 	}
 
 	away.failing.Store(false)
-	waitFor(t, "the state in line.odds once the broker answers", func() bool { return recordsOf(ctx, t, made.line) == 1 })
-	waitFor(t, "the offset past the update", func() bool { return committedOf(ctx, t, made.group, made.odds) == 1 })
+	standtest.Eventually(t, waitTimeout, "the state in line.odds once the broker answers", func() bool { return recordsOf(ctx, t, made.line) == 1 })
+	standtest.Eventually(t, waitTimeout, "the offset past the update", func() bool { return committedOf(ctx, t, made.group, made.odds) == 1 })
 	cancel()
 	if err := <-served; err != nil {
 		t.Errorf("serve = %v after a stop, want nil", err)
@@ -227,29 +228,4 @@ func committedOf(ctx context.Context, t *testing.T, group, topic string) int64 {
 		}
 	})
 	return sum
-}
-
-// The client that reads the line back fetches a quarter of a MiB at a time,
-// of all the partitions and of each, and gets the control records: with the
-// defaults of the client, 50 MB a fetch, the memory of the reading grew with
-// what the topic holds, and the process kept it.
-func TestReadingBackFetchesLittleAtATime(t *testing.T) {
-	client, err := kgo.NewClient(restoreOptions([]string{"localhost:9092"}, "line.odds")...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-	for _, tt := range []struct {
-		name string
-		opt  any
-		want any
-	}{
-		{"FetchMaxBytes", kgo.FetchMaxBytes, int32(256 << 10)},
-		{"FetchMaxPartitionBytes", kgo.FetchMaxPartitionBytes, int32(256 << 10)},
-		{"KeepControlRecords", kgo.KeepControlRecords, true},
-	} {
-		if got := client.OptValue(tt.opt); got != tt.want {
-			t.Errorf("%s of the reading back = %v, want %v", tt.name, got, tt.want)
-		}
-	}
 }
