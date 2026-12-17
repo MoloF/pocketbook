@@ -217,3 +217,90 @@ func TestARerunOfTheMigrationsRebuildsAnIndexLeftInvalid(t *testing.T) {
 		t.Error("goose has not recorded the migration after its rerun")
 	}
 }
+
+// The migration that lets root into the journal of player-service runs on a
+// journal that has rows: they pass its VALIDATE, the check ends up valid, and
+// it takes root and still refuses a role of nobody.
+func TestRootJoinsAJournalWithRows(t *testing.T) {
+	stand, err := start(Config{
+		RepoRoot: repoRoot,
+		Postgres: &Postgres{Service: "player", Histories: ServiceHistories("player", "outbox")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := stand.terminate(); err != nil {
+			t.Error(err)
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	direct := stand.postgres.dsn(stand.postgres.service, stand.postgres.servicePassword, databaseOf(t, stand.NewDatabase(ctx, t)))
+	conn, err := pgx.Connect(ctx, direct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	write := func(actor, role, purpose string) error {
+		_, err := conn.Exec(ctx, `
+			INSERT INTO player.access_audit (player_id, actor_id, actor_role, purpose, trace_id)
+			VALUES (uuidv7(), $1, $2, $3, '')`, actor, role, purpose)
+		return err
+	}
+
+	// The journal before the migration: its check without root, and a row of
+	// every role it took.
+	for _, statement := range []string{
+		`DELETE FROM player.goose_db_version WHERE version_id = 20261217100000`,
+		`ALTER TABLE player.access_audit DROP CONSTRAINT access_audit_actor_role_check,
+			ADD CONSTRAINT access_audit_actor_role_check CHECK (actor_role IN ('player', 'support', 'finance', 'admin'))`,
+	} {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	for _, row := range [][3]string{
+		{"0194f3c0-0000-7000-8000-000000000001", "player", "self_view"},
+		{"support-a", "support", "staff_search"},
+		{"finance-a", "finance", "staff_search"},
+		{"admin-a", "admin", "staff_search"},
+	} {
+		if err := write(row[0], row[1], row[2]); err != nil {
+			t.Fatalf("the row of %s: %v", row[1], err)
+		}
+	}
+	if err := write("root", "root", "staff_search"); err == nil {
+		t.Fatal("the journal took root before the migration: the test does not start from the old check")
+	}
+
+	db, err := sql.Open("pgx", direct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if err := applyHistory(ctx, db, repoRoot, History{Dir: "internal/player/migrations", Table: "player.goose_db_version"}); err != nil {
+		t.Fatalf("the migration: %v", err)
+	}
+
+	var valid bool
+	var rows int
+	if err := conn.QueryRow(ctx, `SELECT convalidated FROM pg_constraint WHERE conname = 'access_audit_actor_role_check'`).Scan(&valid); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM player.access_audit`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if !valid || rows != 4 {
+		t.Errorf("after the migration the check is valid %t and the journal has %d rows, want valid and the 4 rows", valid, rows)
+	}
+	if err := write("root", "root", "staff_search"); err != nil {
+		t.Errorf("the journal refuses root after the migration: %v", err)
+	}
+	if err := write("guest", "guest", "staff_search"); err == nil {
+		t.Error("the journal took a role of nobody")
+	}
+	if err := write("root", "root", "self_view"); err == nil {
+		t.Error("the journal took root reading a profile")
+	}
+}

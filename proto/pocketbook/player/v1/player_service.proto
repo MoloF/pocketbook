@@ -112,8 +112,8 @@ message FindPlayerRequest {
   // Personal data.
   string email = 3;
   // The member of staff who searches, for the journal: the subject of its
-  // token, 1 to 255 bytes, and one of support, finance and admin. Both empty
-  // for the sign-in.
+  // token, 1 to 255 bytes, and one of support, finance, admin and root. Both
+  // empty for the sign-in.
   string actor_id = 4;
   string actor_role = 5;
 }

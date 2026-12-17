@@ -86,8 +86,9 @@ const (
 	maxActorBytes = 255
 )
 
-// staffRoles are the roles of the staff a search may name.
-var staffRoles = []string{"support", "finance", "admin"}
+// staffRoles are the roles of the staff a search may name; root is the
+// staff of every brand.
+var staffRoles = []string{"support", "finance", "admin", "root"}
 
 // indexConstraint is the unique index of the email in a brand.
 const indexConstraint = "player_index_brand_email_unique"
