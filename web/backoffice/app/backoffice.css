@@ -1,0 +1,13 @@
+/*
+ * The back-office is not branded: its light palette `bo-*` takes the place
+ * of the site's colours, the focus ring included (the design system).
+ */
+
+body {
+  background: var(--bo-bg);
+  color: var(--bo-text);
+}
+
+:focus-visible {
+  outline-color: var(--bo-accent);
+}

@@ -1,0 +1,275 @@
+/*
+ * The layout of the back-office (the design system, «Раскладка»): the menu
+ * on the left, the screen with `space-8` margins, its title and filters in
+ * one row, the table under them, and cards of details in two columns.
+ */
+
+.page {
+  display: flex;
+  flex-wrap: wrap;
+  min-height: 100vh;
+}
+
+.sidebar {
+  display: flex;
+  flex: 1 1 220px;
+  flex-direction: column;
+  gap: var(--space-6);
+  max-width: 240px;
+  padding: var(--space-6) var(--space-4);
+  border-right: 1px solid var(--bo-line);
+  background: var(--bo-surface);
+}
+
+.product {
+  margin: 0;
+  padding: 0 var(--space-3);
+  font: var(--type-title-xs);
+  font-family: var(--font-display);
+}
+
+.nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.navLink {
+  display: flex;
+  align-items: center;
+  min-height: var(--control-h);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  color: var(--bo-text);
+  text-decoration: none;
+}
+
+.navActive {
+  composes: navLink;
+  background: var(--bo-accent-soft);
+  color: var(--bo-accent-ink);
+  font-weight: 600;
+}
+
+.scope {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: auto;
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--bo-bg);
+  color: var(--bo-muted);
+  font: var(--type-caption);
+}
+
+.scope p {
+  margin: 0;
+}
+
+.scope strong {
+  color: var(--bo-text);
+}
+
+.main {
+  display: flex;
+  flex: 999 1 560px;
+  flex-direction: column;
+  gap: var(--space-5);
+  min-width: 0;
+  padding: var(--space-6) var(--space-8) var(--space-8);
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-4);
+  align-items: flex-end;
+}
+
+.title {
+  flex: 1 1 160px;
+  margin: 0;
+  font: var(--type-title-lg);
+}
+
+.subtitle {
+  margin: 0 0 var(--space-3);
+  font: var(--type-title-xs);
+}
+
+.muted {
+  margin: 0;
+  color: var(--bo-muted);
+}
+
+/* A link keeps the height of a target, 44 px, in a table cell too. */
+.cellLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-h);
+  color: var(--bo-accent);
+}
+
+.primaryLink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--control-h);
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-sm);
+  background: var(--bo-accent);
+  color: var(--bo-surface);
+  font: var(--type-body-sm);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.second {
+  display: block;
+  margin-top: 2px;
+  color: var(--bo-muted);
+  font: var(--type-caption);
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  border: 1px solid var(--bo-line);
+  border-radius: var(--radius-lg);
+  background: var(--bo-surface);
+}
+
+.card > h2 {
+  margin: 0;
+  font: var(--type-title-xs);
+}
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: var(--space-4);
+}
+
+.tileValue {
+  margin: 0;
+  font: var(--type-amount);
+}
+
+.details {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  font: var(--type-body-sm);
+}
+
+.details dt {
+  color: var(--bo-muted);
+}
+
+.details dd {
+  margin: 0;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: center;
+}
+
+.form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: flex-end;
+}
+
+.fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  margin: var(--space-5) 0;
+}
+
+.gate {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  padding: var(--space-6);
+}
+
+.gate .card {
+  max-width: 420px;
+}
+
+.dialog {
+  max-width: 480px;
+  padding: var(--space-5);
+  border: 1px solid var(--bo-line);
+  border-radius: var(--radius-lg);
+  background: var(--bo-surface);
+  color: var(--bo-text);
+}
+
+.dialog::backdrop {
+  background: var(--bo-text);
+  opacity: 0.4;
+}
+
+.dialog h2 {
+  margin: 0 0 var(--space-3);
+  font: var(--type-title-sm);
+}
+
+.dialog form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.choices legend {
+  margin-bottom: var(--space-1);
+  color: var(--bo-muted);
+  font: var(--type-caption);
+}
+
+.preview {
+  display: flex;
+  gap: var(--space-4);
+  align-items: center;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--surface-1);
+  color: var(--text);
+}
+
+.previewBrand {
+  color: var(--accent);
+  font: var(--type-brand);
+}
+
+.list {
+  margin: 0;
+  padding-left: var(--space-5);
+}

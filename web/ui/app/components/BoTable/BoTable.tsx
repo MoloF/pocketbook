@@ -28,8 +28,11 @@ export function BoTable({ caption, columns, rows, rowHeader, foot }: BoTableProp
         {content}
       </td>
     );
+  // The card scrolls a wide table on a narrow screen. It takes the focus
+  // itself, so the keyboard scrolls it even when nothing inside is
+  // focusable, such as a form a role may only read.
   return (
-    <div className={styles.card}>
+    <div className={styles.card} role="region" aria-label={caption} tabIndex={0}>
       <table className={styles.table}>
         <caption className="visually-hidden">{caption}</caption>
         <thead>
