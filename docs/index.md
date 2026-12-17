@@ -284,7 +284,6 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 
 ## Specs
 
-- [docs/features/stage-11-site-and-backoffice.md](features/stage-11-site-and-backoffice.md) Этап 11. Сайт и back-office · edge · draft
 - [docs/features/stage-11-stand-and-proof.md](features/stage-11-stand-and-proof.md) Этап 13. Стенд и доказательства · platform · draft
 - [docs/features/stage-12-backend-structure.md](features/stage-12-backend-structure.md) Этап 12. Структура и ясность кода бэкенда · platform · draft
 
@@ -301,3 +300,4 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [docs/features/stage-08-realtime.md](features/stage-08-realtime.md) shipped
 - [docs/features/stage-09-settlement.md](features/stage-09-settlement.md) shipped
 - [docs/features/stage-10-player-and-pii.md](features/stage-10-player-and-pii.md) shipped
+- [docs/features/stage-11-site-and-backoffice.md](features/stage-11-site-and-backoffice.md) shipped
