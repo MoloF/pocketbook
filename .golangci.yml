@@ -367,6 +367,12 @@ linters:
         path: (^|/)cmd/dlq/
         text: written once in pkg/
 
+issues:
+  # The fixture steps of `make lint` count every rejection, and the defaults
+  # would hide all but 50 a linter and 3 with the same text.
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
 formatters:
   enable:
     - gofmt
