@@ -211,6 +211,8 @@ linters:
             - "**/internal/wallet/betting/**"
             - "**/internal/settlement/settle/**"
             - "**/internal/player/profile/**"
+            - "**/internal/realtime/line/**"
+            - "**/internal/realtime/personal/**"
           deny:
             - pkg: github.com/jackc/pgx
               desc: a domain package reaches no database; the store does
