@@ -1,0 +1,10 @@
+Desc{fqName: "catalog_synced_timestamp_seconds", help: "When the catalog of matches in Redis was last found or made up to date with the line, as a Unix time.", unit: "", constLabels: {}, variableLabels: {}}
+Desc{fqName: "dlq_messages_total", help: "Messages sent to a dead-letter topic, by the topic they came from.", unit: "", constLabels: {group="line"}, variableLabels: {topic}}
+Desc{fqName: "http_request_duration_seconds", help: "Time taken to serve an HTTP request, by route.", unit: "", constLabels: {}, variableLabels: {route}}
+Desc{fqName: "http_requests_total", help: "HTTP requests served, by route and response status.", unit: "", constLabels: {}, variableLabels: {route,status}}
+Desc{fqName: "kafka_consumer_lag", help: "Messages of a partition that are written and not processed yet, as the consumer last saw the end of the partition.", unit: "", constLabels: {group="line"}, variableLabels: {topic,partition}}
+Desc{fqName: "line_late_updates_total", help: "Updates of the feed refused by their age: for a selection the line does not know, sent more than LINE_REMOVE_AFTER ago.", unit: "", constLabels: {}, variableLabels: {}}
+Desc{fqName: "line_selections", help: "Selections the line holds in memory: those of the live matches and of the markets closed a moment ago.", unit: "", constLabels: {}, variableLabels: {}}
+Desc{fqName: "line_stale_descriptions_total", help: "Descriptions of matches from the feed that changed nothing: not newer than the one the line has.", unit: "", constLabels: {}, variableLabels: {}}
+Desc{fqName: "line_stale_updates_total", help: "Updates of the feed that changed nothing: not newer than the line, or of a closed market.", unit: "", constLabels: {}, variableLabels: {}}
+Desc{fqName: "watchdog_stalls_total", help: "Pieces of work of a long-lived loop that were still running after their own time and the grace of the watchdog, by loop.", unit: "", constLabels: {}, variableLabels: {loop}}

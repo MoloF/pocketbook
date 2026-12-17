@@ -1,0 +1,4 @@
+Desc{fqName: "feed_published_total", help: "Messages of the feed the brokers have confirmed, by topic.", unit: "", constLabels: {}, variableLabels: {topic}}
+Desc{fqName: "http_request_duration_seconds", help: "Time taken to serve an HTTP request, by route.", unit: "", constLabels: {}, variableLabels: {route}}
+Desc{fqName: "http_requests_total", help: "HTTP requests served, by route and response status.", unit: "", constLabels: {}, variableLabels: {route,status}}
+Desc{fqName: "watchdog_stalls_total", help: "Pieces of work of a long-lived loop that were still running after their own time and the grace of the watchdog, by loop.", unit: "", constLabels: {}, variableLabels: {loop}}

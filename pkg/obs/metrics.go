@@ -3,6 +3,7 @@ package obs
 import (
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
@@ -58,6 +59,23 @@ func (t *Telemetry) Register(collectors ...prometheus.Collector) error {
 		}
 	}
 	return nil
+}
+
+// DescribeMetrics returns every registered metric, a line each, sorted:
+// name, help, unit and labels. A vector that has no series yet is among
+// them, which a scrape of /metrics leaves out.
+func (t *Telemetry) DescribeMetrics() []string {
+	descs := make(chan *prometheus.Desc)
+	go func() {
+		t.metrics.registry.Describe(descs)
+		close(descs)
+	}()
+	var lines []string
+	for desc := range descs {
+		lines = append(lines, desc.String())
+	}
+	slices.Sort(lines)
+	return lines
 }
 
 // MetricsHandler serves the metrics of the process in the Prometheus text

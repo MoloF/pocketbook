@@ -1,0 +1,10 @@
+Desc{fqName: "http_request_duration_seconds", help: "Time taken to serve an HTTP request, by route.", unit: "", constLabels: {}, variableLabels: {route}}
+Desc{fqName: "http_requests_total", help: "HTTP requests served, by route and response status.", unit: "", constLabels: {}, variableLabels: {route,status}}
+Desc{fqName: "line_selections", help: "Selections the copy of the line holds in memory, bounded by the tombstones line-service writes.", unit: "", constLabels: {}, variableLabels: {}}
+Desc{fqName: "projection_lag_seconds", help: "How far behind its topic a projection is: the time since the last message read of the partition furthest behind, zero when the reader is at the end of every partition.", unit: "", constLabels: {projection="line"}, variableLabels: {}}
+Desc{fqName: "realtime_closes_total", help: "Connections ended, by the code the service closed them with, or client when the client closed, or lost when the connection broke.", unit: "", constLabels: {}, variableLabels: {code}}
+Desc{fqName: "realtime_connections", help: "WebSocket connections open on the instance, of guests and of players.", unit: "", constLabels: {kind="guest"}, variableLabels: {}}
+Desc{fqName: "realtime_connections", help: "WebSocket connections open on the instance, of guests and of players.", unit: "", constLabels: {kind="player"}, variableLabels: {}}
+Desc{fqName: "realtime_handshakes_refused_total", help: "Handshakes refused before the upgrade, by status: 401 a ticket that is not valid, 403 an origin not allowed, 503 the instance not ready yet, full, full of guests or stopping.", unit: "", constLabels: {}, variableLabels: {status}}
+Desc{fqName: "realtime_messages_skipped_total", help: "Messages of Kafka the service could not use and passed by, by topic and reason: no_event_type, undecodable, invalid.", unit: "", constLabels: {}, variableLabels: {topic,reason}}
+Desc{fqName: "watchdog_stalls_total", help: "Pieces of work of a long-lived loop that were still running after their own time and the grace of the watchdog, by loop.", unit: "", constLabels: {}, variableLabels: {loop}}
