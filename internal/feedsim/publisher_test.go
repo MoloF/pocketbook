@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"log/slog"
 	"slices"
 	"sync"
 	"testing"
@@ -12,35 +11,36 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"google.golang.org/protobuf/proto"
 
 	commonv1 "github.com/MoloF/pocketbook/gen/pocketbook/common/v1"
 	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
+	"github.com/MoloF/pocketbook/internal/feedsim/scenario"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 )
 
-// RM-0006 AC-01: the feed holds the rate it is configured with, through a
-// real broker. Five hundred updates a second: ten whole seconds of the run
-// hold no more than five thousand and two percent, and no less than nine
-// tenths of them; no second holds more than five hundred and a tenth.
+// The feed holds the rate it is configured with, through a real broker.
+// Five hundred updates a second: ten whole seconds of the run hold no more
+// than five thousand and two percent, and no less than nine tenths of them;
+// no second holds more than five hundred and a tenth.
 //
 // This test proves the wiring: FEED_RATE reaches the publisher, and the
 // feed comes in slots and not in bursts. The exact count of a rate is
-// proved without a broker and without the clock, in
-// TestEverySlotSendsTheQuotaOfTheRate. Here the total is judged mostly from
-// above (C-0009): every slot waits for the broker to confirm its batch, a
-// slot the publisher was late for is dropped and never caught up, so a
-// loaded runner, with the race detector and other containers beside this
-// one, loses whole slots to slow confirmations. That is a shortfall, no
-// fault of the feed; nine tenths still tells a feed that ignored FEED_RATE,
-// or sent everything at once, from one that kept it.
-func TestFeedHoldsItsRate(t *testing.T) {
+// proved without a broker and without the clock, in TestSlot_quota. Here
+// the total is judged mostly from above: every slot waits for the broker to
+// confirm its batch, a slot the publisher was late for is dropped and never
+// caught up, so a loaded runner, with the race detector and other
+// containers beside this one, loses whole slots to slow confirmations. That
+// is a shortfall, no fault of the feed; nine tenths still tells a feed that
+// ignored FEED_RATE, or sent everything at once, from one that kept it.
+func TestPublisher_holdsRate(t *testing.T) {
 	ctx := testContext(t)
 	const (
 		rate = 500
 		// measured is how many whole seconds of the run the rate is judged
-		// over, and skipped how many seconds before them are left out: the
-		// first send of a client of Kafka has to find the cluster, and the
-		// slots of those few hundred milliseconds are missed. The half
+		// over, and skipped how many seconds before them are left out: a
+		// Kafka client's first send has to find the cluster, and the slots
+		// of those few hundred milliseconds are missed. The half
 		// second at the end keeps the last measured second whole.
 		measured = 10
 		skipped  = 1
@@ -65,7 +65,7 @@ func TestFeedHoldsItsRate(t *testing.T) {
 
 	// By the timestamps of the records, the moments the publisher handed
 	// them to its client.
-	records := readRecords(ctx, t, writeTo.odds, recordsIn(ctx, t, writeTo.odds))
+	records := readRecords(ctx, t, writeTo.Odds, recordsIn(ctx, t, writeTo.Odds))
 	first, last := spanOf(records)
 	perSecond := map[int]int{}
 	for _, r := range records {
@@ -96,11 +96,11 @@ func TestFeedHoldsItsRate(t *testing.T) {
 	}
 }
 
-// RM-0006 AC-02: two runs of one seed write the same messages to Kafka, in
-// the same order. Only the envelope differs: its event_id names the
-// delivery and not the scenario, so the inbox of a consumer does not take
-// the second run for a repeat of the first.
-func TestFeedIsReproducibleThroughKafka(t *testing.T) {
+// Two runs of one seed write the same messages to Kafka, in the same order.
+// Only the envelope differs: its event_id names the delivery and not the
+// scenario, so the inbox of a consumer does not take the second run for a
+// repeat of the first.
+func TestPublisher_reproducible(t *testing.T) {
 	ctx := testContext(t)
 	const (
 		rate = 500
@@ -118,9 +118,9 @@ func TestFeedIsReproducibleThroughKafka(t *testing.T) {
 		cfg.EventLifetime = 200 * time.Millisecond
 
 		feed := startPublisher(t, cfg)
-		odds = readPublished(ctx, t, writeTo.odds, want)
-		results = readPublished(ctx, t, writeTo.results, want)
-		descriptions = readPublished(ctx, t, writeTo.events, want)
+		odds = readPublished(ctx, t, writeTo.Odds, want)
+		results = readPublished(ctx, t, writeTo.Results, want)
+		descriptions = readPublished(ctx, t, writeTo.Events, want)
 		feed.stop(t)
 		return odds, results, descriptions
 	}
@@ -144,38 +144,64 @@ func TestFeedIsReproducibleThroughKafka(t *testing.T) {
 				}
 			}
 		})
-
 		t.Run("every delivery of "+topic.name+" has an id of its own", func(t *testing.T) {
-			ids := map[string]bool{}
-			for i := range want {
-				for _, read := range []published{topic.first[i], topic.second[i]} {
-					if read.record.Event == nil {
-						// A tombstone has no envelope.
-						continue
-					}
-					id, err := uuid.Parse(read.eventID)
-					if err != nil || id.Version() != 7 {
-						t.Fatalf("message %d carries the event_id %q, want a UUID v7: %v", i, read.eventID, err)
-					}
-					if ids[read.eventID] {
-						t.Fatalf("the event_id %s was published twice", read.eventID)
-					}
-					ids[read.eventID] = true
-					if read.occurredAt.IsZero() {
-						t.Fatalf("message %d carries no occurred_at", i)
-					}
-				}
-			}
+			checkOwnIDs(t, topic.first[:want], topic.second[:want])
 		})
 	}
 }
 
+// checkOwnIDs checks that every delivery of two runs carries an event_id
+// of its own, a UUID v7, and an occurred_at.
+func checkOwnIDs(t *testing.T, first, second []published) {
+	t.Helper()
+	ids := map[string]bool{}
+	for i := range first {
+		for _, read := range []published{first[i], second[i]} {
+			if read.record.Event == nil {
+				// A tombstone has no envelope.
+				continue
+			}
+			id, err := uuid.Parse(read.eventID)
+			if err != nil || id.Version() != 7 {
+				t.Fatalf("message %d carries the event_id %q, want a UUID v7: %v", i, read.eventID, err)
+			}
+			if ids[read.eventID] {
+				t.Fatalf("the event_id %s was published twice", read.eventID)
+			}
+			ids[read.eventID] = true
+			if read.occurredAt.IsZero() {
+				t.Fatalf("message %d carries no occurred_at", i)
+			}
+		}
+	}
+}
+
+// liveAtStart returns the markets of the matches the configuration's
+// scenario starts with, by match: those it describes at its first step. A
+// run shorter than an event's life still carries all of them when it
+// stops.
+func liveAtStart(t *testing.T, cfg Config) map[string][]string {
+	t.Helper()
+	params, err := cfg.params()
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := map[string][]string{}
+	for _, r := range scenario.New(cfg.Seed, params, cfg.topicsOrStand()).Next() {
+		if described, is := r.Event.(*feedv1.EventDescribed); is {
+			for _, market := range described.GetMarkets() {
+				live[r.Key] = append(live[r.Key], market.GetMarketId())
+			}
+		}
+	}
+	return live
+}
+
 // A run that stops reports the result of every market it was carrying.
 // line-service suspends a match the feed goes quiet about and forgets a
-// market only when its result comes (DEC-100114): a match left without a
-// result would stay in the line for ever, and every run would add more
-// (ADR-001).
-func TestFeedEndsItsEventsWhenItStops(t *testing.T) {
+// market only when its result comes: a match left without a result would
+// stay in the line for ever, and every run would add more.
+func TestFinish_endsLiveEvents(t *testing.T) {
 	ctx := testContext(t)
 	writeTo := newTopics(ctx, t)
 	cfg := standConfig(t, 77, 100, writeTo)
@@ -185,90 +211,96 @@ func TestFeedEndsItsEventsWhenItStops(t *testing.T) {
 	feed := startPublisher(t, cfg)
 
 	// The run has begun once its first updates are in the topic.
-	readPublished(ctx, t, writeTo.odds, 3)
+	readPublished(ctx, t, writeTo.Odds, 3)
 	feed.stop(t)
 
-	// What was live when the slots stopped. The publisher has returned, so
-	// nothing writes the scenario any more.
+	live := liveAtStart(t, cfg)
 	want := map[string]bool{}
-	for _, event := range feed.publisher.scenario.live {
-		for _, market := range event.markets {
-			want[event.id+"/"+market.id] = true
+	for match, markets := range live {
+		for _, market := range markets {
+			want[match+"/"+market] = true
 		}
 	}
 	if len(want) != cfg.Events*cfg.Markets {
 		t.Fatalf("%d markets were live at the stop, want %d", len(want), cfg.Events*cfg.Markets)
 	}
-
-	if total := recordsIn(ctx, t, writeTo.results); total != len(want) {
+	if total := recordsIn(ctx, t, writeTo.Results); total != len(want) {
 		t.Fatalf("%s holds %d results, want %d, one for every market that was live; the log of the publisher: %s",
-			writeTo.results, total, len(want), feed.log.String())
+			writeTo.Results, total, len(want), feed.log.String())
 	}
-	if published := testutil.ToFloat64(feed.publisher.published.WithLabelValues(writeTo.results)); published != float64(len(want)) {
-		t.Errorf("feed_published_total{topic=%q} = %v, want %d", writeTo.results, published, len(want))
+	if published := testutil.ToFloat64(feed.publisher.published.WithLabelValues(writeTo.Results)); published != float64(len(want)) {
+		t.Errorf("feed_published_total{topic=%q} = %v, want %d", writeTo.Results, published, len(want))
 	}
+	checkStopResults(ctx, t, writeTo.Results, want, cfg.Selections)
+	checkStopDescriptions(ctx, t, writeTo.Events, live)
 
-	for _, read := range readPublished(ctx, t, writeTo.results, len(want)) {
+	// Nothing of the feed follows those results: the last update of odds
+	// was handed to Kafka before the first of them.
+	_, lastOdds := spanOf(readRecords(ctx, t, writeTo.Odds, recordsIn(ctx, t, writeTo.Odds)))
+	firstResult, _ := spanOf(readRecords(ctx, t, writeTo.Results, cfg.Events*cfg.Markets))
+	if lastOdds.After(firstResult) {
+		t.Errorf("an update of odds was published %s after the results of the stop", lastOdds.Sub(firstResult))
+	}
+}
+
+// checkStopResults checks that the topic holds a first version of the
+// result of every market in want, once each and with every selection, and
+// no other.
+func checkStopResults(ctx context.Context, t *testing.T, topic string, want map[string]bool, selections int) {
+	t.Helper()
+	for _, read := range readPublished(ctx, t, topic, len(want)) {
 		result, is := read.record.Event.(*feedv1.ResultReported)
 		if !is {
-			t.Fatalf("%s holds a %T", writeTo.results, read.record.Event)
+			t.Fatalf("%s holds a %T", topic, read.record.Event)
 		}
 		market := result.GetEventId() + "/" + result.GetMarketId()
 		if !want[market] {
-			t.Errorf("%s holds the result of %s, which was not live at the stop, or holds it twice", writeTo.results, market)
+			t.Errorf("%s holds the result of %s, which was not live at the stop, or holds it twice", topic, market)
 		}
 		delete(want, market)
 		if version := result.GetEnvelope().GetEntityVersion(); version != 1 {
 			t.Errorf("the result of %s has the version %d, want 1", market, version)
 		}
-		if len(result.GetResults()) != cfg.Selections {
-			t.Errorf("the result of %s reports %d selections, want %d", market, len(result.GetResults()), cfg.Selections)
+		if len(result.GetResults()) != selections {
+			t.Errorf("the result of %s reports %d selections, want %d", market, len(result.GetResults()), selections)
 		}
 	}
 	if len(want) != 0 {
 		t.Errorf("%d markets that were live got no result: %v", len(want), want)
 	}
+}
 
-	// Every match that was live is described as over, and then taken out
-	// of the compacted topic of the descriptions.
+// checkStopDescriptions checks that every match that was live is described
+// as over, and then taken out of the compacted topic of the descriptions.
+func checkStopDescriptions(ctx context.Context, t *testing.T, topic string, live map[string][]string) {
+	t.Helper()
 	last := map[string][]published{}
-	for _, read := range readPublished(ctx, t, writeTo.events, recordsIn(ctx, t, writeTo.events)) {
+	for _, read := range readPublished(ctx, t, topic, recordsIn(ctx, t, topic)) {
 		last[read.record.Key] = append(last[read.record.Key], read)
 	}
-	for _, event := range feed.publisher.scenario.live {
-		read := last[event.id]
+	for match := range live {
+		read := last[match]
 		if len(read) < 3 {
-			t.Errorf("the match %s has %d messages in %s, want a description as it came, one as it ended and a tombstone", event.id, len(read), writeTo.events)
+			t.Errorf("the match %s has %d messages in %s, want a description as it came, one as it ended and a tombstone", match, len(read), topic)
 			continue
 		}
 		over, tombstone := read[len(read)-2].record, read[len(read)-1].record
 		described, is := over.Event.(*feedv1.EventDescribed)
 		if !is || described.GetState() != commonv1.EventState_EVENT_STATE_FINISHED || tombstone.Event != nil {
 			t.Errorf("the match %s ends its messages with %s and %s, want a description of the state FINISHED and a tombstone",
-				event.id, describe(over), describe(tombstone))
+				match, describe(over), describe(tombstone))
 		}
-	}
-
-	// Nothing of the feed follows those results: the last update of odds
-	// was handed to Kafka before the first of them.
-	_, lastOdds := spanOf(readRecords(ctx, t, writeTo.odds, recordsIn(ctx, t, writeTo.odds)))
-	firstResult, _ := spanOf(readRecords(ctx, t, writeTo.results, cfg.Events*cfg.Markets))
-	if lastOdds.After(firstResult) {
-		t.Errorf("an update of odds was published %s after the results of the stop", lastOdds.Sub(firstResult))
 	}
 }
 
 // A send the brokers confirmed only in part loses nothing and reorders
 // nothing: what was not confirmed goes first in the next slot, which takes
 // that many fewer new steps. Only the confirmed messages are counted.
-func TestPublisherSendsTheTailOfAFailedSendFirst(t *testing.T) {
-	writeTo := topics{odds: "odds-of-the-test", results: "results-of-the-test", events: "events-of-the-test"}
+func TestSlot_tailFirst(t *testing.T) {
 	fake := &fakeProducer{err: errors.New("the broker is silent")}
-	log := &lockedBuffer{}
 	// One step a slot: the quota of a slot is then exactly one step, and a
 	// tail of one message leaves no room for a new one.
-	p := newPublisher(newScenario(31, testParams(), writeTo), fake, writeTo, slotsPerSecond,
-		slog.New(slog.NewJSONHandler(log, nil)), newTestWatchdog(t, log))
+	p := newTestPublisher(t, 31, fake, slotsPerSecond)
 
 	ctx := context.Background()
 	var send *sendError
@@ -278,8 +310,8 @@ func TestPublisherSendsTheTailOfAFailedSendFirst(t *testing.T) {
 	if len(fake.batches) != 1 || len(fake.batches[0]) == 0 {
 		t.Fatalf("the first slot sent %d batches, want one that is not empty", len(fake.batches))
 	}
-	if published := testutil.ToFloat64(p.published.WithLabelValues(writeTo.odds)); published != 0 {
-		t.Errorf("feed_published_total{topic=%q} = %v after a send nothing was confirmed of, want 0", writeTo.odds, published)
+	if published := testutil.ToFloat64(p.published.WithLabelValues(testTopics.Odds)); published != 0 {
+		t.Errorf("feed_published_total{topic=%q} = %v after a send nothing was confirmed of, want 0", testTopics.Odds, published)
 	}
 
 	// The second slot sends the tail again, and only the tail.
@@ -294,8 +326,8 @@ func TestPublisherSendsTheTailOfAFailedSendFirst(t *testing.T) {
 		t.Fatalf("the second slot sent %d messages, want the %d of the first one again",
 			len(fake.batches[1]), len(fake.batches[0]))
 	}
-	if published := testutil.ToFloat64(p.published.WithLabelValues(writeTo.odds)); published != 1 {
-		t.Errorf("feed_published_total{topic=%q} = %v after the tail was confirmed, want 1", writeTo.odds, published)
+	if published := testutil.ToFloat64(p.published.WithLabelValues(testTopics.Odds)); published != 1 {
+		t.Errorf("feed_published_total{topic=%q} = %v after the tail was confirmed, want 1", testTopics.Odds, published)
 	}
 
 	// With nothing left over, the next slot takes a new step.
@@ -310,21 +342,18 @@ func TestPublisherSendsTheTailOfAFailedSendFirst(t *testing.T) {
 	}
 }
 
-// RM-0006 AC-01, the pacing: a slot the publisher missed, because a send ran
-// late and the ticker dropped its ticks, is a shortfall of the run and not a
-// burst. Here the publisher sends one slot, then nothing for 300 ms, thirty
-// slots, then one slot again: what the second sends is the quota of one
-// slot, not of thirty-one, whether it looks at the clock or not, and in one
-// batch or in many.
-func TestPublisherDoesNotCatchUpMissedSlots(t *testing.T) {
-	writeTo := topics{odds: "odds-of-the-test", results: "results-of-the-test", events: "events-of-the-test"}
-	fake := &countingProducer{odds: writeTo.odds, sent: make(chan struct{}, 1)}
-	log := &lockedBuffer{}
+// The pacing: a slot the publisher missed, because a send ran late and the
+// ticker dropped its ticks, is a shortfall of the run and not a burst. Here
+// the publisher sends one slot, then nothing for 300 ms, thirty slots, then
+// one slot again: what the second sends is the quota of one slot, not of
+// thirty-one, whether it looks at the clock or not, and in one batch or in
+// many.
+func TestSlot_noCatchUp(t *testing.T) {
+	fake := &countingProducer{odds: testTopics.Odds, sent: make(chan struct{}, 1)}
 	// Five steps a slot: five updates of odds, and the results of the
 	// events that end at them.
 	const rate = 500
-	p := newPublisher(newScenario(17, testParams(), writeTo), fake, writeTo, rate,
-		slog.New(slog.NewJSONHandler(log, nil)), newTestWatchdog(t, log))
+	p := newTestPublisher(t, 17, fake, rate)
 
 	ctx := context.Background()
 	if err := p.slot(ctx); err != nil {
@@ -347,16 +376,15 @@ func TestPublisherDoesNotCatchUpMissedSlots(t *testing.T) {
 	}
 }
 
-// RM-0006 AC-01, the arithmetic of the rate, without Kafka and without the
-// clock: every tick is a slot, and N slots send exactly floor(N × rate /
-// slotsPerSecond) updates of odds, a rate that is not a multiple of the
-// slots of a second included. Every slot sends what the slot before left
-// unconfirmed first, then exactly the new steps its quota leaves for:
-// max(0, due − the messages left), due by acc += rate, due = acc /
-// slotsPerSecond, acc %= slotsPerSecond. A step is one update of odds. The
-// rate against a real broker is TestFeedHoldsItsRate's.
-func TestEverySlotSendsTheQuotaOfTheRate(t *testing.T) {
-	writeTo := topics{odds: "odds-of-the-test", results: "results-of-the-test", events: "events-of-the-test"}
+// The rate's arithmetic, without Kafka and without the clock: every tick is
+// a slot, and N slots send exactly floor(N × rate / slotsPerSecond) updates
+// of odds, a rate that is not a multiple of a second's slots included.
+// Every slot sends what the slot before left unconfirmed first, then
+// exactly the new steps its quota leaves room for: max(0, due − the
+// messages left), due by acc += rate, due = acc / slotsPerSecond, acc %=
+// slotsPerSecond. A step is one update of odds. The rate against a real
+// broker is TestPublisher_holdsRate's.
+func TestSlot_quota(t *testing.T) {
 	const slots = 250 // two and a half seconds: the remainders of the quota show
 	tests := []struct {
 		name string
@@ -373,10 +401,8 @@ func TestEverySlotSendsTheQuotaOfTheRate(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			broker := &tailingProducer{odds: writeTo.odds, keep: tt.keep}
-			log := &lockedBuffer{}
-			p := newPublisher(newScenario(17, testParams(), writeTo), broker, writeTo, tt.rate,
-				slog.New(slog.NewJSONHandler(log, nil)), newTestWatchdog(t, log))
+			broker := &tailingProducer{odds: testTopics.Odds, keep: tt.keep}
+			p := newTestPublisher(t, 17, broker, tt.rate)
 
 			// The broker that leaves a tail fails the send of it, which
 			// the next slot sends again.
@@ -385,32 +411,7 @@ func TestEverySlotSendsTheQuotaOfTheRate(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-
-			// A slot that owes no step and has nothing left over sends no
-			// batch; every other slot sends one.
-			batches := broker.batches()
-			acc, left, next := 0, 0, 0
-			for slot := range slots {
-				acc += tt.rate
-				due := acc / slotsPerSecond
-				acc %= slotsPerSecond
-				if due == 0 && left == 0 {
-					continue
-				}
-				if next == len(batches) {
-					t.Fatalf("slot %d sent no batch, want one: %d steps owed, %d messages left before it", slot, due, left)
-				}
-				b := batches[next]
-				next++
-				if want := max(0, due-left); b.newUpdates != want {
-					t.Fatalf("slot %d sent %d new steps after the %d messages left before it, want %d: a quota of %d",
-						slot, b.newUpdates, left, want, due)
-				}
-				left = b.unconfirmed
-			}
-			if next != len(batches) {
-				t.Fatalf("%d slots that owed something sent %d batches, want one each", next, len(batches))
-			}
+			checkQuota(t, broker.batches(), tt.rate, slots)
 			if tt.keep > 0 {
 				return
 			}
@@ -419,6 +420,100 @@ func TestEverySlotSendsTheQuotaOfTheRate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// checkQuota checks the batches of slots at the rate: a slot that owes no
+// step and has nothing left over sends no batch, and every other slot sends
+// one, with the new steps its quota leaves room for after what the slot
+// before left.
+func checkQuota(t *testing.T, batches []sentBatch, rate, slots int) {
+	t.Helper()
+	acc, left, next := 0, 0, 0
+	for slot := range slots {
+		acc += rate
+		due := acc / slotsPerSecond
+		acc %= slotsPerSecond
+		if due == 0 && left == 0 {
+			continue
+		}
+		if next == len(batches) {
+			t.Fatalf("slot %d sent no batch, want one: %d steps owed, %d messages left before it", slot, due, left)
+		}
+		b := batches[next]
+		next++
+		if want := max(0, due-left); b.newUpdates != want {
+			t.Fatalf("slot %d sent %d new steps after the %d messages left before it, want %d: a quota of %d",
+				slot, b.newUpdates, left, want, due)
+		}
+		left = b.unconfirmed
+	}
+	if next != len(batches) {
+		t.Fatalf("%d slots that owed something sent %d batches, want one each", next, len(batches))
+	}
+}
+
+// The publisher writes a tombstone as a message without a value, and a
+// match's start as the time of its kick-off step at the rate:
+// origin + step / rate.
+func TestMessageOf_startAndTombstone(t *testing.T) {
+	const rate = 400
+	p := newTestPublisher(t, 9, &fakeProducer{}, rate)
+	p.origin = time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+
+	described, tombstone := describedAndTombstone(t, p.scenario)
+	message, err := p.messageOf(described)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if message.Topic != testTopics.Events || message.Key != described.Key || message.EventType != descriptionEventType {
+		t.Fatalf("the description went out as %s %s %s", message.Topic, message.Key, message.EventType)
+	}
+	got := &feedv1.EventDescribed{}
+	if err := proto.Unmarshal(message.Payload, got); err != nil {
+		t.Fatal(err)
+	}
+	want := p.origin.Add(time.Duration(described.Kickoff) * time.Second / rate)
+	if !got.GetStartsAt().AsTime().Equal(want) {
+		t.Errorf("starts_at = %s, want %s: the kick-off step %d at %d steps a second", got.GetStartsAt().AsTime(), want, described.Kickoff, rate)
+	}
+	if got.GetEnvelope().GetEventId() == "" || got.GetEnvelope().GetOccurredAt() == nil {
+		t.Errorf("the envelope of the description is %v, want an event_id and an occurred_at", got.GetEnvelope())
+	}
+
+	gone, err := p.messageOf(tombstone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gone.Payload != nil || gone.Key != tombstone.Key || gone.EventType != descriptionEventType || gone.Topic != testTopics.Events {
+		t.Errorf("the tombstone went out as %+v, want the key of the match, the type of a description and no value", gone)
+	}
+
+	// A step far into a long run at the highest rate does not overflow.
+	p.rate = maxRate
+	if late := p.timeOfStep(30 * 24 * 3600 * maxRate); !late.Equal(p.origin.Add(30 * 24 * time.Hour)) {
+		t.Errorf("the step of thirty days at %d a second is at %s", maxRate, late)
+	}
+}
+
+// describedAndTombstone returns the first description and the first
+// tombstone of the scenario's next two steps: the first step describes
+// every match it starts with, and the second ends the first match.
+func describedAndTombstone(t *testing.T, s *scenario.Scenario) (described, tombstone scenario.Record) {
+	t.Helper()
+	var hasDescription, hasTombstone bool
+	for _, r := range slices.Concat(s.Next(), s.Next()) {
+		switch {
+		case r.EventType != descriptionEventType:
+		case r.Event != nil && !hasDescription:
+			described, hasDescription = r, true
+		case r.Event == nil && !hasTombstone:
+			tombstone, hasTombstone = r, true
+		}
+	}
+	if !hasDescription || !hasTombstone {
+		t.Fatalf("two steps made a description: %t, a tombstone: %t; want both", hasDescription, hasTombstone)
+	}
+	return described, tombstone
 }
 
 // tailingProducer confirms the batches of the publisher, but for the last

@@ -26,6 +26,14 @@ import (
 // repoRoot is the root of the repository from the directory of this package.
 const repoRoot = "../.."
 
+// The catalog's keys, as BFF reads them.
+const (
+	eventKeyPrefix     = "catalog:event:"
+	indexKey           = "catalog:events"
+	eventNameKeyPrefix = "catalog:event-name:"
+	selectionKeyPrefix = "catalog:selection:"
+)
+
 // theStand is the Kafka and the Redis of the package: Redis of the image of
 // the stand with its redis.conf and users.acl. It is set by TestMain.
 var theStand *standtest.Stand
@@ -51,8 +59,8 @@ func testContext(t *testing.T) context.Context {
 	return ctx
 }
 
-// newTopics makes the topics of the service for one test, with the
-// dead-letter topics of the feed, and a consumer group of its own.
+// newTopics makes the service's topics for one test, with the feed's
+// dead-letter topics and a consumer group of its own.
 func newTopics(ctx context.Context, t *testing.T) topics {
 	t.Helper()
 	const partitions = 3
@@ -69,11 +77,10 @@ func newTopics(ctx context.Context, t *testing.T) topics {
 	return made
 }
 
-// testConfig is the configuration of the service in a test: the broker and
-// the Redis of the package under the user of line-service, the topics of
-// the test, and a pause before a closed market is forgotten as short as
-// Validate lets it be. The feed is never judged silent unless a test says
-// so.
+// testConfig is the service's configuration in a test: the package's
+// broker and Redis under line-service's user, the test's topics, and a
+// pause before a closed market is forgotten as short as Validate lets it
+// be. The feed is never judged silent unless a test says so.
 func testConfig(t *testing.T, made topics) Config {
 	t.Helper()
 	cfg := Config{
@@ -197,12 +204,15 @@ func (s *running) metric(t *testing.T, name string) (float64, bool) {
 	return 0, false
 }
 
-// publish writes events of the feed to a topic, in the order given, as
-// feed-simulator does: the key is the match.
-func publish(ctx context.Context, t *testing.T, topic string, events ...interface {
+// keyed is an event of the feed, which feed-simulator keys by its match.
+type keyed interface {
 	proto.Message
 	GetEventId() string
-}) {
+}
+
+// publish writes events of the feed to a topic, in the order given, as
+// feed-simulator does: the key is the match.
+func publish[E keyed](ctx context.Context, t *testing.T, topic string, events ...E) {
 	t.Helper()
 	producer, err := kafkax.NewProducer(kafkax.ProducerConfig{Brokers: theStand.KafkaBrokers(t)})
 	if err != nil {
@@ -225,8 +235,8 @@ func publish(ctx context.Context, t *testing.T, topic string, events ...interfac
 	}
 }
 
-// recordsOf returns how many records the topic holds: the sum of the ends of
-// its partitions, which start at zero in a topic of a test.
+// recordsOf returns how many records the topic holds: the sum of its
+// partitions' ends, which start at zero in a test's topic.
 func recordsOf(ctx context.Context, t *testing.T, topic string) int64 {
 	t.Helper()
 	client, err := kgo.NewClient(kgo.SeedBrokers(theStand.KafkaBrokers(t)...))
@@ -246,34 +256,29 @@ func recordsOf(ctx context.Context, t *testing.T, topic string) int64 {
 	return sum
 }
 
-// readTopic reads the topic from its start until it has want records.
-func readTopic(ctx context.Context, t *testing.T, topic string, want int) []*kgo.Record {
+// committedOf adds up the offsets the group has committed in the topic.
+func committedOf(ctx context.Context, t *testing.T, group, topic string) int64 {
 	t.Helper()
-	client, err := kgo.NewClient(
-		kgo.SeedBrokers(theStand.KafkaBrokers(t)...),
-		kgo.ConsumeTopics(topic),
-		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
-		kgo.FetchMaxWait(100*time.Millisecond),
-	)
+	client, err := kgo.NewClient(kgo.SeedBrokers(theStand.KafkaBrokers(t)...))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	readCtx, cancel := context.WithTimeout(ctx, waitTimeout)
-	defer cancel()
-	var records []*kgo.Record
-	for len(records) < want {
-		fetches := client.PollFetches(readCtx)
-		if readCtx.Err() != nil {
-			t.Fatalf("%s has %d records after %s, want %d", topic, len(records), waitTimeout, want)
-		}
-		records = append(records, fetches.Records()...)
+	offsets, err := kadm.NewClient(client).FetchOffsets(ctx, group)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return records
+	var sum int64
+	offsets.Each(func(offset kadm.OffsetResponse) {
+		if offset.Topic == topic && offset.Err == nil && offset.At > 0 {
+			sum += offset.At
+		}
+	})
+	return sum
 }
 
-// redisAs returns a client of the Redis of the package under an ACL user of
-// the stand, closed when the test ends.
+// redisAs returns a client of the package's Redis as one of the stand's ACL
+// users, closed when the test ends.
 func redisAs(t *testing.T, user string) *redis.Client {
 	t.Helper()
 	client := redis.NewClient(&redis.Options{

@@ -1,4 +1,4 @@
-package feedsim
+package scenario
 
 import (
 	_ "embed"
@@ -235,18 +235,17 @@ type selectionKind struct {
 	kind, parameter string
 }
 
-// The lines of the markets of two and of three selections, in the order the
-// markets of a match take them.
+// The lines of two-selection and three-selection markets, in the order a
+// match's markets take them.
 var (
 	totalLines     = []string{"2.5", "1.5", "3.5", "4.5"}
 	handicapLines  = []string{"-1.5", "-0.5", "+0.5", "+1.5"}
 	handicap3Lines = []string{"-1", "+1", "-2", "+2"}
 )
 
-// marketKind is the kind of the market m of a match whose markets have n
-// selections, its parameter and the kinds of its selections. It is a
-// function of the two numbers, so it takes nothing from the streams of the
-// scenario:
+// marketKind returns market m's kind and parameter, and its selections'
+// kinds, in a match whose markets have n selections. It is a function of
+// the two numbers, so it takes nothing from the scenario's streams:
 //
 //   - two selections: a total (over, under) and a handicap (home, away,
 //     each with its side of the line), in turn;

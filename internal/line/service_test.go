@@ -3,9 +3,8 @@ package line
 import (
 	"context"
 	"errors"
-	"io"
-	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,34 +14,83 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	commonv1 "github.com/MoloF/pocketbook/gen/pocketbook/common/v1"
 	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
+	"github.com/MoloF/pocketbook/internal/line/linetest"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
-	"github.com/MoloF/pocketbook/pkg/obs"
 	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
 // The service against Kafka and Redis: what it writes to line.odds, how it
 // reads it back after a restart, and the catalog it keeps.
 
-// oddsOf lists the updates of the feed as the events publish takes.
-func oddsOf(updates ...*feedv1.OddsReceived) []interface {
-	proto.Message
-	GetEventId() string
-} {
-	events := make([]interface {
-		proto.Message
-		GetEventId() string
-	}, len(updates))
-	for i, u := range updates {
-		events[i] = u
+// The contract's statuses, which line.odds and the catalog carry.
+const (
+	open   = linev1.MarketStatus_MARKET_STATUS_OPEN
+	closed = linev1.MarketStatus_MARKET_STATUS_CLOSED
+)
+
+func TestValidate(t *testing.T) {
+	valid := Config{
+		ShutdownTimeout:     10 * time.Second,
+		KafkaBrokers:        []string{"localhost:9092"},
+		Margin:              "0.05",
+		SuspendAfter:        10 * time.Second,
+		RemoveAfter:         30 * time.Second,
+		ForgetAfter:         10 * time.Minute,
+		CatalogSyncInterval: time.Second,
+		NamesTTL:            30 * 24 * time.Hour,
+		RedisAddr:           "localhost:6379",
+		RedisUser:           "line",
+		RedisPassword:       "line",
+		RedisPoolSize:       4,
+		RedisTimeout:        2 * time.Second,
 	}
-	return events
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("the defaults are refused: %v", err)
+	}
+	tests := []struct {
+		name   string
+		change func(*Config)
+		want   string
+	}{
+		{"no time to stop", func(c *Config) { c.ShutdownTimeout = 0 }, "LINE_SHUTDOWN_TIMEOUT"},
+		{"no brokers", func(c *Config) { c.KafkaBrokers = nil }, "LINE_KAFKA_BROKERS"},
+		{"a margin that is no number", func(c *Config) { c.Margin = "five" }, "LINE_MARGIN"},
+		{"a margin below zero", func(c *Config) { c.Margin = "-0.05" }, "LINE_MARGIN"},
+		{"a margin of 1", func(c *Config) { c.Margin = "1" }, "LINE_MARGIN"},
+		{"a silence shorter than a pass", func(c *Config) { c.SuspendAfter = 500 * time.Millisecond }, "LINE_SUSPEND_AFTER"},
+		{"a pause of 6 s, the time a repeat of the feed may take", func(c *Config) { c.RemoveAfter = 6 * time.Second }, "LINE_REMOVE_AFTER"},
+		{"a pause shorter than that", func(c *Config) { c.RemoveAfter = time.Second }, "LINE_REMOVE_AFTER"},
+		{"forgetting a silent match before its pause", func(c *Config) { c.ForgetAfter = 30 * time.Second }, "LINE_FORGET_AFTER"},
+		{"forgetting a silent match before suspending it", func(c *Config) { c.SuspendAfter, c.ForgetAfter = time.Hour, 50*time.Minute }, "LINE_FORGET_AFTER"},
+		{"no sync interval", func(c *Config) { c.CatalogSyncInterval = 0 }, "LINE_CATALOG_SYNC_INTERVAL"},
+		{"names that live no time", func(c *Config) { c.NamesTTL = 0 }, "LINE_NAMES_TTL"},
+		{"names that live less than a second", func(c *Config) { c.NamesTTL = 999 * time.Millisecond }, "LINE_NAMES_TTL"},
+		{"no Redis", func(c *Config) { c.RedisAddr = "" }, "LINE_REDIS_ADDR"},
+		{"no user of Redis", func(c *Config) { c.RedisUser = "" }, "LINE_REDIS_USER"},
+		{"a pool of none", func(c *Config) { c.RedisPoolSize = 0 }, "LINE_REDIS_POOL_SIZE"},
+		{"no time for Redis", func(c *Config) { c.RedisTimeout = 0 }, "LINE_REDIS_TIMEOUT"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := valid
+			tt.change(&cfg)
+			err := cfg.Validate()
+			if err == nil || !strings.HasPrefix(err.Error(), tt.want) {
+				t.Errorf("Validate = %v, want an error about %s", err, tt.want)
+			}
+		})
+	}
+	sevenSeconds := valid
+	sevenSeconds.RemoveAfter = 7 * time.Second
+	if err := sevenSeconds.Validate(); err != nil {
+		t.Errorf("LINE_REMOVE_AFTER of 7 s is refused: %v", err)
+	}
 }
 
-// lineStates reads the states of the line out of the records of line.odds;
-// a tombstone is a nil state.
+// lineStates reads the line's states out of line.odds' records; a tombstone
+// is a nil state.
 func lineStates(t *testing.T, records []*kgo.Record) map[string][]*linev1.LineUpdated {
 	t.Helper()
 	states := map[string][]*linev1.LineUpdated{}
@@ -61,28 +109,28 @@ func lineStates(t *testing.T, records []*kgo.Record) map[string][]*linev1.LineUp
 	return states
 }
 
-// T-0011 AC-04: line-service writes the line to line.odds and stops; a new
-// one reads the same line back from the topic, without the selections of a
-// forgotten market, and only then reads the feed. The feed sent again while
-// the service was away writes nothing to line.odds when the new one reads
-// it, and fresh odds of a selection get the next version of the line. Were
-// the feed read before the line, the repeats would meet an empty line and be
-// written again.
-func TestLineIsReadBackAfterARestart(t *testing.T) {
+// line-service writes the line to line.odds and stops; a new one reads the
+// same line back from the topic, without the selections of a forgotten
+// market, and only then reads the feed. The feed sent again while the
+// service was away writes nothing to line.odds when the new one reads it,
+// and fresh odds of a selection get the line's next version. Were the feed
+// read before the line, the repeats would meet an empty line and be written
+// again.
+func TestServe_lineReadBack(t *testing.T) {
 	ctx := testContext(t)
 	made := newTopics(ctx, t)
 	theStand.FlushRedis(ctx, t)
 	cfg := testConfig(t, made)
 
-	m := newMatch()
+	m := linetest.NewMatch()
 	sent := time.Now()
-	open0 := []*feedv1.OddsReceived{m.odds(0, 0, "2.00", 1, sent), m.odds(0, 1, "2.00", 1, sent), m.odds(0, 0, "2.50", 2, sent)}
-	closing := []*feedv1.OddsReceived{m.odds(1, 0, "2.00", 1, sent), m.odds(1, 1, "2.00", 1, sent)}
+	open0 := []*feedv1.OddsReceived{m.Odds(0, 0, "2.00", 1, sent), m.Odds(0, 1, "2.00", 1, sent), m.Odds(0, 0, "2.50", 2, sent)}
+	closing := []*feedv1.OddsReceived{m.Odds(1, 0, "2.00", 1, sent), m.Odds(1, 1, "2.00", 1, sent)}
 
 	first := startService(t, cfg)
-	publish(ctx, t, made.odds, oddsOf(append(slices.Clone(open0), closing...)...)...)
+	publish(ctx, t, made.odds, append(slices.Clone(open0), closing...)...)
 	standtest.Eventually(t, waitTimeout, "the five states in line.odds", func() bool { return recordsOf(ctx, t, made.line) == 5 })
-	publish(ctx, t, made.results, m.result(1))
+	publish(ctx, t, made.results, m.Result(1))
 	// The two closed states, and removeAfter later the two tombstones.
 	standtest.Eventually(t, waitTimeout, "the closed market forgotten", func() bool { return recordsOf(ctx, t, made.line) == 9 })
 	first.stop(t)
@@ -99,8 +147,8 @@ func TestLineIsReadBackAfterARestart(t *testing.T) {
 		again = append(again, repeat)
 	}
 	again = append(again, closing...)
-	again = append(again, m.odds(0, 1, "3.00", 2, time.Now()))
-	publish(ctx, t, made.odds, oddsOf(again...)...)
+	again = append(again, m.Odds(0, 1, "3.00", 2, time.Now()))
+	publish(ctx, t, made.odds, again...)
 
 	second := startService(t, cfg)
 	standtest.Eventually(t, waitTimeout, "the fresh odds in line.odds", func() bool { return recordsOf(ctx, t, made.line) >= 10 })
@@ -109,38 +157,63 @@ func TestLineIsReadBackAfterARestart(t *testing.T) {
 	if got := recordsOf(ctx, t, made.line); got != 10 {
 		t.Fatalf("line.odds holds %d records, want 10: the feed sent again wrote %d", got, got-10)
 	}
-	if got, _ := second.metric(t, "line_selections"); got != 2 {
+	checkCountersAfterRestart(t, second)
+	checkLineOdds(ctx, t, made.line, m)
+}
+
+// checkCountersAfterRestart checks the restarted service: the open market's
+// two selections, its three repeats counted stale and the forgotten
+// market's two odds late; two counters, so that a service away for long
+// shows as such.
+func checkCountersAfterRestart(t *testing.T, service *running) {
+	t.Helper()
+	if got, _ := service.metric(t, "line_selections"); got != 2 {
 		t.Errorf("line_selections = %v after the restart, want the 2 selections of the open market", got)
 	}
-	// The repeats are stale, the odds of the forgotten market late: two
-	// counters, so that a service away for long shows as such.
-	if got, _ := second.metric(t, "line_stale_updates_total"); got != 3 {
+	if got, _ := service.metric(t, "line_stale_updates_total"); got != 3 {
 		t.Errorf("line_stale_updates_total = %v, want the 3 repeats of the open market", got)
 	}
-	if got, _ := second.metric(t, "line_late_updates_total"); got != 2 {
+	if got, _ := service.metric(t, "line_late_updates_total"); got != 2 {
 		t.Errorf("line_late_updates_total = %v, want the 2 late odds of the forgotten market", got)
 	}
+}
 
-	states := lineStates(t, readTopic(ctx, t, made.line, 10))
-	fresh := states[m.selections[0][1].String()]
+// checkLineOdds checks the ten records of line.odds: the fresh odds of the
+// open market under the line's second version, and each selection of the
+// closed market open, closed and gone.
+func checkLineOdds(ctx context.Context, t *testing.T, topic string, m linetest.Match) {
+	t.Helper()
+	states := lineStates(t, theStand.ReadUntil(ctx, t, topic, func(records []*kgo.Record) bool { return len(records) >= 10 }))
+	fresh := states[m.Selections[0][1].String()]
 	last := fresh[len(fresh)-1]
 	if last.GetEnvelope().GetEntityVersion() != 2 || last.GetFeedVersion() != 2 || last.GetOdds() != "2.85" || last.GetMarketStatus() != open {
 		t.Errorf("the fresh odds were written as %v, want version 2 of the line, version 2 of the feed, 2.85, open", last)
 	}
 	for j := range 2 {
-		forgotten := states[m.selections[1][j].String()]
+		forgotten := states[m.Selections[1][j].String()]
 		if len(forgotten) != 3 || forgotten[1].GetMarketStatus() != closed || forgotten[2] != nil {
 			t.Errorf("selection %d of the closed market has %v in line.odds, want open, closed and a tombstone", j, forgotten)
 		}
 	}
 }
 
-// T-0011 AC-05: the catalog in Redis names exactly the matches of the line
-// with the status of every market; a result closes a market in it, and a
-// match whose markets are forgotten leaves it. A restart writes the whole
-// catalog again and takes out what the line does not have. The ACL user of
+// openOdds are the odds that open the four selections of the match.
+func openOdds(m linetest.Match, sent time.Time) []*feedv1.OddsReceived {
+	var odds []*feedv1.OddsReceived
+	for i := range 2 {
+		for j := range 2 {
+			odds = append(odds, m.Odds(i, j, "2.00", 1, sent))
+		}
+	}
+	return odds
+}
+
+// The catalog in Redis names exactly the matches of the line with the
+// status of every market; a result closes a market in it, and a match
+// whose markets are forgotten leaves it. A restart writes the whole catalog
+// again and takes out what the line does not have. The ACL user of
 // line-service may do nothing but that.
-func TestCatalogIsKeptInRedis(t *testing.T) {
+func TestServe_catalogInRedis(t *testing.T) {
 	ctx := testContext(t)
 	made := newTopics(ctx, t)
 	theStand.FlushRedis(ctx, t)
@@ -151,31 +224,25 @@ func TestCatalogIsKeptInRedis(t *testing.T) {
 	putInCatalog(ctx, t, admin, leftOver)
 
 	service := startService(t, cfg)
-	a, b := newMatch(), newMatch()
+	a, b := linetest.NewMatch(), linetest.NewMatch()
 	now := time.Now()
-	for _, m := range []match{a, b} {
-		var updates []*feedv1.OddsReceived
-		for i := range 2 {
-			for j := range 2 {
-				updates = append(updates, m.odds(i, j, "2.00", 1, now))
-			}
-		}
-		publish(ctx, t, made.odds, oddsOf(updates...)...)
+	for _, m := range []linetest.Match{a, b} {
+		publish(ctx, t, made.odds, openOdds(m, now)...)
 	}
 	standtest.Eventually(t, waitTimeout, "both matches open in the catalog, and nothing else", func() bool {
-		return catalogIs(ctx, t, admin, map[match][2]linev1.MarketStatus{a: {open, open}, b: {open, open}})
+		return catalogIs(ctx, t, admin, map[linetest.Match][2]linev1.MarketStatus{a: {open, open}, b: {open, open}})
 	})
-	if exists, err := admin.Exists(ctx, catalogEventPrefix+leftOver.String()).Result(); err != nil || exists != 0 {
+	if exists, err := admin.Exists(ctx, eventKeyPrefix+leftOver.String()).Result(); err != nil || exists != 0 {
 		t.Errorf("the entry of a match an earlier run left is still there: %d, %v", exists, err)
 	}
 
-	publish(ctx, t, made.results, a.result(1))
+	publish(ctx, t, made.results, a.Result(1))
 	standtest.Eventually(t, waitTimeout, "the market with its result closed in the catalog", func() bool {
-		return catalogIs(ctx, t, admin, map[match][2]linev1.MarketStatus{a: {open, closed}, b: {open, open}})
+		return catalogIs(ctx, t, admin, map[linetest.Match][2]linev1.MarketStatus{a: {open, closed}, b: {open, open}})
 	})
-	publish(ctx, t, made.results, b.result(0), b.result(1))
+	publish(ctx, t, made.results, b.Result(0), b.Result(1))
 	standtest.Eventually(t, waitTimeout, "the match whose markets were forgotten out of the catalog", func() bool {
-		return catalogIs(ctx, t, admin, map[match][2]linev1.MarketStatus{a: {open}})
+		return catalogIs(ctx, t, admin, map[linetest.Match][2]linev1.MarketStatus{a: {open}})
 	})
 	service.stop(t)
 
@@ -186,11 +253,16 @@ func TestCatalogIsKeptInRedis(t *testing.T) {
 	standtest.Eventually(t, waitTimeout, "the index written anew without the stranger", func() bool {
 		return !slices.Contains(indexOf(ctx, t, admin), stranger)
 	})
-	if exists, _ := admin.Exists(ctx, catalogEventPrefix+stranger.String()).Result(); exists != 0 {
+	if exists, _ := admin.Exists(ctx, eventKeyPrefix+stranger.String()).Result(); exists != 0 {
 		t.Error("the entry of the stranger is still there after the restart")
 	}
+	checkLineUserACL(ctx, t)
+}
 
-	// The user of line-service: the keys of the catalog and nothing else.
+// checkLineUserACL checks that line-service's user may touch the keys of
+// the catalog and nothing else.
+func checkLineUserACL(ctx context.Context, t *testing.T) {
+	t.Helper()
 	user := redisAs(t, "line")
 	if err := user.Set(ctx, "other:key", "x", 0).Err(); !isNoPerm(err) {
 		t.Errorf("SET other:key as line = %v, want NOPERM", err)
@@ -208,15 +280,15 @@ func TestCatalogIsKeptInRedis(t *testing.T) {
 
 // Odds the line can never take go to the dead-letter topic of the feed, and
 // the odds after them are applied.
-func TestOddsTheLineCannotTakeGoToTheDeadLetterTopic(t *testing.T) {
+func TestServe_oddsToDeadLetter(t *testing.T) {
 	ctx := testContext(t)
 	made := newTopics(ctx, t)
 	theStand.FlushRedis(ctx, t)
 	startService(t, testConfig(t, made))
 
-	m := newMatch()
+	m := linetest.NewMatch()
 	now := time.Now()
-	publish(ctx, t, made.odds, oddsOf(m.odds(0, 0, "1.00", 1, now), m.odds(0, 0, "evens", 1, now), m.odds(0, 1, "2.00", 1, now))...)
+	publish(ctx, t, made.odds, m.Odds(0, 0, "1.00", 1, now), m.Odds(0, 0, "evens", 1, now), m.Odds(0, 1, "2.00", 1, now))
 	standtest.Eventually(t, waitTimeout, "the valid odds in line.odds", func() bool { return recordsOf(ctx, t, made.line) == 1 })
 	standtest.Eventually(t, waitTimeout, "two messages in the dead-letter topic", func() bool { return recordsOf(ctx, t, made.odds+kafkax.DLQSuffix) == 2 })
 }
@@ -232,7 +304,7 @@ func putInCatalog(ctx context.Context, t *testing.T, admin *redis.Client, matche
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := admin.Set(ctx, catalogEventPrefix+id.String(), entry, 0).Err(); err != nil {
+		if err := admin.Set(ctx, eventKeyPrefix+id.String(), entry, 0).Err(); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -240,14 +312,14 @@ func putInCatalog(ctx context.Context, t *testing.T, admin *redis.Client, matche
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := admin.Set(ctx, catalogIndexKey, value, 0).Err(); err != nil {
+	if err := admin.Set(ctx, indexKey, value, 0).Err(); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func indexOf(ctx context.Context, t *testing.T, client *redis.Client) []uuid.UUID {
 	t.Helper()
-	value, err := client.Get(ctx, catalogIndexKey).Bytes()
+	value, err := client.Get(ctx, indexKey).Bytes()
 	if errors.Is(err, redis.Nil) {
 		return nil
 	}
@@ -265,99 +337,67 @@ func indexOf(ctx context.Context, t *testing.T, client *redis.Client) []uuid.UUI
 	return ids
 }
 
+// entryOf reads the match's entry in the catalog; nil when it has none.
+func entryOf(ctx context.Context, t *testing.T, client *redis.Client, m linetest.Match) *linev1.CatalogEvent {
+	t.Helper()
+	value, err := client.Get(ctx, eventKeyPrefix+m.Event.String()).Bytes()
+	if err != nil {
+		return nil
+	}
+	entry := &linev1.CatalogEvent{}
+	if err := proto.Unmarshal(value, entry); err != nil {
+		t.Fatal(err)
+	}
+	return entry
+}
+
 // catalogIs tells whether the catalog in Redis lists exactly the matches
-// given, each with its markets in the order of match.markets, every market
+// given, each with its markets in the order of Match.Markets, every market
 // with its two selections and its status. A status list shorter than two
 // means the markets after it are not in the catalog.
-func catalogIs(ctx context.Context, t *testing.T, client *redis.Client, want map[match][2]linev1.MarketStatus) bool {
+func catalogIs(ctx context.Context, t *testing.T, client *redis.Client, want map[linetest.Match][2]linev1.MarketStatus) bool {
 	t.Helper()
 	index := indexOf(ctx, t, client)
 	if len(index) != len(want) {
 		return false
 	}
 	for m, statuses := range want {
-		if !slices.Contains(index, m.event) {
+		if !slices.Contains(index, m.Event) {
 			return false
 		}
-		value, err := client.Get(ctx, catalogEventPrefix+m.event.String()).Bytes()
-		if err != nil {
-			return false
-		}
-		entry := &linev1.CatalogEvent{}
-		if err := proto.Unmarshal(value, entry); err != nil {
-			t.Fatal(err)
-		}
-		listed := 0
-		for i, status := range statuses {
-			if status == linev1.MarketStatus_MARKET_STATUS_UNSPECIFIED {
-				continue
-			}
-			listed++
-			at := marketIndex(entry, m.markets[i])
-			if at < 0 || entry.GetMarkets()[at].GetStatus() != status {
-				return false
-			}
-			selections := entry.GetMarkets()[at].GetSelectionIds()
-			if len(selections) != 2 || !slices.Contains(selections, m.selections[i][0].String()) || !slices.Contains(selections, m.selections[i][1].String()) {
-				return false
-			}
-		}
-		if len(entry.GetMarkets()) != listed {
+		if entry := entryOf(ctx, t, client, m); entry == nil || !entryHas(entry, m, statuses) {
 			return false
 		}
 	}
 	return true
 }
 
-// The reading back goes by the position of its reader: a transaction ends a
-// partition with a control record, and the reading ends there too. Without
-// the control records it would wait for a record that never comes, and the
-// service would never read the feed.
-func TestReadingBackEndsAtAControlRecord(t *testing.T) {
-	ctx := testContext(t)
-	topic := theStand.NewTopic(ctx, t, 1)
-	m := newMatch()
-	value, err := proto.Marshal(&linev1.LineUpdated{
-		Envelope:    &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: 1, OccurredAt: timestamppb.Now()},
-		SelectionId: m.selections[0][0].String(), EventId: m.event.String(), MarketId: m.markets[0].String(),
-		Odds: "1.90", MarketStatus: open, FeedVersion: 1,
-	})
-	if err != nil {
-		t.Fatal(err)
+// entryHas tells whether the entry lists the match's markets with the
+// statuses given, and no other, each with its two selections.
+func entryHas(entry *linev1.CatalogEvent, m linetest.Match, statuses [2]linev1.MarketStatus) bool {
+	listed := 0
+	for i, status := range statuses {
+		if status == linev1.MarketStatus_MARKET_STATUS_UNSPECIFIED {
+			continue
+		}
+		listed++
+		at := marketIndex(entry, m.Markets[i])
+		if at < 0 || entry.GetMarkets()[at].GetStatus() != status {
+			return false
+		}
+		selections := entry.GetMarkets()[at].GetSelectionIds()
+		if len(selections) != 2 || !slices.Contains(selections, m.Selections[i][0].String()) || !slices.Contains(selections, m.Selections[i][1].String()) {
+			return false
+		}
 	}
-	writer, err := kgo.NewClient(kgo.SeedBrokers(theStand.KafkaBrokers(t)...),
-		kgo.TransactionalID("line-test-"+uuid.Must(uuid.NewV7()).String()), kgo.DefaultProduceTopic(topic))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer writer.Close()
-	if err := writer.BeginTransaction(); err != nil {
-		t.Fatal(err)
-	}
-	record := &kgo.Record{Key: []byte(m.selections[0][0].String()), Value: value,
-		Headers: []kgo.RecordHeader{{Key: kafkax.HeaderEventType, Value: []byte(lineUpdatedType)}}}
-	if err := writer.ProduceSync(ctx, record).FirstErr(); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.EndTransaction(ctx, kgo.TryCommit); err != nil {
-		t.Fatal(err)
-	}
-	// The coordinator of the transaction writes the marker of the commit a
-	// moment after the commit has returned.
-	standtest.Eventually(t, waitTimeout, "the marker of the commit at the end of the partition", func() bool { return recordsOf(ctx, t, topic) == 2 })
+	return len(entry.GetMarkets()) == listed
+}
 
-	line := newTestLine()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	watchdog, err := obs.NewWatchdog(logger, obs.DefaultWatchdogConfig())
-	if err != nil {
-		t.Fatal(err)
+func marketIndex(entry *linev1.CatalogEvent, market uuid.UUID) int {
+	for i, m := range entry.GetMarkets() {
+		if m.GetMarketId() == market.String() {
+			return i
+		}
 	}
-	readCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	if err := restore(readCtx, theStand.KafkaBrokers(t), topic, line, time.Now, logger, watchdog); err != nil {
-		t.Fatalf("restore = %v, want the reading to end at the control record", err)
-	}
-	if got := line.Selections(); got != 1 {
-		t.Errorf("the line read back holds %d selections, want 1", got)
-	}
+	return -1
 }
