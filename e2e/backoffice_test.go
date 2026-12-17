@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -18,47 +17,10 @@ import (
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
-// The settings of a brand and the settlement by hand through BFF and
-// wallet-service (stage 11, AC-100008, AC-100009): the requests as the
-// back-office and the site send them, the answers as their screens read
-// them.
+// The back-office's and the site's requests as they send them, and the
+// answers as their screens read them: brand settings and settlement by hand.
 
-// caller sends requests to BFF with a token of its own.
-type caller struct {
-	t     *testing.T
-	ctx   context.Context
-	url   string
-	token string
-}
-
-func (c caller) send(method, path, body string) (int, string) {
-	c.t.Helper()
-	request, err := http.NewRequestWithContext(c.ctx, method, c.url+path, strings.NewReader(body))
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	request.Header.Set("Authorization", "Bearer "+c.token)
-	request.Header.Set("Idempotency-Key", uuid.Must(uuid.NewV7()).String())
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	defer func() { _ = response.Body.Close() }()
-	var answer bytes.Buffer
-	_, _ = answer.ReadFrom(response.Body)
-	return response.StatusCode, answer.String()
-}
-
-func (c caller) expect(method, path, body string, want int) string {
-	c.t.Helper()
-	got, answer := c.send(method, path, body)
-	if got != want {
-		c.t.Fatalf("%s %s: status %d, body %s; want %d", method, path, got, answer, want)
-	}
-	return answer
-}
-
-// codeOf is the code of the body of a refusal.
+// codeOf is a refusal body's code.
 func codeOf(t *testing.T, body string) string {
 	t.Helper()
 	var problem struct {
@@ -70,14 +32,14 @@ func codeOf(t *testing.T, body string) string {
 	return problem.Code
 }
 
-// The settings of a brand reach its bets through BFF: admin creates them
-// with version 0, a stale version is 409 STALE_VERSION and support gets 403
-// on the change. Then a stake with more digits than the currency has, and a
-// currency the brand has not enabled, are 400 BAD_REQUEST; a stake below the
-// least of the brand, which the configuration would take, is 422
-// LIMIT_EXCEEDED; one within the bounds is 201. The site reads the public
-// settings by the domain without a token.
-func TestTheSettingsOfABrandBoundItsBetsThroughBFF(t *testing.T) {
+// A brand's settings bound its bets. Admin creates them from version 0; a
+// stale version is 409 STALE_VERSION, and support gets 403 on the change.
+// Then a stake with more digits than the currency has, or in a currency the
+// brand has not enabled, is 400 BAD_REQUEST; a stake below the brand's
+// minimum, which the configuration would take, is 422 LIMIT_EXCEEDED; one
+// within bounds is 201. The site reads the public settings by domain,
+// without a token.
+func TestBrandSettings_boundBets(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	provider := sdktrace.NewTracerProvider()
@@ -116,9 +78,6 @@ func TestTheSettingsOfABrandBoundItsBetsThroughBFF(t *testing.T) {
 	}
 
 	gambler.expect(http.MethodPost, "/deposits", `{"amount":"300","currency":"USD"}`, http.StatusOK)
-	bet := func(stake, currency string) (int, string) {
-		return gambler.send(http.MethodPost, "/bets", `{"selections":[{"selection_id":"`+selection.String()+`","odds":"1.85","odds_version":1}],"stake":"`+stake+`","currency":"`+currency+`"}`)
-	}
 	for _, tt := range []struct {
 		name, stake, currency string
 		wantStatus            int
@@ -126,11 +85,11 @@ func TestTheSettingsOfABrandBoundItsBetsThroughBFF(t *testing.T) {
 	}{
 		{name: "more decimals than the currency has", stake: "10.555", currency: "USD", wantStatus: http.StatusBadRequest, wantCode: "BAD_REQUEST"},
 		{name: "a currency the brand has not enabled", stake: "10", currency: "EUR", wantStatus: http.StatusBadRequest, wantCode: "BAD_REQUEST"},
-		{name: "below the least of the brand", stake: "4", currency: "USD", wantStatus: http.StatusUnprocessableEntity, wantCode: "LIMIT_EXCEEDED"},
+		{name: "below the brand minimum", stake: "4", currency: "USD", wantStatus: http.StatusUnprocessableEntity, wantCode: "LIMIT_EXCEEDED"},
 		{name: "within the bounds", stake: "10.50", currency: "USD", wantStatus: http.StatusCreated},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, body := bet(tt.stake, tt.currency)
+			got, body := gambler.send(http.MethodPost, "/bets", betBody(selection, tt.stake, tt.currency))
 			if got != tt.wantStatus || (tt.wantCode != "" && codeOf(t, body) != tt.wantCode) {
 				t.Errorf("status %d, body %s; want %d %s", got, body, tt.wantStatus, tt.wantCode)
 			}
@@ -138,14 +97,13 @@ func TestTheSettingsOfABrandBoundItsBetsThroughBFF(t *testing.T) {
 	}
 }
 
-// A member of staff of finance settles a bet by hand through BFF: 200 with
-// the latch; the repeat with the same outcome is 200 and moves nothing;
-// another outcome is 409 ALREADY_SETTLED_MANUALLY; a voided bet is 409
-// BET_VOIDED; support gets 403. The entries of the bet, as the card of the
-// back-office and the player read them, sum to what the bet gave the
-// player: the payout less the stake. A player names no player in GET
-// /entries.
-func TestASettlementByHandThroughBFF(t *testing.T) {
+// Finance staff settle a bet by hand through BFF: 200 with the latch. The
+// repeat with the same outcome is 200 and moves nothing; another outcome is
+// 409 ALREADY_SETTLED_MANUALLY; a voided bet is 409 BET_VOIDED; support gets
+// 403. The bet's entries, as the back-office card and the player read them,
+// sum to what the bet gave the player: the payout less the stake. A player
+// may not name a player in GET /entries.
+func TestSettleBetManually(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	provider := sdktrace.NewTracerProvider()
@@ -159,32 +117,8 @@ func TestASettlementByHandThroughBFF(t *testing.T) {
 	support := caller{t: t, ctx: ctx, url: url, token: signTokenAs(t, key, "support-a", brand.String(), "support")}
 	gambler := caller{t: t, ctx: ctx, url: url, token: signToken(t, key, player.String(), brand.String())}
 	gambler.expect(http.MethodPost, "/deposits", `{"amount":"300","currency":"USD"}`, http.StatusOK)
-	place := func() string {
-		answer := gambler.expect(http.MethodPost, "/bets", `{"selections":[{"selection_id":"`+selection.String()+`","odds":"1.85","odds_version":1}],"stake":"10","currency":"USD"}`, http.StatusCreated)
-		var accepted struct {
-			Bet struct {
-				BetID string `json:"bet_id"`
-			} `json:"bet"`
-		}
-		if err := json.Unmarshal([]byte(answer), &accepted); err != nil || accepted.Bet.BetID == "" {
-			t.Fatalf("POST /bets answered %s", answer)
-		}
-		return accepted.Bet.BetID
-	}
-	balance := func() string {
-		answer := gambler.expect(http.MethodGet, "/balance?currency=USD", "", http.StatusOK)
-		var read struct {
-			Balance struct {
-				Available string `json:"available"`
-			} `json:"balance"`
-		}
-		if err := json.Unmarshal([]byte(answer), &read); err != nil {
-			t.Fatal(err)
-		}
-		return read.Balance.Available
-	}
 
-	bet := place()
+	bet := gambler.placeBet(selection)
 	settle := "/admin/bets/" + bet + "/settle"
 	if got, body := support.send(http.MethodPost, settle, `{"outcome":"win"}`); got != http.StatusForbidden {
 		t.Errorf("support settles: status %d, body %s; want 403", got, body)
@@ -193,9 +127,9 @@ func TestASettlementByHandThroughBFF(t *testing.T) {
 	if !strings.Contains(settled, `"manual_settlement_at"`) || !strings.Contains(settled, `"payout":"18.5"`) {
 		t.Errorf("the settlement by hand answered %s, want the latch and the payout 18.5", settled)
 	}
-	after := balance()
+	after, _ := gambler.balance()
 	finance.expect(http.MethodPost, settle, `{"outcome":"win"}`, http.StatusOK)
-	if again := balance(); again != after {
+	if again, _ := gambler.balance(); again != after {
 		t.Errorf("the repeat moved the balance from %s to %s", after, again)
 	}
 	if got, body := finance.send(http.MethodPost, settle, `{"outcome":"lose"}`); got != http.StatusConflict || codeOf(t, body) != "ALREADY_SETTLED_MANUALLY" {
@@ -206,30 +140,8 @@ func TestASettlementByHandThroughBFF(t *testing.T) {
 		name string
 		c    caller
 	}{{"the back-office", support}, {"the player", gambler}} {
-		answer := reader.c.expect(http.MethodGet, "/entries?bet_id="+bet, "", http.StatusOK)
-		var entries struct {
-			Operations []struct {
-				Kind    string `json:"kind"`
-				Manual  bool   `json:"manual"`
-				Entries []struct {
-					Amount string `json:"amount"`
-				} `json:"entries"`
-			} `json:"operations"`
-		}
-		if err := json.Unmarshal([]byte(answer), &entries); err != nil {
-			t.Fatal(err)
-		}
-		var sum money.Amount
-		for _, op := range entries.Operations {
-			for _, entry := range op.Entries {
-				amount, err := money.Parse(entry.Amount)
-				if err != nil {
-					t.Fatal(err)
-				}
-				sum = sum.Add(amount)
-			}
-		}
-		if len(entries.Operations) != 2 || !entries.Operations[0].Manual || sum.String() != "8.5" {
+		answer, operations, sum := betEntries(reader.c, bet)
+		if len(operations) != 2 || !operations[0].Manual || sum.String() != "8.5" {
 			t.Errorf("%s reads the entries %s, want the hold and the win by hand summing to 8.5", reader.name, answer)
 		}
 	}
@@ -237,19 +149,51 @@ func TestASettlementByHandThroughBFF(t *testing.T) {
 		t.Errorf("a player names a player in GET /entries: status %d, want 400", got)
 	}
 
-	voided := place()
+	voided := gambler.placeBet(selection)
 	finance.expect(http.MethodPost, "/admin/bets/"+voided+"/void", "", http.StatusOK)
 	if got, body := finance.send(http.MethodPost, "/admin/bets/"+voided+"/settle", `{"outcome":"win"}`); got != http.StatusConflict || codeOf(t, body) != "BET_VOIDED" {
 		t.Errorf("a voided bet: status %d, body %s; want 409 BET_VOIDED", got, body)
 	}
 }
 
-// The canary of MEC-PII in the answers of the back-office: players signed
-// up through BFF with a marker in their name and their email; the list of
-// the players and the search by the email, as support reads them, hold no
-// marker, as it is or in base64, and neither does any line player-service
-// or BFF wrote meanwhile, neither log empty.
-func TestTheAnswersOfTheBackOfficeHoldNoPersonalData(t *testing.T) {
+// ledgerOperation is one operation in a GET /entries answer.
+type ledgerOperation struct {
+	Kind    string `json:"kind"`
+	Manual  bool   `json:"manual"`
+	Entries []struct {
+		Amount string `json:"amount"`
+	} `json:"entries"`
+}
+
+// betEntries reads the bet's ledger operations through GET /entries and sums
+// their entries.
+func betEntries(c caller, bet string) (answer string, operations []ledgerOperation, sum money.Amount) {
+	c.t.Helper()
+	answer = c.expect(http.MethodGet, "/entries?bet_id="+bet, "", http.StatusOK)
+	var entries struct {
+		Operations []ledgerOperation `json:"operations"`
+	}
+	if err := json.Unmarshal([]byte(answer), &entries); err != nil {
+		c.t.Fatal(err)
+	}
+	for _, op := range entries.Operations {
+		for _, entry := range op.Entries {
+			amount, err := money.Parse(entry.Amount)
+			if err != nil {
+				c.t.Fatal(err)
+			}
+			sum = sum.Add(amount)
+		}
+	}
+	return answer, entries.Operations, sum
+}
+
+// The personal-data canary in the back-office's answers. Players sign up
+// through BFF with a marker in their name and email. The player list and
+// the search by email, as support reads them, hold no marker, plain or in
+// base64; neither does any line player-service or BFF wrote meanwhile, and
+// neither log is empty.
+func TestBackOffice_noPersonalData(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	c := newPlayerChain(ctx, t)
@@ -295,7 +239,7 @@ func TestTheAnswersOfTheBackOfficeHoldNoPersonalData(t *testing.T) {
 	}
 }
 
-// base64Std and base64URL are the forms a marker takes in base64, the
-// stable core of the first three bytes on.
+// base64Std and base64URL are a marker's base64 forms, cut to the part that
+// stays the same from the first three bytes on.
 func base64Std(s string) string { return base64.StdEncoding.EncodeToString([]byte(s))[:16] }
 func base64URL(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s))[:16] }
