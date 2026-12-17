@@ -66,16 +66,7 @@ func newFixture(t *testing.T) *fixture {
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	t.Cleanup(cancel)
 
-	config, err := pgxpool.ParseConfig(theStand.NewDatabase(ctx, t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	config.MaxConns = 10
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
+	pool := theStand.NewPool(ctx, t, 10)
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	watchdog, err := obs.NewWatchdog(logger, obs.DefaultWatchdogConfig())

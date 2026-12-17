@@ -12,10 +12,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
@@ -25,32 +23,28 @@ import (
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/obs"
 	"github.com/MoloF/pocketbook/pkg/outbox"
+	"github.com/MoloF/pocketbook/pkg/pgpool"
+	"github.com/MoloF/pocketbook/pkg/svc"
 )
 
 // serviceName is the service.name of the spans.
 const serviceName = "settlement"
 
-// Timeouts of the HTTP server of /healthz and /metrics. Without them a
-// client that stops sending its request or reading its response holds a
-// connection and a goroutine for as long as it likes.
-const (
-	readTimeout  = 5 * time.Second
-	writeTimeout = 10 * time.Second
-	idleTimeout  = time.Minute
-)
+// poolName is the name of the pool in the label pool of its metrics, as
+// wallet-service names its pools.
+const poolName = "settlement"
 
 // Run serves until ctx is cancelled, then stops within cfg.ShutdownTimeout;
-// a database that hangs can add poolCloseTimeout to that.
+// a database that hangs can add pgpool.CloseTimeout to that.
 func Run(ctx context.Context, cfg Config) error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	var listenConfig net.ListenConfig
-	admin, err := listenConfig.Listen(ctx, "tcp", cfg.AdminAddr)
+	listeners, err := svc.Listen(ctx, cfg.AdminAddr)
 	if err != nil {
-		return fmt.Errorf("listen on %q: %w", cfg.AdminAddr, err)
+		return err
 	}
-	return serve(ctx, cfg, admin)
+	return serve(ctx, cfg, listeners[0])
 }
 
 // serve runs the service with /healthz and /metrics on admin, and closes
@@ -62,78 +56,31 @@ func serve(ctx context.Context, cfg Config, admin net.Listener) error {
 		_ = admin.Close()
 		return fmt.Errorf("set up telemetry: %w", err)
 	}
-	logger := telemetry.Logger
-	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
-		defer cancel()
-		if err := stopTelemetry(stopCtx); err != nil {
-			logger.Warn("spans not exported before shutdown", "error", err.Error())
-		}
-	}()
-
 	p, err := open(ctx, cfg, telemetry)
 	if err != nil {
 		_ = admin.Close()
+		stopCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		defer cancel()
+		if err := stopTelemetry(stopCtx); err != nil {
+			telemetry.Logger.Warn("spans not exported before shutdown", "error", err.Error())
+		}
 		return err
 	}
-
-	// The background has a context of its own: it also has to stop when
-	// the server fails and ctx is never cancelled.
-	backgroundCtx, stopBackground := context.WithCancel(ctx)
-	backgroundDone := p.startBackground(backgroundCtx)
-
-	mux := http.NewServeMux()
-	mux.Handle("GET /healthz", telemetry.Middleware("GET /healthz", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		// The service keeps nothing in memory it could lose or still have
-		// to read: it is ready as long as it runs.
-		w.WriteHeader(http.StatusOK)
-	})))
-	mux.Handle("GET /metrics", telemetry.MetricsHandler())
-	server := &http.Server{
-		Handler:      mux,
-		ReadTimeout:  readTimeout,
-		WriteTimeout: writeTimeout,
-		IdleTimeout:  idleTimeout,
-		ErrorLog:     slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
-	}
-	var serveErr error
-	served := make(chan struct{})
-	go func() {
-		defer close(served)
-		serveErr = server.Serve(admin)
-	}()
-	logger.Info("settlement-service started", "admin_addr", admin.Addr().String())
-
-	select {
-	case <-ctx.Done():
-	case <-served:
-		// Serve returns before ctx is cancelled only if it has failed.
-	}
-	logger.Info("settlement-service stopping")
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
-	defer cancel()
-	shutdownErr := server.Shutdown(shutdownCtx)
-	if shutdownErr != nil {
-		_ = server.Close()
-	}
-	<-served
-
-	// The work in flight is cancelled with its query and its transaction
-	// rolled back; the consumers commit what they processed and leave their
-	// groups. The pool closes only after them: every connection has to be
-	// back.
-	stopBackground()
-	<-backgroundDone
-	p.close()
-
-	if !errors.Is(serveErr, http.ErrServerClosed) {
-		return fmt.Errorf("serve http: %w", serveErr)
-	}
-	if shutdownErr != nil {
-		return fmt.Errorf("stop http server: %w", shutdownErr)
-	}
-	return nil
+	// The service keeps nothing in memory it could lose or still have to
+	// read: it is ready as long as it runs. The work in flight is cancelled
+	// with its query and its transaction rolled back; the consumers commit
+	// what they processed and leave their groups; the pool closes only after
+	// them, every connection back.
+	return svc.Serve(ctx, svc.Process{
+		Name:            "settlement-service",
+		StartAttrs:      []any{"admin_addr", admin.Addr().String()},
+		Telemetry:       telemetry,
+		StopTelemetry:   stopTelemetry,
+		ShutdownTimeout: cfg.ShutdownTimeout,
+		Admin:           admin,
+		Background:      p.run,
+		Close:           func(context.Context) { p.close() },
+	})
 }
 
 // parts are the pieces of the service that run between its start and its
@@ -161,10 +108,11 @@ func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry) (p *parts, 
 		}
 	}()
 
-	if p.pool, err = openPool(ctx, cfg.PostgresDSN, cfg.PostgresPoolMaxConns); err != nil {
+	p.pool, err = pgpool.Open(ctx, pgpool.Config{DSN: cfg.PostgresDSN, Variable: "SETTLEMENT_POSTGRES_DSN", MaxConns: cfg.PostgresPoolMaxConns})
+	if err != nil {
 		return p, err
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, connectTimeout)
+	checkCtx, cancel := context.WithTimeout(ctx, pgpool.ConnectTimeout)
 	defer cancel()
 	if err := errors.Join(inbox.Check(checkCtx, p.pool), outbox.Check(checkCtx, p.pool)); err != nil {
 		return p, err
@@ -224,7 +172,7 @@ func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry) (p *parts, 
 
 	metrics := slices.Concat(
 		[]prometheus.Collector{settled, leftOut},
-		poolMetrics(p.pool),
+		pgpool.Collectors(p.pool, poolName),
 		p.relay.Collectors(),
 		p.results.Collectors(),
 		p.bets.Collectors(),
@@ -267,10 +215,10 @@ func handle[E proto.Message](consumer *kafkax.Consumer, turns chan struct{}, app
 	})
 }
 
-// startBackground starts the relay and the two consumers, each in a
-// goroutine of its own, and returns a channel that is closed when all of
-// them have returned after ctx is cancelled.
-func (p *parts) startBackground(ctx context.Context) <-chan struct{} {
+// run runs the relay and the two consumers, each on a goroutine of its own,
+// until ctx is cancelled. A consumer that does not start is logged, and the
+// rest go on.
+func (p *parts) run(ctx context.Context) error {
 	var group sync.WaitGroup
 	group.Go(func() { p.relay.Run(ctx) })
 	group.Go(func() {
@@ -283,12 +231,8 @@ func (p *parts) startBackground(ctx context.Context) <-chan struct{} {
 			p.logger.Error("the consumer of bet.events did not start", "error", err.Error())
 		}
 	})
-	done := make(chan struct{})
-	go func() {
-		group.Wait()
-		close(done)
-	}()
-	return done
+	group.Wait()
+	return nil
 }
 
 // close closes what open opened, the producer and the pool; what was never
@@ -297,7 +241,7 @@ func (p *parts) close() {
 	if p.producer != nil {
 		p.producer.Close()
 	}
-	if p.pool != nil && !closePool(p.pool) {
-		p.logger.Warn("PostgreSQL connections not closed before shutdown", "pool", poolName, "waited", poolCloseTimeout.String())
+	if p.pool != nil && !pgpool.Close(p.pool) {
+		p.logger.Warn("PostgreSQL connections not closed before shutdown", "pool", poolName, "waited", pgpool.CloseTimeout.String())
 	}
 }
