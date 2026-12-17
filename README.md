@@ -46,12 +46,12 @@ answer. What works:
   held in memory, the table of the rights of the four roles, a limit of requests per
   player in Redis, the catalog from Redis, the calls of `wallet-service` and the tickets
   of realtime-service in `pkg/ticket` (see [BFF](#bff));
-- realtime-service, `internal/realtime`: a WebSocket entered with a ticket of BFF, three
-  commands, snapshots and deltas of the line with a `seq` per topic, a bounded queue per
-  client in which a new delta of a selection replaces the waiting one, a slow client
-  closed with 1013, the personal events of `bet.events` and `wallet.events` for their
-  player and brand only, and a stop that closes every client with 1001; no database, no
-  Redis, no gRPC (see [Realtime](#realtime));
+- realtime-service, `internal/realtime/{line,personal,hub,wsapi,events}`: a WebSocket
+  entered with a ticket of BFF, three commands, snapshots and deltas of the line with a
+  `seq` per topic, a bounded queue per client in which a new delta of a selection replaces
+  the waiting one, a slow client closed with 1013, the personal events of `bet.events` and
+  `wallet.events` for their player and brand only, and a stop that closes every client
+  with 1001; no database, no Redis, no gRPC (see [Realtime](#realtime));
 - the ledger, `internal/wallet/ledger`: double-entry accounts in `numeric(36,18)`, seven
   operations, each idempotent by its key, a balance per player and currency, and the
   money type `pkg/money` that has no float in it;
@@ -1494,7 +1494,10 @@ core neither calls it nor waits for it, and a bet is taken while it is down (see
 [When realtime-service is down](#when-realtime-service-is-down)). It has no database, no
 Redis and no gRPC, and writes nowhere; the linter holds it (`realtime-own-internal-only`
 and `realtime-no-redis-postgres-grpc` in `.golangci.yml`, with a fixture in
-`testdata/boundaries/internal/realtime`).
+`testdata/boundaries/internal/realtime`). Its layers are the other services':
+`internal/realtime` wires and runs it, `line` and `personal` are the domain, `hub` the
+scenarios, one hub per instance under its lock, and `wsapi` and `events` the transport.
+It has no database, so no `store`.
 
 **Address.** `GET ws://127.0.0.1:8086/ws?ticket=<ticket>`, and `/healthz` and `/metrics`
 apart on `127.0.0.1:8087`. A client takes its ticket from BFF, `POST /realtime/ticket`,
@@ -2972,7 +2975,11 @@ judges such a file by its modification time and a checkout makes it new.
 | `cmd/line/`, `internal/line/` | The `line` service: the line in memory and its rules, the reading back of `line.odds`, the consumer of the feed, the pass that suspends and forgets, the catalog in Redis. |
 | `cmd/feed-simulator/`, `internal/feedsim/` | The feed simulator: the scenario of a seed and the publisher at its rate. |
 | `cmd/bff/`, `internal/bff/` | BFF: the REST API, the tokens and the rights of the roles, the limit of requests, the catalog, the calls of the wallet and the tickets. |
-| `cmd/realtime/`, `internal/realtime/` | realtime-service: the handshake by ticket, the two goroutines of a connection, the hub with its topics, the copy of the line and the readers of `line.odds` and of the personal events. |
+| `cmd/realtime/`, `internal/realtime/` | realtime-service: its configuration, the parts wired and run, and the stop in shares of its timeout. |
+| `internal/realtime/line/`, `internal/realtime/personal/` | The domain: the copy of the line with its topics, snapshots and deltas; the personal events and whom each is for. |
+| `internal/realtime/hub/` | The scenarios: the hub with its topics, their `seq` and subscribers, the slots of the connections and each client's queue. |
+| `internal/realtime/wsapi/`, `internal/realtime/events/` | The transport: the handshake by ticket and the two goroutines of a connection; the readers of `line.odds` and of the personal events. |
+| `internal/realtime/realtimetest/` | What the tests of realtime-service share: tickets, a WebSocket client, the hub and the endpoint on a test server, a producer. |
 | `e2e/` | The tests that put a request through more than one service: a bet as one trace from REST to the ledger, a bet taken while realtime-service is down, bets settled across a killed settlement-service, an erasure that leaves the money whole and bets taken while player-service is down. |
 | `web/ui/` | The design system of the web layer: the tokens, the components, money as decimal strings, the BFF client, and the names of the catalog, the brand settings and the bet status the site and the back-office share. |
 | `web/site/` | The site of the brands: React Router with SSR, its Node server with `/healthz`, `/metrics` and the watchdog. |
