@@ -169,7 +169,7 @@ func (c *Consumer) deadLetter(ctx context.Context, record *kgo.Record, eventType
 // lets it: one whose partition is taken away does not stand behind the
 // write of another worker.
 func deadLetterWriter(client *kgo.Client) func(ctx context.Context, record *kgo.Record) error {
-	writing := newTurn()
+	writing := NewTurns(1)
 	return func(ctx context.Context, record *kgo.Record) error {
 		if err := writing.take(ctx); err != nil {
 			return err

@@ -12,8 +12,8 @@ import (
 	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
-// The databases of the tests hold the tables of the inbox, applied as `make
-// migrate` applies them for wallet-service: into its schema, by its role.
+// The test databases hold the inbox tables, applied as `make migrate`
+// applies them for wallet-service: into its schema, by its role.
 
 const repoRoot = "../.."
 
@@ -91,9 +91,9 @@ func TestRelations(t *testing.T) {
 	}
 }
 
-// newPool returns a pool to a database of the test whose sessions have the
-// given search path, that of the role when empty. PgBouncer keeps the value
-// the client started with and sets it on every server connection the client
+// newPool returns a pool to a test database whose sessions have the given
+// search path, the role's own when empty. PgBouncer keeps the value the
+// client started with and sets it on every server connection the client
 // gets.
 func newPool(ctx context.Context, t *testing.T, searchPath string) *pgxpool.Pool {
 	t.Helper()

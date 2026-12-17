@@ -13,8 +13,8 @@ import (
 	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
-// The pools of the tests are opened on the PostgreSQL of the stand, through
-// its PgBouncer and under the role of a service, as the services open them.
+// The tests open their pools on the stand's PostgreSQL, through its
+// PgBouncer and under a service's role, as the services do.
 
 const repoRoot = "../.."
 
@@ -48,7 +48,7 @@ func TestOpen(t *testing.T) {
 		wantErr    string
 	}{
 		{name: "a pool of the limit set", maxConns: 3},
-		{name: "a string that asks for another pool", query: "&pool_max_conns=50&pool_min_conns=2", maxConns: 3},
+		{name: "a string that asks for another pool", query: "&pool_max_conns=50&pool_min_conns=2&pool_min_idle_conns=2", maxConns: 3},
 		{name: "no limit", maxConns: 0, wantErr: variable + ": a pool of 0 connections: the limit must be positive"},
 		{
 			name:     "not a connection string",
@@ -84,8 +84,8 @@ func TestOpen(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer pool.Close()
-			if got := pool.Config(); got.MaxConns != tt.maxConns || got.MinConns != 0 {
-				t.Errorf("the pool keeps %d to %d connections, want 0 to %d", got.MinConns, got.MaxConns, tt.maxConns)
+			if got := pool.Config(); got.MaxConns != tt.maxConns || got.MinConns != 0 || got.MinIdleConns != 0 {
+				t.Errorf("the pool keeps %d to %d connections, %d idle at least; want 0 to %d, none idle", got.MinConns, got.MaxConns, got.MinIdleConns, tt.maxConns)
 			}
 			// The connection of the ping, given back.
 			if stat := pool.Stat(); stat.TotalConns() != 1 || stat.AcquiredConns() != 0 {

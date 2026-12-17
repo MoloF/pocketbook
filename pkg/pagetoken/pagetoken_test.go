@@ -57,3 +57,37 @@ func TestDecode(t *testing.T) {
 		})
 	}
 }
+
+// A token of a list ordered by id is the form ListEntries and ListBrands gave
+// before the package.
+func TestEncodeID(t *testing.T) {
+	want := base64.RawURLEncoding.EncodeToString([]byte(testID.String()))
+	if got := EncodeID(testID); got != want {
+		t.Errorf("EncodeID = %q, want %q", got, want)
+	}
+}
+
+func TestDecodeID(t *testing.T) {
+	tests := []struct {
+		name    string
+		token   string
+		wantErr error
+	}{
+		{name: "a token of EncodeID", token: EncodeID(testID)},
+		{name: "empty", token: "", wantErr: ErrToken},
+		{name: "not base64", token: "page 2", wantErr: ErrToken},
+		{name: "no UUID", token: base64.RawURLEncoding.EncodeToString([]byte("42")), wantErr: ErrToken},
+		{name: "a token of Encode", token: Encode(time.UnixMicro(0), testID), wantErr: ErrToken},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			id, err := DecodeID(tt.token)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("DecodeID = %v, want %v", err, tt.wantErr)
+			}
+			if tt.wantErr == nil && id != testID {
+				t.Errorf("DecodeID = %s, want %s", id, testID)
+			}
+		})
+	}
+}

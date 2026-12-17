@@ -9,7 +9,7 @@ import (
 
 // mustBeFree fails the test unless the turn can be taken now, by one caller
 // and not by two, and gives it back.
-func mustBeFree(ctx context.Context, t *testing.T, writing turn) {
+func mustBeFree(ctx context.Context, t *testing.T, writing Turns) {
 	t.Helper()
 	free, cancel := context.WithTimeout(ctx, waitTimeout)
 	defer cancel()
@@ -27,9 +27,9 @@ func mustBeFree(ctx context.Context, t *testing.T, writing turn) {
 
 // A caller that stops waiting for the turn takes nothing with it. The turn
 // has one place: a place kept by a caller that gave up would never be given
-// back, and every Send of the producer, or every dead-letter write of the
-// consumer, would stand behind it for ever.
-func TestTurnIsFreeAgainAfterWaitersGaveUp(t *testing.T) {
+// back, and every producer Send, or every consumer's dead-letter write, would
+// stand behind it for ever.
+func TestTurns_waitersGaveUp(t *testing.T) {
 	tests := []struct {
 		name string
 		// waiters is how many callers wait for the turn while it is taken.
@@ -44,7 +44,7 @@ func TestTurnIsFreeAgainAfterWaitersGaveUp(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := testContext(t)
-			writing := newTurn()
+			writing := NewTurns(1)
 			if err := writing.take(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -79,7 +79,7 @@ func TestTurnIsFreeAgainAfterWaitersGaveUp(t *testing.T) {
 	// refused, it was never taken.
 	t.Run("the turn is free and the context is done", func(t *testing.T) {
 		ctx := testContext(t)
-		writing := newTurn()
+		writing := NewTurns(1)
 		done, cancel := context.WithCancel(ctx)
 		cancel()
 
@@ -95,4 +95,48 @@ func TestTurnIsFreeAgainAfterWaitersGaveUp(t *testing.T) {
 		mustBeFree(ctx, t, writing)
 		t.Logf("of 1000 callers with a context that was done, %d were given the free turn and %d were refused", taken, refused)
 	})
+}
+
+// Run lets n callers work at once and no more; a caller whose context ends
+// while it waits does not work at all.
+func TestTurns_run(t *testing.T) {
+	ctx := testContext(t)
+	turns := NewTurns(2)
+	working := make(chan struct{}, 3)
+	release := make(chan struct{})
+	done := make(chan error, 3)
+	for range 3 {
+		go func() {
+			done <- turns.Run(ctx, func() error {
+				working <- struct{}{}
+				<-release
+				return nil
+			})
+		}()
+	}
+	receive(t, working, "a first caller to work")
+	receive(t, working, "a second caller to work")
+	select {
+	case <-working:
+		t.Fatal("a third caller works while two hold the two turns")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	waiting, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := turns.Run(waiting, func() error { t.Error("work ran without a turn"); return nil }); !errors.Is(err, context.Canceled) {
+		t.Errorf("Run with its context done = %v, want the cancellation", err)
+	}
+
+	close(release)
+	receive(t, working, "the third caller to work once a turn is free")
+	for range 3 {
+		if err := receive(t, done, "the callers to end"); err != nil {
+			t.Errorf("Run = %v, want nil", err)
+		}
+	}
+	broken := errors.New("the database is away")
+	if err := turns.Run(ctx, func() error { return broken }); !errors.Is(err, broken) {
+		t.Errorf("Run = %v, want the error of its work", err)
+	}
 }

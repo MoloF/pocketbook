@@ -122,28 +122,8 @@ type Producer struct {
 	// sending lets one Send work on the client at a time: the flush of one
 	// call would otherwise send the part of a batch another call has handed
 	// over so far.
-	sending turn
+	sending Turns
 }
-
-// turn lets one caller at a time work on a client. It is a lock that a
-// context ends the wait for: a caller does not stand behind the write of
-// another one past its own deadline, or after it was told to stop.
-type turn chan struct{}
-
-func newTurn() turn { return make(turn, 1) }
-
-// take waits until the turn is the caller's. With an error, the one of ctx,
-// the turn was not taken and is not to be given back.
-func (t turn) take(ctx context.Context) error {
-	select {
-	case t <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (t turn) give() { <-t }
 
 // NewProducer returns a producer. It opens no connection: a broker that is
 // down shows in the first Send.
@@ -162,7 +142,7 @@ func newProducer(cfg ProducerConfig, clientOptions ...kgo.Opt) (*Producer, error
 	if err != nil {
 		return nil, fmt.Errorf("kafka producer: %w", err)
 	}
-	return &Producer{client: client, sending: newTurn()}, nil
+	return &Producer{client: client, sending: NewTurns(1)}, nil
 }
 
 // producerOptions are the options of every client of this package that

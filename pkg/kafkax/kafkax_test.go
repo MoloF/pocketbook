@@ -106,7 +106,7 @@ func TestBackoff(t *testing.T) {
 	for range 200 {
 		pauses := NewBackoff(shortest, longest, jitter)
 		for attempt, base := range bases {
-			got := pauses.Pause()
+			got := pauses.pause()
 			low := time.Duration(float64(base) * (1 - jitter))
 			high := time.Duration(float64(base) * (1 + jitter))
 			if got < low || got > high {
@@ -123,7 +123,7 @@ func TestBackoff(t *testing.T) {
 	t.Run("without jitter", func(t *testing.T) {
 		pauses := NewBackoff(shortest, longest, 0)
 		for attempt, base := range bases {
-			if got := pauses.Pause(); got != base {
+			if got := pauses.pause(); got != base {
 				t.Errorf("pause %d = %s, want %s", attempt+1, got, base)
 			}
 		}

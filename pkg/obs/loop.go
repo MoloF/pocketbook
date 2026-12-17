@@ -7,8 +7,8 @@ import (
 
 // Loop is a loop of passes that a Watchdog runs and watches.
 type Loop struct {
-	// Name names the loop to the watchdog: the label of
-	// watchdog_stalls_total and a part of the name of a dump.
+	// Name names the loop to the watchdog: its watchdog_stalls_total label
+	// and a part of a dump's file name.
 	Name string
 	// Interval is the time from one pass to the next.
 	Interval time.Duration

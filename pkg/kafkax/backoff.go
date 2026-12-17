@@ -22,8 +22,8 @@ func NewBackoff(shortest, longest time.Duration, jitter float64) *Backoff {
 	return &Backoff{next: shortest, max: longest, jitter: jitter}
 }
 
-// Pause returns the next pause.
-func (b *Backoff) Pause() time.Duration {
+// pause returns the next pause.
+func (b *Backoff) pause() time.Duration {
 	base := b.next
 	b.next = min(b.next*2, b.max)
 
@@ -35,7 +35,7 @@ func (b *Backoff) Pause() time.Duration {
 // Wait waits for the next pause and reports true, or false when ctx is done
 // first.
 func (b *Backoff) Wait(ctx context.Context) bool {
-	timer := time.NewTimer(b.Pause())
+	timer := time.NewTimer(b.pause())
 	defer timer.Stop()
 	select {
 	case <-timer.C:

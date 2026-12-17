@@ -160,8 +160,8 @@ func TestUnaryInterceptor(t *testing.T) {
 	}
 }
 
-// checkSpan fails the test unless one server span of the call ended, a child
-// of the caller's trace, with the status Error when the server failed.
+// checkSpan fails the test unless the call's one server span ended, a child
+// in the caller's trace, with the status Error when the server failed.
 func checkSpan(t *testing.T, spans []sdktrace.ReadOnlySpan, wantFailed bool) {
 	t.Helper()
 	if len(spans) != 1 {
@@ -240,6 +240,32 @@ func TestServer(t *testing.T) {
 				t.Errorf("Shutdown = %v, want %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+// The stop of a service can beat the start of its gRPC server to the
+// listener: the service stopped the server before Serve registered the
+// listener, because its context was cancelled or another server failed.
+// grpc-go then answers grpc.ErrServerStopped, the stop the service asked
+// for and no failure to serve, and Serve still closes the listener.
+func TestServer_shutdownFirst(t *testing.T) {
+	var config net.ListenConfig
+	listener, err := config.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := NewServer(listener, Config{DefaultTimeout: time.Second, MaxConcurrentStreams: 2}, slog.New(slog.NewTextHandler(io.Discard, nil)), noop.NewTracerProvider().Tracer(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Shutdown(t.Context()); err != nil {
+		t.Fatalf("Shutdown of a server that never served = %v, want nil", err)
+	}
+	if err := server.Serve(); err != nil {
+		t.Errorf("Serve after the stop = %v, want nil", err)
+	}
+	if _, err := listener.Accept(); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("listener.Accept() = %v, want it closed by Serve", err)
 	}
 }
 

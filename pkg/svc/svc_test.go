@@ -88,8 +88,8 @@ func TestConfigFromEnv_processEnvironment(t *testing.T) {
 	}
 }
 
-// A signal reaches the run as the end of its context, never as the end of
-// the test binary: start traps it before the run begins.
+// A signal ends the run's context, never the test binary: start traps it
+// before the run begins.
 func TestStart_signal(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT} {
 		t.Run(sig.String(), func(t *testing.T) {

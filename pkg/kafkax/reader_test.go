@@ -49,8 +49,8 @@ func TestReaderConfig(t *testing.T) {
 	}
 }
 
-// A fetch brings a quarter of a MiB at most, of all the partitions and of
-// each; a copy read from the start gets the control records, which move its
+// A fetch brings a quarter MiB at most, across all partitions and from each
+// one; a copy read from the start gets the control records, which move its
 // position.
 func TestReader_options(t *testing.T) {
 	for _, tt := range []struct {
@@ -205,6 +205,34 @@ func TestReader_fromEnds(t *testing.T) {
 	}
 }
 
+// A record the service cannot use goes to the dead-letter topic of its topic
+// as it came, with the reason in one more header.
+func TestReader_deadLetter(t *testing.T) {
+	ctx := testContext(t)
+	topic := theStand.NewTopic(ctx, t, 1)
+	theStand.CreateTopic(ctx, t, topic+DLQSuffix, 1)
+	newWriter(t).write(ctx, t, eventRecord(t, topic, 0, item{"a", 1}))
+
+	r := newTestReader(t, FromStart, topic)
+	var read *kgo.Record
+	if err := r.ReadToEnds(ctx, func(fetches kgo.Fetches) { fetches.EachRecord(func(record *kgo.Record) { read = record }) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DeadLetter(ctx, read, "no state of the line"); err != nil {
+		t.Fatalf("DeadLetter = %v, want nil", err)
+	}
+
+	dead := readAll(ctx, t, topic+DLQSuffix, 1)[0]
+	if string(dead.Key) != "a" || !slices.Equal(dead.Value, read.Value) {
+		t.Errorf("the dead letter has the key %q and %d bytes, want the record's", dead.Key, len(dead.Value))
+	}
+	for name, want := range map[string]string{HeaderEventType: stringEvent, HeaderDLQReason: "no state of the line"} {
+		if got := Header(dead, name); got != want {
+			t.Errorf("the header %s of the dead letter is %q, want %q", name, got, want)
+		}
+	}
+}
+
 // A topic that is not there yet is asked for again until it is, and the
 // reading then goes on.
 func TestReader_topicLater(t *testing.T) {
@@ -229,6 +257,32 @@ func TestReader_topicLater(t *testing.T) {
 	}
 }
 
+// A reader from the ends whose reading never began holds its partitions
+// back; leaving the group lets them go at once.
+func TestReader_closeUnread(t *testing.T) {
+	ctx := testContext(t)
+	topic := theStand.NewTopic(ctx, t, 2)
+	r, err := NewReader(ReaderConfig{
+		Brokers: theStand.KafkaBrokers(t), Topics: []string{topic}, GroupPrefix: "kafkax-test-", From: FromEnds, LeaveTimeout: 10 * time.Second,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Ends(ctx); err != nil {
+		t.Fatal(err)
+	}
+	standtest.Eventually(t, waitTimeout, "the group to take its partitions", func() bool {
+		groups, err := admin(t).DescribeGroups(ctx, r.group)
+		return err == nil && groups[r.group].State == "Stable"
+	})
+
+	started := time.Now()
+	r.Close()
+	if took := time.Since(started); took > 5*time.Second {
+		t.Errorf("Close took %s with the partitions held back, want it well within the 10s to leave", took)
+	}
+}
+
 func TestReader_cancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(testContext(t))
 	r := newTestReader(t, FromStart, "kafkax-never-"+uuid.Must(uuid.NewV7()).String())
@@ -242,16 +296,17 @@ func TestBackoff_wait(t *testing.T) {
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 	tests := []struct {
-		name string
-		ctx  context.Context
-		want bool
+		name  string
+		ctx   context.Context
+		pause time.Duration
+		want  bool
 	}{
-		{name: "the pause runs out", ctx: context.Background(), want: true},
-		{name: "the context ends first", ctx: cancelled, want: false},
+		{name: "the pause runs out", ctx: context.Background(), pause: time.Millisecond, want: true},
+		{name: "the context ends first", ctx: cancelled, pause: time.Hour, want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := NewBackoff(time.Millisecond, time.Millisecond, 0).Wait(tt.ctx); got != tt.want {
+			if got := NewBackoff(tt.pause, tt.pause, 0).Wait(tt.ctx); got != tt.want {
 				t.Errorf("Wait = %t, want %t", got, tt.want)
 			}
 		})
