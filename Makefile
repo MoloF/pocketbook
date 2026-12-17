@@ -193,10 +193,11 @@ test: docker-ready gen-ready web-ready $(BUF_STAMP)
 # one for Kafka and one for PostgreSQL (RULE-BFF-NO-KAFKA), and e2e/ one
 # for a file that is not a test and imports internal/ all the same.
 # realtime-service has one fixture for both of its rules: it imports a part
-# of another service, and the clients of Redis, PostgreSQL and gRPC and the
-# shared packages that keep tables, none of which it may reach.
-# settlement-service has one fixture for its two: it imports the bets of
-# wallet-service, and the clients of Redis and gRPC, which it has no use
+# of another service, and the clients of Redis, PostgreSQL and gRPC, the
+# shared packages that keep tables and the blocks of pkg/ around a pool and a
+# gRPC server, none of which it may reach. settlement-service has one fixture
+# for its two: it imports the bets of wallet-service, and the clients of
+# Redis and gRPC and the block around a gRPC server, which it has no use
 # for: it reads and writes Kafka and its own schema only. player-service has
 # one for its two as well: it imports the bets of wallet-service, and the
 # client of Redis, which it has no use for. A rule that
@@ -211,7 +212,13 @@ test: docker-ready gen-ready web-ready $(BUF_STAMP)
 # forbidigo has to reject each of them. A function dropped from the rule in
 # .golangci.yml leaves one call accepted and fails the step.
 #
-# Two steps after the fixture of the player client prove that every
+# The step after the fixture of the player client proves that the plumbing
+# of a process is written once, in pkg/: the fixture in testdata/plumbing
+# makes a signal context, a pool, a gRPC server and an admin client of Kafka
+# by hand under internal/, and a signal context under cmd/,
+# PLUMBING_FIXTURE_CALLS calls in all, and forbidigo has to reject each.
+#
+# Two steps after it prove that every
 # identifier is a UUID v7 (RULE-UUID-V7). In the first, the fixture in
 # testdata/uuidv7 calls each generator of github.com/google/uuid the rule
 # forbids, UUID_FIXTURE_CALLS calls in all, and uuid.NewV7 and
@@ -236,9 +243,10 @@ test: docker-ready gen-ready web-ready $(BUF_STAMP)
 # whole (`validate` needs the provider, so `init` downloads it first) and the
 # tflint rules in every directory under infra/.
 BOUNDARY_FIXTURE_RULES   := pkg-no-internal ledger-no-betting line-own-internal-only feed-simulator-own-internal-only bff-no-kafka bff-no-postgres realtime-own-internal-only realtime-no-redis-postgres-grpc settlement-own-internal-only settlement-no-redis-grpc player-own-internal-only player-no-redis internal-in-services-and-e2e-tests-only
-BOUNDARY_FIXTURE_IMPORTS := 25
+BOUNDARY_FIXTURE_IMPORTS := 31
 FLOAT_FIXTURE_CALLS      := 7
 PLAYER_CLIENT_FIXTURE_CALLS := 1
+PLUMBING_FIXTURE_CALLS      := 5
 UUID_FIXTURE_CALLS          := 12
 UUID_SQL_PATTERN            := gen_random_uuid|uuidv4|uuid_generate_v|uuid-ossp
 UUID_SQL_FIXTURE_LINES      := 4
@@ -292,6 +300,15 @@ lint: gen-ready web-ready style $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLI
 	fi; \
 	printf '%s\n' "$$out" | grep '(forbidigo)'; \
 	echo "lint: player client fixture rejected, as it must be"
+	@out=$$($(GOLANGCI_LINT) run --enable-only forbidigo ./testdata/plumbing/... 2>&1); code=$$?; \
+	rejected=$$(printf '%s\n' "$$out" | grep -c 'written once in pkg/.*(forbidigo)'); \
+	if [ $$code -ne 1 ] || [ "$$rejected" -ne $(PLUMBING_FIXTURE_CALLS) ]; then \
+		printf '%s\n' "$$out"; \
+		echo "lint: forbidigo rejected $$rejected of the $(PLUMBING_FIXTURE_CALLS) calls of process plumbing of the fixture (exit code $$code)"; \
+		exit 1; \
+	fi; \
+	printf '%s\n' "$$out" | grep '(forbidigo)'; \
+	echo "lint: plumbing fixture rejected, as it must be"
 	@out=$$($(GOLANGCI_LINT) run --enable-only forbidigo ./testdata/uuidv7/... 2>&1); code=$$?; \
 	rejected=$$(printf '%s\n' "$$out" | grep -c 'RULE-UUID-V7.*(forbidigo)'); \
 	if [ $$code -ne 1 ] || [ "$$rejected" -ne $(UUID_FIXTURE_CALLS) ]; then \
