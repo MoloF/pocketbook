@@ -171,9 +171,9 @@ func newRedisClient(cfg Config) *redis.Client {
 	})
 }
 
-// redisPoolMetrics are the metrics of the pool of Redis, read at every
-// scrape: the share of the pool in use is the first divided by the second,
-// and the third counts the requests that found no connection in time.
+// redisPoolMetrics reads the Redis pool's stats at every scrape. In-use over
+// max is the pool's share in use; a full pool that kept nobody waiting is
+// the pool at work, so its waits tell starvation and the share does not.
 func redisPoolMetrics(client *redis.Client, size int) []prometheus.Collector {
 	return []prometheus.Collector{
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
@@ -194,6 +194,17 @@ func redisPoolMetrics(client *redis.Client, size int) []prometheus.Collector {
 			Name: "bff_redis_pool_timeouts_total",
 			Help: "Times a request waited for a connection of the pool of Redis until its timeout and got none.",
 		}, func() float64 { return float64(client.PoolStats().Timeouts) }),
+		// go-redis counts a wait here once it got its turn, before it takes
+		// an idle connection or dials one: a wait that timed out is in the
+		// counter above, and one its caller gave up on is in neither.
+		prometheus.NewCounterFunc(prometheus.CounterOpts{
+			Name: "bff_redis_pool_waits_total",
+			Help: "Times a request found every connection of the Redis pool in use, waited and got its turn.",
+		}, func() float64 { return float64(client.PoolStats().WaitCount) }),
+		prometheus.NewCounterFunc(prometheus.CounterOpts{
+			Name: "bff_redis_pool_wait_seconds_total",
+			Help: "Time the waits of bff_redis_pool_waits_total took, in all.",
+		}, func() float64 { return time.Duration(client.PoolStats().WaitDurationNs).Seconds() }),
 	}
 }
 

@@ -10,6 +10,8 @@ Desc{fqName: "bff_rate_limited_total", help: "Requests answered 429: the player 
 Desc{fqName: "bff_redis_pool_in_use_connections", help: "Connections of the pool of Redis that are in use at the moment.", unit: "", constLabels: {}, variableLabels: {}}
 Desc{fqName: "bff_redis_pool_max_connections", help: "Size of the pool of Redis: the most connections it opens.", unit: "", constLabels: {}, variableLabels: {}}
 Desc{fqName: "bff_redis_pool_timeouts_total", help: "Times a request waited for a connection of the pool of Redis until its timeout and got none.", unit: "", constLabels: {}, variableLabels: {}}
+Desc{fqName: "bff_redis_pool_wait_seconds_total", help: "Time the waits of bff_redis_pool_waits_total took, in all.", unit: "", constLabels: {}, variableLabels: {}}
+Desc{fqName: "bff_redis_pool_waits_total", help: "Times a request found every connection of the Redis pool in use, waited and got its turn.", unit: "", constLabels: {}, variableLabels: {}}
 Desc{fqName: "bff_requests_in_flight", help: "Requests being served: the places of BFF_MAX_IN_FLIGHT and of BFF_OPEN_MAX_IN_FLIGHT taken.", unit: "", constLabels: {}, variableLabels: {}}
 Desc{fqName: "bff_requests_overloaded_total", help: "Requests answered 503 at once: BFF was serving BFF_MAX_IN_FLIGHT requests already.", unit: "", constLabels: {}, variableLabels: {}}
 Desc{fqName: "bff_signin_locked_total", help: "Sign-ins refused without asking the realm: the player had BFF_SIGNIN_FAILURES_MAX wrong passwords within BFF_SIGNIN_LOCKOUT.", unit: "", constLabels: {}, variableLabels: {}}
