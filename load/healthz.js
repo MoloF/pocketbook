@@ -3,8 +3,8 @@
 // to GET /healthz of wallet-service.
 //
 // The harness in load/soak runs this script and judges the result. It reads
-// the profile (smoke, soak or soak-ci) from healthz.budgets.json and passes
-// the numbers here, so each of them is written down once:
+// the profile (smoke, soak, soak-ci, e2e or demo) from healthz.budgets.json
+// and passes the numbers here, so each of them is written down once:
 //
 //   BASE_URL      BFF, or the service, for example http://127.0.0.1:8084
 //   RATE          requests per second

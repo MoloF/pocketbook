@@ -805,6 +805,10 @@ func (p profile) validate() error {
 			case p.Name == soakCIProfile && !isSiteBudget[budget.name]:
 				return fmt.Errorf("budget %s is not set: soak-ci checks every budget but the site's", budget.name)
 			}
+		// SITE=off would drop it without a word, and soak-ci always runs
+		// with SITE=off.
+		case p.Name == soakCIProfile && isSiteBudget[budget.name]:
+			return fmt.Errorf("budget %s is set: soak-ci runs without the site", budget.name)
 		case *budget.value < 0:
 			return fmt.Errorf("budget %s is %v, want zero or more", budget.name, *budget.value)
 		default:
@@ -849,6 +853,9 @@ func (p profile) validate() error {
 				return fmt.Errorf("budget %s is set and bet_rate is not: player-service and its players run with the bets", budget.name)
 			}
 		}
+	}
+	if p.Name == soakCIProfile && p.SiteRate != 0 {
+		return fmt.Errorf("site_rate is %d: soak-ci runs without the site", p.SiteRate)
 	}
 	if (p.SiteRate > 0 || p.EndToEnd) && !placesBets {
 		return errors.New("site_rate or e2e is set and bet_rate is not: the site runs with BFF, which runs with the bets")
