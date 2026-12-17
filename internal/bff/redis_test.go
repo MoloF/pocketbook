@@ -281,15 +281,9 @@ func TestAStarvedPoolIsCounted(t *testing.T) {
 	cfg.RedisPoolSize, cfg.RedisTimeout = 1, 2*time.Second
 	client := newRedisClient(cfg)
 	t.Cleanup(func() { _ = client.Close() })
-	var timeouts prometheus.Collector
-	for _, metric := range redisPoolMetrics(client, cfg.RedisPoolSize) {
-		if strings.Contains(metric.(prometheus.Metric).Desc().String(), "bff_redis_pool_timeouts_total") {
-			timeouts = metric
-		}
-	}
-	if timeouts == nil {
-		t.Fatal("no metric bff_redis_pool_timeouts_total")
-	}
+	metrics := redisPoolMetrics(client, cfg.RedisPoolSize)
+	timeouts := redisPoolMetric(t, metrics, "bff_redis_pool_timeouts_total")
+	waits := redisPoolMetric(t, metrics, "bff_redis_pool_waits_total")
 
 	// The one connection of the pool, held.
 	held := client.Conn()
@@ -322,6 +316,79 @@ func TestAStarvedPoolIsCounted(t *testing.T) {
 	if got := testutil.ToFloat64(limiter.failures); got != 2 {
 		t.Errorf("bff_rate_limit_failures_total = %v, want 2", got)
 	}
+	if got := testutil.ToFloat64(waits); got != 0 {
+		t.Errorf("bff_redis_pool_waits_total = %v, want 0: a wait that timed out got no connection", got)
+	}
+}
+
+// A request that waits for the busy pool and then gets its turn counts in
+// bff_redis_pool_waits_total, and its wait in
+// bff_redis_pool_wait_seconds_total: the soak judges the pool by them.
+func TestRedisPoolMetrics_wait(t *testing.T) {
+	ctx := context.Background()
+	cfg := testConfig("")
+	cfg.RedisAddr, cfg.RedisUser, cfg.RedisPassword = theStand.RedisAddr(t), "bff", theStand.RedisPassword(t, "bff")
+	cfg.RedisPoolSize, cfg.RedisTimeout = 1, 2*time.Second
+	client := newRedisClient(cfg)
+	t.Cleanup(func() { _ = client.Close() })
+	metrics := redisPoolMetrics(client, cfg.RedisPoolSize)
+	waits := redisPoolMetric(t, metrics, "bff_redis_pool_waits_total")
+	waited := redisPoolMetric(t, metrics, "bff_redis_pool_wait_seconds_total")
+
+	// A ping dials the one connection and the held one takes it idle:
+	// neither waits.
+	if err := client.Ping(ctx).Err(); err != nil {
+		t.Fatal(err)
+	}
+	held := client.Conn()
+	if err := held.Ping(ctx).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if got := testutil.ToFloat64(waits); got != 0 {
+		t.Fatalf("bff_redis_pool_waits_total = %v with the connection free, want 0", got)
+	}
+	pinged := make(chan error, 1)
+	go func() { pinged <- client.Ping(ctx).Err() }()
+	// PendingRequests rises when getConn starts, before it waits for a turn,
+	// so it only shows the ping has started. The hold below is what makes it
+	// wait: 200 ms is ample for it to reach the wait, and well under the
+	// pool's 1 s timeout.
+	for client.PoolStats().PendingRequests == 0 {
+		select {
+		case err := <-pinged:
+			t.Fatalf("the ping ended without waiting for the held connection: %v", err)
+		case <-time.After(time.Millisecond):
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-pinged; err != nil {
+		t.Fatalf("the ping that waited: %v", err)
+	}
+
+	if got := testutil.ToFloat64(waits); got != 1 {
+		t.Errorf("bff_redis_pool_waits_total = %v, want 1", got)
+	}
+	// The pool gives up at half RedisTimeout, so a wait that got its turn is
+	// shorter.
+	if got, limit := testutil.ToFloat64(waited), cfg.RedisTimeout.Seconds()/2; got <= 0 || got >= limit {
+		t.Errorf("bff_redis_pool_wait_seconds_total = %v, want more than 0 and less than %v", got, limit)
+	}
+}
+
+// redisPoolMetric is the collector of metrics named name. The name alone
+// would also match a help that mentions it.
+func redisPoolMetric(t *testing.T, metrics []prometheus.Collector, name string) prometheus.Collector {
+	t.Helper()
+	for _, metric := range metrics {
+		if strings.Contains(metric.(prometheus.Metric).Desc().String(), `fqName: "`+name+`"`) {
+			return metric
+		}
+	}
+	t.Fatalf("no metric %s", name)
+	return nil
 }
 
 // A client that went away is no failure of Redis: the counter of failures
