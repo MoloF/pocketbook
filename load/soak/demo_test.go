@@ -62,8 +62,8 @@ func TestADemoNeedsTheSite(t *testing.T) {
 }
 
 // The welcome names both sites and the back-office at the proxy's port,
-// each brand's staff and the variable that holds their password, never
-// its value.
+// each brand's staff, root and the variable that holds their password,
+// never its value.
 func TestTheDemoSaysWhereEverythingIs(t *testing.T) {
 	t.Setenv(staffPasswordVariable, "the-secret-value")
 	p := profile{Demo: true, FeedRate: 10, EventLifetime: duration(16 * time.Minute)}
@@ -74,7 +74,7 @@ func TestTheDemoSaysWhereEverythingIs(t *testing.T) {
 	text := strings.Join(lines, "\n")
 	for _, want := range []string{
 		"http://brand-a.localhost:8000", "http://brand-b.localhost:8000", "http://bo.localhost:8000",
-		"support-a, finance-a, admin-a", "support-b, finance-b, admin-b", staffPasswordVariable,
+		"support-a, finance-a, admin-a", "support-b, finance-b, admin-b", "staff of every brand: root", staffPasswordVariable,
 		"«Зарегистрироваться»", "«Пополнить»", "4m0s before it starts and is live 12m0s", "load/reports/demo-x-*.log",
 	} {
 		if !strings.Contains(text, want) {
