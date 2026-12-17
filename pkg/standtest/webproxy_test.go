@@ -146,6 +146,7 @@ type realmFlow struct {
 	Alias      string `json:"alias"`
 	Executions []struct {
 		Authenticator string `json:"authenticator"`
+		Config        string `json:"authenticatorConfig"`
 		FlowAlias     string `json:"flowAlias"`
 		Requirement   string `json:"requirement"`
 	} `json:"authenticationExecutions"`

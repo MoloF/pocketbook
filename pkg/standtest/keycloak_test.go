@@ -145,3 +145,107 @@ func TestTheRealmHoldsNoSecret(t *testing.T) {
 		})
 	}
 }
+
+// realmUser is what the tests read of a realm user.
+type realmUser struct {
+	Username   string   `json:"username"`
+	Email      string   `json:"email"`
+	RealmRoles []string `json:"realmRoles"`
+	Groups     []string `json:"groups"`
+}
+
+// realmConfig is a realm authenticator's configuration.
+type realmConfig struct {
+	Alias  string            `json:"alias"`
+	Config map[string]string `json:"config"`
+}
+
+// Root of the stand (DEC-100193): the role root alone, no group, no
+// organization and no email, so its token names no brand. The direct grants
+// of pocketbook-dev and pocketbook-bff-signin deny it before the password;
+// the browser flow of the staff lets it through to a code with PKCE.
+func TestTheRootOfTheRealm(t *testing.T) {
+	var realm struct {
+		Roles struct {
+			Realm []struct {
+				Name string `json:"name"`
+			} `json:"realm"`
+		} `json:"roles"`
+		Users         []realmUser `json:"users"`
+		Organizations []struct {
+			Alias   string      `json:"alias"`
+			Members []realmUser `json:"members"`
+		} `json:"organizations"`
+		Clients []realmClient `json:"clients"`
+		Flows   []realmFlow   `json:"authenticationFlows"`
+		Configs []realmConfig `json:"authenticatorConfig"`
+	}
+	if err := json.Unmarshal([]byte(readFile(t, realmFile)), &realm); err != nil {
+		t.Fatal(err)
+	}
+	var roles []string
+	for _, role := range realm.Roles.Realm {
+		roles = append(roles, role.Name)
+	}
+	if !slices.Contains(roles, "root") {
+		t.Errorf("the realm has the roles %v, want root among them", roles)
+	}
+	user := slices.IndexFunc(realm.Users, func(u realmUser) bool { return u.Username == "root" })
+	if user < 0 {
+		t.Fatal("the realm has no user root")
+	}
+	if root := realm.Users[user]; !slices.Equal(root.RealmRoles, []string{"root"}) || len(root.Groups) != 0 || root.Email != "" {
+		t.Errorf("root has the roles %v, the groups %v and the email %q; want the role root alone, no group and no email", root.RealmRoles, root.Groups, root.Email)
+	}
+	for _, organization := range realm.Organizations {
+		if slices.ContainsFunc(organization.Members, func(u realmUser) bool { return u.Username == "root" }) {
+			t.Errorf("root is a member of %s, want no organization: its token would name a brand", organization.Alias)
+		}
+	}
+
+	flowOf := func(match func(realmFlow) bool) realmFlow {
+		t.Helper()
+		i := slices.IndexFunc(realm.Flows, match)
+		if i < 0 {
+			t.Fatal("the realm lacks a flow")
+		}
+		return realm.Flows[i]
+	}
+	stepsOf := func(clientID, binding string) []string {
+		t.Helper()
+		i := slices.IndexFunc(realm.Clients, func(c realmClient) bool { return c.ClientID == clientID })
+		if i < 0 {
+			t.Fatalf("the realm has no client %s", clientID)
+		}
+		id := realm.Clients[i].FlowOverrides[binding]
+		var steps []string
+		for _, e := range flowOf(func(f realmFlow) bool { return f.ID != "" && f.ID == id }).Executions {
+			steps = append(steps, e.Authenticator+e.FlowAlias+" "+e.Requirement)
+		}
+		return steps
+	}
+	want := []string{"direct-grant-validate-username REQUIRED", "deny players CONDITIONAL", "deny root CONDITIONAL", "direct-grant-validate-password REQUIRED"}
+	if got := stepsOf("pocketbook-dev", "direct_grant"); !slices.Equal(got, want) {
+		t.Errorf("the direct grant of pocketbook-dev is %v, want %v: root is denied before its password", got, want)
+	}
+	want = []string{"direct-grant-validate-username REQUIRED", "deny root CONDITIONAL", "direct-grant-validate-password REQUIRED"}
+	if got := stepsOf("pocketbook-bff-signin", "direct_grant"); !slices.Equal(got, want) {
+		t.Errorf("the direct grant of pocketbook-bff-signin is %v, want %v: root is denied before its password", got, want)
+	}
+	if got := stepsOf("pocketbook-bff-staff", "browser"); slices.Contains(got, "deny root CONDITIONAL") {
+		t.Errorf("the browser flow of the staff is %v: it denies root, which signs in there", got)
+	}
+
+	deny := flowOf(func(f realmFlow) bool { return f.Alias == "deny root" })
+	var steps []string
+	for _, e := range deny.Executions {
+		steps = append(steps, e.Authenticator+" "+e.Requirement)
+	}
+	if want := []string{"conditional-user-role REQUIRED", "deny-access-authenticator REQUIRED"}; !slices.Equal(steps, want) {
+		t.Fatalf("deny root is %v, want %v", steps, want)
+	}
+	config := slices.IndexFunc(realm.Configs, func(c realmConfig) bool { return c.Alias == deny.Executions[0].Config })
+	if config < 0 || realm.Configs[config].Config["condUserRole"] != "root" || realm.Configs[config].Config["negate"] != "false" {
+		t.Errorf("the condition of deny root, %q, is not the role root", deny.Executions[0].Config)
+	}
+}

@@ -128,6 +128,10 @@
       {
         "name": "admin",
         "description": "Voids bets."
+      },
+      {
+        "name": "root",
+        "description": "Sees and does everything in every brand. A root user has no other role and no organization: each request names its brand."
       }
     ]
   },
@@ -288,6 +292,9 @@
         "access.token.lifespan": "${KEYCLOAK_PLAYER_ACCESS_TOKEN_LIFESPAN}",
         "client.session.idle.timeout": "${KEYCLOAK_PLAYER_REFRESH_IDLE}",
         "client.session.max.lifespan": "${KEYCLOAK_PLAYER_REFRESH_MAX}"
+      },
+      "authenticationFlowBindingOverrides": {
+        "direct_grant": "019b2400-0000-7000-8000-0000000000f4"
       }
     },
     {
@@ -565,6 +572,20 @@
           "temporary": false
         }
       ]
+    },
+    {
+      "username": "root",
+      "enabled": true,
+      "realmRoles": [
+        "root"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${KEYCLOAK_TEST_USER_PASSWORD}",
+          "temporary": false
+        }
+      ]
     }
   ],
   "organizations": [
@@ -638,7 +659,7 @@
     {
       "id": "6d1f0c2a-5b7e-4c1d-9a3e-0f2b8c4d6e71",
       "alias": "direct grant of the staff",
-      "description": "The direct grant of pocketbook-dev: a user name, then a player is denied before its password is checked, then the password (PR-100308).",
+      "description": "The direct grant of pocketbook-dev: a user name, then a player and root are denied before the password is checked, then the password (PR-100308). Root signs in only with a code and PKCE.",
       "providerId": "basic-flow",
       "topLevel": true,
       "builtIn": false,
@@ -655,6 +676,44 @@
           "requirement": "CONDITIONAL",
           "priority": 15,
           "flowAlias": "deny players",
+          "userSetupAllowed": false
+        },
+        {
+          "authenticatorFlow": true,
+          "requirement": "CONDITIONAL",
+          "priority": 16,
+          "flowAlias": "deny root",
+          "userSetupAllowed": false
+        },
+        {
+          "authenticator": "direct-grant-validate-password",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 20,
+          "userSetupAllowed": false
+        }
+      ]
+    },
+    {
+      "id": "019b2400-0000-7000-8000-0000000000f4",
+      "alias": "direct grant of the sign-in",
+      "description": "The direct grant of pocketbook-bff-signin: a user name, then root is denied before the password is checked, then the password. Root signs in only with a code and PKCE.",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "direct-grant-validate-username",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false
+        },
+        {
+          "authenticatorFlow": true,
+          "requirement": "CONDITIONAL",
+          "priority": 15,
+          "flowAlias": "deny root",
           "userSetupAllowed": false
         },
         {
@@ -720,6 +779,30 @@
           "userSetupAllowed": false
         }
       ]
+    },
+    {
+      "alias": "deny root",
+      "description": "A user with the role root gets no token for a password: root signs in to the back-office with a code and PKCE.",
+      "providerId": "basic-flow",
+      "topLevel": false,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {
+          "authenticator": "conditional-user-role",
+          "authenticatorConfig": "the role root",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 10,
+          "userSetupAllowed": false
+        },
+        {
+          "authenticator": "deny-access-authenticator",
+          "authenticatorFlow": false,
+          "requirement": "REQUIRED",
+          "priority": 20,
+          "userSetupAllowed": false
+        }
+      ]
     }
   ],
   "authenticatorConfig": [
@@ -727,6 +810,13 @@
       "alias": "the role player",
       "config": {
         "condUserRole": "player",
+        "negate": "false"
+      }
+    },
+    {
+      "alias": "the role root",
+      "config": {
+        "condUserRole": "root",
         "negate": "false"
       }
     }
