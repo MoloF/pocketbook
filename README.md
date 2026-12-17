@@ -337,7 +337,7 @@ passwords of `.env` when the container starts. Pub/sub is open to nobody.
 
 Redis limits the clients of the whole server and not those of a user, so the pools are
 counted out: 4 + 2 + 8 + 1 = 15 of the 28 that `maxclients` leaves once 4 are kept for
-the healthcheck and a `redis-cli`. `TestRedisLimitsOfTheStand` in `pkg/standtest` reads
+the healthcheck and a `redis-cli`. `TestRedisConfig_limits` in `pkg/standtest` reads
 `compose.yaml`, `redis.conf`, `users.acl` and `.env.example` and fails when a limit is
 missing, the server keeps data, `default` may do more than `PING`, a user other than
 `admin` has every key or every command, a user has no pool or no password variable, or
@@ -1991,11 +1991,11 @@ tests end:
 | `pkg/kafkax` | | yes |
 
 The criteria of stage 10 (T-0015) are tests: AC-01 `TestRegister_sealed`
-(and `TestSealedFieldOpensOnlyInItsPlace` in `pkg/pii`), AC-02
+(and `TestSeal` in `pkg/pii`), AC-02
 `TestFindByEmail_blindIndex`, AC-03 `TestErase_dataUnreadable`, AC-05
-`TestLoggerMasksPersonalData`, `TestStringPrintsTheMask` and
-`TestCollectorDeletesTheSensitiveKeys`, AC-06 `TestGetProfile_journaled`, AC-07
-`TestErasureLeavesTheMoneyWhole` and `TestDeleteMeErasesThenRemovesTheUser`; AC-04 is the
+`TestNew_masksPersonalData` (`pkg/obs`), `TestString` and
+`TestSensitiveKeys_collector`, AC-06 `TestGetProfile_journaled`, AC-07
+`TestErase_keepsMoney` and `TestDeleteMeErasesThenRemovesTheUser`; AC-04 is the
 canary of every load run, whose scanner has tests of its own in `load/soak`.
 
 - the images are those of the stand, and PostgreSQL is started with the command of the
@@ -2028,9 +2028,9 @@ paused partition and a full queue are told by signals of the consumer; what a re
 to the database is looked for there until it is so.
 
 That no event is lost on the way to Kafka takes two tests of `pkg/outbox`, both in
-`relay_killed_test.go`. `TestRelayKilledAfterPublish` kills a relay between the send and
+`relay_killed_test.go`. `TestRelay_killedAfterPublish` kills a relay between the send and
 the mark: its lease runs out, another relay finds the event still `pending` and sends it
-again, under the same `event_id`. `TestFailedSendLeavesTheEventPending` is the other
+again, under the same `event_id`. `TestRelay_failedSendKeepsPending` is the other
 half: an event whose send failed stays `pending`, however often the send fails, and is
 sent once Kafka is back.
 
