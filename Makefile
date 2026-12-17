@@ -215,7 +215,10 @@ test: docker-ready gen-ready web-ready $(BUF_STAMP)
 # fixture of transport-no-database: that rule would deny its transports
 # nothing its service's rules do not. The domains of line-service and of
 # feed-simulator import all five clients, and line-service's Kafka transport
-# the driver and the catalog in Redis. A rule that
+# the driver and the catalog in Redis. BFF's domain, its rights, imports the
+# clients of gRPC, HTTP and Redis, those of PostgreSQL and Kafka being left
+# to bff-no-postgres and bff-no-kafka, and its HTTP transport the client of
+# Redis, which the transport's tests alone may use. A rule that
 # denies several packages has a fixture that imports each of them, and
 # the step counts the rejections, BOUNDARY_FIXTURE_IMPORTS in all: a package
 # dropped from a rule leaves one import accepted, and the rule still has its
@@ -257,8 +260,8 @@ test: docker-ready gen-ready web-ready $(BUF_STAMP)
 # The last four steps check the Terraform code: its format, the layer as a
 # whole (`validate` needs the provider, so `init` downloads it first) and the
 # tflint rules in every directory under infra/.
-BOUNDARY_FIXTURE_RULES   := pkg-no-internal ledger-no-betting domain-no-clients transport-no-database line-own-internal-only feed-simulator-own-internal-only bff-no-kafka bff-no-postgres realtime-own-internal-only realtime-no-redis-postgres-grpc settlement-own-internal-only settlement-no-redis-grpc player-own-internal-only player-no-redis internal-in-services-and-e2e-tests-only
-BOUNDARY_FIXTURE_IMPORTS := 71
+BOUNDARY_FIXTURE_RULES   := pkg-no-internal ledger-no-betting domain-no-clients transport-no-database line-own-internal-only feed-simulator-own-internal-only bff-no-kafka bff-no-postgres realtime-own-internal-only realtime-no-redis-postgres-grpc settlement-own-internal-only settlement-no-redis-grpc player-own-internal-only player-no-redis bff-transport-no-redis internal-in-services-and-e2e-tests-only
+BOUNDARY_FIXTURE_IMPORTS := 75
 FLOAT_FIXTURE_CALLS      := 7
 PLAYER_CLIENT_FIXTURE_CALLS := 1
 PLUMBING_FIXTURE_CALLS      := 6
