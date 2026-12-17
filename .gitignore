@@ -13,7 +13,7 @@ coverage.*
 # package, written by the same step of the same four commands
 /internal/wallet/ledger/ledgerdb/
 /internal/wallet/store/betdb/
-/internal/settlement/settlementdb/
+/internal/settlement/store/settlementdb/
 /internal/player/playerdb/
 /pkg/idem/idemdb/
 /pkg/inbox/inboxdb/

@@ -91,7 +91,7 @@ func TestConfigFromEnv(t *testing.T) {
 }
 
 // The defaults in the code are the values .env.example writes down.
-func TestDefaultsAreTheValuesOfEnvExample(t *testing.T) {
+func TestConfigFromEnv_envExample(t *testing.T) {
 	data, err := os.ReadFile("../../.env.example")
 	if err != nil {
 		t.Fatal(err)

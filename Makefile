@@ -126,7 +126,7 @@ endif
 #     the code there is always what the contracts in proto/ say now.
 #   - the code of the SQL queries: internal/wallet/ledger/ledgerdb/ and
 #     internal/wallet/store/betdb/ of wallet-service,
-#     internal/settlement/settlementdb/ of settlement-service,
+#     internal/settlement/store/settlementdb/ of settlement-service,
 #     internal/player/playerdb/ of player-service,
 #     pkg/idem/idemdb/, pkg/inbox/inboxdb/ and pkg/outbox/outboxdb/ of the
 #     three shared packages that own tables. Each has a sqlc.yaml of its
@@ -170,7 +170,7 @@ gen-ready: $(BUF_STAMP) $(PROTOC_GEN_GO_STAMP) $(PROTOC_GEN_GO_GRPC_STAMP) $(SQL
 #
 # The number is the count on main when a part of the restructuring starts,
 # less one test of load/soak that skips when Redis reclaims its keys at once.
-PASSED_TESTS_BASELINE := 4121
+PASSED_TESTS_BASELINE := 4124
 
 test: docker-ready gen-ready web-ready $(BUF_STAMP)
 	bash -o pipefail -c 'go test -race -json ./... | go run ./tools/testcount -min $(PASSED_TESTS_BASELINE)'
@@ -386,14 +386,12 @@ STYLE_EXCEPTIONS := \
 	cmd/line \
 	cmd/player \
 	cmd/realtime \
-	cmd/settlement \
 	e2e \
 	internal/bff \
 	internal/feedsim \
 	internal/line \
 	internal/player \
 	internal/realtime \
-	internal/settlement \
 	load/soak \
 	pkg/idem \
 	pkg/inbox \
