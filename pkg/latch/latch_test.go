@@ -14,13 +14,12 @@ import (
 	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
-// repoRoot is the root of the repository from the directory of this package.
 const repoRoot = "../.."
 
 var theStand *standtest.Stand
 
-// The transitions run against a real PostgreSQL: a database of the stand per
-// test, under the role of a service, through PgBouncer.
+// The transitions run on real PostgreSQL through PgBouncer, under a
+// service's role, one database per test.
 func TestMain(m *testing.M) {
 	os.Exit(standtest.Run(m, standtest.Config{
 		RepoRoot: repoRoot,
@@ -62,7 +61,7 @@ func TestStatus(t *testing.T) {
 	}
 }
 
-func TestTransitionNamesWhatItChanges(t *testing.T) {
+func TestApply_incomplete(t *testing.T) {
 	complete := latch.Transition{Table: "t", Key: "id", Latch: "settled_at", StatusColumn: "status", Status: "settled"}
 	tests := []struct {
 		name   string
@@ -86,8 +85,8 @@ func TestTransitionNamesWhatItChanges(t *testing.T) {
 	}
 }
 
-// The table the transitions of the tests run on: a bet of MEC-BET-STATUS
-// with its CHECK that keeps the status column a projection of the latches.
+// createBets makes a bet table whose CHECK keeps the status column a
+// projection of the latches.
 const createBets = `
 CREATE TABLE latch_bets (
   id          int PRIMARY KEY,
@@ -105,7 +104,7 @@ var (
 	void   = latch.Transition{Table: "latch_bets", Key: "id", Latch: "voided_at", StatusColumn: "status", Status: string(voided)}
 )
 
-func TestTransitionSetsALatchOnce(t *testing.T) {
+func TestApply_once(t *testing.T) {
 	ctx, pool := newBets(t)
 	insertBet(ctx, t, pool, 1)
 
@@ -142,9 +141,8 @@ func TestTransitionSetsALatchOnce(t *testing.T) {
 	})
 }
 
-// MEC-BET-STATUS: the transitions of a bet in any order and with repeats
-// give one final status.
-func TestTransitionsInAnyOrderEndTheSame(t *testing.T) {
+// A bet's transitions in any order, repeats included, end in one status.
+func TestApply_anyOrder(t *testing.T) {
 	ctx, pool := newBets(t)
 	for id := 1; id <= 50; id++ {
 		insertBet(ctx, t, pool, id)
@@ -174,7 +172,7 @@ func TestTransitionsInAnyOrderEndTheSame(t *testing.T) {
 
 // A transition whose key matches several rows changes them all in the
 // database, and the caller has to roll back: Apply says so.
-func TestTransitionOfAKeyThatIsNoKeyFails(t *testing.T) {
+func TestApply_notAKey(t *testing.T) {
 	ctx, pool := newBets(t)
 	insertBet(ctx, t, pool, 1)
 	insertBet(ctx, t, pool, 2)

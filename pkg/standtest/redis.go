@@ -18,14 +18,13 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-// RedisImage is the image of the stand. A test of this package fails when
-// compose.yaml names another one.
+// RedisImage is the stand's Redis image; a test fails when compose.yaml
+// names another.
 const RedisImage = "redis:8.12.2"
 
-// The files of the Redis of the stand, from the root of the repository, and
-// the paths compose.yaml mounts them at. The file of users is a template:
-// start.sh renders it, with the passwords of the environment, into
-// redisACLFilePath, which is the aclfile of redis.conf.
+// The stand's Redis files and the paths compose.yaml mounts them at. The
+// users file is a template: start.sh renders it with the environment's
+// passwords into redisACLFilePath, redis.conf's aclfile.
 const (
 	redisConfig        = "deploy/compose/redis/redis.conf"
 	redisUsers         = "deploy/compose/redis/users.acl"
@@ -38,25 +37,24 @@ const (
 	redisStartDeadline = 30 * time.Second
 )
 
-// redisAdminUser is the user the tests and the job stand of CI connect as:
-// the one user of the stand that reads the configuration of the server and
-// clears its keys.
+// redisAdminUser is the one stand user that reads the server's
+// configuration and clears its keys; the tests and CI's stand job connect
+// as it.
 const redisAdminUser = "admin"
 
-// redisStand is the Redis of one test package: the server of the stand with
-// the files and the users of the stand, and passwords that exist for this
-// one container.
+// redisStand is one test package's Redis: the stand's server, files and
+// users, with passwords made up for this container.
 type redisStand struct {
 	container *testcontainers.DockerContainer
-	address   string            // host:port as seen from the test
-	passwords map[string]string // user of users.acl -> its password
+	address   string            // host:port as the test reaches it
+	passwords map[string]string // by users.acl user
 	admin     *redis.Client
 }
 
-// startRedis starts Redis the way compose.yaml starts it: with start.sh,
-// which renders the file of users from the environment, and redis.conf and
-// users.acl of the repository where compose.yaml mounts them. Every user
-// that has a password gets one that is made up here.
+// startRedis starts Redis as compose.yaml does: start.sh renders the users
+// file from the environment, and the repository's redis.conf and users.acl
+// are mounted where compose.yaml mounts them. Each user with a password gets
+// one made up here.
 func startRedis(repoRoot string) (s *redisStand, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
@@ -112,9 +110,9 @@ func startRedis(repoRoot string) (s *redisStand, err error) {
 		),
 		testcontainers.WithExposedPorts(redisPort),
 		// The line the server writes once it serves clients, and the port as
-		// the test reaches it: Docker may forward it a moment later. A file
-		// of users the server cannot read stops it before the line, and the
-		// wait runs out.
+		// the test reaches it, which Docker may forward a moment later. A
+		// users file the server cannot read stops it before the line, and
+		// the wait runs out.
 		testcontainers.WithWaitStrategyAndDeadline(redisStartDeadline,
 			wait.ForLog("Ready to accept connections tcp"), wait.ForListeningPort(redisPort)),
 	)
@@ -139,12 +137,11 @@ func startRedis(repoRoot string) (s *redisStand, err error) {
 	return s, nil
 }
 
-// newRedisClient builds a client the way a service of the project builds
-// one: the user and its password travel in the HELLO of the handshake, and
-// neither CLIENT SETINFO nor the maintenance notifications of Redis Cloud
-// are sent, which no user of the stand has the permission for. A pipeline
-// runs on its pool, as in the services: go-redis would otherwise keep a
-// second pool for pipelines, ten connections outside the pool.
+// newRedisClient builds a client as the services do: the user and password
+// travel in the handshake's HELLO, and neither CLIENT SETINFO nor Redis
+// Cloud's maintenance notifications are sent, which no stand user may do.
+// Pipelines run on the client's pool, as in the services: otherwise go-redis
+// keeps a second pool for them, ten connections outside PoolSize.
 func newRedisClient(address, user, password string, poolSize int) *redis.Client {
 	return redis.NewClient(&redis.Options{
 		Addr:                     address,
@@ -170,8 +167,8 @@ func (s *redisStand) terminate() error {
 	return err
 }
 
-// RedisAddr returns the address of the Redis of the package: host:port, as
-// REDIS_PORT publishes it on the stand.
+// RedisAddr returns the package Redis's host:port, as REDIS_PORT publishes
+// it on the stand.
 func (s *Stand) RedisAddr(t testing.TB) string {
 	t.Helper()
 	if s.redis == nil {
@@ -180,9 +177,8 @@ func (s *Stand) RedisAddr(t testing.TB) string {
 	return s.redis.address
 }
 
-// RedisPassword returns the password of a user of users.acl: line,
-// line_load, bff or admin. The password is made up for the container of the
-// package and is gone with it.
+// RedisPassword returns a users.acl user's password: line, line_load, bff or
+// admin. It is made up for the package's container and gone with it.
 func (s *Stand) RedisPassword(t testing.TB, user string) string {
 	t.Helper()
 	if s.redis == nil {
@@ -195,9 +191,8 @@ func (s *Stand) RedisPassword(t testing.TB, user string) string {
 	return password
 }
 
-// FlushRedis clears every key of the server under the user admin: what a
-// test does between tests, because the server is shared by the whole
-// package and no service may clear it.
+// FlushRedis clears every key as the admin user. A test calls it between
+// tests: the package shares the server, and no service user may clear it.
 func (s *Stand) FlushRedis(ctx context.Context, t testing.TB) {
 	t.Helper()
 	if s.redis == nil {
@@ -208,20 +203,19 @@ func (s *Stand) FlushRedis(ctx context.Context, t testing.TB) {
 	}
 }
 
-// aclUser is one user of users.acl, the template of the repository where
-// the password of a user is written as the name of a variable.
+// aclUser is one user of the users.acl template, which names each password
+// by its variable.
 type aclUser struct {
-	// Name is the user as Redis knows it.
 	Name string
-	// Password is the variable start.sh takes the password from, empty for
+	// Password is the variable start.sh reads the password from, empty for
 	// a user that logs in without one.
 	Password string
-	// Rules are the words that follow the name, as the file writes them.
+	// Rules follow the name, as the file writes them.
 	Rules []string
 }
 
-// parseACL reads users.acl into its users. Every line but a comment and an
-// empty one declares a user: those are the lines start.sh renders.
+// parseACL reads users.acl's users. Every line but a comment or a blank one
+// declares a user: start.sh renders exactly those.
 func parseACL(text string) ([]aclUser, error) {
 	var users []aclUser
 	for number, line := range strings.Split(text, "\n") {
@@ -253,9 +247,9 @@ func parseACL(text string) ([]aclUser, error) {
 }
 
 // passwordVariable reads the placeholder start.sh renders: >@NAME@ is the
-// password in the variable NAME. A rule that sets a password another way,
-// such as a password written out or a hash of one, is no placeholder, and a
-// test of this package fails on it.
+// password in variable NAME. A rule that sets a password another way, such
+// as a written-out password or its hash, is no placeholder, and a test fails
+// on it.
 func passwordVariable(rule string) (string, bool) {
 	variable, hasPrefix := strings.CutPrefix(rule, ">@")
 	if !hasPrefix {
@@ -264,21 +258,21 @@ func passwordVariable(rule string) (string, bool) {
 	return strings.TrimSuffix(variable, "@"), strings.HasSuffix(variable, "@")
 }
 
-// setsPassword tells whether a rule gives the user a password at all: a
-// password written out (>), a hash of one (#) or one taken away (< and !).
+// setsPassword tells whether a rule touches the user's passwords at all: a
+// written-out password (>), its hash (#) or one taken away (< and !).
 func setsPassword(rule string) bool {
 	return strings.HasPrefix(rule, ">") || strings.HasPrefix(rule, "#") ||
 		strings.HasPrefix(rule, "<") || strings.HasPrefix(rule, "!")
 }
 
-// everyKey tells whether the user may touch every key of the server.
-// `allkeys` is the older word for the pattern ~*.
+// everyKey tells whether the user may touch every key; `allkeys` is the
+// older word for ~*.
 func (u aclUser) everyKey() bool {
 	return u.hasRule("allkeys", "~*", "%RW~*")
 }
 
-// keyPatterns returns the patterns of keys the user may touch: ~pattern,
-// and %R~, %W~ or %RW~ for a pattern it may only read or only write.
+// keyPatterns returns the key patterns the user may touch: ~pattern, and
+// %R~, %W~ or %RW~ for one it may only read or only write.
 func (u aclUser) keyPatterns() []string {
 	var patterns []string
 	for _, rule := range u.Rules {
@@ -289,12 +283,12 @@ func (u aclUser) keyPatterns() []string {
 	return patterns
 }
 
-// everyChannel tells whether the user may use every channel of pub/sub.
+// everyChannel tells whether the user may use every pub/sub channel.
 func (u aclUser) everyChannel() bool {
 	return u.hasRule("allchannels", "&*")
 }
 
-// channelPatterns returns the patterns of channels the user may use.
+// channelPatterns returns the channel patterns the user may use.
 func (u aclUser) channelPatterns() []string {
 	var patterns []string
 	for _, rule := range u.Rules {
@@ -310,9 +304,8 @@ func (u aclUser) everyCommand() bool {
 	return u.hasRule("allcommands", "+@all")
 }
 
-// commands returns the rules that say which commands the user has, in the
-// order the file writes them: the order is what they mean, because a later
-// rule takes back what an earlier one gave.
+// commands returns the user's command rules in file order, which is their
+// meaning: a later rule takes back what an earlier one gave.
 func (u aclUser) commands() []string {
 	var commands []string
 	for _, rule := range u.Rules {
@@ -323,8 +316,8 @@ func (u aclUser) commands() []string {
 	return commands
 }
 
-// rights returns the rules of the user but the one that gives it its
-// password, in the order the file writes them.
+// rights returns the user's rules but its password placeholder, in file
+// order.
 func (u aclUser) rights() []string {
 	rights := make([]string, 0, len(u.Rules))
 	for _, rule := range u.Rules {

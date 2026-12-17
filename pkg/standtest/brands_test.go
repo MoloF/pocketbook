@@ -10,23 +10,21 @@ import (
 	"testing"
 )
 
-// The settings of the brands of the stand, which `make up` applies
-// (DEC-100175), from the directory of this package.
+// brandsFile holds the stand brands' settings, which `make up` applies, from
+// this package's directory.
 const brandsFile = "../../deploy/compose/wallet/brands.sql"
 
-// seededBrand is a row of wallet.brands in the seed: its id, its domain and
-// its currencies.
+// seededBrand is a seeded wallet.brands row: its id and its domain.
 var seededBrand = regexp.MustCompile(`\('([0-9a-f-]{36})', '[^']*', '([^']+)'`)
 
-// seededCurrency is a row of wallet.brand_currencies in the seed: its brand
-// and whether it is the default.
+// seededCurrency is a seeded wallet.brand_currencies row: its brand and
+// whether it is the default.
 var seededCurrency = regexp.MustCompile(`\('([0-9a-f-]{36})'::uuid, '[A-Z]+', [^)]*, (true|false)\)`)
 
-// checkSeededBrands returns what the seed of the brands breaks against the
-// realm: every organization of the realm has settings by its id, with the
-// domain <alias>.localhost the web-proxy serves it on (MEC-WEB), no brand
-// the realm does not have, and every brand of the seed one default
-// currency. nil when nothing.
+// checkSeededBrands returns what the brand seed breaks against the realm, or
+// nil: every realm organization has settings under its id, with the domain
+// <alias>.localhost the web-proxy serves it on; the seed has no brand the
+// realm lacks; and each seeded brand has one default currency.
 func checkSeededBrands(seed, realm string) error {
 	var parsed struct {
 		Organizations []struct {
@@ -75,11 +73,10 @@ func checkSeededBrands(seed, realm string) error {
 	return fmt.Errorf("%s", strings.Join(problems, "; "))
 }
 
-// The seed gives Brand A and Brand B of the realm their settings, by the ids
-// of their organizations, on the hosts of the web-proxy (PR-100361). A seed
-// that names another brand, misses one or gives one a second default is
-// refused.
-func TestTheSeedOfTheBrandsIsTheRealm(t *testing.T) {
+// The seed gives the realm's Brand A and Brand B their settings, under their
+// organizations' ids, on the web-proxy's hosts. A seed that names another
+// brand, misses one or gives one a second default is refused.
+func TestStand_brandSeed(t *testing.T) {
 	seed, err := os.ReadFile(brandsFile)
 	if err != nil {
 		t.Fatal(err)

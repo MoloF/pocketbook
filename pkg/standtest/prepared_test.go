@@ -15,41 +15,32 @@ import (
 	"github.com/MoloF/pocketbook/pkg/outbox/outboxdb"
 )
 
-// T-0009 AC-03: the queries sqlc generates run through PgBouncer in
-// transaction mode with the driver in its default mode, which prepares
-// every statement under a name on the connection it first runs on, and
-// executes it by that name later, on whatever server connection PgBouncer
-// lends the next transaction. PgBouncer makes that work by preparing the
-// statement again where it is missing, up to max_prepared_statements
-// statements a server connection. With that setting at 0 it does not, and
-// the second run of a statement on another server connection fails.
+// sqlc's queries run through PgBouncer in transaction mode with the driver
+// in its default mode, which prepares each statement under a name on the
+// connection it first runs on and later executes it by that name, on
+// whatever server connection PgBouncer lends the next transaction. PgBouncer
+// makes that work by preparing the statement again where it is missing, up
+// to max_prepared_statements per server connection. At 0 it does not, and a
+// statement's second run on another server connection fails.
 //
-// Each configuration gets a PgBouncer of its own, the one of the tests with
-// two server connections a database and the setting under test.
-func TestNamedStatementsWorkThroughPgBouncer(t *testing.T) {
+// Each configuration gets its own PgBouncer: the tests' one with two server
+// connections per database and the setting under test.
+func TestPgBouncerConfig_preparedStatements(t *testing.T) {
 	const (
 		serverConns = 2
 		clients     = 8
 		rounds      = 25
 	)
-	stand, err := start(Config{
+	stand := startStand(t, Config{
 		RepoRoot: repoRoot,
 		Postgres: &Postgres{Service: "wallet", Histories: ServiceHistories("wallet", "inbox", "outbox")},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := stand.terminate(); err != nil {
-			t.Error(err)
-		}
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
 	tests := []struct {
 		maxPreparedStatements string
-		// wantMissing: the second run of a statement on another server
+		// wantMissing: a statement's second run on another server
 		// connection fails, the statement missing there.
 		wantMissing bool
 	}{
@@ -58,30 +49,11 @@ func TestNamedStatementsWorkThroughPgBouncer(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run("max_prepared_statements "+tt.maxPreparedStatements, func(t *testing.T) {
-			config, err := testConfig(repoRoot, serverConns, clients+1)
-			if err == nil {
-				config, err = withSetting(config, "max_prepared_statements", tt.maxPreparedStatements)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			hba, err := testHBA(repoRoot, stand.postgres.service)
-			if err != nil {
-				t.Fatal(err)
-			}
-			bouncer, err := startStandPgBouncer(ctx, stand.postgres.network, repoRoot, config, hba, stand.postgres.pgbouncerPasswords())
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if err := bouncer.terminate(); err != nil {
-					t.Error(err)
-				}
-			})
+			bouncer := startTestPgBouncer(ctx, t, stand, serverConns, clients+1, tt.maxPreparedStatements)
 			database := databaseOf(t, stand.NewDatabase(ctx, t))
 			dsn := connString(bouncer.address, stand.postgres.service, stand.postgres.servicePassword, database)
 
-			err = runOnAnotherServerConnection(ctx, dsn)
+			err := runOnAnotherServerConnection(ctx, dsn)
 			var pgErr *pgconn.PgError
 			missing := errors.As(err, &pgErr) && pgErr.Code == "26000"
 			switch {
@@ -101,9 +73,37 @@ func TestNamedStatementsWorkThroughPgBouncer(t *testing.T) {
 	}
 }
 
-// runOnAnotherServerConnection runs a query of sqlc, then has a second
-// client take the server connection the query ran on, and runs the query
-// again: on the other server connection, which has never seen it.
+// startTestPgBouncer starts the tests' PgBouncer with serverConns server
+// connections and clients clients per database and the given
+// max_prepared_statements, removed when the test ends.
+func startTestPgBouncer(ctx context.Context, t *testing.T, stand *Stand, serverConns, clients int, maxPreparedStatements string) *pgbouncerStand {
+	t.Helper()
+	config, err := testConfig(repoRoot, serverConns, clients)
+	if err == nil {
+		config, err = withSetting(config, "max_prepared_statements", maxPreparedStatements)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	hba, err := testHBA(repoRoot, stand.postgres.service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bouncer, err := startStandPgBouncer(ctx, stand.postgres.network, repoRoot, config, hba, stand.postgres.pgbouncerPasswords())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := bouncer.terminate(); err != nil {
+			t.Error(err)
+		}
+	})
+	return bouncer
+}
+
+// runOnAnotherServerConnection runs a sqlc query, has a second client take
+// the server connection it ran on, and runs the query again: on the other
+// server connection, which has never seen it.
 func runOnAnotherServerConnection(ctx context.Context, dsn string) error {
 	queries := outboxdb.New()
 	runner, err := pgx.Connect(ctx, dsn)
@@ -117,8 +117,8 @@ func runOnAnotherServerConnection(ctx context.Context, dsn string) error {
 	}
 	defer func() { _ = holder.Close(ctx) }()
 
-	// The database of the test is new, so its pool has no server
-	// connection yet: the query opens the first one.
+	// The test's database is new, so its pool has no server connection yet:
+	// the query opens the first.
 	if _, err := queries.FindRelations(ctx, runner, []string{"outbox_events"}); err != nil {
 		return err
 	}
@@ -138,8 +138,8 @@ func runOnAnotherServerConnection(ctx context.Context, dsn string) error {
 	return err
 }
 
-// runFromManyClients runs queries of sqlc from more clients than there are
-// server connections, all at once, and returns the first error.
+// runFromManyClients runs sqlc queries from more clients than there are
+// server connections, all at once, and returns the clients' errors.
 func runFromManyClients(ctx context.Context, dsn string, clients, rounds int) error {
 	queries := outboxdb.New()
 	var wg sync.WaitGroup
@@ -171,7 +171,7 @@ func runFromManyClients(ctx context.Context, dsn string, clients, rounds int) er
 	return errors.Join(errs...)
 }
 
-// databaseOf returns the database a connection string names.
+// databaseOf returns the database dsn names.
 func databaseOf(t *testing.T, dsn string) string {
 	t.Helper()
 	config, err := pgx.ParseConfig(dsn)

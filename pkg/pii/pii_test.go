@@ -22,9 +22,9 @@ func testKeys(t *testing.T) *Keys {
 	return keys
 }
 
-// The keys come from two secrets of 32 bytes at least, which differ; any
-// other pair stops the start of the service with the name of its variable.
-func TestNewKeysRefusesWeakOrEqualSecrets(t *testing.T) {
+// The keys need two distinct secrets of at least 32 bytes; any other pair
+// stops the service at start, naming the variable.
+func TestNewKeys(t *testing.T) {
 	long := strings.Repeat("s", 32)
 	tests := []struct {
 		name           string
@@ -50,11 +50,10 @@ func TestNewKeysRefusesWeakOrEqualSecrets(t *testing.T) {
 	}
 }
 
-// T-0015 AC-01: a field is sealed, not copied: the ciphertext holds neither
-// the value nor its hex, it opens with the data key of its player for its
-// field, and nowhere else: another player, another field, another key or a
-// changed byte do not open it.
-func TestSealedFieldOpensOnlyInItsPlace(t *testing.T) {
+// A field is sealed, not copied: the ciphertext holds neither the value nor
+// its hex, and only the player's data key opens it for its own player and
+// field. Another player, field or key, or a changed byte, do not.
+func TestSeal(t *testing.T) {
 	value := []byte("marker-ac01-full-name")
 	dataKey, err := NewDataKey()
 	if err != nil {
@@ -107,9 +106,9 @@ func TestSealedFieldOpensOnlyInItsPlace(t *testing.T) {
 	}
 }
 
-// A data key is wrapped for its player by the master key: 61 bytes, which
-// open with the same keys for the same player only.
-func TestWrappedKeyOpensForItsPlayerOnly(t *testing.T) {
+// A data key wrapped for its player is 61 bytes and opens only with the
+// same master key for the same player.
+func TestWrap(t *testing.T) {
 	keys := testKeys(t)
 	dataKey, err := NewDataKey()
 	if err != nil {
@@ -141,9 +140,9 @@ func TestWrappedKeyOpensForItsPlayerOnly(t *testing.T) {
 	}
 }
 
-// T-0015 AC-02: the index of an email does not depend on how it is written,
-// and does depend on the brand and on the key of the index.
-func TestBlindIndexNormalizesTheEmailAndBindsTheBrand(t *testing.T) {
+// An email's index ignores how the email is written but depends on the
+// brand and the index key.
+func TestBlindIndex(t *testing.T) {
 	keys := testKeys(t)
 	base := keys.BlindIndex(testBrand, "player@example.test")
 	if len(base) != IndexLength {

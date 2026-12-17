@@ -10,8 +10,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-// metrics is the registry of one service process and the HTTP instruments
-// that Middleware fills.
+// metrics is a service process's registry and the HTTP instruments
+// Middleware fills.
 //
 // Labels never hold player_id or bet_id: a label value per player or per bet
 // would create a time series for each of them. Identifiers belong to traces
@@ -47,9 +47,8 @@ func newMetrics() *metrics {
 	return m
 }
 
-// Register adds metrics of the service's own to the ones /metrics serves:
-// what the service measures about its domain, which this package knows
-// nothing of. The rule about labels above holds for them too.
+// Register adds the service's own domain metrics to those /metrics serves.
+// Their labels never hold player or bet IDs either.
 //
 // It fails when a metric of the same name is registered already.
 func (t *Telemetry) Register(collectors ...prometheus.Collector) error {
@@ -78,16 +77,16 @@ func (t *Telemetry) DescribeMetrics() []string {
 	return lines
 }
 
-// MetricsHandler serves the metrics of the process in the Prometheus text
+// MetricsHandler serves the process's metrics in the Prometheus text
 // format.
 //
 // Mount it without Middleware: a scrape every few seconds would otherwise
 // add a trace and a log line each time and bury the requests that matter.
 //
 // The answer is never compressed, whatever the scrape accepts: the scrapes
-// are local, Prometheus of the stand and the soak, and a gzip writer of
-// about 1.5 MiB a scrape was the largest spike of the heap of a small
-// service, which the soak judges (round 4 of T-0015).
+// are local (the stand's Prometheus and the soak), and a 1.5 MiB gzip
+// writer per scrape was a small service's largest heap spike, which the
+// soak judges.
 func (t *Telemetry) MetricsHandler() http.Handler {
 	return promhttp.HandlerFor(t.metrics.registry, promhttp.HandlerOpts{DisableCompression: true})
 }

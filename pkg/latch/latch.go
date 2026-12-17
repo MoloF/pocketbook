@@ -1,13 +1,13 @@
-// Package latch keeps the status of an entity as a projection of its
-// latches (MEC-BET-STATUS). A latch is a column with a moment in it, set
-// once by a transition and never cleared; the status is not written over at
-// every transition but derived from the latches that are set, by priority.
+// Package latch keeps an entity's status as a projection of its latches: a
+// latch is a timestamp column set once and never cleared, and the status
+// follows from the set latches by priority instead of being overwritten.
 //
-// The package has the two halves of that: Status derives the status from the
-// latches, and Transition sets a latch with a conditional update, which is
-// what makes a repeated or late transition harmless. The service names its
-// latches, their priorities and its table; the package names no table and
-// no schema of its own.
+// Status derives the status; Transition sets a latch with a conditional
+// update, so a repeated or late transition changes nothing. The service
+// names its latches, their priorities and its table; the package owns no
+// table and no schema.
+//
+// Shared package (MEC-PACKAGES, MEC-BET-STATUS).
 package latch
 
 import (
@@ -21,8 +21,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Latch is one latch of an entity as Status reads it: the moment it was set,
-// nil while it is not, and the status a set latch means.
+// Latch is a latch as Status reads it: when it was set, nil while unset,
+// and the status it means once set.
 type Latch[S any] struct {
 	At     *time.Time
 	Status S
@@ -33,9 +33,8 @@ func When[S any](at *time.Time, status S) Latch[S] {
 	return Latch[S]{At: at, Status: status}
 }
 
-// Status returns the status of the first latch that is set, in the order the
-// latches are given: the first one wins over all after it. An entity with
-// none of them set has the status base.
+// Status returns the status of the first set latch in argument order, so
+// an earlier latch wins over the later ones. With none set it returns base.
 func Status[S any](base S, latches ...Latch[S]) S {
 	for _, latch := range latches {
 		if latch.At != nil {
@@ -50,32 +49,31 @@ type DB interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 }
 
-// Transition sets one latch of a row together with the status column the
+// Transition sets a row's latch together with the status column, which the
 // table keeps as a projection for its indexes and reports.
 //
-// The update goes through only while the latch is not set and none of the
-// latches that forbid the transition is: a transition made a second time,
-// or one that comes after a transition that rules it out, changes no row.
-// That is an answer, not an error: the caller ends without doing anything
-// else, and writes no event.
+// The update applies only while neither the latch nor any of its blockers
+// is set, so a repeated transition, or one an earlier transition ruled out,
+// changes no row. That is an answer, not an error: the caller stops there
+// and writes no event.
 type Transition struct {
-	// Table is the table, with its schema: "bet.bets".
+	// Table is schema-qualified: "bet.bets".
 	Table string
 	// Key is the column the row is found by.
 	Key string
 	// Latch is the column the transition sets.
 	Latch string
-	// StatusColumn is the column of the status, and Status the value it gets:
-	// the status the latch means once it is set.
+	// StatusColumn holds the projected status; Status is the value the
+	// latch means once set.
 	StatusColumn string
 	Status       string
 	// Blockers are the latches that forbid the transition once they are set.
 	Blockers []string
 }
 
-// Apply makes the transition for the row whose key is id, at the moment of
-// the database. applied is false when the latch was set already or a
-// blocker is: no row changed.
+// Apply makes the transition for the row keyed by id, stamped with the
+// database's now(). applied is false when the latch or a blocker was
+// already set, and then no row changed.
 func (t Transition) Apply(ctx context.Context, db DB, id any) (applied bool, err error) {
 	statement, err := t.statement()
 	if err != nil {
@@ -97,8 +95,8 @@ func (t Transition) Apply(ctx context.Context, db DB, id any) (applied bool, err
 	}
 }
 
-// statement builds the conditional update. The names come from the code of
-// the service and are quoted all the same.
+// statement builds the conditional update. The names come from the
+// service's code and are quoted anyway.
 func (t Transition) statement() (string, error) {
 	if t.Table == "" || t.Key == "" || t.Latch == "" || t.StatusColumn == "" || t.Status == "" {
 		return "", errors.New("latch: a transition names its table, key, latch, status column and status")

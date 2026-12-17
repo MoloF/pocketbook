@@ -11,11 +11,10 @@ import (
 // data.
 const Mask = "***"
 
-// String is a personal value: a name, an email, a number of a document. It
-// prints as Mask everywhere a value is printed by accident — slog, fmt with
-// any verb, JSON — and gives itself up only through Reveal, which the code
-// calls where the value is meant to go: a ciphertext, an answer to the
-// player.
+// String is a personal value: a name, an email, a document number. It
+// prints as Mask wherever a value gets printed by accident (slog, fmt with
+// any verb, JSON); only Reveal returns it, where the value is meant to go:
+// into a ciphertext or an answer to the player.
 type String string
 
 // Reveal returns the value itself.
@@ -33,16 +32,15 @@ func (String) GoString() string { return Mask }
 // Format prints the mask for every verb, %q and %x included.
 func (String) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(Mask)) }
 
-// MarshalJSON writes the mask: a struct that holds a String and is logged or
-// sent as JSON does not carry the value.
+// MarshalJSON writes the mask, so a struct holding a String carries no value
+// when logged or sent as JSON.
 func (String) MarshalJSON() ([]byte, error) { return []byte(`"` + Mask + `"`), nil }
 
-// SensitiveKeys are the names of attributes that hold personal data, in
-// lower case. A log attribute or a span attribute whose name ends with one
-// of them, after the last dot and in any case, is masked in the logs
-// (ReplaceAttr) and removed from the spans by the Collector, whose
-// processor attributes/pii lists the same names
-// (deploy/compose/otel-collector.yaml); a test holds the two lists equal.
+// SensitiveKeys names, in lower case, the attributes that hold personal
+// data. A log or span attribute whose last dot-separated segment matches
+// one in any case is masked in logs by ReplaceAttr and dropped from spans
+// by the Collector's attributes/pii processor
+// (deploy/compose/otel-collector.yaml); a test keeps the two lists equal.
 var SensitiveKeys = []string{
 	"email",
 	"full_name",
@@ -65,13 +63,12 @@ func IsSensitiveKey(key string) bool {
 	return slices.Contains(SensitiveKeys, strings.ToLower(key))
 }
 
-// ReplaceAttr is the ReplaceAttr of slog.HandlerOptions for every logger of
-// the project: an attribute named by SensitiveKeys is written as Mask,
-// whatever its value and however deep its group, and so is every attribute
-// inside a group so named, slog.Group("email", ...) or WithGroup("email").
-// slog calls it for the attributes of a group, never for the group itself,
-// and names the groups around an attribute in groups. A value of type
-// String is masked by its LogValue already.
+// ReplaceAttr is the slog.HandlerOptions.ReplaceAttr of every logger in the
+// project. It writes Mask for an attribute named in SensitiveKeys, whatever
+// its value and group depth, and for every attribute inside a group so
+// named: slog.Group("email", ...) or WithGroup("email"). slog calls it for
+// a group's attributes, never the group itself, and passes the enclosing
+// group names in groups. A String value is masked by its LogValue already.
 func ReplaceAttr(groups []string, a slog.Attr) slog.Attr {
 	if a.Value.Kind() == slog.KindGroup {
 		return a

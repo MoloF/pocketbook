@@ -12,10 +12,10 @@ import (
 	"github.com/MoloF/pocketbook/pkg/pii"
 )
 
-// T-0015 AC-05: the logger of every service writes an attribute named as
-// personal data masked: at the top level, in a group of the call and under
-// WithGroup, in any case of its name, and a personal value under any name.
-func TestLoggerMasksPersonalData(t *testing.T) {
+// Every service's logger masks an attribute named as personal data: at the
+// top level, in a call's group and under WithGroup, in any case, and a
+// personal value under any name.
+func TestNew_masksPersonalData(t *testing.T) {
 	const marker = "marker-ac05"
 	tests := []struct {
 		name string
@@ -46,9 +46,9 @@ func TestLoggerMasksPersonalData(t *testing.T) {
 	}
 }
 
-// T-0015, round 2: the logger of the last line a command writes when it
-// fails, before or without its telemetry, masks as the one of the service.
-func TestStartupLoggerMasksPersonalData(t *testing.T) {
+// A command's last-line logger, used before or without telemetry, masks
+// personal data as the service logger does.
+func TestNewLogger_masksPersonalData(t *testing.T) {
 	var lines bytes.Buffer
 	NewLogger(&lines).Error("player-service failed", "email", "marker-startup@example.test", "error", "boom")
 	if strings.Contains(lines.String(), "marker-startup") || !strings.Contains(lines.String(), pii.Mask) {

@@ -6,11 +6,10 @@ import (
 	"testing"
 )
 
-// TestMulTruncSharedTable checks MulTrunc against testdata/multrunc.json, the
-// table of edge values the money of the web layer is checked against too
-// (web/ui/app/money.test.ts): the payout the bet slip shows and the payout
-// the ledger writes drop the same digits (MEC-WEB-UI, «Деньги — строки»).
-func TestMulTruncSharedTable(t *testing.T) {
+// The web layer's money tests (web/ui/app/money.test.ts) read the same
+// testdata/multrunc.json, so the bet slip's payout and the ledger's drop
+// the same digits.
+func TestMulTrunc_sharedTable(t *testing.T) {
 	data, err := os.ReadFile("testdata/multrunc.json")
 	if err != nil {
 		t.Fatal(err)

@@ -44,7 +44,7 @@ func newFakeCollector(t *testing.T) *fakeCollector {
 	return c
 }
 
-// endpoint is the URL a service is configured with to reach this Collector.
+// endpoint is the URL a service reaches this Collector at.
 func (c *fakeCollector) endpoint() string {
 	return c.server.URL + "/v1/traces"
 }
