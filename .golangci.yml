@@ -119,7 +119,10 @@ linters:
           deny:
             - pkg: github.com/MoloF/pocketbook/internal/
               desc: a service must not import the internal/ of another service
+          # The service package is internal/wallet itself: `$` allows that
+          # path exactly, the other entry its layers under it.
           allow:
+            - github.com/MoloF/pocketbook/internal/wallet$
             - github.com/MoloF/pocketbook/internal/wallet/
         settlement-own-internal-only:
           list-mode: lax
@@ -190,12 +193,49 @@ linters:
             - github.com/MoloF/pocketbook/internal/realtime/
 
         # 3. ledger does not import betting: money does not depend on bets.
+        #    The bets' store is denied too: it imports betting, and no
+        #    cycle would stop ledger reaching the bets through it.
         ledger-no-betting:
           files:
             - "**/internal/wallet/ledger/**"
           deny:
             - pkg: github.com/MoloF/pocketbook/internal/wallet/betting
               desc: ledger must not import betting
+            - pkg: github.com/MoloF/pocketbook/internal/wallet/store
+              desc: ledger must not import the store of the bets
+
+        # 3a. The layers of a service (ADR-100025). An import against the
+        #     arrow, transport -> app -> domain and store, closes a cycle,
+        #     which Go refuses; these two rules hold what no cycle shows.
+        #     A domain package reaches no database, broker or network.
+        domain-no-clients:
+          files:
+            - "**/internal/wallet/betting/**"
+          deny:
+            - pkg: github.com/jackc/pgx
+              desc: a domain package reaches no database; the store does
+            - pkg: github.com/twmb/franz-go
+              desc: a domain package reaches no broker; the transport does
+            - pkg: google.golang.org/grpc
+              desc: a domain package serves and calls nothing; the transport does
+            - pkg: net/http
+              desc: a domain package serves and calls nothing; the transport does
+            - pkg: github.com/redis/go-redis
+              desc: a domain package reaches no Redis; the store does
+
+        #     A transport package reaches the database only through the
+        #     scenarios of app/: neither the driver nor a store's queries.
+        transport-no-database:
+          files:
+            - "**/internal/wallet/grpcapi/**"
+            - "**/internal/wallet/events/**"
+          deny:
+            - pkg: github.com/jackc/pgx
+              desc: the transport reaches the database through the scenarios of app/
+            - pkg: github.com/MoloF/pocketbook/internal/wallet/store
+              desc: the transport reaches the database through the scenarios of app/
+            - pkg: github.com/MoloF/pocketbook/internal/wallet/ledger/ledgerdb
+              desc: the transport reaches the database through the scenarios of app/
 
         # 4. The BFF has no Kafka client, neither the library nor the
         #    project's wrapper around it.
