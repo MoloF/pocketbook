@@ -391,12 +391,8 @@ lint: gen-ready web-ready style $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLI
 STYLE_EXCEPTIONS := \
 	cmd/bff \
 	cmd/dlq \
-	cmd/feed-simulator \
-	cmd/line \
 	e2e \
 	internal/bff \
-	internal/feedsim \
-	internal/line \
 	load/soak \
 	pkg/idem \
 	pkg/inbox \

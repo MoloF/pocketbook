@@ -81,7 +81,7 @@ func TestConfigFromEnv(t *testing.T) {
 
 // The configuration comes from the argument, never from the environment of
 // the process.
-func TestConfigFromEnvReadsOnlyItsArgument(t *testing.T) {
+func TestConfigFromEnv_onlyItsArgument(t *testing.T) {
 	t.Setenv("LINE_REDIS_PASSWORD", "from-the-process")
 	t.Setenv("LINE_MARGIN", "0.2")
 	got, err := svc.ConfigFromEnv[line.Config](thePassword)
@@ -93,12 +93,11 @@ func TestConfigFromEnvReadsOnlyItsArgument(t *testing.T) {
 	}
 }
 
-// The defaults of the service are the values of .env.example, and the file
-// sets every variable of the service. Two are the exceptions: the password
+// The service's defaults are the values of .env.example, which sets every
+// variable the service has. Two are the exceptions: the password
 // has no default in the code, and the names of the history live thirty days
-// in the code and six hours on the stand, whose shared Redis is small
-// (DEC-100174).
-func TestDefaultsMatchEnvExample(t *testing.T) {
+// in the code and six hours on the stand, whose shared Redis is small.
+func TestConfigFromEnv_envExample(t *testing.T) {
 	data, err := os.ReadFile("../../.env.example")
 	if err != nil {
 		t.Fatal(err)
