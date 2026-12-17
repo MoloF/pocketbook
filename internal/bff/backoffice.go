@@ -135,8 +135,12 @@ func (a *api) searchPlayer(w http.ResponseWriter, r *http.Request, who identity)
 
 // getBrand is GET /admin/brand (DEC-100166, DEC-100175): the settings of the
 // brand of the member of staff; a brand without settings gets those of the
-// configuration with version 0.
+// configuration with version 0. Root's were read with its brand.
 func (a *api) getBrand(w http.ResponseWriter, r *http.Request, who identity) {
+	if brand, read := readBrand(r.Context()); read {
+		writeProto(w, http.StatusOK, brand)
+		return
+	}
 	response, err := a.wallet.GetBrand(r.Context(), &walletv1.GetBrandRequest{BrandId: who.brandID})
 	if err != nil {
 		writeCallError(r.Context(), w, a.logger, "GetBrand", err)

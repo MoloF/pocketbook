@@ -15,6 +15,7 @@ GET /admin/players
 POST /admin/players/search
 GET /admin/brand
 PUT /admin/brand
+GET /admin/brands
 GET /brands/by-domain/{domain}
 POST /signup
 POST /signin

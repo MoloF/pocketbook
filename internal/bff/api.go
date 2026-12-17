@@ -184,6 +184,7 @@ func (a *api) routeTable() []route {
 		route{Method: http.MethodPost, Path: "/admin/players/search", Kind: kindToken, Operation: opReadPlayers, noStore: true, handle: a.searchPlayer},
 		route{Method: http.MethodGet, Path: "/admin/brand", Kind: kindToken, Operation: opReadBrand, noStore: true, handle: a.getBrand},
 		route{Method: http.MethodPut, Path: "/admin/brand", Kind: kindToken, Operation: opEditBrand, noStore: true, handle: a.updateBrand},
+		route{Method: http.MethodGet, Path: "/admin/brands", Kind: kindToken, Operation: opListBrands, noStore: true, handle: a.listBrands},
 		route{Method: http.MethodGet, Path: "/brands/by-domain/{domain}", Kind: kindOpen, noStore: true, handle: a.brandByDomain},
 		route{Method: http.MethodPost, Path: "/signup", Kind: kindOpen, noStore: true, handle: a.signUp},
 		route{Method: http.MethodPost, Path: "/signin", Kind: kindOpen, noStore: true, handle: a.signIn},
@@ -277,11 +278,13 @@ const answerMargin = 500 * time.Millisecond
 // guard runs the checks of a route with a token, in the order of MEC-BFF:
 // a request without a valid token gets 401; one whose token came from the
 // cookie, other than GET and HEAD, and not from a page of the site, 403
-// CSRF; one whose caller may not do the operation 403; one above the limit
-// of its player 429. Only then does the handler run. A request has
-// WriteTimeout - answerMargin to be served in, under the watchdog, and its
-// body is bounded by MaxBodyBytes.
+// CSRF; one whose caller may not do the operation, or that names a brand
+// and is not root, 403; one above the limit of its player 429. Root then
+// gets the brand its request names. Only then does the handler run. A
+// request has WriteTimeout - answerMargin to be served in, under the
+// watchdog, and its body is bounded by MaxBodyBytes.
 func (a *api) guard(rt route) http.Handler {
+	inNamedBrand := rights[rt.Operation].inNamedBrand()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		end := a.watchdog.Begin(watchdogRequest, a.cfg.WriteTimeout)
 		defer end()
@@ -308,8 +311,18 @@ func (a *api) guard(rt route) http.Handler {
 			writeProblem(w, http.StatusForbidden, codeForbidden, "the token does not allow this operation")
 			return
 		}
+		// Any other token acts in its own brand: a brand it names would be
+		// ignored, so the request is refused instead.
+		if inNamedBrand && !isRoot(who) && r.URL.Query().Has(brandParam) {
+			writeProblem(w, http.StatusForbidden, codeForbidden, "only root names a brand")
+			return
+		}
 		if !a.limiter.allow(ctx, who.playerID) {
 			writeProblem(w, http.StatusTooManyRequests, codeRateLimited, "too many requests this second, slow down")
+			return
+		}
+		if inNamedBrand && isRoot(who) {
+			a.serveRoot(w, r, rt, who)
 			return
 		}
 		rt.handle(w, r, who)

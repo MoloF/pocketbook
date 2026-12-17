@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -16,7 +17,8 @@ type identity struct {
 	// which is the player_id of the domain services.
 	playerID string
 	// brandID is the id of the one organization of the user, its brand;
-	// empty when the token names none or more than one.
+	// empty when the token names none or more than one. Root has none in
+	// its token: guard sets the brand its request names.
 	brandID string
 	roles   []role
 	// expires is the end of the token: the end of the session a ticket of
@@ -85,7 +87,23 @@ func (a *authenticator) authenticate(ctx context.Context, raw string) (identity,
 			who.roles = append(who.roles, r)
 		}
 	}
+	// Root acts in the brand its request names. A token with a brand of its
+	// own, or with another role, would mix the two, so it loses root: a
+	// player never reads bets across brands.
+	if isRoot(who) && (len(who.roles) > 1 || hasOrganization(c.Organization)) {
+		who.roles = slices.DeleteFunc(who.roles, func(r role) bool { return r == roleRoot })
+	}
 	return who, nil
+}
+
+// hasOrganization reports whether the claim names any organization. A claim
+// of a shape BFF does not know counts as one.
+func hasOrganization(claim json.RawMessage) bool {
+	if len(claim) == 0 {
+		return false
+	}
+	var organizations map[string]json.RawMessage
+	return json.Unmarshal(claim, &organizations) != nil || len(organizations) > 0
 }
 
 // brandOf returns the id of the organization when the claim names exactly

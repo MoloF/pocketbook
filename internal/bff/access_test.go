@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -102,12 +103,16 @@ func TestRefusalsOfAccessDiffer(t *testing.T) {
 }
 
 // The brand of a request is the brand of its token, never a value the
-// client sends: a player of brand-b cannot name brand-a.
+// client sends: a player of brand-b that names brand-a is refused, and a
+// player it names is not read.
 func TestTheBrandIsTheOneOfTheToken(t *testing.T) {
 	b := newBFF(t, options{})
 	ofBrandB := player(b.now)
 	ofBrandB.brands = map[string]string{"brand-b": brandB}
-	status, body := b.do(t, request{method: http.MethodGet, path: "/bets?brand_id=" + brandA + "&player_id=" + uuid.Must(uuid.NewV7()).String(), token: ofBrandB.sign(t)})
+	if status, body := b.do(t, request{method: http.MethodGet, path: "/bets?brand_id=" + brandA, token: ofBrandB.sign(t)}); status != http.StatusForbidden {
+		t.Fatalf("a player that names a brand: status %d, want 403; body %s", status, body)
+	}
+	status, body := b.do(t, request{method: http.MethodGet, path: "/bets?player_id=" + uuid.Must(uuid.NewV7()).String(), token: ofBrandB.sign(t)})
 	if status != http.StatusOK {
 		t.Fatalf("status %d, want 200; body %s", status, body)
 	}
@@ -204,53 +209,63 @@ func TestTheChecksOfAnOpenRouteRunInTheirOrder(t *testing.T) {
 // of stage 11:
 // every route with a token, every role, allowed or 403. Every staff role
 // reads the bets of its brand (DEC-100173), and every valid token reads
-// its session.
+// its session. Root does what the staff does, in the brand its request
+// names, and lists the brands; it does nothing a player does.
 func TestEveryRoleGetsTheRightsOfItsRow(t *testing.T) {
 	b := newBFF(t, options{})
 	eventID := uuid.Must(uuid.NewV7()).String()
+	staff := []string{"support", "finance", "admin", "root"}
+	everyone := append([]string{"player"}, staff...)
 	routes := []struct {
 		req     request
 		allowed []string
+		// inBrand: root names its brand on the route.
+		inBrand bool
 	}{
-		{req: request{method: http.MethodGet, path: "/catalog/events"}, allowed: []string{"player", "support", "finance", "admin"}},
-		{req: request{method: http.MethodGet, path: "/catalog/events/" + eventID}, allowed: []string{"player", "support", "finance", "admin"}},
-		{req: request{method: http.MethodGet, path: "/catalog/selections?ids=" + eventID}, allowed: []string{"player", "support", "finance", "admin"}},
+		{req: request{method: http.MethodGet, path: "/catalog/events"}, allowed: everyone},
+		{req: request{method: http.MethodGet, path: "/catalog/events/" + eventID}, allowed: everyone},
+		{req: request{method: http.MethodGet, path: "/catalog/selections?ids=" + eventID}, allowed: everyone},
 		{req: request{method: http.MethodPost, path: "/bets", body: betBody}, allowed: []string{"player"}},
-		{req: request{method: http.MethodGet, path: "/bets"}, allowed: []string{"player", "support", "finance", "admin"}},
-		{req: request{method: http.MethodGet, path: "/bets/" + uuid.Must(uuid.NewV7()).String()}, allowed: []string{"player", "support", "finance", "admin"}},
+		{req: request{method: http.MethodGet, path: "/bets"}, allowed: everyone, inBrand: true},
+		{req: request{method: http.MethodGet, path: "/bets/" + uuid.Must(uuid.NewV7()).String()}, allowed: everyone, inBrand: true},
 		{req: request{method: http.MethodGet, path: "/balance"}, allowed: []string{"player"}},
 		{req: request{method: http.MethodPost, path: "/deposits", body: `{"amount":"300","currency":"USD"}`}, allowed: []string{"player"}},
 		{req: request{method: http.MethodPost, path: "/realtime/ticket"}, allowed: []string{"player"}},
-		{req: request{method: http.MethodPost, path: "/admin/bets/" + uuid.Must(uuid.NewV7()).String() + "/void"}, allowed: []string{"finance", "admin"}},
+		{req: request{method: http.MethodPost, path: "/admin/bets/" + uuid.Must(uuid.NewV7()).String() + "/void"}, allowed: []string{"finance", "admin", "root"}, inBrand: true},
 		// RM-0010: a player and its own profile; staff, support included,
 		// gets 403 on every route of /me.
 		{req: request{method: http.MethodGet, path: "/me"}, allowed: []string{"player"}},
 		{req: request{method: http.MethodDelete, path: "/me"}, allowed: []string{"player"}},
 		{req: request{method: http.MethodPut, path: "/me/limits", body: `{"daily_stake":"150"}`}, allowed: []string{"player"}},
 		{req: request{method: http.MethodPost, path: "/me/kyc", body: `{"document_number":"A1"}`}, allowed: []string{"player"}},
-		{req: request{method: http.MethodGet, path: "/session"}, allowed: []string{"player", "support", "finance", "admin"}},
+		{req: request{method: http.MethodGet, path: "/session"}, allowed: everyone},
 		// Stage 11, the back-office (DEC-100173): the staff reads, finance
 		// and admin settle by hand, admin alone edits the brand; a player
 		// reads the entries of its own bets.
-		{req: request{method: http.MethodPost, path: "/admin/bets/" + uuid.Must(uuid.NewV7()).String() + "/settle", body: `{"outcome":"win"}`}, allowed: []string{"finance", "admin"}},
-		{req: request{method: http.MethodGet, path: "/entries?bet_id=" + uuid.Must(uuid.NewV7()).String()}, allowed: []string{"player", "support", "finance", "admin"}},
-		{req: request{method: http.MethodGet, path: "/admin/players"}, allowed: []string{"support", "finance", "admin"}},
-		{req: request{method: http.MethodPost, path: "/admin/players/search", body: `{"email":"a@example.test"}`}, allowed: []string{"support", "finance", "admin"}},
-		{req: request{method: http.MethodGet, path: "/admin/brand"}, allowed: []string{"support", "finance", "admin"}},
-		{req: request{method: http.MethodPut, path: "/admin/brand", body: `{"name":"Brand A"}`}, allowed: []string{"admin"}},
+		{req: request{method: http.MethodPost, path: "/admin/bets/" + uuid.Must(uuid.NewV7()).String() + "/settle", body: `{"outcome":"win"}`}, allowed: []string{"finance", "admin", "root"}, inBrand: true},
+		{req: request{method: http.MethodGet, path: "/entries?bet_id=" + uuid.Must(uuid.NewV7()).String()}, allowed: everyone, inBrand: true},
+		{req: request{method: http.MethodGet, path: "/admin/players"}, allowed: staff, inBrand: true},
+		{req: request{method: http.MethodPost, path: "/admin/players/search", body: `{"email":"a@example.test"}`}, allowed: staff, inBrand: true},
+		{req: request{method: http.MethodGet, path: "/admin/brand"}, allowed: staff, inBrand: true},
+		{req: request{method: http.MethodPut, path: "/admin/brand", body: `{"name":"Brand A"}`}, allowed: []string{"admin", "root"}, inBrand: true},
+		{req: request{method: http.MethodGet, path: "/admin/brands"}, allowed: []string{"root"}},
 	}
 	b.wallet.answer("PlaceBet", &walletv1.PlaceBetResponse{Result: &walletv1.PlaceBetResponse_Accepted{Accepted: &walletv1.PlaceBetAccepted{}}}, nil)
+	b.wallet.answer("GetBrand", &walletv1.GetBrandResponse{Brand: &walletv1.Brand{BrandId: brandB, Version: 1}}, nil)
 	for _, route := range routes {
-		for _, role := range []string{"player", "support", "finance", "admin"} {
+		for _, role := range everyone {
 			t.Run(fmt.Sprintf("%s %s as %s", route.req.method, route.req.path, role), func(t *testing.T) {
 				req := route.req
 				req.token = player(b.now).as(role).sign(t)
+				if role == "root" {
+					req.token = root(b.now).sign(t)
+					if route.inBrand {
+						req.path = inBrand(req.path, brandB)
+					}
+				}
 				req.headers = map[string]string{idempotencyKeyHeader: uuid.Must(uuid.NewV7()).String()}
 				got, body := b.do(t, req)
-				mayDo := false
-				for _, allowed := range route.allowed {
-					mayDo = mayDo || allowed == role
-				}
+				mayDo := slices.Contains(route.allowed, role)
 				// The event of the catalog does not exist: 404 is an
 				// answer of a request that was let through.
 				switch {

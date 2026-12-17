@@ -168,6 +168,34 @@ func (s *Server) GetPublicBrand(ctx context.Context, req *walletv1.GetPublicBran
 	return &walletv1.GetPublicBrandResponse{Brand: public}, nil
 }
 
+// ListBrands returns the brands with settings by id, a page at a time: the
+// list root picks a brand from. A brand without settings is left out, as
+// root acts only in a brand that has them.
+func (s *Server) ListBrands(ctx context.Context, req *walletv1.ListBrandsRequest) (*walletv1.ListBrandsResponse, error) {
+	size, err := pageSizeOf(req.GetPageSize())
+	if err != nil {
+		return nil, err
+	}
+	after, valid := readIDToken(req.GetPageToken(), uuid.Nil)
+	if !valid {
+		return nil, invalid("page_token %q is not one ListBrands gave", req.GetPageToken())
+	}
+	// One more than the page: whether there is a next page.
+	rows, err := betdb.New().ListBrands(ctx, s.pool, betdb.ListBrandsParams{AfterID: after, PageSize: size + 1})
+	if err != nil {
+		return nil, s.internal(ctx, "ListBrands", err)
+	}
+	response := &walletv1.ListBrandsResponse{}
+	if len(rows) > int(size) {
+		rows = rows[:size]
+		response.NextPageToken = idToken(rows[len(rows)-1].ID)
+	}
+	for _, row := range rows {
+		response.Brands = append(response.Brands, &walletv1.BrandSummary{BrandId: row.ID.String(), Name: row.Name, Domain: row.Domain})
+	}
+	return response, nil
+}
+
 // configuredBrand is the brand of the configuration: every currency the
 // service takes, enabled, with the bounds of the configuration and the 18
 // decimals of the ledger, the first one the default; nothing to show on a

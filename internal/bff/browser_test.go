@@ -595,6 +595,8 @@ func TestTheCallbackOfTheStaffLetsOnlyTheStaffIn(t *testing.T) {
 		{name: "support", who: player(b.now).as("support"), want: http.StatusFound},
 		{name: "finance", who: player(b.now).as("finance"), want: http.StatusFound},
 		{name: "admin", who: player(b.now).as("admin"), want: http.StatusFound},
+		{name: "root", who: root(b.now), want: http.StatusFound},
+		{name: "root of a brand", who: root(b.now).in(map[string]string{"brand-a": brandA}), want: http.StatusForbidden},
 		{name: "a player", who: player(b.now), want: http.StatusForbidden},
 		{name: "no role", who: player(b.now).as(), want: http.StatusForbidden},
 	} {

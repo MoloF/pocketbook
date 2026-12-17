@@ -301,6 +301,10 @@ func (w *restWallet) ListEntries(context.Context, *walletv1.ListEntriesRequest, 
 	return nil, status.Error(codes.Unimplemented, "the scenario reads the ledger in the database")
 }
 
+func (w *restWallet) ListBrands(context.Context, *walletv1.ListBrandsRequest, ...grpc.CallOption) (*walletv1.ListBrandsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "the scenario acts in the brand of its run")
+}
+
 // answerOf sends a request without a body and reads its answer of 200.
 func answerOf[T proto.Message](w *restWallet, ctx context.Context, method, path, user string, into T) (T, error) {
 	var zero T

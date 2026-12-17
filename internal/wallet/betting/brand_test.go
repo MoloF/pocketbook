@@ -1,6 +1,9 @@
 package betting
 
 import (
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -344,4 +347,79 @@ func TestSettingsAtTheEdgesOfTheRulesAreTaken(t *testing.T) {
 	if _, err := f.pool.Exec(f.ctx, `UPDATE wallet.brand_currencies SET stake_min = stake_max WHERE brand_id = $1 AND currency = 'EUR'`, f.brand); err != nil {
 		t.Errorf("the table refused the least stake equal to the most: %v", err)
 	}
+}
+
+// ListBrands lists the brands with settings by id, a page at a time: none
+// before any brand has them, and never a brand GetBrand only read.
+func TestListBrands(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.client.GetBrand(f.ctx, &walletv1.GetBrandRequest{BrandId: f.brand.String()}); err != nil {
+		t.Fatal(err)
+	}
+	if brands, pages := f.listBrands(0); len(brands) != 0 || !slices.Equal(pages, []int{0}) {
+		t.Fatalf("an empty table lists %v in pages %v, want one empty page", brands, pages)
+	}
+
+	var want []*walletv1.BrandSummary
+	for i := range 5 {
+		summary := &walletv1.BrandSummary{BrandId: uuid.Must(uuid.NewV7()).String(), Name: fmt.Sprintf("Brand %d", i), Domain: fmt.Sprintf("brand-%d.localhost", i)}
+		settings := brandSettings()
+		settings.Name, settings.Domain = summary.GetName(), summary.GetDomain()
+		if _, err := f.client.UpdateBrand(f.ctx, &walletv1.UpdateBrandRequest{BrandId: summary.GetBrandId(), Brand: settings}); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, summary)
+	}
+	slices.SortFunc(want, func(a, b *walletv1.BrandSummary) int { return strings.Compare(a.GetBrandId(), b.GetBrandId()) })
+
+	for _, tt := range []struct {
+		name  string
+		size  int32
+		pages []int
+	}{
+		{name: "the default size", size: 0, pages: []int{5}},
+		{name: "pages of two", size: 2, pages: []int{2, 2, 1}},
+		{name: "a page of all", size: 5, pages: []int{5}},
+		{name: "above the most", size: 1000, pages: []int{5}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			brands, pages := f.listBrands(tt.size)
+			if !slices.EqualFunc(brands, want, func(a, b *walletv1.BrandSummary) bool { return proto.Equal(a, b) }) || !slices.Equal(pages, tt.pages) {
+				t.Errorf("listed %v in pages %v, want %v in pages %v", brands, pages, want, tt.pages)
+			}
+		})
+	}
+
+	for _, tt := range []struct {
+		name string
+		req  *walletv1.ListBrandsRequest
+	}{
+		{name: "a negative size", req: &walletv1.ListBrandsRequest{PageSize: -1}},
+		{name: "a token it never gave", req: &walletv1.ListBrandsRequest{PageToken: "nonsense"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := f.client.ListBrands(f.ctx, tt.req); status.Code(err) != codes.InvalidArgument {
+				t.Errorf("got %v, want INVALID_ARGUMENT", err)
+			}
+		})
+	}
+}
+
+// listBrands reads ListBrands page by page, and returns the brands and the
+// length of each page.
+func (f *fixture) listBrands(size int32) (brands []*walletv1.BrandSummary, pages []int) {
+	f.t.Helper()
+	token := ""
+	for len(pages) < 10 {
+		response, err := f.client.ListBrands(f.ctx, &walletv1.ListBrandsRequest{PageSize: size, PageToken: token})
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		brands = append(brands, response.GetBrands()...)
+		pages = append(pages, len(response.GetBrands()))
+		if token = response.GetNextPageToken(); token == "" {
+			break
+		}
+	}
+	return brands, pages
 }
