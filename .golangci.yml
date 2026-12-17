@@ -213,6 +213,8 @@ linters:
             - "**/internal/player/profile/**"
             - "**/internal/realtime/line/**"
             - "**/internal/realtime/personal/**"
+            - "**/internal/line/line/**"
+            - "**/internal/feedsim/scenario/**"
           deny:
             - pkg: github.com/jackc/pgx
               desc: a domain package reaches no database; the store does
@@ -227,12 +229,15 @@ linters:
 
         #     A transport package reaches the database only through the
         #     scenarios of app/: neither the driver nor a store's queries.
+        #     line-service keeps its catalog in Redis instead, and the
+        #     service syncs it from the line: its transport never writes it.
         transport-no-database:
           files:
             - "**/internal/wallet/grpcapi/**"
             - "**/internal/wallet/events/**"
             - "**/internal/settlement/events/**"
             - "**/internal/player/grpcapi/**"
+            - "**/internal/line/events/**"
           deny:
             - pkg: github.com/jackc/pgx
               desc: the transport reaches the database through the scenarios of app/
@@ -244,6 +249,8 @@ linters:
               desc: the transport reaches the database through the scenarios of app/
             - pkg: github.com/MoloF/pocketbook/internal/player/store
               desc: the transport reaches the database through the scenarios of app/
+            - pkg: github.com/MoloF/pocketbook/internal/line/catalog
+              desc: the transport never writes the catalog; the service syncs it from the line
 
         # 4. The BFF has no Kafka client, neither the library nor the
         #    project's wrapper around it.
