@@ -31,6 +31,7 @@ import (
 	playerv1 "github.com/MoloF/pocketbook/gen/pocketbook/player/v1"
 	"github.com/MoloF/pocketbook/internal/bff"
 	"github.com/MoloF/pocketbook/internal/player"
+	walletapp "github.com/MoloF/pocketbook/internal/wallet/app"
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/obs"
@@ -168,6 +169,7 @@ func startProjection(t *testing.T, pool *pgxpool.Pool, logger *slog.Logger) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	players := walletapp.NewPlayers(pool)
 	cfg := kafkax.DefaultConsumerConfig()
 	cfg.Brokers, cfg.Group, cfg.Topics = theStand.KafkaBrokers(t), "wallet-player-"+uuid.Must(uuid.NewV7()).String(), []string{"player.events"}
 	consumer, err := kafkax.NewConsumer(cfg, logger, watchdog)
@@ -175,7 +177,7 @@ func startProjection(t *testing.T, pool *pgxpool.Pool, logger *slog.Logger) {
 		t.Fatal(err)
 	}
 	err = kafkax.Handle(consumer, func(ctx context.Context, event *playerv1.PlayerUpdated) error {
-		_, err := betting.ApplyPlayer(ctx, pool, event)
+		_, err := players.Apply(ctx, event)
 		if errors.Is(err, betting.ErrInvalidPlayer) {
 			return kafkax.Permanent(err)
 		}

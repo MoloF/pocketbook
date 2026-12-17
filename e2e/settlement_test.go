@@ -29,7 +29,7 @@ import (
 	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
 	settlementv1 "github.com/MoloF/pocketbook/gen/pocketbook/settlement/v1"
 	"github.com/MoloF/pocketbook/internal/settlement"
-	"github.com/MoloF/pocketbook/internal/wallet/betting"
+	walletapp "github.com/MoloF/pocketbook/internal/wallet/app"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/obs"
 )
@@ -110,7 +110,7 @@ func startSettlement(t *testing.T, dsn string) *exec.Cmd {
 // the pool of the test until the test ends.
 func startSettler(t *testing.T, pool *pgxpool.Pool, logger *slog.Logger) {
 	t.Helper()
-	settler, err := betting.NewSettler(betting.DefaultTopics(), pool, logger)
+	settler, err := walletapp.NewSettler(walletapp.DefaultTopics(), pool, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,14 +119,14 @@ func startSettler(t *testing.T, pool *pgxpool.Pool, logger *slog.Logger) {
 		t.Fatal(err)
 	}
 	cfg := kafkax.DefaultConsumerConfig()
-	cfg.Brokers, cfg.Group, cfg.Topics = theStand.KafkaBrokers(t), betting.InboxSettlements, []string{"settlement.events"}
+	cfg.Brokers, cfg.Group, cfg.Topics = theStand.KafkaBrokers(t), walletapp.InboxSettlements, []string{"settlement.events"}
 	consumer, err := kafkax.NewConsumer(cfg, logger, watchdog)
 	if err != nil {
 		t.Fatal(err)
 	}
 	err = kafkax.Handle(consumer, func(ctx context.Context, event *settlementv1.BetSettled) error {
 		err := settler.Apply(ctx, event)
-		if errors.Is(err, betting.ErrInvalidSettlement) {
+		if errors.Is(err, walletapp.ErrInvalidSettlement) {
 			return kafkax.Permanent(err)
 		}
 		return err

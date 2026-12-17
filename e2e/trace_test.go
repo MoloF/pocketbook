@@ -33,6 +33,7 @@ import (
 	"github.com/MoloF/pocketbook/internal/bff"
 	walletapp "github.com/MoloF/pocketbook/internal/wallet/app"
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
+	"github.com/MoloF/pocketbook/internal/wallet/grpcapi"
 	"github.com/MoloF/pocketbook/pkg/idem"
 	"github.com/MoloF/pocketbook/pkg/money"
 	"github.com/MoloF/pocketbook/pkg/obs"
@@ -202,7 +203,7 @@ func startWallet(ctx context.Context, t *testing.T, provider trace.TracerProvide
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = betting.ApplyPlayer(ctx, pool, &playerv1.PlayerUpdated{
+	_, err = walletapp.NewPlayers(pool).Apply(ctx, &playerv1.PlayerUpdated{
 		Envelope: &commonv1.Envelope{EventId: uuid.Must(uuid.NewV7()).String(), EntityVersion: 1, BrandId: brand.String(), OccurredAt: timestamppb.Now()},
 		PlayerId: player.String(),
 		Status:   playerv1.PlayerStatus_PLAYER_STATUS_ACTIVE,
@@ -220,18 +221,20 @@ func startWallet(ctx context.Context, t *testing.T, provider trace.TracerProvide
 	if err != nil {
 		t.Fatal(err)
 	}
-	api, err := betting.NewServer(betting.Config{
+	cfg := walletapp.Config{
 		Currencies: []string{"USD", "EUR"}, StakeMin: stakeMin, StakeMax: stakeMax,
-		Keys: idem.DefaultConfig(), Topics: betting.DefaultTopics(),
-	}, pool, line, logger)
+		Keys: idem.DefaultConfig(), Topics: walletapp.DefaultTopics(),
+	}
+	wallet, err := walletapp.NewWallet(cfg, pool, line)
 	if err != nil {
 		t.Fatal(err)
 	}
+	api := grpcapi.NewServer(wallet, logger)
 	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, err := walletapp.NewGRPCServer(listener, api, logger, provider.Tracer("wallet"), 5*time.Second, 64)
+	server, err := grpcapi.NewGRPCServer(listener, api, logger, provider.Tracer("wallet"), 5*time.Second, 64)
 	if err != nil {
 		t.Fatal(err)
 	}

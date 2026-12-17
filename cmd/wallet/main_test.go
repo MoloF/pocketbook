@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MoloF/pocketbook/internal/wallet/app"
+	"github.com/MoloF/pocketbook/internal/wallet"
 	"github.com/MoloF/pocketbook/pkg/svc"
 )
 
@@ -33,7 +33,7 @@ func withDSNs(variables ...string) []string {
 // defaultConfig is what the service runs with when the connection strings
 // are the only variables set: the values of .env.example. The connection
 // strings have no default.
-var defaultConfig = app.Config{
+var defaultConfig = wallet.Config{
 	HTTPAddr:                       "127.0.0.1:8081",
 	GRPCAddr:                       "127.0.0.1:9081",
 	TracesEndpoint:                 "http://localhost:4318/v1/traces",
@@ -62,7 +62,7 @@ func TestConfigFromEnv(t *testing.T) {
 		name string
 		// environ is the whole environment the configuration is read from.
 		environ []string
-		want    app.Config
+		want    wallet.Config
 		wantErr bool
 		// wantInErr are the parts the text of the error has to contain.
 		wantInErr []string
@@ -120,7 +120,7 @@ func TestConfigFromEnv(t *testing.T) {
 				"WALLET_GRPC_DEFAULT_TIMEOUT=2s",
 				"WALLET_GRPC_MAX_CONCURRENT_STREAMS=8",
 			},
-			want: app.Config{
+			want: wallet.Config{
 				HTTPAddr:                       ":9000",
 				GRPCAddr:                       ":9001",
 				TracesEndpoint:                 "http://collector:4318/v1/traces",
@@ -156,7 +156,7 @@ func TestConfigFromEnv(t *testing.T) {
 				"WALLET_WORKER_POSTGRES_DSN=postgres://wallet:pa$$=word@$HOST/wallet_worker?sslmode=disable",
 				"WALLET_SETTLEMENT_POSTGRES_DSN=" + settlementDSNOfTheTest,
 			},
-			want: func() app.Config {
+			want: func() wallet.Config {
 				cfg := defaultConfig
 				cfg.HTTPAddr = "$HOST:9000"
 				cfg.TracesEndpoint = "http://${HOST}:4318/v1/traces?tenant=a=b"
@@ -239,7 +239,7 @@ func TestConfigFromEnv(t *testing.T) {
 			wantInErr: []string{"WALLET_IDEMPOTENCY_WAIT", "at least 1ms"},
 		},
 		{
-			// The library reports the field of app.Config, not the variable,
+			// The library reports the field of wallet.Config, not the variable,
 			// next to the value it could not read.
 			name:      "timeout that is not a duration",
 			environ:   withDSNs("WALLET_SHUTDOWN_TIMEOUT=ten seconds"),
@@ -309,7 +309,7 @@ func TestConfigFromEnv(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := svc.ConfigFromEnv[app.Config](tt.environ)
+			got, err := svc.ConfigFromEnv[wallet.Config](tt.environ)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("ConfigFromEnv error = %v, want an error: %v", err, tt.wantErr)
 			}
@@ -334,7 +334,7 @@ func TestConfigFromEnv(t *testing.T) {
 // nowhere else. An empty list is the case to guard: the library behind
 // ConfigFromEnv reads the environment of the process when it is given no
 // environment of its own.
-func TestConfigFromEnvReadsOnlyItsArgument(t *testing.T) {
+func TestConfigFromEnv_onlyItsArgument(t *testing.T) {
 	// Valid values that are not the defaults: read by mistake, they would
 	// show in the result instead of failing it.
 	t.Setenv("WALLET_HTTP_ADDR", "127.0.0.1:9999")
@@ -362,14 +362,14 @@ func TestConfigFromEnvReadsOnlyItsArgument(t *testing.T) {
 		{name: "empty list", environ: []string{}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got, err := svc.ConfigFromEnv[app.Config](tt.environ); err == nil {
+			if got, err := svc.ConfigFromEnv[wallet.Config](tt.environ); err == nil {
 				t.Errorf("ConfigFromEnv = %+v, want an error: the environment of the process must not be read", got)
 			}
 		})
 	}
 
 	t.Run("list with the connection strings alone", func(t *testing.T) {
-		got, err := svc.ConfigFromEnv[app.Config](theDSNs)
+		got, err := svc.ConfigFromEnv[wallet.Config](theDSNs)
 		if err != nil {
 			t.Fatalf("ConfigFromEnv: %v", err)
 		}
