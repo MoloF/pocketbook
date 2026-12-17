@@ -70,11 +70,11 @@ answer. What works:
 - the service checks the invariants of the ledger in the background and publishes what
   it finds as metrics, next to `/healthz`, `/metrics`, a trace for every HTTP request and
   JSON logs that carry the trace identifiers; a watchdog reports a loop that hangs;
-- the line, `internal/feedsim` and `internal/line`: a feed simulator whose scenario is a
-  function of its seed, and line-service, which applies an update only over an older
-  version of the feed, puts the margin on the odds, decides the status of a market itself,
-  forgets a closed market with tombstones, reads the line back from `line.odds` at every
-  start and keeps the catalog in Redis (see [Line](#line));
+- the line, `internal/feedsim/scenario` and `internal/line/{line,app,catalog,events}`: a
+  feed simulator whose scenario is a function of its seed, and line-service, which applies
+  an update only over an older version of the feed, puts the margin on the odds, decides
+  the status of a market itself, forgets a closed market with tombstones, reads the line
+  back from `line.odds` at every start and keeps the catalog in Redis (see [Line](#line));
 - the contracts the services talk through, in `proto/`: the gRPC API of
   `wallet-service` and `player-service` and the nine Kafka events, with the Go code
   generated from them and a check that rejects a breaking change;
@@ -550,9 +550,9 @@ therefore needs port 8081 free.
 ### line-service and feed-simulator
 
 The two programs read their configuration the same way as `wallet-service`: `Config` in
-`internal/line/config.go` and in `internal/feedsim`, filled from the environment by the
-tags, with the defaults of `.env.example` and a `Validate()` that names the variable of a
-broken rule. Neither reads `.env` itself:
+`internal/line/service.go` and in `internal/feedsim/service.go`, filled from the
+environment by the tags, with the defaults of `.env.example` and a `Validate()` that names
+the variable of a broken rule. Neither reads `.env` itself:
 
 ```bash
 (set -a; . ./.env; go run ./cmd/line)            # needs LINE_REDIS_PASSWORD
@@ -569,7 +569,7 @@ broken rule. Neither reads `.env` itself:
 | `LINE_REMOVE_AFTER` | `30s` | How long a market with its result stays in the line before its tombstones; more than 6 s, the commit interval and the commit timeout of the consumer of the feed. |
 | `LINE_FORGET_AFTER` | `10m` | How long the feed may be silent about a match before it is forgotten with its tombstones; longer than the two above, and than `FEED_SILENCE`, which a test of `cmd/line` checks in `.env.example`. |
 | `LINE_CATALOG_SYNC_INTERVAL` | `1s` | How often the changes of the line are written to the catalog. |
-| `LINE_NAMES_TTL` | `6h` | How long the names of a match and of its selections stay in Redis for the history of bets; at least 1 s. Thirty days in the code; six hours on the stand, whose Redis has 64 MiB (DEC-100174): a test of `internal/line` measures what a match costs and checks that the feed of `.env.example` named for this long fits half of it. |
+| `LINE_NAMES_TTL` | `6h` | How long the names of a match and of its selections stay in Redis for the history of bets; at least 1 s. Thirty days in the code; six hours on the stand, whose Redis has 64 MiB (DEC-100174): a test of `internal/line/catalog` measures what a match costs and checks that the feed of `.env.example` named for this long fits half of it. |
 | `LINE_REDIS_ADDR`, `LINE_REDIS_USER`, `LINE_REDIS_TIMEOUT` | `localhost:6379`, `line`, `2s` | The Redis of the stand, the ACL user of the service, the time a connection, read or write has. |
 | `LINE_REDIS_PASSWORD` | `line` | **Required, no default in the code.** Password of the user `line`; the stand gives it to Redis too. |
 | `LINE_REDIS_POOL_SIZE` | `4` | Most connections the service opens to Redis: its share of `maxclients`. |
@@ -1096,12 +1096,12 @@ line; `match_result` and three-way handicaps for markets of three selections). A
 described when it comes into the feed, at its kick-off a quarter of its life later, at
 the start of every later period, at every goal, and as `FINISHED` with its results, after
 which a tombstone takes it out of the compacted topic; the minute is the one of the last
-change. The sports, leagues and teams come from `internal/feedsim/names.json`, every
-name made up, and the story of a match, its names and goals, is drawn from a second
-stream of the same seed, so the odds and the results of a seed are what they were before
-the descriptions. The start is the time of the kick-off step at the rate, which the
-clock gives like `occurred_at`. The silent window of a match silences its odds, not its
-descriptions.
+change. The sports, leagues and teams come from
+`internal/feedsim/scenario/names.json`, every name made up, and the story of a match, its
+names and goals, is drawn from a second stream of the same seed, so the odds and the
+results of a seed are what they were before the descriptions. The start is the time of
+the kick-off step at the rate, which the clock gives like `occurred_at`. The silent window
+of a match silences its odds, not its descriptions.
 
 **line-service** (`cmd/line`, `internal/line`) reads `feed.odds`, `feed.results` and
 `feed.events` with the consumer group `line` and decides the status of a market itself
@@ -2372,9 +2372,9 @@ Redis anew. `redis_used_memory_growth_mib` replaces the peak: the highest `used_
 of a sample minus the one at the start of the chain, 0.5 MiB in the smoke and 1.5 MiB in
 the soak, because the names of earlier runs live six hours on top of the 1.5 MiB of an
 empty server and would fail repeated runs; whether the names of the stand fit its Redis
-is the test of `internal/line`. `line_names_keys_end` is the keys a run leaves in Redis
-beside the catalog once its line is empty, beyond one for every selection and every match
-of the run: 30 in the smoke, 40 in the soak, where two keys a selection would leave
+is a test of `internal/line/catalog`. `line_names_keys_end` is the keys a run leaves in
+Redis beside the catalog once its line is empty, beyond one for every selection and every
+match of the run: 30 in the smoke, 40 in the soak, where two keys a selection would leave
 hundreds. `INFO keyspace` counts an expired counter of BFF until the server reclaims
 it, so the number moves by about a dozen either way and may be below zero. And
 `line_names_missing`, 0 in both, is the selections and matches of the run whose names
@@ -2999,8 +2999,13 @@ judges such a file by its modification time and a checkout makes it new.
 | `internal/settlement/events/` | The transport: the consumers of `feed.results` and `bet.events`. |
 | `cmd/dlq/` | `bin/dlq`: the list of a dead-letter topic and the replay of its messages. |
 | `internal/wallet/migrations/`, `internal/wallet/sqlc.yaml` | The migrations of the service, and how sqlc turns its queries into Go code. |
-| `cmd/line/`, `internal/line/` | The `line` service: the line in memory and its rules, the reading back of `line.odds`, the consumer of the feed, the pass that suspends and forgets, the catalog in Redis. |
-| `cmd/feed-simulator/`, `internal/feedsim/` | The feed simulator: the scenario of a seed and the publisher at its rate. |
+| `cmd/line/`, `internal/line/` | The `line` service: its configuration, `/healthz` and `/metrics`, the producer, the consumer of the feed and the client of Redis, wired and run. |
+| `internal/line/line/` | The domain of the line: the line in memory and its rules, the margin, the statuses, the pass that suspends and forgets, the descriptions, the offers and names the catalog writes, and the messages that can never be applied. |
+| `internal/line/app/` | The scenarios: an update, a result and a pass decided by the line, written to `line.odds` as `LineUpdated` and kept once Kafka has them; a description kept beside the line. |
+| `internal/line/catalog/` | The catalog in Redis: the offers, the index and the names of the history written in one `MULTI`. |
+| `internal/line/events/` | The transport: the consumer of the feed and the reading back of `line.odds` and `feed.events`. |
+| `cmd/feed-simulator/`, `internal/feedsim/` | The feed simulator: its configuration, the publisher at its rate, wired and run. |
+| `internal/feedsim/scenario/` | The domain of the feed: the scenario of a seed, the stories and names of its matches, and its numbers read as integers. |
 | `cmd/bff/`, `internal/bff/` | BFF: the REST API, the tokens and the rights of the roles, the limit of requests, the catalog, the calls of the wallet and the tickets. |
 | `cmd/realtime/`, `internal/realtime/` | realtime-service: its configuration, the parts wired and run, and the stop in shares of its timeout. |
 | `internal/realtime/line/`, `internal/realtime/personal/` | The domain: the copy of the line with its topics, snapshots and deltas; the personal events and whom each is for. |
