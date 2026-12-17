@@ -14,12 +14,12 @@ import (
 	"go.uber.org/goleak"
 )
 
-// The Collector is never on the path of a request: one that is down, or that
-// accepts an export and never answers, costs the spans it does not get and
-// nothing else. More requests are served here than the span queue holds, so
-// the queue overflows on the way. A request that waited for an export, or for
-// room in the queue, would wait for the exporter's 10 s.
-func TestRequestsDoNotWaitForTheCollector(t *testing.T) {
+// The Collector is never on a request's path: one that is down, or accepts
+// an export and never answers, costs the spans it misses and nothing else.
+// More requests are served than the span queue holds, so the queue
+// overflows on the way. A request waiting for an export, or for room in the
+// queue, would wait for the exporter's 10 s.
+func TestMiddleware_slowCollector(t *testing.T) {
 	const (
 		// The queue of the batch processor holds 2048 spans.
 		requests = 5000
@@ -51,7 +51,7 @@ func TestRequestsDoNotWaitForTheCollector(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			endpoint := tt.endpoint(t)
-			// Whatever runs from here on belongs to the telemetry or to the
+			// Whatever starts from here on is the telemetry's or the
 			// Collector's side of its connections, and must be gone after
 			// the stop.
 			startedBefore := goleak.IgnoreCurrent()
@@ -96,8 +96,8 @@ func TestRequestsDoNotWaitForTheCollector(t *testing.T) {
 	}
 }
 
-// hungCollector starts a Collector that accepts an export and never answers
-// it, and returns its endpoint.
+// hungCollector starts a Collector that accepts an export and never
+// answers, and returns its endpoint.
 func hungCollector(t *testing.T) string {
 	t.Helper()
 	release := make(chan struct{})

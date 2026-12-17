@@ -12,8 +12,8 @@ import (
 	"testing"
 )
 
-// T-0015 AC-05: a personal value prints as the mask whatever prints it.
-func TestStringPrintsTheMask(t *testing.T) {
+// A personal value prints as the mask whatever prints it.
+func TestString(t *testing.T) {
 	value := String("marker-ac05@example.test")
 	for _, printed := range []string{
 		fmt.Sprint(value),
@@ -43,9 +43,9 @@ func TestStringPrintsTheMask(t *testing.T) {
 	}
 }
 
-// T-0015 AC-05: an attribute named as personal data is masked by its last
-// segment, in any case.
-func TestReplaceAttrMasksSensitiveKeys(t *testing.T) {
+// An attribute named as personal data is masked by its last segment, in any
+// case.
+func TestReplaceAttr(t *testing.T) {
 	tests := []struct {
 		key  string
 		mask bool
@@ -77,9 +77,9 @@ func TestReplaceAttrMasksSensitiveKeys(t *testing.T) {
 	}
 }
 
-// T-0015, round 2: a group named as personal data is masked whole, in a
-// call and under WithGroup; its neighbours are not.
-func TestAGroupNamedAsPersonalDataIsMasked(t *testing.T) {
+// A group named as personal data is masked whole, in a call and under
+// WithGroup; its neighbours are not.
+func TestReplaceAttr_group(t *testing.T) {
 	var lines bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&lines, &slog.HandlerOptions{ReplaceAttr: ReplaceAttr}))
 	logger.Info("x", slog.Group("email", "addr", "marker-group@example.test", "domain", "marker-domain"), "method", "GET")
@@ -92,10 +92,10 @@ func TestAGroupNamedAsPersonalDataIsMasked(t *testing.T) {
 	}
 }
 
-// The processor attributes/pii of the Collector deletes the attributes
-// SensitiveKeys names, and no others: one list in the code and one in the
-// Collector, held equal here. A name added to one only fails this test.
-func TestCollectorDeletesTheSensitiveKeys(t *testing.T) {
+// The Collector's attributes/pii processor deletes exactly the attributes
+// SensitiveKeys names. The two lists are held equal here, so a name added
+// to one only fails this test.
+func TestSensitiveKeys_collector(t *testing.T) {
 	data, err := os.ReadFile("../../deploy/compose/otel-collector.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +119,7 @@ func TestCollectorDeletesTheSensitiveKeys(t *testing.T) {
 	}
 }
 
-// collectorPattern reads the one pattern of the processor attributes/pii.
+// collectorPattern reads the attributes/pii processor's only pattern.
 func collectorPattern(t *testing.T, config string) string {
 	t.Helper()
 	found := regexp.MustCompile(`(?m)^\s+pattern: '([^']+)'$`).FindAllStringSubmatch(config, -1)
@@ -129,7 +129,7 @@ func collectorPattern(t *testing.T, config string) string {
 	return found[0][1]
 }
 
-// collectorKeys reads the names in the alternation of the pattern, sorted.
+// collectorKeys reads the names in the pattern's alternation, sorted.
 func collectorKeys(t *testing.T, config string) []string {
 	t.Helper()
 	pattern := collectorPattern(t, config)

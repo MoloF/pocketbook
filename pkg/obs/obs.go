@@ -1,6 +1,12 @@
-// Package obs is the telemetry of a service: JSON logs that carry the trace of
-// the request, Prometheus metrics on an own registry and OpenTelemetry traces
-// exported to the Collector.
+// Package obs is a service's telemetry: JSON logs that carry the request's
+// trace and mask personal data, Prometheus metrics on the service's own
+// registry, OpenTelemetry traces exported to the Collector, and a watchdog
+// for work that hangs.
+//
+// A slow or absent Collector costs spans, never memory, request time or a
+// slow stop.
+//
+// Shared package (MEC-PACKAGES, MEC-OBSERVABILITY).
 package obs
 
 import (
@@ -17,7 +23,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// Config is what a service tells the telemetry about itself.
+// Config names the service and the Collector to the telemetry.
 type Config struct {
 	// ServiceName is the service.name of every span.
 	ServiceName string
@@ -26,10 +32,10 @@ type Config struct {
 	TracesEndpoint string
 }
 
-// Telemetry is the telemetry of one service process.
+// Telemetry is one service process's logger, metrics and tracer.
 type Telemetry struct {
-	// Logger writes JSON lines to stdout. Its *Context methods add trace_id
-	// and span_id of the span found in the context.
+	// Logger writes JSON lines to stdout. Its *Context methods add the
+	// context span's trace_id and span_id.
 	Logger *slog.Logger
 
 	metrics    *metrics
@@ -37,21 +43,19 @@ type Telemetry struct {
 	propagator propagation.TextMapPropagator
 }
 
-// Setup builds the telemetry of a service and returns it with the function
-// that stops it.
+// Setup builds a service's telemetry and returns it with its stop function.
 //
 // The stop function exports the spans still queued. It returns when its
 // context is done even if the Collector has not answered, so the service
-// stops within the deadline it was given; the export is then given up on. It
-// may still end by itself a moment later, but it writes nothing: no line of
-// the telemetry follows the stop, because the caller writes the last line of
-// the process after it.
+// stops within its deadline and the export is given up on. The export may
+// still end a moment later, but it writes nothing: the caller writes the
+// process's last line after the stop, and no telemetry line may follow it.
 func Setup(ctx context.Context, cfg Config) (*Telemetry, func(context.Context) error, error) {
 	return setup(ctx, cfg, os.Stdout)
 }
 
-// setup is Setup with the log lines going to w: the test of this package
-// reads them to see what is written and when.
+// setup is Setup writing its log lines to w, where the package's tests
+// read them.
 func setup(ctx context.Context, cfg Config, w io.Writer) (*Telemetry, func(context.Context) error, error) {
 	if cfg.ServiceName == "" {
 		return nil, nil, errors.New("obs: service name is empty")
@@ -67,38 +71,33 @@ func setup(ctx context.Context, cfg Config, w io.Writer) (*Telemetry, func(conte
 	// The SDK reports a failed export through this process-wide handler, by
 	// default as plain text on stderr. The service has one log stream, so the
 	// failure becomes a JSON line like any other. A later Setup in the same
-	// process takes the handler over: whichever telemetry was set up last
-	// writes these lines.
+	// process takes the handler over.
 	handler := &errorHandler{logger: logger}
 	otel.SetErrorHandler(handler)
 
 	stop := func(ctx context.Context) error {
 		err := stopTraces(ctx, provider, exporter)
-		// The caller writes its own last line from here on, and when the
-		// service failed that line is the one the log pipeline reads as the
-		// end of the process. The export that was given up on may still end
-		// after this and report that it was cancelled; the handler is closed,
-		// so what it says is dropped. Only the text of that error is lost:
-		// the stop returns the error of its context, and the service reports
-		// the spans as not exported in a line of its own.
+		// From here on the caller writes its last line, which the log
+		// pipeline reads as the process's end when the service failed. An
+		// export given up on may still report its cancellation after this;
+		// the closed handler drops it. Only that error's text is lost: the
+		// stop returns its context's error, and the service logs the
+		// unexported spans itself.
 		handler.close()
 		return err
 	}
 	return newTelemetry(logger, newMetrics(), provider), stop, nil
 }
 
-// errorHandler is what the SDK reports a failed export to. It writes a line
-// of the service's log until the telemetry stops, and nothing afterwards: a
-// line written after the last line of the process would reach the log
-// pipeline past the end of it.
+// errorHandler takes the SDK's failed exports. It writes them to the
+// service log until the telemetry stops, and nothing afterwards: a line
+// after the process's last one would reach the log pipeline past its end.
 type errorHandler struct {
 	logger *slog.Logger
 
-	// The lock serializes the lines and the close: a close returns only once
-	// the line being written is out, and an error reported after it is never
-	// written.
-	mu sync.Mutex
-	// closed: the telemetry has stopped.
+	// mu serializes the lines and the close: close returns only once the
+	// line in progress is out, and an error reported after it is dropped.
+	mu     sync.Mutex
 	closed bool
 }
 
@@ -117,10 +116,9 @@ func (h *errorHandler) close() {
 	h.closed = true
 }
 
-// New returns telemetry that writes its log lines to w and starts its spans
-// with provider, and exports nothing itself: a test that runs a service in
-// its own process reads the lines and the spans of the service this way,
-// and services assembled in one process share one provider and one trace.
+// New returns telemetry that logs to w, starts its spans with provider and
+// exports nothing itself. A test reads a service's lines and spans this
+// way, and services assembled in one process share one provider and trace.
 func New(w io.Writer, provider trace.TracerProvider) *Telemetry {
 	return newTelemetry(newLogger(w), newMetrics(), provider)
 }
@@ -134,9 +132,8 @@ func newTelemetry(logger *slog.Logger, m *metrics, provider trace.TracerProvider
 	}
 }
 
-// Tracer returns the tracer the spans of the service are started with: what
-// a server of another protocol than HTTP, gRPC for one, starts the span of a
-// call with, as Middleware does for a request.
+// Tracer returns the service's tracer, for a non-HTTP server such as gRPC
+// to start a call's span the way Middleware does for a request.
 func (t *Telemetry) Tracer() trace.Tracer {
 	return t.tracer
 }

@@ -22,10 +22,10 @@ func newSigner(t *testing.T, key []byte) *Signer {
 	return s
 }
 
-// RM-0007 AC-03: a ticket is signed and lives 30 seconds. The clock is the
-// test's: the ticket is taken 29.999 s after it was signed and not at 30 s;
-// a changed payload, another key and a cut signature are refused.
-func TestATicketIsSignedAndLivesThirtySeconds(t *testing.T) {
+// A ticket lives 30 seconds on the test's clock: accepted 29.999 s after
+// signing and not at 30 s. A changed payload, another key and a cut
+// signature are refused.
+func TestVerify(t *testing.T) {
 	signer := newSigner(t, testKey)
 	signed := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
 	session := signed.Add(5 * time.Minute)
@@ -78,7 +78,7 @@ func TestATicketIsSignedAndLivesThirtySeconds(t *testing.T) {
 	}
 }
 
-func TestASignerWantsALongKeyAndABrand(t *testing.T) {
+func TestSigner_shortKeyOrNoBrand(t *testing.T) {
 	if _, err := NewSigner(testKey[:MinKeyLength-1]); err == nil {
 		t.Errorf("NewSigner took a key of %d bytes, want it refused", MinKeyLength-1)
 	}
@@ -90,11 +90,10 @@ func TestASignerWantsALongKeyAndABrand(t *testing.T) {
 	}
 }
 
-// DEC-100172: a ticket without a player is the ticket of a guest of its
-// brand. It is signed and checked like any other, and says it is a guest's;
-// the ticket of a player never does. A payload without a brand is refused
-// even under the right key.
-func TestATicketWithoutAPlayerIsAGuests(t *testing.T) {
+// A ticket without a player belongs to its brand's guest: signed and checked
+// like any other, it says it is a guest's, and a player's ticket never does.
+// A payload without a brand is refused even under the right key.
+func TestClaims_guest(t *testing.T) {
 	signer := newSigner(t, testKey)
 	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
 	guest, err := signer.Sign("", "brand-a", now.Add(30*time.Minute), now)

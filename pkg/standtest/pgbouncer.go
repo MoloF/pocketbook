@@ -18,12 +18,11 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-// PgBouncerImage is the image of the stand. A test of this package fails
-// when compose.yaml names another one.
+// PgBouncerImage is the stand's PgBouncer image; a test fails when
+// compose.yaml names another.
 const PgBouncerImage = "ghcr.io/cloudnative-pg/pgbouncer:1.26.1-202611251233-trixie"
 
-// The files of the PgBouncer of the stand, from the root of the repository,
-// and the paths compose.yaml mounts them at.
+// The stand's PgBouncer files and the paths compose.yaml mounts them at.
 const (
 	pgbouncerConfig        = "deploy/compose/pgbouncer/pgbouncer.ini"
 	pgbouncerHBA           = "deploy/compose/pgbouncer/pg_hba.conf"
@@ -34,50 +33,45 @@ const (
 	pgbouncerAuthFilePath  = "/var/run/pgbouncer/userlist.txt"
 	pgbouncerPort          = "6432/tcp"
 	pgbouncerStartDeadline = 30 * time.Second
-	// pgbouncerStopSignal is the `stop_signal` of compose.yaml, where the
-	// reason for it is written down.
+	// pgbouncerStopSignal is compose.yaml's `stop_signal`; the reason is
+	// written there.
 	pgbouncerStopSignal = "SIGINT"
 )
 
-// postgresHost is the name PgBouncer reaches PostgreSQL by: `host=` of the
-// aliases in pgbouncer.ini. On the stand it is the name of the service in
-// compose.yaml; in the tests it is the alias of the PostgreSQL container in
-// the network of the package.
+// postgresHost is the aliases' `host=` in pgbouncer.ini: on the stand the
+// compose service, in the tests the PostgreSQL container's network alias.
 const postgresHost = "postgres"
 
-// statsUser is the account of the console of statistics of PgBouncer, which
-// start.sh writes into the file of passwords next to the roles of the services.
-// The console is the database consoleDatabase of PgBouncer.
+// statsUser is the account of PgBouncer's stats console, consoleDatabase;
+// start.sh writes it into the password file next to the services' roles.
 const (
 	statsUser       = "pgbouncer_stats"
 	consoleDatabase = "pgbouncer"
 )
 
-// The limits of a database of the tests in PgBouncer. A database of the
-// tests is called test_N and has no alias of its own on the stand, so the
-// configuration of the tests adds the fallback alias *, which leads every
-// other name to the database of that name, with these limits. A test
-// database may take as many as the aliases wallet, wallet_load and
-// wallet_worker of the stand together (pgbouncer.ini): the tests of a
-// package run one at a time. The user of the service still caps them: the
-// user settlement lets in 10 server connections and 40 clients.
+// PgBouncer's limits for a test database. A test database, test_N, has no
+// alias on the stand, so the tests' configuration adds the fallback alias *,
+// which leads any other name to the database of that name. A test database
+// may take as much as the stand's wallet, wallet_load and wallet_worker
+// aliases together (pgbouncer.ini), since a package's tests run one at a
+// time. The service's user still caps them: settlement lets in 10 server
+// connections and 40 clients.
 const (
-	// TestDatabaseServerConns is the most server connections PgBouncer
-	// opens to a database of the tests.
+	// TestDatabaseServerConns caps the server connections PgBouncer opens
+	// to a test database.
 	TestDatabaseServerConns = 42
-	// testDatabaseClients is the most clients PgBouncer lets in to it.
-	testDatabaseClients = 104
+	testDatabaseClients     = 104
 )
 
-// testAlias is the line of the alias * with the given limits.
+// testAlias is the alias * line with the given limits.
 func testAlias(serverConns, clients int) string {
-	return fmt.Sprintf("* = host=%s port=5432 pool_mode=transaction pool_size=%d max_db_connections=%d max_db_client_connections=%d reserve_pool_size=0 min_pool_size=0",
+	return fmt.Sprintf("* = host=%s port=5432 pool_mode=transaction "+
+		"pool_size=%d max_db_connections=%d max_db_client_connections=%d reserve_pool_size=0 min_pool_size=0",
 		postgresHost, serverConns, serverConns, clients)
 }
 
-// testConfig returns the configuration of the PgBouncer of the tests: the
-// one of the stand, read from its file, with the alias * for the databases
-// of the tests.
+// testConfig returns the tests' PgBouncer configuration: the stand's file
+// with the alias * for the test databases.
 func testConfig(repoRoot string, serverConns, clients int) (string, error) {
 	stand, err := os.ReadFile(filepath.Join(repoRoot, pgbouncerConfig))
 	if err != nil {
@@ -86,11 +80,9 @@ func testConfig(repoRoot string, serverConns, clients int) (string, error) {
 	return withLine(string(stand), "databases", testAlias(serverConns, clients))
 }
 
-// testHBA returns the pg_hba.conf of the PgBouncer of the tests: the one of
-// the stand, read from its file, and a line more that lets the role of the
-// service in to the databases of the tests, which have no alias of their own
-// for the file of the stand to name; and one more for each other service of
-// the package.
+// testHBA returns the tests' pg_hba.conf: the stand's file plus a line per
+// service that lets its role into the test databases, which have no alias
+// for the stand's file to name.
 func testHBA(repoRoot, service string, others ...string) (string, error) {
 	stand, err := os.ReadFile(filepath.Join(repoRoot, pgbouncerHBA))
 	if err != nil {
@@ -107,7 +99,7 @@ func testHBALine(service string) string {
 	return "host all " + service + " all scram-sha-256\n"
 }
 
-// withLine adds a line at the top of a section of a configuration.
+// withLine adds a line at the top of a configuration section.
 func withLine(config, section, line string) (string, error) {
 	header := "\n[" + section + "]\n"
 	if !strings.Contains(config, header) {
@@ -116,9 +108,9 @@ func withLine(config, section, line string) (string, error) {
 	return strings.Replace(config, header, header+line+"\n", 1), nil
 }
 
-// withSetting replaces the value of a setting that the configuration
-// already has: an error, not a new line, when it has none, so that a test
-// never changes a setting the stand does not set.
+// withSetting replaces a setting's value. A setting the configuration lacks
+// is an error, not a new line: a test never changes what the stand does not
+// set.
 func withSetting(config, name, value string) (string, error) {
 	line := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(name) + ` = .*$`)
 	if len(line.FindAllString(config, -1)) != 1 {
@@ -127,17 +119,17 @@ func withSetting(config, name, value string) (string, error) {
 	return line.ReplaceAllLiteralString(config, name+" = "+value), nil
 }
 
-// pgbouncerStand is one PgBouncer container of the tests.
 type pgbouncerStand struct {
 	container *testcontainers.DockerContainer
-	address   string // host:port as seen from the test
+	address   string // host:port as the test reaches it
 }
 
-// startStandPgBouncer starts PgBouncer the way compose.yaml does: with
-// start.sh, which writes the file of passwords from the environment, and
-// the given configuration and pg_hba.conf in place of the files of the
-// stand.
-func startStandPgBouncer(ctx context.Context, nw *testcontainers.DockerNetwork, repoRoot, config, hba string, passwords map[string]string) (*pgbouncerStand, error) {
+// startStandPgBouncer starts PgBouncer as compose.yaml does, with start.sh
+// writing the password file from passwords, but with the given configuration
+// and pg_hba.conf in place of the stand's.
+func startStandPgBouncer(
+	ctx context.Context, nw *testcontainers.DockerNetwork, repoRoot, config, hba string, passwords map[string]string,
+) (*pgbouncerStand, error) {
 	return runPgBouncer(ctx, nw, config, hba,
 		testcontainers.WithEntrypoint("sh", pgbouncerStartPath),
 		testcontainers.WithEnv(passwords),
@@ -149,8 +141,8 @@ func startStandPgBouncer(ctx context.Context, nw *testcontainers.DockerNetwork, 
 	)
 }
 
-// startPgBouncerWithUsers starts PgBouncer with a file of passwords the test
-// writes itself, for users start.sh does not know.
+// startPgBouncerWithUsers starts PgBouncer with the test's own password
+// file, for users start.sh does not know.
 func startPgBouncerWithUsers(ctx context.Context, nw *testcontainers.DockerNetwork, config, hba, authFile string) (*pgbouncerStand, error) {
 	return runPgBouncer(ctx, nw, config, hba,
 		testcontainers.WithCmd(pgbouncerConfigPath),
@@ -162,7 +154,9 @@ func startPgBouncerWithUsers(ctx context.Context, nw *testcontainers.DockerNetwo
 	)
 }
 
-func runPgBouncer(ctx context.Context, nw *testcontainers.DockerNetwork, config, hba string, options ...testcontainers.ContainerCustomizer) (*pgbouncerStand, error) {
+func runPgBouncer(
+	ctx context.Context, nw *testcontainers.DockerNetwork, config, hba string, options ...testcontainers.ContainerCustomizer,
+) (*pgbouncerStand, error) {
 	options = append(options,
 		network.WithNetwork(nil, nw),
 		testcontainers.WithExposedPorts(pgbouncerPort),
@@ -182,7 +176,7 @@ func runPgBouncer(ctx context.Context, nw *testcontainers.DockerNetwork, config,
 			},
 		),
 		// The line PgBouncer writes once it listens, and the port as the
-		// test reaches it: Docker may forward it a moment later. A
+		// test reaches it, which Docker may forward a moment later. A
 		// configuration PgBouncer cannot read stops it before the line, and
 		// the wait runs out.
 		testcontainers.WithWaitStrategyAndDeadline(pgbouncerStartDeadline,
@@ -221,9 +215,8 @@ func (s *pgbouncerStand) terminate() error {
 	return nil
 }
 
-// PgBouncerStats returns the connection string of the console of
-// statistics of the PgBouncer of the package: what PGBOUNCER_STATS_DSN is
-// on the stand.
+// PgBouncerStats returns the connection string to the package PgBouncer's
+// stats console, as PGBOUNCER_STATS_DSN is on the stand.
 func (s *Stand) PgBouncerStats(t testing.TB) string {
 	t.Helper()
 	if s.postgres == nil {
@@ -232,9 +225,9 @@ func (s *Stand) PgBouncerStats(t testing.TB) string {
 	return connString(s.postgres.pgbouncer.address, statsUser, s.postgres.statsPassword, consoleDatabase)
 }
 
-// StandPgBouncer is a PgBouncer of one test with the configuration of the
-// stand: its aliases, their users and their limits, as `make up` starts
-// them. Its aliases lead to the database of the test.
+// StandPgBouncer is one test's PgBouncer with the stand's configuration:
+// its aliases, users and limits, as `make up` starts them. The aliases lead
+// to the test's database.
 type StandPgBouncer struct {
 	address         string
 	service         string
@@ -242,27 +235,26 @@ type StandPgBouncer struct {
 	statsPassword   string
 }
 
-// DSN returns the connection string to an alias of the stand under the role
-// of the service, as a variable of .env.example names it: wallet for
-// WALLET_POSTGRES_DSN, wallet_worker for WALLET_WORKER_POSTGRES_DSN,
-// wallet_settlement for WALLET_SETTLEMENT_POSTGRES_DSN; settlement for
-// SETTLEMENT_POSTGRES_DSN in a package of settlement-service.
+// DSN returns the connection string to a stand alias under the service's
+// role, as .env.example names it: wallet for WALLET_POSTGRES_DSN,
+// wallet_worker for WALLET_WORKER_POSTGRES_DSN, wallet_settlement for
+// WALLET_SETTLEMENT_POSTGRES_DSN; settlement for SETTLEMENT_POSTGRES_DSN in
+// a settlement-service package.
 func (b StandPgBouncer) DSN(alias string) string {
 	return connString(b.address, b.service, b.servicePassword, alias)
 }
 
-// Stats returns the connection string of its console of statistics.
+// Stats returns the connection string to its stats console.
 func (b StandPgBouncer) Stats() string {
 	return connString(b.address, statsUser, b.statsPassword, consoleDatabase)
 }
 
-// NewStandPgBouncer starts a PgBouncer for the test with pgbouncer.ini and
-// pg_hba.conf of the stand, whose aliases lead to database, a database of
-// the test, instead of the database of the stand. A test that has to see a
-// limit of an alias at work, such as the four server connections the
-// background of wallet-service has, goes through it; the PgBouncer of the
-// package lends every database of the tests all the connections of the
-// role. It is removed when the test ends.
+// NewStandPgBouncer starts a PgBouncer for the test with the stand's
+// pgbouncer.ini and pg_hba.conf, whose aliases lead to the test's database
+// instead of the stand's. A test that has to see an alias's limit at work,
+// such as wallet-service's four background server connections, goes through
+// it: the package's PgBouncer lends each test database all the role's
+// connections. It is removed when the test ends.
 func (s *Stand) NewStandPgBouncer(ctx context.Context, t testing.TB, database string) StandPgBouncer {
 	t.Helper()
 	if s.postgres == nil {

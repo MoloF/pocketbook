@@ -8,11 +8,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// NewPool gives the test its own database, as NewDatabase does, and a pool
-// to it with at most maxConns connections, under the service's role and
+// NewPool gives the test a database of its own, as NewDatabase does, and a
+// pool of at most maxConns connections to it, under the service's role and
 // through PgBouncer. The pool closes when the test ends, before the database
-// is dropped. pool.Config().ConnString() is the connection string, for a
-// service the test runs on the same database.
+// is dropped. pool.Config().ConnString() hands the same database to a
+// service the test runs.
 func (s *Stand) NewPool(ctx context.Context, t testing.TB, maxConns int32) *pgxpool.Pool {
 	t.Helper()
 	config, err := pgxpool.ParseConfig(s.NewDatabase(ctx, t))
@@ -24,17 +24,15 @@ func (s *Stand) NewPool(ctx context.Context, t testing.TB, maxConns int32) *pgxp
 	if err != nil {
 		t.Fatalf("standtest: create the pool: %v", err)
 	}
-	// Registered after the drop of the database, so it runs before it.
+	// Registered after the database's drop, so it runs first.
 	t.Cleanup(pool.Close)
 	return pool
 }
 
-// pollInterval is how often Eventually looks.
 const pollInterval = 20 * time.Millisecond
 
-// Eventually calls done until it reports true, and fails the test when it
-// has not within wait: a test waits for the thing itself, never for a
-// guessed time.
+// Eventually calls done until it reports true and fails the test when wait
+// passes first: a test waits for the thing itself, never for a guessed time.
 func Eventually(t testing.TB, wait time.Duration, what string, done func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(wait)

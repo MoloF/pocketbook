@@ -5,15 +5,15 @@ import (
 	"time"
 )
 
-// Loop is a loop of passes that a Watchdog runs and watches.
+// Loop is a loop of passes a Watchdog runs and watches.
 type Loop struct {
-	// Name names the loop to the watchdog: its watchdog_stalls_total label
-	// and a part of a dump's file name.
+	// Name is the loop's watchdog_stalls_total label and part of its dump
+	// file names.
 	Name string
-	// Interval is the time from one pass to the next.
+	// Interval is the time between passes.
 	Interval time.Duration
-	// Timeout is the time one pass has: its context ends then, and the
-	// watchdog reports the pass Grace later.
+	// Timeout bounds one pass: its context ends then, and the watchdog
+	// reports the pass Grace later.
 	Timeout time.Duration
 	// AtOnce makes the first pass at the start, before the first tick.
 	AtOnce bool
@@ -39,8 +39,8 @@ func (w *Watchdog) Every(ctx context.Context, loop Loop, pass func(context.Conte
 }
 
 // Pass runs pass once under the watchdog, with a context that ends after
-// loop.Timeout. failed gets the error of the pass while ctx lives: a pass
-// the end of ctx cut off has not failed.
+// loop.Timeout. failed gets the pass's error only while ctx lives: a pass
+// cut off by ctx's end has not failed.
 func (w *Watchdog) Pass(ctx context.Context, loop Loop, pass func(context.Context) error, failed func(error)) {
 	if err := w.watched(ctx, loop, pass); err != nil && ctx.Err() == nil {
 		failed(err)

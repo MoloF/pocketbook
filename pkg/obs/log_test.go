@@ -12,7 +12,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-func TestLoggerAddsTraceIdentifiers(t *testing.T) {
+func TestTraceHandler(t *testing.T) {
 	const (
 		traceID = "0af7651916cd43dd8448eb211c80319c"
 		spanID  = "b7ad6b7169203331"
@@ -96,9 +96,9 @@ func TestLoggerAddsTraceIdentifiers(t *testing.T) {
 	}
 }
 
-// BenchmarkLogger measures one log line with the identifiers of a trace. A
-// logger without a group is what every request goes through; a logger with a
-// group builds a handler for each line.
+// BenchmarkLogger measures one log line with trace IDs. Every request goes
+// through a logger without a group; a logger with a group builds a handler
+// per line.
 func BenchmarkLogger(b *testing.B) {
 	ctx := contextWithSpan(b)
 
@@ -121,7 +121,7 @@ func BenchmarkLogger(b *testing.B) {
 			logger := bm.narrow(newLogger(io.Discard))
 			b.ReportAllocs()
 			for b.Loop() {
-				// The fields of the line Middleware writes.
+				// Middleware's line.
 				logger.InfoContext(ctx, "http request",
 					"route", "GET /healthz",
 					"status", http.StatusOK,
@@ -137,8 +137,7 @@ const (
 	testSpanID  = "b7ad6b7169203331"
 )
 
-// contextWithSpan returns a context that carries a span with the identifiers
-// above.
+// contextWithSpan returns a context carrying a span with the IDs above.
 func contextWithSpan(tb testing.TB) context.Context {
 	tb.Helper()
 	traceID, err := trace.TraceIDFromHex(testTraceID)

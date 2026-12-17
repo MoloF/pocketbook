@@ -9,15 +9,7 @@ import (
 
 // A test's pool has the size asked and its own database.
 func TestNewPool(t *testing.T) {
-	stand, err := start(Config{RepoRoot: repoRoot, Postgres: &Postgres{Service: "wallet"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := stand.terminate(); err != nil {
-			t.Error(err)
-		}
-	})
+	stand := startStand(t, Config{RepoRoot: repoRoot, Postgres: &Postgres{Service: "wallet"}})
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
@@ -43,7 +35,7 @@ func TestNewPool(t *testing.T) {
 	}
 }
 
-// failRecorder is a test that records its failure instead of ending.
+// failRecorder records a test's failure instead of ending the test.
 type failRecorder struct {
 	testing.TB
 	failure string
