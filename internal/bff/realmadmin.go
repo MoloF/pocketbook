@@ -9,10 +9,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"path"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 // accounts are the logins of the players in the realm. Keycloak keeps for a
@@ -128,7 +133,14 @@ type realmAdmin struct {
 	staffRedirect string
 	timeout       time.Duration
 	client        *http.Client
+	// connectionWaits times each call's wait for one of the two
+	// connections, which shares the call's deadline with Keycloak's answer.
+	connectionWaits prometheus.Histogram
 }
+
+// connectionWaitBuckets reach past BFF_KEYCLOAK_TIMEOUT's default, 750 ms:
+// a call never waits longer than its deadline.
+var connectionWaitBuckets = []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 0.75, 1, 2.5}
 
 func newRealmAdmin(cfg Config) *realmAdmin {
 	return &realmAdmin{
@@ -148,7 +160,17 @@ func newRealmAdmin(cfg Config) *realmAdmin {
 			MaxIdleConnsPerHost: 2,
 			IdleConnTimeout:     time.Minute,
 		}},
+		connectionWaits: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name: "bff_keycloak_connection_wait_seconds",
+			Help: "How long a call to Keycloak waited for a connection: an idle one, a free one of the two, or a new one dialled. " +
+				"A call that never got one counts until it gave up.",
+			Buckets: connectionWaitBuckets,
+		}),
 	}
+}
+
+func (r *realmAdmin) collectors() []prometheus.Collector {
+	return []prometheus.Collector{r.connectionWaits}
 }
 
 // brandExists reads the organization of the brand: 200 is a brand, a 404
@@ -550,9 +572,18 @@ func (r *realmAdmin) admin(ctx context.Context, token, method, target string, bo
 	return r.send(request)
 }
 
-// send sends the request and reads its answer.
+// send sends the request and reads its answer. A call that runs out of its
+// deadline fails the same way whether Keycloak was slow or every connection
+// was busy, so the wait for a connection is timed apart.
 func (r *realmAdmin) send(request *http.Request) (int, []byte, string, error) {
+	wait := &connectionWait{observer: r.connectionWaits}
+	request = request.WithContext(httptrace.WithClientTrace(request.Context(), &httptrace.ClientTrace{
+		GetConn: func(string) { wait.begin() },
+		GotConn: func(httptrace.GotConnInfo) { wait.end() },
+	}))
 	response, err := r.client.Do(request)
+	// A call that got no connection waited until it gave up.
+	wait.end()
 	if err != nil {
 		return 0, nil, "", err
 	}
@@ -566,4 +597,25 @@ func (r *realmAdmin) send(request *http.Request) (int, []byte, string, error) {
 
 func (r *realmAdmin) close() {
 	r.client.CloseIdleConnections()
+}
+
+// connectionWait times one call's wait for a connection, from the
+// transport's first GetConn to GotConn or the call's end, whichever comes
+// first. The trace may call it from other goroutines, and after the call.
+type connectionWait struct {
+	observer prometheus.Observer
+	began    atomic.Int64
+	once     sync.Once
+}
+
+func (w *connectionWait) begin() {
+	w.began.CompareAndSwap(0, time.Now().UnixNano())
+}
+
+func (w *connectionWait) end() {
+	began := w.began.Load()
+	if began == 0 {
+		return
+	}
+	w.once.Do(func() { w.observer.Observe(time.Since(time.Unix(0, began)).Seconds()) })
 }
