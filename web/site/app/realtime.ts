@@ -87,6 +87,16 @@ export class OddsStore {
 // event is 42 bytes, and a command no more than 4096 (REALTIME_MAX_FRAME_BYTES).
 const topicsPerCommand = 40;
 
+// realtime-service takes 10 commands a second from a connection, 20 at once
+// (REALTIME_COMMANDS_PER_SECOND, REALTIME_COMMAND_BURST), and closes it with
+// 1008 above that, for good. A page of live rows changes its topics in
+// bursts, so the client gathers the changes into one sync every syncEvery
+// and spends its commands from a bucket below the server's, 8 a second and
+// 16 at once: whatever the rows do, it cannot outrun the server.
+export const syncEvery = 200;
+const commandsPerSecond = 8;
+const commandBurst = 16;
+
 // The pause before a new connection: a base of pauseFirst, doubled on
 // every failure in a row, and up to twice the base more at random, so that
 // the pages a stopped instance dropped do not all come back at once
@@ -103,6 +113,16 @@ export const quietAfter1013 = 60_000;
 // otherwise reconnect at once, again and again. It waits the pause of a
 // failure instead.
 const sessionAtLeast = 5000;
+
+type Command = { op: 'subscribe' | 'unsubscribe'; topics: string[] };
+
+function chunked(op: Command['op'], topics: string[]): Command[] {
+  const commands: Command[] = [];
+  for (let i = 0; i < topics.length; i += topicsPerCommand) {
+    commands.push({ op, topics: topics.slice(i, i + topicsPerCommand) });
+  }
+  return commands;
+}
 
 export function pauseAfter(failures: number, random: number): number {
   const base = pauseFirst * 2 ** (failures - 1);
@@ -151,6 +171,11 @@ export class Realtime {
   private generation = 0;
   private failures = 0;
   private opened = false;
+  private syncing: ReturnType<typeof setTimeout> | undefined;
+  // The commands the connection may still send: refilled with time, full
+  // when it opens.
+  private tokens = commandBurst;
+  private tokensAt = 0;
 
   constructor(options: RealtimeOptions) {
     this.options = options;
@@ -227,30 +252,66 @@ export class Realtime {
     }
   }
 
-  // sync brings the subscription of the open connection to the topics
-  // held, or after a 1013 to those of them on the screen.
+  // sync asks for one flush within syncEvery, however many topics change
+  // meanwhile.
   private sync(): void {
+    if (this.syncing === undefined) {
+      this.syncing = setTimeout(() => {
+        this.syncing = undefined;
+        this.flush();
+      }, syncEvery);
+    }
+  }
+
+  // flush brings the subscription of the open connection to the topics
+  // held, or after a 1013 to those of them on the screen: unsubscribes
+  // first, then subscribes. What the bucket has no command for waits for
+  // the next flush.
+  private flush(): void {
     const socket = this.socket;
     if (socket === null || socket.readyState !== WebSocket.OPEN) {
       // A connection that opens later subscribes to what is held then.
       return;
     }
     const wanted = new Set([...this.held.keys()].filter((topic) => !this.narrow || this.shown.has(topic)));
-    this.send(socket, 'unsubscribe', [...this.subscribed].filter((topic) => !wanted.has(topic)));
-    this.send(socket, 'subscribe', [...wanted].filter((topic) => !this.subscribed.has(topic)));
-    this.subscribed = wanted;
+    const commands = [
+      ...chunked('unsubscribe', [...this.subscribed].filter((topic) => !wanted.has(topic))),
+      ...chunked('subscribe', [...wanted].filter((topic) => !this.subscribed.has(topic))),
+    ];
+    for (const command of commands) {
+      if (!this.take()) {
+        this.sync();
+        return;
+      }
+      socket.send(JSON.stringify({ id: this.nextId++, ...command }));
+      for (const topic of command.topics) {
+        if (command.op === 'subscribe') {
+          this.subscribed.add(topic);
+        } else {
+          this.subscribed.delete(topic);
+        }
+      }
+    }
   }
 
-  private send(socket: WebSocket, op: 'subscribe' | 'unsubscribe', topics: string[]): void {
-    for (let i = 0; i < topics.length; i += topicsPerCommand) {
-      socket.send(JSON.stringify({ id: this.nextId++, op, topics: topics.slice(i, i + topicsPerCommand) }));
+  // take spends a command from the bucket, if it has one.
+  private take(): boolean {
+    const now = Date.now();
+    this.tokens = Math.min(commandBurst, this.tokens + ((now - this.tokensAt) * commandsPerSecond) / 1000);
+    this.tokensAt = now;
+    if (this.tokens < 1) {
+      return false;
     }
+    this.tokens -= 1;
+    return true;
   }
 
   // drop forgets the connection and the pause before the next.
   private drop(): void {
     clearTimeout(this.retry);
     clearTimeout(this.widen);
+    clearTimeout(this.syncing);
+    this.syncing = undefined;
     this.generation++;
     const socket = this.socket;
     this.socket = null;
@@ -281,14 +342,16 @@ export class Realtime {
       this.failures = 0;
       this.openedAt = Date.now();
       this.subscribed = new Set();
+      this.tokens = commandBurst;
+      this.tokensAt = this.openedAt;
       this.seq.clear();
       this.options.onState('open');
-      this.sync();
+      this.flush();
       if (this.narrow) {
         clearTimeout(this.widen);
         this.widen = setTimeout(() => {
           this.narrow = false;
-          this.sync();
+          this.flush();
         }, quietAfter1013);
       }
       if (this.opened) {
