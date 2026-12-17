@@ -4,7 +4,7 @@ import { PlainLink, type LinkComponent } from '../link.tsx';
 import styles from './LiveCard.module.css';
 
 // LiveCard is a match under way: its league, its minute, the teams with
-// their score and the outcome of the match, without opening its page.
+// their score and one group of odds, without opening its page.
 export type LiveCardProps = {
   league: string;
   minute?: string;

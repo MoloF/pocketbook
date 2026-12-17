@@ -1,7 +1,7 @@
 // The pieces the pages of the line share: a row of an event, a card of a
 // live match, and the Notice that the connection to the line is lost.
 
-import { EventRow, LiveCard, Notice } from '@pocketbook/ui/components';
+import { EventRow, LiveCard, Notice, type OddsGroup } from '@pocketbook/ui/components';
 import { useRef } from 'react';
 import { ru } from './i18n/ru.ts';
 import { useOddsButtons } from './odds.ts';
@@ -11,16 +11,22 @@ import { RouterLink } from './link.tsx';
 import { useLocalStart } from './time.ts';
 import type { ShownRow } from './view.ts';
 
-export function LineRow({ row }: { row: ShownRow }) {
-  const box = useRef<HTMLDivElement>(null);
-  useShownTopic(box, `event:${row.event.id}`);
+// useMainOdds gives the groups of odds a row of the line shows: the result
+// of the match and the main total, whichever of them the match has. A live
+// card has room for one and shows the first.
+function useMainOdds(row: ShownRow): OddsGroup[] {
   const result = useOddsButtons(row.result?.selections ?? []);
   const total = useOddsButtons(row.total?.selections ?? []);
-  const groups = [
+  return [
     ...(row.result === undefined ? [] : [{ label: ru.markets.match_result, buttons: result }]),
     ...(row.total === undefined ? [] : [{ label: ru.markets.total, buttons: total }]),
   ];
-  const shown = (row.result === undefined ? 0 : 1) + (row.total === undefined ? 0 : 1);
+}
+
+export function LineRow({ row }: { row: ShownRow }) {
+  const box = useRef<HTMLDivElement>(null);
+  useShownTopic(box, `event:${row.event.id}`);
+  const groups = useMainOdds(row);
   const start = useLocalStart(row.event);
   return (
     <div ref={box}>
@@ -32,7 +38,7 @@ export function LineRow({ row }: { row: ShownRow }) {
         away={row.event.away}
         href={`/event/${row.event.id}`}
         groups={groups}
-        more={row.event.marketCount - shown}
+        more={row.event.marketCount - groups.length}
         Link={RouterLink}
       />
     </div>
@@ -42,7 +48,7 @@ export function LineRow({ row }: { row: ShownRow }) {
 export function LiveRow({ row }: { row: ShownRow }) {
   const box = useRef<HTMLDivElement>(null);
   useShownTopic(box, `event:${row.event.id}`);
-  const buttons = useOddsButtons(row.result?.selections ?? []);
+  const [main] = useMainOdds(row);
   return (
     <div ref={box} className={styles.live}>
       <LiveCard
@@ -53,8 +59,8 @@ export function LiveRow({ row }: { row: ShownRow }) {
         homeScore={row.event.homeScore}
         awayScore={row.event.awayScore}
         href={`/event/${row.event.id}`}
-        groupLabel={ru.markets.match_result}
-        buttons={buttons}
+        groupLabel={main?.label ?? ru.markets.match_result}
+        buttons={main?.buttons ?? []}
         Link={RouterLink}
       />
     </div>
