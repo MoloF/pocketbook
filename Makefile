@@ -394,8 +394,7 @@ lint: gen-ready web-ready style $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLI
 # the list only shrinks. An entry is one directory, without those below it,
 # and holds Go files of its own: an entry a move has left empty fails the
 # step.
-STYLE_EXCEPTIONS := \
-	load/soak
+STYLE_EXCEPTIONS :=
 
 STYLE_MAX_FILE_LINES := 600
 STYLE_CLONE_TOKENS   := 150
