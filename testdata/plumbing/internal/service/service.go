@@ -17,11 +17,12 @@ import (
 	"google.golang.org/grpc"
 )
 
-// Start makes a signal context, a pool, a gRPC server and an admin client
-// of Kafka.
-func Start(ctx context.Context, config *pgxpool.Config) {
+// Start makes a signal context, two pools, a gRPC server and a Kafka admin
+// client.
+func Start(ctx context.Context, dsn string, config *pgxpool.Config) {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
+	_, _ = pgxpool.New(ctx, dsn)
 	_, _ = pgxpool.NewWithConfig(ctx, config)
 	_ = grpc.NewServer()
 	_ = kadm.NewClient(nil)
