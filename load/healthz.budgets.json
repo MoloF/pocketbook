@@ -202,5 +202,11 @@
       "pii_canary_hits": 0,
       "site_watchdog_stalls": 0
     }
+  },
+  "demo": {
+    "demo": true,
+    "feed_rate": 10,
+    "event_lifetime": "16m",
+    "result_correction_share": 0.05
   }
 }

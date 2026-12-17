@@ -59,8 +59,8 @@ const (
 // bffEnv is the environment of BFF: that of the harness without any secret
 // but its own, and with its own variables set. BFF_TRUSTED_PROXIES comes from
 // make with the address of the proxy of the stand on its platform.
-func bffEnv(cfg config) []string {
-	return append(withoutVariables(os.Environ(), secretVariables...),
+func bffEnv(cfg config, p profile) []string {
+	env := append(withoutVariables(os.Environ(), secretVariables...),
 		"BFF_HTTP_ADDR="+cfg.BFFAddr,
 		"BFF_ADMIN_ADDR="+cfg.BFFAdminAddr,
 		"BFF_PROFILE=dev",
@@ -84,11 +84,22 @@ func bffEnv(cfg config) []string {
 		// measures. The limit itself is tested in internal/bff.
 		"BFF_IP_RATE_LIMIT_PER_SECOND="+strconv.Itoa(harnessAddressLimit),
 	)
+	if p.EndToEnd {
+		env = append(env, "BFF_RATE_LIMIT_PER_SECOND="+strconv.Itoa(e2eUserLimit))
+	}
+	return env
 }
 
 // harnessAddressLimit is the limit of an address of BFF in a run: far above
 // the sign-ins of the harness and of k6 in a second.
 const harnessAddressLimit = 1000
+
+// e2eUserLimit is the limit of a user of BFF under the end-to-end tests.
+// They run in parallel as the stand's few staff users, and a screen reads a
+// handful of routes at once, so the stand's 20 a second would refuse what
+// they check. The smoke and the soak keep 20: their noisy player must get
+// 429, and nobody else may (rate_limited_unexpected).
+const e2eUserLimit = 200
 
 // restWallet is the API of wallet-service as the bets of the harness call
 // it, through BFF: each call is the REST request a player of the run sends,

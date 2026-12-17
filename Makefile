@@ -110,7 +110,7 @@ ifeq ($(shell uname -s),Linux)
 BFF_TRUSTED_PROXIES := $(WEB_PROXY_ADDR)/32
 endif
 
-.PHONY: test lint proto migrate up down load e2e dlq infra-up infra-down docker-ready gen-ready web-ready
+.PHONY: test lint proto migrate up down load e2e demo dlq infra-up infra-down docker-ready gen-ready web-ready
 
 # ---------------------------------------------------------------- checks ---
 
@@ -540,7 +540,9 @@ down: docker-ready
 # starts it with Node on every interface, where web-proxy reaches it, and
 # k6 asks its pages through the proxy with the hosts of both brands
 # (load/site.js); its memory, the heap of V8, the delay of its event loop,
-# its watchdog and the memory of web-proxy are judged with the rest.
+# its watchdog and the memory of web-proxy are judged with the rest. It
+# builds the back-office too (`pnpm --dir web/backoffice run build`), whose
+# static files web-proxy serves at bo.localhost for the e2e.
 #
 # The services and the harness all import the generated code of the
 # contracts and of the queries, so the command starts with the generation.
@@ -616,6 +618,7 @@ load: gen-ready web-ready $(K6_STAMP)
 	go build -o $(BIN)/player ./cmd/player
 	go build -o $(BIN)/soak ./load/soak
 	pnpm --dir web/site run build
+	pnpm --dir web/backoffice run build
 	$(BIN)/soak \
 		-profile $(PROFILE) \
 		-budgets "$(BUDGETS)" \
@@ -671,6 +674,16 @@ load: gen-ready web-ready $(K6_STAMP)
 # pattern, which has no space in it.
 e2e:
 	@$(MAKE) --no-print-directory load PROFILE=e2e
+
+# `make demo` runs the whole system for you to try by hand, against the
+# stand of `make up`: every service, the feed paced for people, the site of
+# both brands and the back-office behind web-proxy. It loads nothing and
+# judges nothing, prints where everything is and who signs in, and runs
+# until Ctrl+C, then stops all it started. It is the profile demo of the
+# soak program (load/healthz.budgets.json), so it starts the chain as a
+# load run does; its logs are load/reports/demo-*.
+demo:
+	@$(MAKE) --no-print-directory load PROFILE=demo
 
 # `bin/dlq` lists the messages of a dead-letter topic without their bodies
 # and sends one of them, or all, back to the topic they came from, after the

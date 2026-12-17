@@ -18,6 +18,13 @@ type child struct {
 	exited chan struct{}
 }
 
+// ownGroups starts every child in a process group of its own. The demo
+// turns it on, so a Ctrl+C at the terminal reaches only the harness, which
+// stops the children in order. Other runs leave it off: there a Ctrl+C
+// also reaches a child's own children, such as the browsers Playwright
+// starts under pnpm.
+var ownGroups bool
+
 // startChild starts program with its output written to the file at logPath.
 //
 // The process cannot outlive halt: it is asked to stop with SIGTERM and
@@ -39,6 +46,7 @@ func startChild(logPath string, grace time.Duration, env []string, program strin
 	// kill, then a kill once WaitDelay has passed.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = grace
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: ownGroups}
 
 	if err := cmd.Start(); err != nil {
 		stop()
