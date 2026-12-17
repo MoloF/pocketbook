@@ -3,13 +3,10 @@ package realtime
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/protobuf/proto"
 
@@ -18,24 +15,10 @@ import (
 	"github.com/MoloF/pocketbook/pkg/obs"
 )
 
-// The limits of the two readers of Kafka of an instance (PR-100255). Each is
-// a client of its own; neither writes, neither commits.
-const (
-	// fetchMaxWait is how long a broker holds a fetch that has nothing to
-	// return: the default of the consumers (MEC-KAFKA).
-	fetchMaxWait = 500 * time.Millisecond
-	// fetchMaxBytes bounds what one fetch brings, of all the partitions and
-	// of each, as for the readers of the line of wallet-service and of
-	// line-service: the records of a fetch are in memory at once.
-	fetchMaxBytes = 256 << 10
-	// leaveTimeout is how long a stopping reader tries to leave its group,
-	// eight tenths of REALTIME_SHUTDOWN_TIMEOUT when that is shorter: with
-	// Kafka away, a stop takes this time and no more.
-	leaveTimeout = 5 * time.Second
-	// The pauses between two tries to learn the ends of the partitions.
-	retryMin = 100 * time.Millisecond
-	retryMax = 5 * time.Second
-)
+// leaveTimeout is how long a stopping reader tries to leave its group,
+// eight tenths of REALTIME_SHUTDOWN_TIMEOUT when that is shorter: with Kafka
+// away, a stop takes this time and no more.
+const leaveTimeout = 5 * time.Second
 
 // The loops the watchdog watches (PRA-STAB-WATCHDOG): one fetch of the line
 // while it is read back, then one message of the line applied and sent to
@@ -89,118 +72,47 @@ type lineReader struct {
 // run reads until ctx is cancelled. Nothing it runs into stops it: a Kafka
 // that is away is asked again.
 func (r *lineReader) run(ctx context.Context) {
-	client, err := kgo.NewClient(
-		kgo.SeedBrokers(r.brokers...),
-		kgo.ConsumerGroup(lineGroupPrefix+uuid.Must(uuid.NewV7()).String()),
-		kgo.ConsumeTopics(r.topic),
-		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
-		kgo.DisableAutoCommit(),
-		kgo.FetchMaxWait(fetchMaxWait),
-		kgo.FetchMaxBytes(fetchMaxBytes),
-		kgo.FetchMaxPartitionBytes(fetchMaxBytes),
-		// The control records of transactions come too: they move the
-		// position of the reader, and the copy is ready by its position.
-		kgo.KeepControlRecords(),
-	)
+	reader, err := kafkax.NewReader(kafkax.ReaderConfig{
+		Brokers:      r.brokers,
+		Topics:       []string{r.topic},
+		GroupPrefix:  lineGroupPrefix,
+		From:         kafkax.FromStart,
+		LeaveTimeout: r.leaveWithin,
+	}, r.logger)
 	if err != nil {
 		r.logger.Error("the reader of the line did not start: the service shows no line", "error", err.Error())
 		return
 	}
-	defer leave(client, r.leaveWithin, r.logger)
+	defer reader.Close()
 
-	if !r.findStart(ctx, client) {
+	// The copy is ready once it has read up to the ends the partitions
+	// have now.
+	ends, err := reader.Ends(ctx)
+	if err != nil {
 		return
 	}
-	for {
-		fetches := client.PollFetches(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		fetches.EachError(func(topic string, partition int32, err error) {
-			r.logger.Error("kafka fetch failed", "topic", topic, "partition", partition, "error", err.Error())
-		})
-		if r.hub.line.isReady() {
-			fetches.EachPartition(func(fetched kgo.FetchTopicPartition) {
-				for _, record := range fetched.Records {
-					r.readWatched(record, fetched.HighWatermark)
-				}
-			})
-			continue
-		}
-		end := r.watchdog.Begin(watchdogRestore, restoreTurnTimeout)
+	r.hub.line.StartFrom(ends[r.topic])
+	reader.Run(ctx, r.fetched)
+}
+
+// fetched reads what one fetch brought: the whole fetch is one turn while
+// the line is read back, and each message one turn of the hub after.
+func (r *lineReader) fetched(fetches kgo.Fetches) {
+	if r.hub.line.isReady() {
 		fetches.EachPartition(func(fetched kgo.FetchTopicPartition) {
 			for _, record := range fetched.Records {
-				r.read(record, fetched.HighWatermark)
+				r.readWatched(record, fetched.HighWatermark)
 			}
 		})
-		end()
+		return
 	}
-}
-
-// leave leaves the group of the client and closes it. The request to leave
-// is given a time of its own: with Kafka away, the client would keep trying
-// it for half a minute. A group left behind is removed by the broker once
-// its session runs out.
-func leave(client *kgo.Client, within time.Duration, logger *slog.Logger) {
-	ctx, cancel := context.WithTimeout(context.Background(), within)
-	defer cancel()
-	if err := client.LeaveGroupContext(ctx); err != nil {
-		logger.Warn("kafka group not left", "error", err.Error())
-	}
-	client.Close()
-}
-
-// findStart gives the copy the ends the partitions have now, the ones it has
-// to read up to before the service is ready. It asks until Kafka answers,
-// and returns false only when ctx is cancelled first.
-func (r *lineReader) findStart(ctx context.Context, client *kgo.Client) bool {
-	admin := kadm.NewClient(client)
-	pause := retryMin
-	for {
-		ends, err := partitionsToRead(ctx, admin, r.topic)
-		if err == nil {
-			r.hub.line.StartFrom(ends)
-			return true
+	end := r.watchdog.Begin(watchdogRestore, restoreTurnTimeout)
+	defer end()
+	fetches.EachPartition(func(fetched kgo.FetchTopicPartition) {
+		for _, record := range fetched.Records {
+			r.read(record, fetched.HighWatermark)
 		}
-		if ctx.Err() != nil {
-			return false
-		}
-		r.logger.Warn("the ends of the partitions of the line are not known yet", "topic", r.topic, "error", err.Error())
-		if !sleep(ctx, pause) {
-			return false
-		}
-		pause = min(2*pause, retryMax)
-	}
-}
-
-// partitionsToRead returns the end of every partition of the topic that has
-// messages: one whose start is its end holds nothing to read.
-func partitionsToRead(ctx context.Context, admin *kadm.Client, topic string) (map[int32]int64, error) {
-	starts, err := admin.ListStartOffsets(ctx, topic)
-	if err == nil {
-		err = starts.Error()
-	}
-	if err != nil {
-		return nil, fmt.Errorf("the starts of the partitions: %w", err)
-	}
-	ends, err := admin.ListEndOffsets(ctx, topic)
-	if err == nil {
-		err = ends.Error()
-	}
-	if err != nil {
-		return nil, fmt.Errorf("the ends of the partitions: %w", err)
-	}
-	if len(ends[topic]) == 0 {
-		return nil, fmt.Errorf("the topic %s has no partitions", topic)
-	}
-	toRead := map[int32]int64{}
-	for partition, end := range ends[topic] {
-		start, found := starts.Lookup(topic, partition)
-		if !found || end.Offset > start.Offset {
-			toRead[partition] = end.Offset
-		}
-	}
-	return toRead, nil
+	})
 }
 
 // readWatched reads one message of the line once it is read back: applying
@@ -218,7 +130,7 @@ func (r *lineReader) read(record *kgo.Record, highWatermark int64) {
 		r.hub.line.skip(at)
 		return
 	}
-	switch header(record, kafkax.HeaderEventType) {
+	switch kafkax.Header(record, kafkax.HeaderEventType) {
 	case lineEventType:
 	case "":
 		r.hub.line.skip(at)
@@ -273,28 +185,5 @@ func skipMessage(skipped *prometheus.CounterVec, logger *slog.Logger, record *kg
 	skipped.WithLabelValues(record.Topic, reason).Inc()
 	logger.Error("kafka message skipped",
 		"topic", record.Topic, "partition", record.Partition, "offset", record.Offset,
-		"event_type", header(record, kafkax.HeaderEventType), "reason", reason, "error", err.Error())
-}
-
-// header returns the value of the first header of the record with the given
-// name, "" when the record has none.
-func header(record *kgo.Record, name string) string {
-	for _, h := range record.Headers {
-		if h.Key == name {
-			return string(h.Value)
-		}
-	}
-	return ""
-}
-
-// sleep waits for d and reports true, or false when ctx is done first.
-func sleep(ctx context.Context, d time.Duration) bool {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return true
-	case <-ctx.Done():
-		return false
-	}
+		"event_type", kafkax.Header(record, kafkax.HeaderEventType), "reason", reason, "error", err.Error())
 }
