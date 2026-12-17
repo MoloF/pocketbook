@@ -59,6 +59,26 @@ linters:
         - pattern: ^uuid\.(New|NewString|NewRandom|NewRandomFromReader|NewUUID|NewV6|NewDCEGroup|NewDCEPerson|NewDCESecurity|NewMD5|NewSHA1|NewHash)$
           pkg: ^github\.com/google/uuid$
           msg: an identifier is a UUID v7, made with uuid.NewV7 (RULE-UUID-V7)
+        # The plumbing of a process is written once, in pkg/ (MEC-PACKAGES):
+        # a service traps its signals in svc.Main, opens its pool with
+        # pgpool, its gRPC server with grpcx, and learns the ends of the
+        # partitions it reads from the reader of kafkax. The rule holds the
+        # production code under internal/ and cmd/; the exclusions below
+        # leave out pkg/, the tests and the directories not switched yet.
+        # The fixture in testdata/plumbing calls each constructor, which is
+        # how `make lint` proves the rule.
+        - pattern: ^signal\.NotifyContext$
+          pkg: ^os/signal$
+          msg: process plumbing is written once in pkg/, and svc.Main traps the signals
+        - pattern: ^pgxpool\.NewWithConfig$
+          pkg: ^github\.com/jackc/pgx/v5/pgxpool$
+          msg: process plumbing is written once in pkg/, and pgpool.Open opens a pool
+        - pattern: ^grpc\.NewServer$
+          pkg: ^google\.golang\.org/grpc$
+          msg: process plumbing is written once in pkg/, and grpcx.NewServer makes the server
+        - pattern: ^kadm\.NewClient$
+          pkg: ^github\.com/twmb/franz-go/pkg/kadm$
+          msg: process plumbing is written once in pkg/, and kafkax.Reader takes the ends of the partitions
 
     # Import boundaries (PRA-ENG-BOUNDARIES). The file globs are matched
     # against absolute paths and are not anchored to the repository root on
@@ -191,7 +211,7 @@ linters:
               desc: the BFF must not use a Kafka client
 
         # 5. The BFF has no database: neither a driver of PostgreSQL nor a
-        #    shared package that keeps tables.
+        #    shared package that keeps tables or opens a pool.
         bff-no-postgres:
           files:
             - "**/cmd/bff/**"
@@ -207,11 +227,16 @@ linters:
               desc: the BFF must not reach PostgreSQL
             - pkg: github.com/MoloF/pocketbook/pkg/outbox
               desc: the BFF must not reach PostgreSQL
+            - pkg: github.com/MoloF/pocketbook/pkg/pgpool
+              desc: the BFF must not reach PostgreSQL
+            - pkg: github.com/MoloF/pocketbook/pkg/pgcheck
+              desc: the BFF must not reach PostgreSQL
 
         # 6. realtime-service writes nowhere and calls nobody: no Redis, no
         #    PostgreSQL, neither a driver nor a shared package that keeps
-        #    tables, and no gRPC (MEC-REALTIME, PR-100255). It reads Kafka
-        #    and serves its clients, and its limits are its own.
+        #    tables or opens a pool, and no gRPC, neither the client library
+        #    nor the block of pkg/ around it (MEC-REALTIME, PR-100255). It
+        #    reads Kafka and serves its clients, and its limits are its own.
         realtime-no-redis-postgres-grpc:
           files:
             - "**/cmd/realtime/**"
@@ -229,13 +254,19 @@ linters:
               desc: realtime-service has no database
             - pkg: github.com/MoloF/pocketbook/pkg/outbox
               desc: realtime-service has no database
+            - pkg: github.com/MoloF/pocketbook/pkg/pgpool
+              desc: realtime-service has no database
+            - pkg: github.com/MoloF/pocketbook/pkg/pgcheck
+              desc: realtime-service has no database
             - pkg: google.golang.org/grpc
+              desc: realtime-service calls no service
+            - pkg: github.com/MoloF/pocketbook/pkg/grpcx
               desc: realtime-service calls no service
 
         # 7. settlement-service reads and writes Kafka and its own schema,
         #    and nothing else: no Redis and no gRPC, neither a server nor a
-        #    client (MEC-SETTLEMENT). It calls no service, and none calls
-        #    it; its limits are its own.
+        #    client, nor the block of pkg/ around them (MEC-SETTLEMENT). It
+        #    calls no service, and none calls it; its limits are its own.
         settlement-no-redis-grpc:
           files:
             - "**/cmd/settlement/**"
@@ -244,6 +275,8 @@ linters:
             - pkg: github.com/redis/go-redis
               desc: settlement-service has no Redis
             - pkg: google.golang.org/grpc
+              desc: settlement-service calls no service and serves no gRPC
+            - pkg: github.com/MoloF/pocketbook/pkg/grpcx
               desc: settlement-service calls no service and serves no gRPC
 
         # 8. player-service keeps the personal data in its own schema and
@@ -279,6 +312,23 @@ linters:
       - linters: [forbidigo]
         path: (internal/bff/|_test\.go$)
         text: NewPlayerServiceClient
+      # The plumbing rule (forbidigo above) holds the production code of the
+      # services: pkg/ is where the plumbing is written, e2e/ and load/ run
+      # services instead of being one, and a test may make a client of its
+      # own to look at what a service did.
+      - linters: [forbidigo]
+        path-except: (^|/)(internal|cmd)/
+        text: written once in pkg/
+      - linters: [forbidigo]
+        path: _test\.go$
+        text: written once in pkg/
+      # The one list of exceptions to the plumbing rule. cmd/dlq is a tool
+      # run by hand and no service. BFF, wallet-service and player-service
+      # move onto the blocks of pkg/ in the second half of their part, and
+      # leave this list then.
+      - linters: [forbidigo]
+        path: (^|/)(cmd/dlq|cmd/bff|cmd/wallet|cmd/player|internal/bff|internal/wallet|internal/player)/
+        text: written once in pkg/
 
 formatters:
   enable:
