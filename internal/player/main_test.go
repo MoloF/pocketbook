@@ -60,16 +60,7 @@ func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	t.Cleanup(cancel)
-	config, err := pgxpool.ParseConfig(theStand.NewDatabase(ctx, t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	config.MaxConns = 5
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
+	pool := theStand.NewPool(ctx, t, 5)
 	keys, err := pii.NewKeys([]byte(strings.Repeat("m", 32)), []byte(strings.Repeat("i", 32)))
 	if err != nil {
 		t.Fatal(err)

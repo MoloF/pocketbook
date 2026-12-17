@@ -79,15 +79,18 @@ func TestFindPlayerLeavesNoPersonalValueInItsLineOrSpan(t *testing.T) {
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(spans))
 	defer func() { _ = provider.Shutdown(context.Background()) }()
 	telemetry := obs.New(&lines, provider)
-	server, _ := NewGRPCServer(f.service, telemetry.Logger, telemetry.Tracer(), 5*time.Second, 64, 16<<10)
 	listener, err := (&net.ListenConfig{}).Listen(f.ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := NewGRPCServer(listener, f.service, telemetry.Logger, telemetry.Tracer(), 5*time.Second, 64, 16<<10)
 	if err != nil {
 		t.Fatal(err)
 	}
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
-		_ = server.Serve(listener)
+		_ = server.Serve()
 	}()
 	conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
@@ -116,7 +119,7 @@ func TestFindPlayerLeavesNoPersonalValueInItsLineOrSpan(t *testing.T) {
 		}
 	}
 	_ = conn.Close()
-	server.GracefulStop()
+	_ = server.Shutdown(f.ctx)
 	<-served
 
 	if got := strings.Count(lines.String(), `"msg":"grpc request"`); got != len(calls) {
