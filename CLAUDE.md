@@ -79,6 +79,7 @@ make proto       # генерация в gen/ (не в git), затем buf lint
 make migrate     # goose по сервисам
 make load        # сценарии k6; профиль soak пишет отчёт выдержки
 make e2e         # Playwright в Chromium через web-proxy стенда (нужен make up)
+make demo        # вся система для ручной проверки, до Ctrl+C (нужен make up)
 make infra-up    # полный стенд в kind через Terraform
 make infra-down
 spec check       # формат спеки
