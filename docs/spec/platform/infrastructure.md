@@ -1,6 +1,6 @@
 ---
 id: MEC-INFRA
-rev: 13
+rev: 14
 class: canon
 tier: 2
 title: "Стенды: docker-compose и Terraform"
@@ -81,7 +81,7 @@ infra/
 
 ## Keycloak
 
-Контейнер `keycloak`: образ `quay.io/keycloak/keycloak:26.8.2`, `start-dev --import-realm`, порт `127.0.0.1:${KEYCLOAK_PORT}`. На старте он импортирует realm `pocketbook` из `deploy/compose/keycloak/pocketbook-realm.json`; что в нём, описывает MEC-BFF. Паролей и секретов в файле нет, только плейсхолдеры `${NAME}`: значения приходят в окружение контейнера из `.env` через `compose.yaml`.
+Контейнер `keycloak`: образ `quay.io/keycloak/keycloak:26.8.2`, `start-dev --import-realm`, порт `127.0.0.1:${KEYCLOAK_PORT}`. На старте он импортирует realm `pocketbook` из `deploy/compose/keycloak/pocketbook-realm.json`; что в нём, описывает MEC-BFF. Паролей и секретов в файле нет, только плейсхолдеры `${NAME}`: значения приходят в окружение контейнера из `.env` через `compose.yaml`. Порт управления 9000 не публикуется: `KC_HEALTH_ENABLED` открывает на нём `/health/ready`, который спрашивает healthcheck контейнера, а `KC_METRICS_ENABLED` — `/metrics`, откуда выдержка изнутри контейнера читает паузы сборщика JVM (PRA-ENG-SOAK-SCENARIO).
 
 Тест `pkg/standtest` краснеет, когда пароль или секрет в файле realm записан значением или хэшем, а не плейсхолдером; переменной плейсхолдера нет в `.env.example` или в окружении контейнера; `compose.yaml` не импортирует realm. Задание `stand` в CI входит игроком `brand-a`, логином `019b2400-0000-7000-8000-00000000000a`, через клиент входа BFF `pocketbook-bff-signin`; пароль и секрет клиента подаёт `curl` на стандартный ввод. Оно проверяет токен: `sub` — этот логин, аудитория `pocketbook-bff`, роль ровно `player`, организация `brand-a` с её id, почты нет, токен доступа живёт 300 с, refresh — 7 суток. Тот же пароль игрока через `pocketbook-dev` получает 401: игрок входит только через BFF.
 
