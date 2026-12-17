@@ -278,6 +278,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100193](records/DEC/DEC-100193.md) 1) Keycloak: роль realm root; учётка стенда root — только эта роль, без организац… · docs · accepted
 - [DEC-100194](records/DEC/DEC-100194.md) 1) Программы проверок — tools/codestyle (имена тестов, ID спеки в комментария… · docs · accepted
 - [DEC-100195](records/DEC/DEC-100195.md) Только 12a параллельно, остальное после 11f · docs · accepted
+- [DEC-100196](records/DEC/DEC-100196.md) Keep them in the list · docs · accepted
 
 ## Specs
 
