@@ -22,9 +22,9 @@ disciplines: [engineering]
 
 Что память линии ограничена, доказывает не пик исходов, а пустая линия в конце прогона (PRA-STAB-SOAK).
 
-## Профиль soak {#PRA-BUDGETS-SOAK rev=12}
+## Профиль soak {#PRA-BUDGETS-SOAK rev=13}
 
-У профиля soak сто двадцать один бюджет; он идёт 5 минут на 100 запросах/с, 50 ставках/с, 20 чтениях/с, 100 обновлениях фида/с, 1 состоянии игрока/с и, с RM-100001, 20 страницах сайта/с. Бюджеты сервера сайта и `web-proxy` судит выдержка на ноутбуке: выдержка CI идёт профилем soak-ci с `SITE=off`, без сайта (PRA-BUDGETS-SOAK-CI), и их не судит, а профиль soak всё равно задаёт их все (DEC-100188). С RM-0009 фид правит 5% результатов (`result_correction_share` 0.05, MEC-LINE). С RM-100001 рядом с игроками realtime-service весь прогон читают двадцать гостей бренда прогона: билет `POST /realtime/guest-ticket` без игрока, подписка на `live`.
+У профиля soak сто двадцать два бюджета; он идёт 5 минут на 100 запросах/с, 50 ставках/с, 20 чтениях/с, 100 обновлениях фида/с, 1 состоянии игрока/с и, с RM-100001, 20 страницах сайта/с. Бюджеты сервера сайта и `web-proxy` судит выдержка на ноутбуке: выдержка CI идёт профилем soak-ci с `SITE=off`, без сайта (PRA-BUDGETS-SOAK-CI), и их не судит, а профиль soak всё равно задаёт их все (DEC-100188). С RM-0009 фид правит 5% результатов (`result_correction_share` 0.05, MEC-LINE). С RM-100001 рядом с игроками realtime-service весь прогон читают двадцать гостей бренда прогона: билет `POST /realtime/guest-ticket` без игрока, подписка на `live`.
 
 | Бюджет | Значение | О чём |
 | --- | --- | --- |
@@ -35,7 +35,7 @@ disciplines: [engineering]
 | `rate_share` | 0.95 | Доля целевой частоты запросов, не меньше |
 | `ledger_invariant_violations` | 0 | Наибольшее по пробам значение метрики сервиса |
 | `reconcile_age_worst_s` | 15 | Возраст последней успешной сверки в пробе, с, не больше: так измеряется «сверка идёт» |
-| `pool_in_use_share` | 0.9 | Доля занятых соединений пула в пробе, не больше; для каждого пула отдельно — запросов и расчётов wallet-service, пула settlement-service — и для пула Redis BFF. Пул фона wallet-service и пул player-service долей не судятся: их доля остаётся в отчёте наблюдением, а судит их ожидание (DEC-100139) |
+| `pool_in_use_share` | 0.9 | Доля занятых соединений пула в пробе, не больше; для каждого пула отдельно — запросов и расчётов wallet-service и пула settlement-service. Пул фона wallet-service, пул player-service и пул Redis BFF долей не судятся: их доля остаётся в отчёте наблюдением, а судит их ожидание (DEC-100139, карточка C-0027) |
 | `worker_pool_acquire_wait_s` | 1 | Сколько захваты соединения пула фона wallet-service ждали за прогон, с, не больше: `db_pool_acquire_wait_seconds_total` последней пробы минус первой (DEC-100139) |
 | `watchdog_stalls` | 0 | Срабатывания сторожей семи процессов — wallet-service, line-service, feed-simulator, BFF, realtime-service, settlement-service и player-service, — все циклы вместе |
 | `dlq_messages` | 0 | Сообщения, ушедшие в DLQ, для каждой группы потребителей отдельно: `wallet-line`, `wallet-player`, `wallet-settlement`, `line`, `settlement-results`, `settlement-bets`; отчёт называет группу |
@@ -52,6 +52,7 @@ disciplines: [engineering]
 | `bff_memory_slope_mib_per_min`, `bff_heap_slope_mib_per_min`, `bff_memory_peak_mib` | 1, 1, 150 | Наклон памяти, наклон кучи Go и пик памяти BFF, не больше |
 | `bff_goroutines_slope_per_min`, `bff_goroutines_peak` | 1, 300 | Наклон и пик числа горутин BFF, не больше |
 | `bff_rate_limit_failures`, `bff_redis_pool_timeouts` | 0, 0 | Запросы, которые лимит BFF пропустил несосчитанными: Redis не ответил или соединения пула не нашлось в срок. Наибольшее значение счётчика в пробах: BFF стартует с прогоном |
+| `bff_redis_pool_wait_s` | 1 | Сколько обращения BFF к Redis, дождавшиеся соединения пула, ждали за прогон, с, не больше: `bff_redis_pool_wait_seconds_total` последней пробы минус первой. Ожидание до срока пула считает `bff_redis_pool_timeouts` |
 | `pgbouncer_wait_worst_ms` | 100 | Самое долгое ожидание серверного соединения клиентом PgBouncer в пробе, мс, не больше; для каждого пула отдельно |
 | `pgbouncer_wait_per_xact_ms` | 5 | Ожидание серверного соединения на одну транзакцию за прогон, мс, не больше; для каждого пула отдельно |
 | `feed_rate_share` | 0.95 | Доля целевой частоты фида, не меньше |
@@ -109,9 +110,9 @@ disciplines: [engineering]
 | `site_watchdog_stalls` | 0 | Срабатывания сторожа сервера сайта (MEC-WEB) |
 | `proxy_memory_slope_mib_per_min` | 1 | Наклон памяти контейнера `web-proxy` по `docker stats`, не больше |
 
-## Профиль soak-ci {#PRA-BUDGETS-SOAK-CI rev=2}
+## Профиль soak-ci {#PRA-BUDGETS-SOAK-CI rev=3}
 
-Выдержка CI идёт своим профилем, soak-ci: `make load PROFILE=soak-ci SITE=off` (выбор владельца 17.12.2026, карточка C-0023). Частоты, длительность и доля правки результатов у него те же, что у soak, но без `site_rate`. Бюджетов — сто десять: бюджеты soak без одиннадцати бюджетов сервера сайта и `web-proxy`. Все они равны бюджетам soak, кроме тринадцати бюджетов задержки, поставленных по раннерам CI (PRA-ENG-SOAK-NUMBERS):
+Выдержка CI идёт своим профилем, soak-ci: `make load PROFILE=soak-ci SITE=off` (выбор владельца 17.12.2026, карточка C-0023). Частоты, длительность и доля правки результатов у него те же, что у soak, но без `site_rate`. Бюджетов — сто одиннадцать: бюджеты soak без одиннадцати бюджетов сервера сайта и `web-proxy`. Все они равны бюджетам soak, кроме тринадцати бюджетов задержки, поставленных по раннерам CI (PRA-ENG-SOAK-NUMBERS):
 
 | Бюджет | soak | soak-ci |
 | --- | --- | --- |
