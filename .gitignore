@@ -12,7 +12,7 @@ coverage.*
 # Go code sqlc generates from the SQL queries of a service or of a shared
 # package, written by the same step of the same four commands
 /internal/wallet/ledger/ledgerdb/
-/internal/wallet/betting/betdb/
+/internal/wallet/store/betdb/
 /internal/settlement/settlementdb/
 /internal/player/playerdb/
 /pkg/idem/idemdb/

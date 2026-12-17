@@ -7,8 +7,8 @@
 #
 # The paths are relative to this file.
 #
-# Two modules of the service have their queries, each generated into a
-# package of its own, against the same migrations.
+# The ledger and the store of the bets have their queries, each generated
+# into a package of its own, against the same migrations.
 version: "2"
 sql:
   - engine: postgresql
@@ -54,11 +54,11 @@ sql:
     schema:
       - sqlc_schema.sql
       - migrations
-    queries: betting/queries.sql
+    queries: store/queries.sql
     gen:
       go:
         package: betdb
-        out: betting/betdb
+        out: store/betdb
         sql_package: pgx/v5
         # A generated method takes the connection as an argument instead of
         # keeping one: a bet is placed in one transaction.

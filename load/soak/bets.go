@@ -33,7 +33,7 @@ import (
 // The scenario makes every rule of PlaceBet answer, but LINE_STALE: a copy
 // of the line that falls five seconds behind its topic is a failure of the
 // stand, not something a healthy one shows. That code is proved by the
-// tests of the module (internal/wallet/betting).
+// tests of the scenarios (internal/wallet/app).
 const (
 	// playerCount is the number of players of a run.
 	playerCount = 100

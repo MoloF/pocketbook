@@ -26,7 +26,7 @@ import (
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/MoloF/pocketbook/internal/wallet/app"
+	"github.com/MoloF/pocketbook/internal/wallet"
 	"github.com/MoloF/pocketbook/pkg/standtest"
 	"github.com/MoloF/pocketbook/pkg/svc"
 )
@@ -98,35 +98,38 @@ var (
 	spanIDPattern  = regexp.MustCompile(`^[0-9a-f]{16}$`)
 )
 
+// signalCase is one way the process is told to stop.
+type signalCase struct {
+	name            string
+	signal          syscall.Signal
+	collector       collectorState
+	shutdownTimeout time.Duration
+	// stuckRequest: a client has sent a request without its body and keeps
+	// the connection open while the service stops.
+	stuckRequest bool
+
+	wantCode int
+	// wantWithin is how long after the signal the process may still run;
+	// wantNotBefore, how long it has to keep trying to finish its work.
+	wantWithin    time.Duration
+	wantNotBefore time.Duration
+	// wantWarn: the service reports the spans it could not deliver.
+	wantWarn bool
+	// wantExported: the Collector gets the request's span.
+	wantExported bool
+}
+
 // The service as a process, the way `go run ./cmd/wallet` and `make load`
 // run it. A signal stops it within its deadline, the exit code tells how the
 // stop went, and whatever happens to the Collector, all it prints is JSON
 // lines on stdout: a line of plain text, or anything on stderr, would be a
 // line the log pipeline cannot read.
-func TestProcessStopsOnASignal(t *testing.T) {
+func TestProcess_stopsOnSignal(t *testing.T) {
 	// Slack for a loaded machine. It also covers the second a binary built
 	// with the race detector waits before it exits with 0.
 	const slack = 3 * time.Second
 
-	tests := []struct {
-		name            string
-		signal          syscall.Signal
-		collector       collectorState
-		shutdownTimeout time.Duration
-		// stuckRequest: a client has sent a request without its body and
-		// keeps the connection open while the service stops.
-		stuckRequest bool
-
-		wantCode int
-		// wantWithin is how long after the signal the process may still run;
-		// wantNotBefore, how long it has to keep trying to finish its work.
-		wantWithin    time.Duration
-		wantNotBefore time.Duration
-		// wantWarn: the service reports the spans it could not deliver.
-		wantWarn bool
-		// wantExported: the Collector gets the span of the request.
-		wantExported bool
-	}{
+	tests := []signalCase{
 		{
 			name:            "SIGTERM",
 			signal:          syscall.SIGTERM,
@@ -192,77 +195,16 @@ func TestProcessStopsOnASignal(t *testing.T) {
 				"WALLET_SHUTDOWN_TIMEOUT":            tt.shutdownTimeout.String(),
 				"WALLET_POSTGRES_DSN":                newDatabase(t),
 			})
-
-			started := service.waitFor(t, "wallet-service started")
-			addr, _ := started["addr"].(string)
-
-			if status := get(t, "http://"+addr+"/healthz"); status != http.StatusOK {
-				t.Fatalf("GET /healthz = %d, want 200", status)
-			}
-			if status := get(t, "http://"+addr+"/metrics"); status != http.StatusOK {
-				t.Errorf("GET /metrics = %d, want 200", status)
-			}
-			request := service.waitFor(t, "http request")
-			traceID, _ := request["trace_id"].(string)
-			spanID, _ := request["span_id"].(string)
-			if !traceIDPattern.MatchString(traceID) || !spanIDPattern.MatchString(spanID) {
-				t.Errorf("request line has trace_id %q and span_id %q, want 32 and 16 hex digits", traceID, spanID)
-			}
-
+			addr, traceID := checkServing(t, service)
 			if tt.stuckRequest {
-				var dialer net.Dialer
-				conn, err := dialer.DialContext(context.Background(), "tcp", addr)
-				if err != nil {
-					t.Fatalf("dial the service: %v", err)
-				}
+				conn := holdRequest(t, service, addr)
 				defer func() { _ = conn.Close() }()
-				// The server runs the handler and then waits for the body
-				// before it answers.
-				if _, err := conn.Write([]byte("GET /healthz HTTP/1.1\r\nHost: wallet\r\nContent-Length: 1\r\n\r\n")); err != nil {
-					t.Fatalf("write the request: %v", err)
-				}
-				// Its line is written when the handler returns: from then
-				// on the request is in flight.
-				service.waitFor(t, "http request")
 			}
 
 			code, elapsed := service.stop(t, tt.signal)
-
-			if code != tt.wantCode {
-				t.Errorf("exit code = %d, want %d", code, tt.wantCode)
-			}
-			if elapsed > tt.wantWithin {
-				t.Errorf("the process exited %s after the signal, want within %s", elapsed, tt.wantWithin)
-			}
-			if elapsed < tt.wantNotBefore {
-				t.Errorf("the process exited %s after the signal, want it to use its %s to finish the work", elapsed, tt.wantNotBefore)
-			}
-			if stderr := service.stderr.String(); stderr != "" {
-				t.Errorf("the process wrote to stderr, want every line on stdout:\n%s", stderr)
-			}
-
-			messages := map[string]int{}
-			warned := false
-			for _, line := range service.lines {
-				message, _ := line["msg"].(string)
-				messages[message]++
-				if line["level"] == "WARN" {
-					warned = true
-				}
-			}
-			if messages["wallet-service stopping"] != 1 {
-				t.Errorf("lines saying the service is stopping: %d, want 1", messages["wallet-service stopping"])
-			}
-			if tt.wantWarn && !warned {
-				t.Errorf("no WARN line about the spans that were not delivered: %v", service.lines)
-			}
-			last := service.lines[len(service.lines)-1]
-			if failed := last["msg"] == "wallet-service failed" && last["level"] == "ERROR"; failed != (tt.wantCode != 0) {
-				t.Errorf("last line = %v, want a failure reported: %v", last, tt.wantCode != 0)
-			}
-
+			checkStop(t, service, tt, code, elapsed)
 			if tt.wantExported {
-				// The trace_id of the log line leads to the trace.
+				// The log line's trace_id leads to the trace.
 				if got := collector.traceIDs(); len(got) == 0 || got[0] != traceID {
 					t.Errorf("the Collector received traces %v, want the first to be %s of the log line", got, traceID)
 				}
@@ -271,8 +213,93 @@ func TestProcessStopsOnASignal(t *testing.T) {
 	}
 }
 
+// checkServing waits for the process to start, checks that it serves
+// /healthz and /metrics and logs a request with its trace, and returns its
+// address and that request's trace_id.
+func checkServing(t *testing.T, service *serviceProcess) (addr, traceID string) {
+	t.Helper()
+	started := service.waitFor(t, "wallet-service started")
+	addr, _ = started["addr"].(string)
+
+	if status := get(t, "http://"+addr+"/healthz"); status != http.StatusOK {
+		t.Fatalf("GET /healthz = %d, want 200", status)
+	}
+	if status := get(t, "http://"+addr+"/metrics"); status != http.StatusOK {
+		t.Errorf("GET /metrics = %d, want 200", status)
+	}
+	request := service.waitFor(t, "http request")
+	traceID, _ = request["trace_id"].(string)
+	spanID, _ := request["span_id"].(string)
+	if !traceIDPattern.MatchString(traceID) || !spanIDPattern.MatchString(spanID) {
+		t.Errorf("request line has trace_id %q and span_id %q, want 32 and 16 hex digits", traceID, spanID)
+	}
+	return addr, traceID
+}
+
+// holdRequest sends a request without its body and keeps the connection
+// open: the request is in flight once its line is written. The caller
+// closes the connection.
+func holdRequest(t *testing.T, service *serviceProcess, addr string) net.Conn {
+	t.Helper()
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(context.Background(), "tcp", addr)
+	if err != nil {
+		t.Fatalf("dial the service: %v", err)
+	}
+	// The server runs the handler and then waits for the body before it
+	// answers.
+	if _, err := conn.Write([]byte("GET /healthz HTTP/1.1\r\nHost: wallet\r\nContent-Length: 1\r\n\r\n")); err != nil {
+		_ = conn.Close()
+		t.Fatalf("write the request: %v", err)
+	}
+	// Its line is written when the handler returns: from then on the
+	// request is in flight.
+	service.waitFor(t, "http request")
+	return conn
+}
+
+// checkStop checks how the process stopped: its exit code and timing, that
+// it wrote nothing to stderr, one line saying it stops, the warning about
+// lost spans, and a last line that reports a failure exactly when the exit
+// code does.
+func checkStop(t *testing.T, service *serviceProcess, tt signalCase, code int, elapsed time.Duration) {
+	t.Helper()
+	if code != tt.wantCode {
+		t.Errorf("exit code = %d, want %d", code, tt.wantCode)
+	}
+	if elapsed > tt.wantWithin {
+		t.Errorf("the process exited %s after the signal, want within %s", elapsed, tt.wantWithin)
+	}
+	if elapsed < tt.wantNotBefore {
+		t.Errorf("the process exited %s after the signal, want it to use its %s to finish the work", elapsed, tt.wantNotBefore)
+	}
+	if stderr := service.stderr.String(); stderr != "" {
+		t.Errorf("the process wrote to stderr, want every line on stdout:\n%s", stderr)
+	}
+
+	messages := map[string]int{}
+	warned := false
+	for _, line := range service.lines {
+		message, _ := line["msg"].(string)
+		messages[message]++
+		if line["level"] == "WARN" {
+			warned = true
+		}
+	}
+	if messages["wallet-service stopping"] != 1 {
+		t.Errorf("lines saying the service is stopping: %d, want 1", messages["wallet-service stopping"])
+	}
+	if tt.wantWarn && !warned {
+		t.Errorf("no WARN line about the spans that were not delivered: %v", service.lines)
+	}
+	last := service.lines[len(service.lines)-1]
+	if failed := last["msg"] == "wallet-service failed" && last["level"] == "ERROR"; failed != (tt.wantCode != 0) {
+		t.Errorf("last line = %v, want a failure reported: %v", last, tt.wantCode != 0)
+	}
+}
+
 // A process that cannot start says why in one JSON line and exits with 1.
-func TestProcessFailsToStart(t *testing.T) {
+func TestProcess_failsToStart(t *testing.T) {
 	var listenConfig net.ListenConfig
 	busy, err := listenConfig.Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -369,7 +396,7 @@ func TestProcessFailsToStart(t *testing.T) {
 // The connection string is the one secret the service holds. A service whose
 // database goes away writes an error line at every check of the ledger: none
 // of them, and nothing else the process prints, shows the password.
-func TestProcessNeverPrintsItsPassword(t *testing.T) {
+func TestProcess_noPassword(t *testing.T) {
 	dsn, err := url.Parse(newDatabase(t))
 	if err != nil {
 		t.Fatalf("parse the connection string of the stand: %v", err)
@@ -427,8 +454,8 @@ type serviceProcess struct {
 
 // startProcess starts the test binary as wallet-service with env as its
 // configuration. What env leaves out and the service needs is filled in: a
-// free port for the gRPC API, the broker of the stand, and the connection
-// string of the requests for that of the background.
+// free port for the gRPC API, the stand's broker, and the requests'
+// connection string for the background's.
 func startProcess(t *testing.T, env map[string]string) *serviceProcess {
 	t.Helper()
 	createTopics(t)
@@ -639,7 +666,7 @@ func (c *testCollector) traceIDs() []string {
 // is built from that file, and the README starts the service with it as the
 // environment. The connection strings are the exception: they have no
 // default in the code, so the file only has to set them.
-func TestDefaultsMatchEnvExample(t *testing.T) {
+func TestConfig_envExampleDefaults(t *testing.T) {
 	data, err := os.ReadFile("../../.env.example")
 	if err != nil {
 		t.Fatalf("read .env.example: %v", err)
@@ -654,7 +681,7 @@ func TestDefaultsMatchEnvExample(t *testing.T) {
 		}
 	}
 
-	defaults, err := svc.ConfigFromEnv[app.Config]([]string{
+	defaults, err := svc.ConfigFromEnv[wallet.Config]([]string{
 		"WALLET_POSTGRES_DSN=" + example["WALLET_POSTGRES_DSN"],
 		"WALLET_WORKER_POSTGRES_DSN=" + example["WALLET_WORKER_POSTGRES_DSN"],
 		"WALLET_SETTLEMENT_POSTGRES_DSN=" + example["WALLET_SETTLEMENT_POSTGRES_DSN"],
@@ -662,7 +689,7 @@ func TestDefaultsMatchEnvExample(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConfigFromEnv with the connection strings of .env.example alone: %v", err)
 	}
-	fromExample, err := svc.ConfigFromEnv[app.Config](exampleEnviron)
+	fromExample, err := svc.ConfigFromEnv[wallet.Config](exampleEnviron)
 	if err != nil {
 		t.Fatalf("ConfigFromEnv with .env.example: %v", err)
 	}

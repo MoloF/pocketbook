@@ -1,95 +1,102 @@
 package betting
 
 import (
-	"context"
 	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
 
 	playerv1 "github.com/MoloF/pocketbook/gen/pocketbook/player/v1"
-	"github.com/MoloF/pocketbook/internal/wallet/betting/betdb"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
-// playerStatus is the status of a player as bet.player_projection keeps it.
-// Only an active player bets.
-type playerStatus string
+// PlayerStatus is a player's status as bet.player_projection keeps it.
+type PlayerStatus string
 
+// The statuses of a player. Only an active player bets.
 const (
-	playerActive  playerStatus = "active"
-	playerBlocked playerStatus = "blocked"
-	// playerUnknown is a status the event did not set.
-	playerUnknown playerStatus = "unspecified"
+	PlayerStatusActive  PlayerStatus = "active"
+	PlayerStatusBlocked PlayerStatus = "blocked"
+	// PlayerStatusUnknown is a status the event did not set.
+	PlayerStatusUnknown PlayerStatus = "unspecified"
 )
 
-func playerStatusOf(s playerv1.PlayerStatus) playerStatus {
-	switch s {
-	case playerv1.PlayerStatus_PLAYER_STATUS_ACTIVE:
-		return playerActive
-	case playerv1.PlayerStatus_PLAYER_STATUS_BLOCKED:
-		return playerBlocked
-	default:
-		return playerUnknown
-	}
+// Player is the copy of a player's state that bets are checked against,
+// kept from player.events.
+type Player struct {
+	ID      uuid.UUID
+	BrandID uuid.UUID
+	Status  PlayerStatus
+	// Currency is the player's active currency, empty when the event has none.
+	Currency string
+	Version  int64
+	Deleted  bool
+	// Limited tells whether DailyStake bounds what the player stakes in a
+	// currency in a UTC day. An empty limit is no limit; zero is a limit.
+	Limited    bool
+	DailyStake money.Amount
 }
 
-// maxCurrencyLength is the width of the currency columns, varchar(8).
-const maxCurrencyLength = 8
+// MayBet reports whether the player may bet in the brand: an active player
+// of that brand who is not deleted.
+func (p Player) MayBet(brandID uuid.UUID) bool {
+	return !p.Deleted && p.Status == PlayerStatusActive && p.BrandID == brandID
+}
 
-// ErrInvalidPlayer means that an event of player.events is not a state of a
-// player the projection can keep: it will never be one. The consumer sends
-// it to the dead-letter topic.
+// OverDailyLimit reports whether the stake, on top of what the player has
+// staked today, passes the daily limit.
+func (p Player) OverDailyLimit(stakedToday, stake money.Amount) bool {
+	return p.Limited && stakedToday.Add(stake).Cmp(p.DailyStake) > 0
+}
+
+// ErrInvalidPlayer means that an event of player.events is not a player's
+// state the copy can keep, and never will be: the consumer sends it to the
+// dead-letter topic.
 var ErrInvalidPlayer = errors.New("betting: not a state of a player")
 
-// ApplyPlayer applies the state of a player to bet.player_projection, only
-// over an older version: applied is false when the projection has this
-// version or a newer one. db is the pool of the background work; the
-// statement stands alone, and needs no inbox (MEC-PROJECTIONS).
-func ApplyPlayer(ctx context.Context, db betdb.DBTX, event *playerv1.PlayerUpdated) (applied bool, err error) {
-	params, err := readPlayer(event)
-	if err != nil {
-		return false, err
-	}
-	changed, err := betdb.New().ApplyPlayer(ctx, db, params)
-	if err != nil {
-		return false, fmt.Errorf("betting: apply the player %s: %w", params.PlayerID, err)
-	}
-	return changed == 1, nil
-}
-
-func readPlayer(event *playerv1.PlayerUpdated) (betdb.ApplyPlayerParams, error) {
+// ReadPlayer reads a player's state from its event.
+func ReadPlayer(event *playerv1.PlayerUpdated) (Player, error) {
 	playerID, err := uuid.Parse(event.GetPlayerId())
 	if err != nil || playerID == uuid.Nil {
-		return betdb.ApplyPlayerParams{}, fmt.Errorf("%w: player_id %q is not a UUID", ErrInvalidPlayer, event.GetPlayerId())
+		return Player{}, fmt.Errorf("%w: player_id %q is not a UUID", ErrInvalidPlayer, event.GetPlayerId())
 	}
 	brandID, err := uuid.Parse(event.GetEnvelope().GetBrandId())
 	if err != nil || brandID == uuid.Nil {
-		return betdb.ApplyPlayerParams{}, fmt.Errorf("%w: the player %s has brand_id %q, not a UUID", ErrInvalidPlayer, playerID, event.GetEnvelope().GetBrandId())
+		return Player{}, fmt.Errorf("%w: the player %s has brand_id %q, not a UUID", ErrInvalidPlayer, playerID, event.GetEnvelope().GetBrandId())
 	}
 	version := event.GetEnvelope().GetEntityVersion()
 	if version < 1 {
-		return betdb.ApplyPlayerParams{}, fmt.Errorf("%w: the player %s has version %d, versions start at 1", ErrInvalidPlayer, playerID, version)
+		return Player{}, fmt.Errorf("%w: the player %s has version %d, versions start at 1", ErrInvalidPlayer, playerID, version)
 	}
 	currency := event.GetCurrency()
-	if len(currency) > maxCurrencyLength || !storable(currency) {
-		return betdb.ApplyPlayerParams{}, fmt.Errorf("%w: the player %s has the currency %q", ErrInvalidPlayer, playerID, currency)
+	if len(currency) > MaxCurrencyLength || !Storable(currency) {
+		return Player{}, fmt.Errorf("%w: the player %s has the currency %q", ErrInvalidPlayer, playerID, currency)
 	}
-	params := betdb.ApplyPlayerParams{
-		PlayerID: playerID,
+	player := Player{
+		ID:       playerID,
 		BrandID:  brandID,
-		Status:   string(playerStatusOf(event.GetStatus())),
+		Status:   playerStatusOf(event.GetStatus()),
 		Currency: currency,
 		Version:  version,
 		Deleted:  event.GetDeleted(),
 	}
-	// An empty limit is no limit; a limit of zero is written "0".
 	if limit := event.GetLimits().GetDailyStake(); limit != "" {
 		dailyStake, err := money.Parse(limit)
 		if err != nil || dailyStake.Sign() < 0 {
-			return betdb.ApplyPlayerParams{}, fmt.Errorf("%w: the player %s has the daily limit %q", ErrInvalidPlayer, playerID, limit)
+			return Player{}, fmt.Errorf("%w: the player %s has the daily limit %q", ErrInvalidPlayer, playerID, limit)
 		}
-		params.Limited, params.DailyStake = true, dailyStake
+		player.Limited, player.DailyStake = true, dailyStake
 	}
-	return params, nil
+	return player, nil
+}
+
+func playerStatusOf(s playerv1.PlayerStatus) PlayerStatus {
+	switch s {
+	case playerv1.PlayerStatus_PLAYER_STATUS_ACTIVE:
+		return PlayerStatusActive
+	case playerv1.PlayerStatus_PLAYER_STATUS_BLOCKED:
+		return PlayerStatusBlocked
+	default:
+		return PlayerStatusUnknown
+	}
 }

@@ -125,7 +125,7 @@ endif
 #   - gen/, the code of the contracts. buf.gen.yaml empties gen/ first, so
 #     the code there is always what the contracts in proto/ say now.
 #   - the code of the SQL queries: internal/wallet/ledger/ledgerdb/ and
-#     internal/wallet/betting/betdb/ of wallet-service,
+#     internal/wallet/store/betdb/ of wallet-service,
 #     internal/settlement/settlementdb/ of settlement-service,
 #     internal/player/playerdb/ of player-service,
 #     pkg/idem/idemdb/, pkg/inbox/inboxdb/ and pkg/outbox/outboxdb/ of the
@@ -170,7 +170,7 @@ gen-ready: $(BUF_STAMP) $(PROTOC_GEN_GO_STAMP) $(PROTOC_GEN_GO_GRPC_STAMP) $(SQL
 #
 # The number is the count on main when a part of the restructuring starts,
 # less one test of load/soak that skips when Redis reclaims its keys at once.
-PASSED_TESTS_BASELINE := 3802
+PASSED_TESTS_BASELINE := 4121
 
 test: docker-ready gen-ready web-ready $(BUF_STAMP)
 	bash -o pipefail -c 'go test -race -json ./... | go run ./tools/testcount -min $(PASSED_TESTS_BASELINE)'
@@ -383,7 +383,6 @@ STYLE_EXCEPTIONS := \
 	cmd/player \
 	cmd/realtime \
 	cmd/settlement \
-	cmd/wallet \
 	e2e \
 	internal/bff \
 	internal/feedsim \
@@ -391,8 +390,6 @@ STYLE_EXCEPTIONS := \
 	internal/player \
 	internal/realtime \
 	internal/settlement \
-	internal/wallet/app \
-	internal/wallet/betting \
 	load/soak \
 	pkg/idem \
 	pkg/inbox \
