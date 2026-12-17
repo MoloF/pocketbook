@@ -33,14 +33,13 @@ import (
 	"embed"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/MoloF/pocketbook/pkg/inbox/inboxdb"
+	"github.com/MoloF/pocketbook/pkg/pgcheck"
 )
 
 // Migrations are the files of migrations/: the history `make migrate`
@@ -116,42 +115,10 @@ func (in *Inbox) Record(ctx context.Context, tx pgx.Tx, eventID uuid.UUID) (firs
 // which is what drops a repeated event.
 var relations = []string{"inbox", "inbox_pkey"}
 
-// Check tells whether the table of the package is where its query looks for
-// it: in the schema of the role db connects under. A service calls it
-// before it starts and does not start on an error; the error names what is
-// missing. db is a pool or a connection.
-//
-// The query names no schema, so it finds the table in the first schema of
-// the search path of the role. That has to be the schema of the service:
-// with a role whose path leads to public, the inbox of every service that
-// uses the package would be the same table.
+// Check tells whether the table of the package is where its queries look
+// for it: in the schema of the role db connects under, which is not public.
+// A service calls it before it starts and does not start on an error; the
+// error names what is missing. db is a pool or a connection.
 func Check(ctx context.Context, db inboxdb.DBTX) error {
-	queries := inboxdb.New()
-
-	schema, err := queries.CurrentSchema(ctx, db)
-	if err != nil {
-		return fmt.Errorf("inbox: find the schema of the role: %w", err)
-	}
-	switch schema {
-	case "":
-		return errors.New("inbox: the search path of the role names no schema that exists")
-	case "public":
-		return errors.New("inbox: the role works in the schema public, not in the schema of its service: the stand sets the search path of the role")
-	}
-
-	found, err := queries.FindRelations(ctx, db, relations)
-	if err != nil {
-		return fmt.Errorf("inbox: look for the table in the schema %s: %w", schema, err)
-	}
-	var missing []string
-	for _, name := range relations {
-		if !slices.Contains(found, name) {
-			missing = append(missing, name)
-		}
-	}
-	if len(missing) > 0 {
-		return fmt.Errorf("inbox: the schema %s has no %s: the migrations of the package are not applied there (make migrate)",
-			schema, strings.Join(missing, ", "))
-	}
-	return nil
+	return pgcheck.Relations(ctx, db, "inbox", relations)
 }

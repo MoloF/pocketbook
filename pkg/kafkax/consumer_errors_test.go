@@ -240,13 +240,13 @@ func TestHandlerErrors(t *testing.T) {
 			if string(record.Value) != string(tt.wantValue) {
 				t.Errorf("key %s: the value is %q, want it as it came, %q", tt.key, record.Value, tt.wantValue)
 			}
-			if reason := header(record, HeaderDLQReason); !strings.HasPrefix(reason, tt.wantReason) {
+			if reason := Header(record, HeaderDLQReason); !strings.HasPrefix(reason, tt.wantReason) {
 				t.Errorf("key %s: the reason is %q, want it to start with %q", tt.key, reason, tt.wantReason)
 			}
 			// Where it came from, for a replay: the group that could not
 			// process it, the partition and the offset in its topic.
 			for name, want := range map[string]string{HeaderDLQGroup: cfg.Group, HeaderDLQPartition: "0", HeaderDLQOffset: tt.wantOffset} {
-				if got := header(record, name); got != want {
+				if got := Header(record, name); got != want {
 					t.Errorf("key %s: header %s = %q, want %q", tt.key, name, got, want)
 				}
 			}
@@ -256,7 +256,7 @@ func TestHandlerErrors(t *testing.T) {
 				t.Errorf("key %s: headers %v, want %v, the reason, the group, the partition and the offset", tt.key, record.Headers, tt.wantHeaders)
 			}
 			for name, want := range tt.wantHeaders {
-				if got := header(record, name); got != want {
+				if got := Header(record, name); got != want {
 					t.Errorf("key %s: header %s = %q, want %q", tt.key, name, got, want)
 				}
 			}

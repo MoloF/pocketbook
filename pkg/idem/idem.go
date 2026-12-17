@@ -50,6 +50,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/MoloF/pocketbook/pkg/idem/idemdb"
+	"github.com/MoloF/pocketbook/pkg/pgcheck"
 )
 
 // Migrations are the files of migrations/: the history `make migrate`
@@ -294,36 +295,9 @@ func isLockTimeout(err error) bool {
 var relations = []string{"idempotency_keys", "idempotency_keys_pkey", "idempotency_keys_expires_at_idx"}
 
 // Check tells whether the table of the package is where its queries look
-// for it: in the schema of the role db connects under. A service calls it
-// before it starts and does not start on an error; the error names what is
-// missing. db is a pool or a connection.
+// for it: in the schema of the role db connects under, which is not public.
+// A service calls it before it starts and does not start on an error; the
+// error names what is missing. db is a pool or a connection.
 func Check(ctx context.Context, db idemdb.DBTX) error {
-	queries := idemdb.New()
-
-	schema, err := queries.CurrentSchema(ctx, db)
-	if err != nil {
-		return fmt.Errorf("idem: find the schema of the role: %w", err)
-	}
-	switch schema {
-	case "":
-		return errors.New("idem: the search path of the role names no schema that exists")
-	case "public":
-		return errors.New("idem: the role works in the schema public, not in the schema of its service: the stand sets the search path of the role")
-	}
-
-	found, err := queries.FindRelations(ctx, db, relations)
-	if err != nil {
-		return fmt.Errorf("idem: look for the table in the schema %s: %w", schema, err)
-	}
-	var missing []string
-	for _, name := range relations {
-		if !slices.Contains(found, name) {
-			missing = append(missing, name)
-		}
-	}
-	if len(missing) > 0 {
-		return fmt.Errorf("idem: the schema %s has no %s: the migrations of the package are not applied there (make migrate)",
-			schema, strings.Join(missing, ", "))
-	}
-	return nil
+	return pgcheck.Relations(ctx, db, "idem", relations)
 }

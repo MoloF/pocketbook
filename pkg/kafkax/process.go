@@ -22,14 +22,14 @@ import (
 // up: the record is then left as it is, for the next reader of the
 // partition.
 func (c *Consumer) process(ctx context.Context, record *kgo.Record) bool {
-	eventType := header(record, HeaderEventType)
+	eventType := Header(record, HeaderEventType)
 	handle, hasHandler := c.handlers[eventType]
 	if eventType != "" && !hasHandler {
 		// An event this consumer does not know: not an error.
 		return true
 	}
 	// A log line written with ctx carries the trace_id of the sender.
-	ctx = obs.ContextWithTraceParent(ctx, header(record, HeaderTraceParent))
+	ctx = obs.ContextWithTraceParent(ctx, Header(record, HeaderTraceParent))
 
 	// Set once the record is known to be one that cannot be processed.
 	// From then on only the write to the dead-letter topic is tried.
@@ -39,7 +39,7 @@ func (c *Consumer) process(ctx context.Context, record *kgo.Record) bool {
 		deadLetterReason = "the message has no " + HeaderEventType + " header"
 	}
 
-	pauses := newBackoff(c.cfg.RetryMinDelay, c.cfg.RetryMaxDelay, c.cfg.RetryJitter)
+	pauses := NewBackoff(c.cfg.RetryMinDelay, c.cfg.RetryMaxDelay, c.cfg.RetryJitter)
 	for attempt := 1; ; attempt++ {
 		if ctx.Err() != nil {
 			return false
@@ -76,7 +76,7 @@ func (c *Consumer) process(ctx context.Context, record *kgo.Record) bool {
 			"attempt", attempt,
 			"error", err.Error(),
 		)
-		if !sleep(ctx, pauses.pause()) {
+		if !pauses.Wait(ctx) {
 			return false
 		}
 	}
@@ -180,9 +180,9 @@ func deadLetterWriter(client *kgo.Client) func(ctx context.Context, record *kgo.
 	}
 }
 
-// header returns the value of the first header of the record with the given
-// name, "" when the record has none.
-func header(record *kgo.Record, name string) string {
+// Header returns the value of the record's first header named name, "" when
+// it has none.
+func Header(record *kgo.Record, name string) string {
 	for _, h := range record.Headers {
 		if h.Key == name {
 			return string(h.Value)

@@ -1,5 +1,6 @@
 // Package kafkax is how the services talk to Kafka: a producer that writes
-// events and a consumer that hands them to typed handlers.
+// events, a consumer that hands them to typed handlers, and a reader that
+// reads topics in a group of its own and commits nothing.
 //
 // The producer is idempotent and waits for all in-sync replicas. The
 // consumer keeps the order of the messages of one key while it works on
@@ -9,8 +10,12 @@
 // messages past the last commit come again, and a handler has to tell a
 // repeated one, which is what the inbox is for.
 //
-// Both sides know nothing of the domains: an event is a protobuf message, a
-// key and the headers below.
+// The consumer shares the partitions of a group among the instances of a
+// service. The reader gives every instance every partition: a copy of a
+// topic built anew at each start, or the events written from the start on.
+//
+// None of them knows the domains: an event is a protobuf message, a key and
+// the headers below.
 //
 // # A known limit
 //
