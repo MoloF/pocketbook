@@ -23,6 +23,7 @@ import (
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
+	"github.com/MoloF/pocketbook/pkg/pgpool"
 )
 
 const (
@@ -371,7 +372,9 @@ func run(ctx context.Context, cfg config, logger *log.Logger) (passed bool, err 
 	// address that is wrong is a refusal, not a run.
 	var pool *pgxpool.Pool
 	if placesBets {
-		if pool, err = openPool(ctx, cfg.LoadDSN, loadPoolSize); err != nil {
+		// The pool goes through the alias of PgBouncer kept for the harness
+		// (deploy/compose/pgbouncer/pgbouncer.ini).
+		if pool, err = pgpool.Open(ctx, pgpool.Config{DSN: cfg.LoadDSN, Variable: loadDSNVariable, MaxConns: loadPoolSize}); err != nil {
 			return false, err
 		}
 		defer pool.Close()
@@ -1275,30 +1278,6 @@ func (b *betRun) close() {
 // loadPoolSize is the size of the pool of the harness: it waits for the
 // players and checks the bets, one query at a time.
 const loadPoolSize = 2
-
-// openPool connects the harness to the database of the stand with a pool of
-// the given size, and returns once the database has answered. The pool goes
-// through the alias of PgBouncer kept for the harness
-// (deploy/compose/pgbouncer/pgbouncer.ini).
-func openPool(ctx context.Context, dsn string, size int32) (*pgxpool.Pool, error) {
-	config, err := pgxpool.ParseConfig(dsn)
-	if err != nil {
-		// The error of the driver would quote the connection string.
-		return nil, errors.New(loadDSNVariable + " is not a connection string of PostgreSQL")
-	}
-	config.MaxConns = size
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		return nil, fmt.Errorf("create the pool of the harness: %w", err)
-	}
-	pingCtx, cancel := context.WithTimeout(ctx, hangAfter)
-	defer cancel()
-	if err := pool.Ping(pingCtx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("the database of the stand does not answer: %w", err)
-	}
-	return pool, nil
-}
 
 // waitServing returns nil once the health service of the service says it
 // takes bets: it has read the line of the stand.
