@@ -181,7 +181,7 @@ after `make down`. The logs are in `load/reports/demo-*`.
 | `make migrate` | For every `internal/<service>/migrations/`: applies with goose the migrations of the shared packages the service uses, then those of the service, each as a history of its own in the schema of the service, by the connection string of the migrations, to PostgreSQL directly. With nothing new to apply it says so, once a history, and returns 0. Then it gives Brand A and Brand B of the stand their settings, `deploy/compose/wallet/brands.sql`, keeping a brand that has them; with `MIGRATIONS_ROOT` set to another tree, such as main before a branch, it applies the migrations of that tree and no seed, which the next plain `make migrate` applies. Needs `make up`, which also calls it. See [Migrations](#migrations). |
 | `make load` | Smoke profile: starts line-service, feed-simulator at 20 updates/s with 5 % of its results corrected by a second version, wallet-service, player-service, settlement-service and BFF, and makes the brand and the users of the run in Keycloak, whose players register through BFF; 30 s of `GET /catalog/events` through BFF at 20 requests/s and 10 bets a second as `POST /bets` through BFF against the line the harness reads from `line.odds`, five players erasing themselves halfway; then 6 s until the last sample, the end of the feed, the comparison of the catalog, the wait for an empty line and the canary of the personal data, about two minutes in all. Thirty-one budgets: no version of a player lost in `player.events`, no player the projection holds otherwise, no hit of the canary, zero errors of the requests and of the calls of the API, no key with two answers, no event lost or with a second effect, zero violations of the ledger invariants, a last successful check of them no older than 15 s, no stall of a watchdog, no message sent to a dead-letter topic by any consumer group, no client waiting over 100 ms for a server connection in any pool of PgBouncer, no update of the feed lost, no version of the line that goes back, no difference between the catalog and the line, the memory of Redis grown by at most 0.5 MiB over the run, at most 30 keys left in it at the end beyond the names of the history of the run, one a selection and one a match, and every one of those names readable through `GET /catalog/selections` of BFF, no 429 to a player of the scenario, no request the limit of BFF let through uncounted because Redis did not answer or no connection of its pool was free in time, no bet of a closed market left without its latest result or a void, no bet whose money differs from its target, no settlement applied over a newer one; and every rule of `PlaceBet` but `LINE_STALE` has to answer once, a bet has to be settled again by a correction and voided before and after its settlement, and BFF has to answer 401, 403 and 429 where the scenario asks for them. With the bets runs the server of the site: k6 asks 10 of its pages a second through `web-proxy`, with the hosts of both brands, and the smoke holds no 5xx, no stall of its watchdog and no delay of its event loop over 400 ms ([the budgets of the site](#the-site-in-the-soak)); the site stops with the load. 34 budgets in all. Builds the site and the back-office and generates the code first. Needs `make up`. |
 | `make load PROFILE=soak` | Soak run: the same chain, 5 minutes of 100 requests/s, 50 bets and 100 updates of the feed a second, and 20 pages of the site a second ([why 20, and the budgets of the site](#the-site-in-the-soak)); `SITE=off` leaves the site out; a report in `load/reports/`, a non-zero exit code when one of the 122 budgets is exceeded, 111 with `SITE=off`. Needs `make up`. See [Soak numbers](#soak-numbers). |
-| `make load PROFILE=soak-ci SITE=off` | The CI soak: the soak's load without the site, and its 111 non-site budgets. The latency budgets are measured on CI, whose runners are many times slower than the laptop and differ among themselves; every other budget is the soak's ([The soak of CI](#the-soak-of-ci)). Refused without `SITE=off`. Needs `make up`. |
+| `make load PROFILE=soak-ci SITE=off` | The CI soak: the soak's load without the site, and its 111 non-site budgets. The latency budgets and BFF's Redis pool wait are measured on CI, whose runners are many times slower than the laptop and differ among themselves; every other budget is the soak's ([The soak of CI](#the-soak-of-ci)). Refused without `SITE=off`. Needs `make up`. |
 | `make e2e` | The end-to-end tests of the web layer in Chromium through `web-proxy` of the stand (`web/e2e`), as the profile `e2e` of the soak program, `make load PROFILE=e2e`: the harness starts the chain, the services and the server of the site (`web/site`) on the host, runs a light load beside them, starts Playwright as its child and waits for it, then checks the ledger and searches for the canary. The site shows each brand by its host without scripts and without odds, the same page with and without the cookies of a session, the odds of a guest after hydration; a player signs up, tops up, bets from the slip and sees a bet won; changed odds are refused with the money untouched; axe finds nothing serious on any screen in either palette, and every target is 44 × 44. The tests of stage 11a stay: cookies a script cannot read, CSRF, the sign-in of the staff with PKCE, the proxy that replaces `X-Forwarded-For`. The back-office (`web/backoffice`, served by `web-proxy` at `bo.localhost`): the staff signs in from its screen by a code with PKCE, the realm refuses a password to the staff client and a player gets 403; the bets of the brand filter by status and period; finance settles a bet by hand and voids one from its card, whose latches show it and whose entries add up to the bet's total; support has no such button and gets 403; the staff of one brand sees nothing of another; no response the back-office gets carries a player's name or email; axe finds nothing serious on any screen. Root signs in with PKCE, reads no brand route before it picks a brand, sees in each brand that brand's bets alone, settles and voids there, reads its entries and players and saves its settings, while `pocketbook-dev` gives it no token for a password; the staff naming a brand, its own or another, gets 403. Last, a check reads the log of the proxy: every route of BFF but `POST /signin` and `POST /token/refresh` was called (`internal/bff/testdata/routes.txt`, which a Go test holds equal to the route table). The output of Playwright is `load/reports/e2e-*-e2e.log`. Needs `make up`. |
 | `make demo` | Runs the whole system for a person to try by hand (see [Try it by hand](#try-it-by-hand)): every service, the feed at 10 updates a second with matches of 16 minutes, the site and the back-office behind `web-proxy`. No load, no budgets; it runs until Ctrl+C and then stops everything it started. Needs `make up`. |
 | `make dlq` | Builds `bin/dlq`, which lists a dead-letter topic and sends its messages back to their topic (see [Settlement](#settlement)). |
@@ -2757,7 +2757,8 @@ takes the lesser of the two, so a worst delay of 734 ms reads 734 ms, not 1000.
 ### The soak of CI
 
 CI runs its own profile, `soak-ci`, with `SITE=off`: the soak's load without the site, and
-the soak's budgets except the site's, 111 in all. Only the latency budgets differ. Every CI
+the soak's budgets except the site's, 111 in all. Only the latency budgets and BFF's Redis
+pool wait differ. Every CI
 runner has 4 CPUs, but the processors differ, and chain latency differs tenfold and more
 between them: the catalog through BFF had p99 154 to 263 ms on an AMD EPYC 7763 and 7 to
 8 ms on an Intel Xeon 6973P-C or 6975P-C. All four soaks on an AMD EPYC 7763 failed the
@@ -2810,16 +2811,23 @@ the pools of wallet-service and settlement-service. So that pool is judged by it
 as the background of wallet-service is (card C-0027, as C-0011 did): BFF counts the
 requests that waited for a pool turn and got it, `bff_redis_pool_waits_total`, and their
 time, `bff_redis_pool_wait_seconds_total`, and `bff_redis_pool_wait_s` holds that time
-over the run, the last sample less the first, to 1 s in `soak` and in `soak-ci`.
-`pool_in_use_share` skips the pool by name, as it skips the background of
-wallet-service, and judges every other pool at 0.9; the report shows the share of both
-with no budget. The 1 s is a floor, not the worst times two to three: no run has measured
-the wait yet, so it is the same 1 s as the background's wait until CI measures it. The
-pool serves some 400 uses a second in the soak, three for every catalog request, an
-estimate from the profile's rates rather than a measurement; by it, one stall of 70 ms
-can add about a second of waiting. The first CI soaks, on the slowest processor above
-all, measure where a healthy pool stands, and the budget follows the rule from them. The
-goroutine slope of BFF reached 0.67 to 1 per minute in six runs on three processors,
+over the run, the last sample less the first. `pool_in_use_share` skips the pool by name,
+as it skips the background of wallet-service, and judges every other pool at 0.9; the
+report shows the share of both with no budget.
+
+CI measured the wait in the stand job of run 50071497978 (PR #35), whose five soaks gave
+0.0029 s (1 wait) and 0.0036 s (3 waits) on an AMD EPYC 9V45, none on a 9V74, and 1.31 s
+(231 waits, `soak-ci-20261217T144627Z`) and 31.17 s (827 waits, 38 ms each on average,
+`soak-ci-20261217T143059Z`) on an AMD EPYC 7763. One processor model spread twentyfold:
+29.1 of the 31.17 s came within a single 5 s sample, 225 to 230 s into the load. Both
+7763 soaks failed on the 1 s the budget then had and on nothing else: no pool timeout, no
+failure of the limit, no error. So `soak-ci` follows PRA-BUDGETS-RULE: twice the worst,
+62.3 s, rounded up to 65 s. A pool that starves waits on most of its calls, some 400 a
+second in the soak, three for every catalog request (an estimate from the profile's
+rates, not a measurement); at 10 ms a wait that is about 1,200 s over five minutes,
+orders of magnitude above the milliseconds of the fast processors and the 1.3 s of the
+slow one, and far above 65 s. The laptop's `soak` keeps 1 s, the floor of the
+background's wait, until a laptop soak measures BFF's. The goroutine slope of BFF reached 0.67 to 1 per minute in six runs on three processors,
 against 1: card C-0017.
 
 Twice on an AMD EPYC 7763, 3,290 and 377 requests failed in one burst about four minutes
@@ -2840,7 +2848,7 @@ near 750 ms means the calls queued for BFF's two connections; short waits with s
 calls mean Keycloak itself was slow.
 
 A test holds `soak-ci` to the soak: the same load without the site, every other budget
-equal, and no latency budget under the soak's. The harness refuses `soak-ci` without
+equal, and no budget measured on CI under the soak's. The harness refuses `soak-ci` without
 `SITE=off`: the site would compete for CPU with a chain whose budgets were measured
 without it, and none of its own budgets would be judged.
 

@@ -658,10 +658,11 @@ func TestSoakCIWithTheSiteIsRefused(t *testing.T) {
 	}
 }
 
-// soak-ci is the soak with latency budgets measured on CI: the same load
-// without the site, every other budget equal to the soak's, and no latency
-// budget below the soak's, which the laptop keeps.
-func TestSoakCIDiffersFromSoakOnlyInLatency(t *testing.T) {
+// soak-ci is the soak with the latency budgets and BFF's Redis pool wait
+// measured on CI: the same load without the site, every other budget equal
+// to the soak's, and no budget measured on CI below the soak's, which the
+// laptop keeps.
+func TestSoakCIDiffersOnlyWhereCIMeasured(t *testing.T) {
 	soak, err := loadProfile("../healthz.budgets.json", soakProfile)
 	if err != nil {
 		t.Fatalf("soak: %v", err)
@@ -681,7 +682,7 @@ func TestSoakCIDiffersFromSoakOnlyInLatency(t *testing.T) {
 
 	// The names are listed here rather than taken from the code, so a
 	// budget added later stays held to the soak's value.
-	latency := []string{
+	measuredOnCI := []string{
 		"latency_p50_ms", "latency_p95_ms", "latency_p99_ms", "latency_worst_ms",
 		"bet_latency_p50_ms", "bet_latency_p95_ms", "bet_latency_p99_ms", "bet_latency_worst_ms",
 		"event_latency_p50_ms", "event_latency_p99_ms",
@@ -689,6 +690,7 @@ func TestSoakCIDiffersFromSoakOnlyInLatency(t *testing.T) {
 		"realtime_delta_latency_p50_ms", "realtime_delta_latency_p99_ms", "realtime_event_latency_p99_ms",
 		"settlement_latency_p50_ms", "settlement_latency_p99_ms",
 		"player_latency_p99_ms", "signin_latency_p99_ms",
+		"bff_redis_pool_wait_s",
 	}
 	isSiteBudget := make(map[string]bool)
 	for _, budget := range (budgets{}).ofSite() {
@@ -698,7 +700,7 @@ func TestSoakCIDiffersFromSoakOnlyInLatency(t *testing.T) {
 	for _, budget := range soak.Budgets.named() {
 		soakValue[budget.name] = budget.value
 	}
-	for _, name := range latency {
+	for _, name := range measuredOnCI {
 		if _, known := soakValue[name]; !known {
 			t.Errorf("%s is no budget", name)
 		}
@@ -713,12 +715,12 @@ func TestSoakCIDiffersFromSoakOnlyInLatency(t *testing.T) {
 			}
 		case budget.value == nil:
 			t.Errorf("soak-ci does not set %s", budget.name)
-		case slices.Contains(latency, budget.name):
+		case slices.Contains(measuredOnCI, budget.name):
 			if *budget.value < *want {
 				t.Errorf("soak-ci holds %s to %v, under the soak's %v", budget.name, *budget.value, *want)
 			}
 		case *budget.value != *want:
-			t.Errorf("soak-ci holds %s to %v, want the soak's %v: only the latency budgets follow CI", budget.name, *budget.value, *want)
+			t.Errorf("soak-ci holds %s to %v, want the soak's %v: only the latency budgets and BFF's Redis pool wait follow CI", budget.name, *budget.value, *want)
 		}
 	}
 }
