@@ -10,8 +10,9 @@ const port = process.env.WEB_PROXY_PORT ?? '8000';
 export const brandA = `http://brand-a.localhost:${port}`;
 export const backOffice = `http://bo.localhost:${port}`;
 
-// The organization brand-a of the realm of the stand.
+// The stand realm's organizations brand-a and brand-b.
 export const brandAID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+export const brandBID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
 // The header every page of the site and of the back-office sends (MEC-WEB).
 export const pageHeader = { 'X-Pocketbook-Request': '1' };
@@ -176,7 +177,7 @@ export const brandB = `http://brand-b.localhost:${port}`;
 // The settings of the brands of the stand, as the site must show them.
 export const brands = [
   { url: brandA, id: brandAID, name: 'Brand A', theme: 'nord', operator: 'Brand A Operations Ltd', license: 'Stand licence A-0001' },
-  { url: brandB, id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', name: 'Brand B', theme: 'solar', operator: 'Brand B Gaming GmbH', license: 'Stand licence B-0001' },
+  { url: brandB, id: brandBID, name: 'Brand B', theme: 'solar', operator: 'Brand B Gaming GmbH', license: 'Stand licence B-0001' },
 ];
 
 // A selection of the catalog, and the event and market it belongs to.
@@ -268,12 +269,42 @@ export async function signInAtTheRealm(page: Page, username: string): Promise<vo
 }
 
 // signInToBackOffice signs a staff user in the way a person does: the
-// sign-in screen, the realm's form, then the overview.
+// sign-in screen, the realm's form, then the menu of the back-office. Root
+// gets the overview only once it picks a brand.
 export async function signInToBackOffice(page: Page, username: string): Promise<void> {
   await page.goto(`${backOffice}/`);
   await page.getByRole('link', { name: 'Войти' }).click();
   await signInAtTheRealm(page, username);
-  await expect(page.getByRole('heading', { name: 'Обзор', level: 1 })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('navigation', { name: 'Разделы back-office' })).toBeVisible({ timeout: 15_000 });
+}
+
+// A brand route of BFF: root names its brand in every request of one.
+const brandRoute = /\/api\/(bets|entries|admin\/players|admin\/brand)(\/|\?|$)/;
+
+// BrandAnswer is a request of a brand route the page made, and its status.
+export type BrandAnswer = { url: URL; status: number };
+
+// watchBrandRoutes keeps every answer to a brand route the page gets from
+// now on.
+export function watchBrandRoutes(page: Page): BrandAnswer[] {
+  const answers: BrandAnswer[] = [];
+  page.on('response', (response) => {
+    if (brandRoute.test(response.url())) {
+      answers.push({ url: new URL(response.url()), status: response.status() });
+    }
+  });
+  return answers;
+}
+
+// outOfBrand lists the answers that did not name brandId, or that BFF
+// refused for the brand: 400 or 404.
+export function outOfBrand(answers: BrandAnswer[], brandId: string): string[] {
+  return answers.filter((a) => a.url.searchParams.get('brand_id') !== brandId || a.status === 400 || a.status === 404).map((a) => `${a.status} ${a.url}`);
+}
+
+// inBrand is the address of a back-office screen in root's brand.
+export function inBrand(path: string, brandId: string): string {
+  return `${path}${path.includes('?') ? '&' : '?'}brand=${brandId}`;
 }
 
 // canaryForms are the encodings the soak canary searches for (MEC-PII): the
