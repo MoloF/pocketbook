@@ -180,8 +180,8 @@ after `make down`. The logs are in `load/reports/demo-*`.
 | `make proto` | Generates the same code, then `buf lint` and `buf breaking` against the local branch `main`. See [Contracts](#contracts). |
 | `make migrate` | For every `internal/<service>/migrations/`: applies with goose the migrations of the shared packages the service uses, then those of the service, each as a history of its own in the schema of the service, by the connection string of the migrations, to PostgreSQL directly. With nothing new to apply it says so, once a history, and returns 0. Then it gives Brand A and Brand B of the stand their settings, `deploy/compose/wallet/brands.sql`, keeping a brand that has them; with `MIGRATIONS_ROOT` set to another tree, such as main before a branch, it applies the migrations of that tree and no seed, which the next plain `make migrate` applies. Needs `make up`, which also calls it. See [Migrations](#migrations). |
 | `make load` | Smoke profile: starts line-service, feed-simulator at 20 updates/s with 5 % of its results corrected by a second version, wallet-service, player-service, settlement-service and BFF, and makes the brand and the users of the run in Keycloak, whose players register through BFF; 30 s of `GET /catalog/events` through BFF at 20 requests/s and 10 bets a second as `POST /bets` through BFF against the line the harness reads from `line.odds`, five players erasing themselves halfway; then 6 s until the last sample, the end of the feed, the comparison of the catalog, the wait for an empty line and the canary of the personal data, about two minutes in all. Thirty-one budgets: no version of a player lost in `player.events`, no player the projection holds otherwise, no hit of the canary, zero errors of the requests and of the calls of the API, no key with two answers, no event lost or with a second effect, zero violations of the ledger invariants, a last successful check of them no older than 15 s, no stall of a watchdog, no message sent to a dead-letter topic by any consumer group, no client waiting over 100 ms for a server connection in any pool of PgBouncer, no update of the feed lost, no version of the line that goes back, no difference between the catalog and the line, the memory of Redis grown by at most 0.5 MiB over the run, at most 30 keys left in it at the end beyond the names of the history of the run, one a selection and one a match, and every one of those names readable through `GET /catalog/selections` of BFF, no 429 to a player of the scenario, no request the limit of BFF let through uncounted because Redis did not answer or no connection of its pool was free in time, no bet of a closed market left without its latest result or a void, no bet whose money differs from its target, no settlement applied over a newer one; and every rule of `PlaceBet` but `LINE_STALE` has to answer once, a bet has to be settled again by a correction and voided before and after its settlement, and BFF has to answer 401, 403 and 429 where the scenario asks for them. With the bets runs the server of the site: k6 asks 10 of its pages a second through `web-proxy`, with the hosts of both brands, and the smoke holds no 5xx, no stall of its watchdog and no delay of its event loop over 400 ms ([the budgets of the site](#the-site-in-the-soak)); the site stops with the load. 34 budgets in all. Builds the site and the back-office and generates the code first. Needs `make up`. |
-| `make load PROFILE=soak` | Soak run: the same chain, 5 minutes of 100 requests/s, 50 bets and 100 updates of the feed a second, and 20 pages of the site a second ([why 20, and the budgets of the site](#the-site-in-the-soak)); `SITE=off` leaves the site out; a report in `load/reports/`, a non-zero exit code when one of the 119 budgets is exceeded, 108 with `SITE=off`. Needs `make up`. See [Soak numbers](#soak-numbers). |
-| `make load PROFILE=soak-ci SITE=off` | The CI soak: the soak's load without the site, and its 108 non-site budgets. The latency budgets are measured on CI, whose runners are many times slower than the laptop and differ among themselves; every other budget is the soak's ([The soak of CI](#the-soak-of-ci)). Refused without `SITE=off`. Needs `make up`. |
+| `make load PROFILE=soak` | Soak run: the same chain, 5 minutes of 100 requests/s, 50 bets and 100 updates of the feed a second, and 20 pages of the site a second ([why 20, and the budgets of the site](#the-site-in-the-soak)); `SITE=off` leaves the site out; a report in `load/reports/`, a non-zero exit code when one of the 121 budgets is exceeded, 110 with `SITE=off`. Needs `make up`. See [Soak numbers](#soak-numbers). |
+| `make load PROFILE=soak-ci SITE=off` | The CI soak: the soak's load without the site, and its 110 non-site budgets. The latency budgets are measured on CI, whose runners are many times slower than the laptop and differ among themselves; every other budget is the soak's ([The soak of CI](#the-soak-of-ci)). Refused without `SITE=off`. Needs `make up`. |
 | `make e2e` | The end-to-end tests of the web layer in Chromium through `web-proxy` of the stand (`web/e2e`), as the profile `e2e` of the soak program, `make load PROFILE=e2e`: the harness starts the chain, the services and the server of the site (`web/site`) on the host, runs a light load beside them, starts Playwright as its child and waits for it, then checks the ledger and searches for the canary. The site shows each brand by its host without scripts and without odds, the same page with and without the cookies of a session, the odds of a guest after hydration; a player signs up, tops up, bets from the slip and sees a bet won; changed odds are refused with the money untouched; axe finds nothing serious on any screen in either palette, and every target is 44 × 44. The tests of stage 11a stay: cookies a script cannot read, CSRF, the sign-in of the staff with PKCE, the proxy that replaces `X-Forwarded-For`. The back-office (`web/backoffice`, served by `web-proxy` at `bo.localhost`): the staff signs in from its screen by a code with PKCE, the realm refuses a password to the staff client and a player gets 403; the bets of the brand filter by status and period; finance settles a bet by hand and voids one from its card, whose latches show it and whose entries add up to the bet's total; support has no such button and gets 403; the staff of one brand sees nothing of another; no response the back-office gets carries a player's name or email; axe finds nothing serious on any screen. Root signs in with PKCE, reads no brand route before it picks a brand, sees in each brand that brand's bets alone, settles and voids there, reads its entries and players and saves its settings, while `pocketbook-dev` gives it no token for a password; the staff naming a brand, its own or another, gets 403. Last, a check reads the log of the proxy: every route of BFF but `POST /signin` and `POST /token/refresh` was called (`internal/bff/testdata/routes.txt`, which a Go test holds equal to the route table). The output of Playwright is `load/reports/e2e-*-e2e.log`. Needs `make up`. |
 | `make demo` | Runs the whole system for a person to try by hand (see [Try it by hand](#try-it-by-hand)): every service, the feed at 10 updates a second with matches of 16 minutes, the site and the back-office behind `web-proxy`. No load, no budgets; it runs until Ctrl+C and then stops everything it started. Needs `make up`. |
 | `make dlq` | Builds `bin/dlq`, which lists a dead-letter topic and sends its messages back to their topic (see [Settlement](#settlement)). |
@@ -1377,7 +1377,10 @@ read `catalog:*` and nothing else of it, and count under `ratelimit:*`
 lets every request through the limit, counted in `bff_rate_limit_failures_total`, and
 the catalog answers 503; bets still pass, because taking money does not depend on Redis.
 A request that finds no connection of the pool within its second is counted in
-`bff_redis_pool_timeouts_total`. The soak holds both counters at zero.
+`bff_redis_pool_timeouts_total`. The soak holds both counters at zero. BFF calls Keycloak
+through two connections at the most, each call within `BFF_KEYCLOAK_TIMEOUT`, the wait for
+a connection included: `bff_keycloak_connection_wait_seconds` times that wait, so a call
+that ran out of time tells a busy pair of connections from a slow Keycloak.
 
 **Logs and traces.** The token, the header `Authorization` and the bodies never reach a
 log line. A request starts a trace of its own: BFF faces the clients and drops a
@@ -2164,14 +2167,20 @@ player-service, and the harness writes nothing to `player.events` (DEC-100143):
   realtime-service and the users of k6 sign up through BFF, `POST /signup` with an
   `Idempotency-Key`, with a name, an email and a document that hold the marker of the run,
   a random token the harness never prints, and a password of 32 characters, and sign in
-  by their emails through `POST /signin`. A sign-up or an erasure BFF answers 503 is
-  repeated as a client repeats it: five tries at the most, 250 ms after the first and
-  twice as long each time up to 4 s, the sign-up with its Idempotency-Key; the report
-  counts the repeats apart, and only a last answer that fails is an error of the run.
-  The repeats have a budget of their own in the soak, `player_signup_retries` and
-  `player_erase_retries`, 3 each a run: the worst run measured repeated none, a floor of
-  3 lets a rare transient of a slow runner of CI pass, and a stand that answers 503 to
-  many sign-ups or erasures still fails, though every one of them ends in a success. Each must then have in the realm a login of
+  by their emails through `POST /signin`. A sign-up, an erasure, a sign-in or a renewal
+  BFF answers 503 is repeated as a client repeats it: five tries at the most, 250 ms
+  after the first and twice as long each time up to 4 s, the sign-up with its
+  Idempotency-Key. BFF answers 503 to a sign-in or a renewal when its Keycloak call does
+  not fit `BFF_KEYCLOAK_TIMEOUT`, the wait for one of its two connections included, or
+  when its limit on token-free routes, `BFF_OPEN_MAX_IN_FLIGHT`, is full. The report
+  counts the repeats apart, and only a last answer that fails is an error of the run. The
+  repeats have budgets of their own in the soak, `player_signup_retries`,
+  `player_erase_retries`, `signin_retries` and `refresh_retries`, 3 each a run, the last
+  two counting the harness's and k6's repeats together. For sign-ups and erasures the
+  worst run measured repeated none. For sign-ins and renewals the floor of 3 is chosen by
+  analogy, before any run measured them; the first CI soaks with the repeats confirm or
+  revise it. A floor of 3 lets a slow CI runner's rare transient pass, and a stand that
+  answers 503 to many requests still fails, though every one of them ends in a success. Each must then have in the realm a login of
   its `player_id` with no email, no name and no attribute (the admin API), sign in by its
   email through `POST /signin` to a token of its `player_id`, and submit its document
   (`POST /me/kyc`). A wrong password and an email of nobody must get the same refusal.
@@ -2179,7 +2188,13 @@ player-service, and the harness writes nothing to `player.events` (DEC-100143):
 - k6 reads the catalog through BFF at 100 requests/s, half of them the list and half one
   event of it, as ten users in turn, so that none of them comes near its limit; it signs
   them in through `POST /signin` (`CATALOG_BRAND`, and `CATALOG_USERS` of `email:password`)
-  and renews their tokens through `POST /token/refresh`. BFF of a run takes 1000 requests
+  and renews their tokens through `POST /token/refresh`, repeating a 503 as the harness
+  does (`RETRY_TRIES`, `RETRY_FIRST_MS`, `RETRY_CEILING_MS`, `load/tokens.js`). Each of
+  its 50 virtual users keeps its own copy of the tokens setup signs in at one moment, and
+  renews its copy the first time at a point of the token's life it draws itself, up to
+  60 s before the expiry, then every 240 s. Renewed all 60 s before the expiry, the 500
+  copies reached BFF within seconds and hundreds got 503, and the copies that failed
+  signed in again by password (card C-0026). BFF of a run takes 1000 requests
   of an address a second (`BFF_IP_RATE_LIMIT_PER_SECOND`): the harness, its players and
   k6 all come from 127.0.0.1;
 - the harness places 50 bets a second as `POST /bets` through BFF, with the token of the
@@ -2738,7 +2753,7 @@ takes the lesser of the two, so a worst delay of 734 ms reads 734 ms, not 1000.
 ### The soak of CI
 
 CI runs its own profile, `soak-ci`, with `SITE=off`: the soak's load without the site, and
-the soak's budgets except the site's, 108 in all. Only the latency budgets differ. Every CI
+the soak's budgets except the site's, 110 in all. Only the latency budgets differ. Every CI
 runner has 4 CPUs, but the processors differ, and chain latency differs tenfold and more
 between them: the catalog through BFF had p99 154 to 263 ms on an AMD EPYC 7763 and 7 to
 8 ms on an Intel Xeon 6973P-C or 6975P-C. All four soaks on an AMD EPYC 7763 failed the
@@ -2787,6 +2802,23 @@ soak's: a share cannot pass 1, so twice the worst of CI is no budget at all, and
 request of any run waited out the pool timeout (`bff_redis_pool_timeouts` 0). Judging
 that pool by its wait instead is card C-0027. The goroutine slope of BFF reached 0.67 to
 1 per minute in six runs on three processors, against 1: card C-0017.
+
+Twice on an AMD EPYC 7763, 3,290 and 377 requests failed in one burst about four minutes
+into the load: BFF answered 503 to `POST /signin` and `POST /token/refresh`. Most of the
+503s lasted 750 ms: the Keycloak call did not fit `BFF_KEYCLOAK_TIMEOUT`, the wait for
+one of BFF's two connections to Keycloak included. The rest came within 100 ms: BFF's
+limit on token-free routes, `BFF_OPEN_MAX_IN_FLIGHT`, was full. The 500 copies of k6's
+tokens were all renewed 240 s after setup signed them in, some 30 renewals a second
+against fewer than one before, and each copy whose renewal failed signed in again by
+password. The copies now renew apart and every client repeats a 503 (card C-0026). The
+report has a Keycloak section that nothing judges: the container's CPU and memory by
+`docker stats` every 5 s; the JVM's collector pauses from `/metrics` on Keycloak's
+management port, which `KC_METRICS_ENABLED` turns on in the stand and the harness reads
+inside the container; BFF's wait for a Keycloak connection,
+`bff_keycloak_connection_wait_seconds`, at its p99 and worst over the load; and the
+token-free requests BFF refused at once, `bff_open_requests_overloaded_total`. A wait
+near 750 ms means the calls queued for BFF's two connections; short waits with slow
+calls mean Keycloak itself was slow.
 
 A test holds `soak-ci` to the soak: the same load without the site, every other budget
 equal, and no latency budget under the soak's. The harness refuses `soak-ci` without
