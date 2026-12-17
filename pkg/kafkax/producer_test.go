@@ -2,7 +2,6 @@ package kafkax
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
@@ -28,8 +27,8 @@ func newTestProducer(t *testing.T) *Producer {
 	return producer
 }
 
-// contextWithTrace returns a context that carries a span of a trace made
-// up for the test, and the identifier of that trace.
+// contextWithTrace returns a context with a span of a made-up trace, and the
+// trace's ID.
 func contextWithTrace(ctx context.Context, t *testing.T) (context.Context, string) {
 	t.Helper()
 	const traceID = "0af7651916cd43dd8448eb211c80319c"
@@ -48,17 +47,16 @@ func contextWithTrace(ctx context.Context, t *testing.T) (context.Context, strin
 	})), traceID
 }
 
-func TestNewProducerNeedsABroker(t *testing.T) {
+func TestNewProducer_noBroker(t *testing.T) {
 	if _, err := NewProducer(ProducerConfig{}); err == nil {
 		t.Error("NewProducer accepted a configuration without brokers, want an error")
 	}
 }
 
-// What a message looks like in Kafka: its key, its value, the event-type
-// header with the full name of the event, the trace of the sender; and where
-// it lies: the messages of one key in one partition, in the order they were
-// sent in.
-func TestSendWritesKeyHeadersAndOrder(t *testing.T) {
+// What a message looks like in Kafka: its key and value, the event-type
+// header with the event's full name and the sender's trace; and where it
+// lies: a key's messages in one partition, in the order sent.
+func TestSend_keyHeadersOrder(t *testing.T) {
 	ctx := testContext(t)
 	const (
 		partitions = 3
@@ -76,7 +74,7 @@ func TestSendWritesKeyHeadersAndOrder(t *testing.T) {
 		for k := range keys {
 			i := item{key: fmt.Sprintf("player-%d", k), seq: seq}
 			sent = append(sent, i)
-			batch = append(batch, Message{Topic: topic, Key: i.key, EventType: stringEvent, Payload: event(t, i)})
+			batch = append(batch, testMessage(t, topic, i))
 		}
 		confirmed, err := producer.Send(ctx, batch)
 		if err != nil || confirmed != len(batch) {
@@ -132,7 +130,7 @@ func TestSendWritesKeyHeadersAndOrder(t *testing.T) {
 	}
 }
 
-func TestSendHeaders(t *testing.T) {
+func TestSend_headers(t *testing.T) {
 	ctx := testContext(t)
 	producer := newTestProducer(t)
 	const storedTrace = "00-11111111111111111111111111111111-2222222222222222-01"
@@ -199,11 +197,11 @@ func TestSendHeaders(t *testing.T) {
 }
 
 // A message without a payload is a tombstone: a record with no value, which
-// compaction takes for the removal of its key, and with the event-type header
-// like any other message of its topic. line-service removes a selection from
-// line.odds this way. A record with an empty value instead of none would be
-// kept by compaction as the last state of the key.
-func TestSendWritesAMessageWithoutPayloadAsATombstone(t *testing.T) {
+// compaction takes for its key's removal, and with the event-type header
+// like any other message of its topic. line-service removes a selection
+// from line.odds this way. A record with an empty value instead of none
+// would be kept by compaction as the key's last state.
+func TestSend_tombstone(t *testing.T) {
 	ctx := testContext(t)
 	topic := theStand.NewTopic(ctx, t, 1)
 	producer := newTestProducer(t)
@@ -227,12 +225,12 @@ func TestSendWritesAMessageWithoutPayloadAsATombstone(t *testing.T) {
 
 // A message that could not be consumed is not sent, and neither is anything
 // else of its batch.
-func TestSendRejectsAMessageItMustNotSend(t *testing.T) {
+func TestSend_invalidMessage(t *testing.T) {
 	ctx := testContext(t)
 	topic := theStand.NewTopic(ctx, t, 1)
 	producer := newTestProducer(t)
 
-	good := Message{Topic: topic, Key: "player-1", EventType: stringEvent, Payload: event(t, item{"player-1", 1})}
+	good := testMessage(t, topic, item{"player-1", 1})
 	tests := []struct {
 		name   string
 		change func(m *Message)
@@ -262,36 +260,25 @@ func TestSendRejectsAMessageItMustNotSend(t *testing.T) {
 	})
 }
 
-// A message too large for a batch of the client is the one failure that
-// would let a later message of its key overtake it: the client refuses such
-// a record alone, the moment it is handed over, and writes the rest of the
+// A message too large for a client's batch is the one failure that would let
+// a later message of its key overtake it: the client refuses such a record
+// alone, the moment it is handed over, and writes the rest of the
 // partition. Send therefore looks at the sizes first, and a batch with a
 // message over MaxMessageBytes is not sent at all.
-func TestSendRefusesABatchWithAMessageThatIsTooLarge(t *testing.T) {
+func TestSend_tooLarge(t *testing.T) {
 	ctx := testContext(t)
 	topic := theStand.NewTopic(ctx, t, 1)
 	producer := newTestProducer(t)
 
 	const key = "player-1"
-	message := func(seq int) Message {
-		return Message{Topic: topic, Key: key, EventType: stringEvent, Payload: event(t, item{key, seq})}
-	}
-	// Random bytes, which no compression makes smaller.
-	random := func(size int) []byte {
-		payload := make([]byte, size)
-		if _, err := rand.Read(payload); err != nil {
-			t.Fatal(err)
-		}
-		return payload
-	}
 	// What a payload may have for the whole message to be exactly at the
 	// limit: the key and the event-type header count too.
 	largestPayload := MaxMessageBytes - len(key) - len(HeaderEventType) - len(stringEvent)
 
 	t.Run("a message larger than a batch of the client, in the middle of a batch", func(t *testing.T) {
 		// Over the megabyte the client puts into one batch.
-		huge := Message{Topic: topic, Key: key, EventType: stringEvent, Payload: random(1100 * 1000)}
-		confirmed, err := producer.Send(ctx, []Message{message(1), huge, message(3)})
+		huge := randomMessage(t, topic, key, 1100*1000)
+		confirmed, err := producer.Send(ctx, []Message{testMessage(t, topic, item{key, 1}), huge, testMessage(t, topic, item{key, 3})})
 		if err == nil || confirmed != 0 {
 			t.Errorf("Send = %d, %v; want 0 and an error", confirmed, err)
 		}
@@ -304,7 +291,7 @@ func TestSendRefusesABatchWithAMessageThatIsTooLarge(t *testing.T) {
 	})
 
 	t.Run("a message one byte over the limit", func(t *testing.T) {
-		over := Message{Topic: topic, Key: key, EventType: stringEvent, Payload: random(largestPayload + 1)}
+		over := randomMessage(t, topic, key, largestPayload+1)
 		if confirmed, err := producer.Send(ctx, []Message{over}); err == nil || confirmed != 0 {
 			t.Errorf("Send = %d, %v; want 0 and an error", confirmed, err)
 		}
@@ -316,7 +303,7 @@ func TestSendRefusesABatchWithAMessageThatIsTooLarge(t *testing.T) {
 	// The limit is one the client and a broker with its default settings
 	// take: a message of exactly that size is written.
 	t.Run("a message exactly at the limit", func(t *testing.T) {
-		largest := Message{Topic: topic, Key: key, EventType: stringEvent, Payload: random(largestPayload)}
+		largest := randomMessage(t, topic, key, largestPayload)
 		if confirmed, err := producer.Send(ctx, []Message{largest}); err != nil || confirmed != 1 {
 			t.Fatalf("Send = %d, %v; want 1, nil", confirmed, err)
 		}
@@ -326,10 +313,8 @@ func TestSendRefusesABatchWithAMessageThatIsTooLarge(t *testing.T) {
 	})
 
 	t.Run("the headers count", func(t *testing.T) {
-		withHeader := Message{
-			Topic: topic, Key: key, EventType: stringEvent, Payload: random(largestPayload),
-			Headers: map[string]string{"a": "1"},
-		}
+		withHeader := randomMessage(t, topic, key, largestPayload)
+		withHeader.Headers = map[string]string{"a": "1"}
 		if confirmed, err := producer.Send(ctx, []Message{withHeader}); err == nil || confirmed != 0 {
 			t.Errorf("Send = %d, %v; want 0 and an error: two bytes of a header put the message over the limit", confirmed, err)
 		}
@@ -343,9 +328,9 @@ func TestSendRefusesABatchWithAMessageThatIsTooLarge(t *testing.T) {
 //
 // The broker refuses a batch here because one message is larger than the
 // topic takes. Which of the small messages before it share its batch, and
-// fail with it, is up to the timing of the client; that no message after it
-// is written is not.
-func TestSendFailureInTheMiddleStopsThePartition(t *testing.T) {
+// fail with it, is up to the client's timing; that no message after it is
+// written is not.
+func TestSend_failureMidBatch(t *testing.T) {
 	ctx := testContext(t)
 	// The topic has its limit from the start. Set on a topic that exists,
 	// the limit holds only once the broker has applied it, and on a busy
@@ -353,16 +338,10 @@ func TestSendFailureInTheMiddleStopsThePartition(t *testing.T) {
 	topic := theStand.NewTopicWith(ctx, t, 1, map[string]string{"max.message.bytes": "2000"})
 	producer := newTestProducer(t)
 
-	// Random bytes: a batch that compressed below the limit would pass.
-	tooLarge := make([]byte, 8000)
-	if _, err := rand.Read(tooLarge); err != nil {
-		t.Fatal(err)
-	}
 	const key = "player-1"
-	message := func(seq int) Message {
-		return Message{Topic: topic, Key: key, EventType: stringEvent, Payload: event(t, item{key, seq})}
-	}
-	batch := []Message{message(1), message(2), {Topic: topic, Key: key, EventType: stringEvent, Payload: tooLarge}, message(4), message(5)}
+	batch := messagesOf(t, topic, key, 1, 2, 3, 4, 5)
+	// Random bytes: a batch that compressed below the limit would pass.
+	batch[2] = randomMessage(t, topic, key, 8000)
 
 	confirmed, err := producer.Send(ctx, batch)
 	if !errors.Is(err, kerr.MessageTooLarge) {
@@ -380,7 +359,7 @@ func TestSendFailureInTheMiddleStopsThePartition(t *testing.T) {
 	var again []Message
 	for seq := confirmed + 1; seq <= 5; seq++ {
 		if seq != 3 {
-			again = append(again, message(seq))
+			again = append(again, testMessage(t, topic, item{key, seq}))
 		}
 	}
 	if n, err := producer.Send(ctx, again); err != nil || n != len(again) {
@@ -404,7 +383,7 @@ func TestSendFailureInTheMiddleStopsThePartition(t *testing.T) {
 
 // A broker that does not answer must not hold a Send past its deadline: the
 // relay would stop publishing without an error.
-func TestSendReturnsAtItsDeadline(t *testing.T) {
+func TestSend_deadline(t *testing.T) {
 	const deadline = 300 * time.Millisecond
 
 	tests := []struct {
@@ -438,8 +417,7 @@ func TestSendReturnsAtItsDeadline(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				first := []Message{{Topic: topic, Key: "player-1", EventType: stringEvent, Payload: event(t, item{"player-1", 1})}}
-				if confirmed, err := producer.Send(ctx, first); err != nil || confirmed != 1 {
+				if confirmed, err := producer.Send(ctx, messagesOf(t, topic, "player-1", 1)); err != nil || confirmed != 1 {
 					t.Fatalf("Send before the broker went silent = %d, %v; want 1, nil", confirmed, err)
 				}
 				close(silent)
@@ -453,18 +431,7 @@ func TestSendReturnsAtItsDeadline(t *testing.T) {
 			ctx, cancel := context.WithTimeout(testContext(t), deadline)
 			defer cancel()
 
-			type result struct {
-				confirmed int
-				err       error
-			}
-			returned := make(chan result, 1)
-			go func() {
-				confirmed, err := producer.Send(ctx, []Message{
-					{Topic: topic, Key: "player-1", EventType: stringEvent, Payload: event(t, item{"player-1", 2})},
-					{Topic: topic, Key: "player-1", EventType: stringEvent, Payload: event(t, item{"player-1", 3})},
-				})
-				returned <- result{confirmed, err}
-			}()
+			returned := sendAsync(ctx, producer, messagesOf(t, topic, "player-1", 2, 3))
 
 			// Far past the deadline and far short of what the client
 			// takes to give up on a silent broker by itself.
@@ -493,8 +460,8 @@ func TestSendReturnsAtItsDeadline(t *testing.T) {
 }
 
 // heldAfterAMoment is the number of records the client still holds. A record
-// that was taken from the client by force is failed first and counted out a
-// moment later, so the count gets a second to come down.
+// taken from the client by force is failed first and counted out a moment
+// later, so the count gets a second to come down.
 func heldAfterAMoment(client *kgo.Client) int64 {
 	for waited := time.Duration(0); waited < time.Second; waited += time.Millisecond {
 		if client.BufferedProduceRecords() == 0 {
@@ -513,8 +480,7 @@ func TestReserveOf(t *testing.T) {
 		want time.Duration
 	}{
 		{left: time.Minute, want: time.Second},
-		// The ten seconds of an iteration of the relay and of a write to a
-		// dead-letter topic.
+		// The ten seconds of a relay iteration and of a dead-letter write.
 		{left: 10 * time.Second, want: time.Second},
 		{left: 5 * time.Second, want: 500 * time.Millisecond},
 		{left: 100 * time.Millisecond, want: 10 * time.Millisecond},
@@ -544,10 +510,9 @@ func (h *recordDeadlines) OnProduceRecordBuffered(record *kgo.Record) {
 }
 
 // Send stops sending before its deadline, by the reserve: the records travel
-// under a context that ends that much earlier than the one of the caller.
-// The time is read off the records, not off a clock: the sends here go
-// through at once.
-func TestSendStopsSendingBeforeItsDeadline(t *testing.T) {
+// under a context that ends that much earlier than the caller's. The time is
+// read off the records, not off a clock: the sends here go through at once.
+func TestSend_reserve(t *testing.T) {
 	tests := []struct {
 		name string
 		// timeout is the time the caller gives the Send; zero: no deadline.
@@ -585,10 +550,7 @@ func TestSendStopsSendingBeforeItsDeadline(t *testing.T) {
 				defer cancel()
 				callerEnds, _ = sendCtx.Deadline()
 			}
-			batch := []Message{
-				{Topic: topic, Key: "player-1", EventType: stringEvent, Payload: event(t, item{"player-1", 1})},
-				{Topic: topic, Key: "player-1", EventType: stringEvent, Payload: event(t, item{"player-1", 2})},
-			}
+			batch := messagesOf(t, topic, "player-1", 1, 2)
 			if confirmed, err := producer.Send(sendCtx, batch); err != nil || confirmed != len(batch) {
 				t.Fatalf("Send = %d, %v; want %d, nil", confirmed, err, len(batch))
 			}
@@ -599,18 +561,25 @@ func TestSendStopsSendingBeforeItsDeadline(t *testing.T) {
 				t.Fatalf("the client was handed %d records, want %d", len(noted.ends), len(batch))
 			}
 			for n, end := range noted.ends {
-				if tt.timeout == 0 {
-					if !end.IsZero() {
-						t.Errorf("record %d travels under a deadline, %s, and its Send had none", n+1, end)
-					}
-					continue
-				}
-				if kept := callerEnds.Sub(end); end.IsZero() || kept < tt.wantLeast || kept > tt.wantMost {
-					t.Errorf("record %d: its context ends %s before the deadline of the Send, want between %s and %s",
-						n+1, kept, tt.wantLeast, tt.wantMost)
-				}
+				checkRecordEnd(t, n+1, end, callerEnds, tt.wantLeast, tt.wantMost)
 			}
 		})
+	}
+}
+
+// checkRecordEnd checks when record n's context ends: with no caller
+// deadline, never; else between least and most before the caller's.
+func checkRecordEnd(t *testing.T, n int, end, callerEnds time.Time, least, most time.Duration) {
+	t.Helper()
+	if callerEnds.IsZero() {
+		if !end.IsZero() {
+			t.Errorf("record %d travels under a deadline, %s, and its Send had none", n, end)
+		}
+		return
+	}
+	if kept := callerEnds.Sub(end); end.IsZero() || kept < least || kept > most {
+		t.Errorf("record %d: its context ends %s before the deadline of the Send, want between %s and %s",
+			n, kept, least, most)
 	}
 }
 

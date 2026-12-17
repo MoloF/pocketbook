@@ -15,12 +15,12 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
-// From is where a Reader starts the partitions of its topics.
+// From is where a Reader starts its topics' partitions.
 type From int
 
 const (
-	// FromStart reads every partition from its first record, the control
-	// records of transactions included: a copy built anew at every start.
+	// FromStart reads every partition from its first record, transaction
+	// control records included: a copy rebuilt at every start.
 	FromStart From = iota
 	// FromEnds reads every partition from the end it had when the reader
 	// took the ends, by offset however long its group takes to join: what
@@ -36,13 +36,13 @@ const (
 	readerFetchMaxBytes = 256 << 10
 )
 
-// The pauses between two attempts to learn the ends of the partitions.
+// The pauses between attempts to learn the partitions' ends.
 const (
 	readerRetryMin = 100 * time.Millisecond
 	readerRetryMax = 5 * time.Second
 )
 
-// ReaderConfig is the configuration of a Reader.
+// ReaderConfig configures a Reader.
 type ReaderConfig struct {
 	// Brokers are the addresses the client first connects to.
 	Brokers []string
@@ -62,8 +62,7 @@ type ReaderConfig struct {
 	Options []kgo.Opt
 }
 
-// Validate checks the rules a value has to hold beyond having the type of
-// its field.
+// Validate checks what the types of the fields do not.
 func (c ReaderConfig) Validate() error {
 	switch {
 	case len(c.Brokers) == 0:
@@ -153,8 +152,8 @@ func (r *Reader) options() []kgo.Opt {
 // when the reader first asked: it asks until Kafka answers, and later calls
 // return a copy of the same at once. With FromStart only the partitions that
 // hold records are there, the ends the reader has to come to; with FromEnds
-// a partition made later is not, and starts at its start. The error is the
-// one of ctx, done first.
+// a partition made later is not, and starts at its start. The error is
+// ctx's, done first.
 func (r *Reader) Ends(ctx context.Context) (map[string]map[int32]int64, error) {
 	if ends := r.knownEnds(); ends != nil {
 		return ends, nil
@@ -232,9 +231,9 @@ func listed(offsets kadm.ListedOffsets, err error) (kadm.ListedOffsets, error) {
 	return offsets, err
 }
 
-// Run reads until ctx is done and hands every fetch to handle, on the
-// goroutine of Run. A fetch that failed in part is logged and the reading
-// goes on: Kafka away is asked again.
+// Run reads until ctx is done and hands every fetch to handle on Run's
+// goroutine. A fetch that failed in part is logged and the reading goes on:
+// Kafka away is asked again.
 func (r *Reader) Run(ctx context.Context, handle func(kgo.Fetches)) {
 	_ = r.read(ctx, handle, func() bool { return false })
 }

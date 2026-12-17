@@ -15,10 +15,9 @@ import (
 	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
-// The lag of the consumer: kafka_consumer_lag is above zero while the
-// handler stands and zero once everything is processed, and its labels name
-// no player and no bet.
-func TestConsumerLag(t *testing.T) {
+// kafka_consumer_lag is above zero while the handler stands and zero once
+// everything is processed, and its labels name no player and no bet.
+func TestConsumer_lag(t *testing.T) {
 	ctx := testContext(t)
 	topic := theStand.NewTopic(ctx, t, 1)
 	cfg := testConfig(t, topic)
@@ -93,8 +92,8 @@ func TestConsumerLag(t *testing.T) {
 	}
 }
 
-// The arithmetic of the lag, without a broker: the distance from the first
-// unprocessed message to the end of the partition as the last fetch saw it.
+// The lag's arithmetic, without a broker: from the first unprocessed message
+// to the partition's end as the last fetch saw it.
 func TestReportLag(t *testing.T) {
 	cfg := DefaultConsumerConfig()
 	cfg.Brokers = []string{"localhost:9092"}
@@ -161,9 +160,9 @@ func TestReportLag(t *testing.T) {
 	}
 }
 
-// The trace does not break in Kafka: the handler works under the trace of
-// the code that sent the event.
-func TestTraceReachesTheHandler(t *testing.T) {
+// The trace does not break in Kafka: the handler works under the sender's
+// trace.
+func TestConsumer_trace(t *testing.T) {
 	ctx := testContext(t)
 	topic := theStand.NewTopic(ctx, t, 1)
 	sent := item{"player-1", 1}

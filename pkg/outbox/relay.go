@@ -19,77 +19,70 @@ import (
 )
 
 const (
-	// leaseName is the name of the one row of outbox_relay_lease: one relay
-	// sends for the whole table.
+	// leaseName keys the single outbox_relay_lease row: one relay sends for
+	// the whole table.
 	leaseName = "relay"
 
-	// The names the two pieces of work of the relay are watched under.
+	// Watchdog names for a turn and for a cleanup batch.
 	watchdogIteration = "outbox-relay"
 	watchdogCleanup   = "outbox-cleanup"
 
-	// releaseTimeout is how long a stopping relay tries to give up its
-	// lease. A lease that was not given up runs out by itself.
+	// releaseTimeout bounds a stopping relay's attempt to give up its lease;
+	// a lease not given up expires by itself.
 	releaseTimeout = time.Second
 
-	// markTimeout is the time the mark of the confirmed events has, on top
-	// of IterationTimeout. A send can use up the whole iteration, or be cut
-	// off by a stop, and still have events that Kafka confirmed: they are
-	// marked all the same, or every later iteration would send them again.
+	// markTimeout is the mark's own time on top of IterationTimeout. A send
+	// may use up its turn, or be cut short by a stop, and still have events
+	// Kafka confirmed: they are marked anyway, or every later turn would
+	// send them again.
 	markTimeout = 2 * time.Second
 )
 
-// Producer is all the relay needs of Kafka. *kafkax.Producer is one.
+// Producer is what the relay needs from Kafka; *kafkax.Producer is one.
 //
-// Send writes the messages in the order given and returns how many of the
-// first ones the brokers have confirmed; when that is fewer than all, err
-// says what stopped the first one that is not.
-//
-// Send is back by the deadline of ctx. The relay counts on it: a turn is a
-// send within IterationTimeout and a mark within markTimeout, and the lease
-// and the watchdog are set by the two together.
+// Send writes the messages in order and returns how many leading messages
+// the brokers confirmed; when fewer than all, err says what stopped the
+// first unconfirmed one. Send returns by ctx's deadline: the lease and the
+// watchdog are sized for a send within IterationTimeout and a mark within
+// two seconds more.
 type Producer interface {
 	Send(ctx context.Context, messages []kafkax.Message) (int, error)
 }
 
-// RelayConfig is the configuration of a Relay.
+// RelayConfig configures a Relay.
 type RelayConfig struct {
-	// BatchSize is how many events are read from the head of the queue and
-	// sent at once. After an iteration that failed the relay reads one
-	// event at a time until an iteration succeeds: see Relay.
+	// BatchSize is how many events a turn reads from the head of the queue.
+	// After a failed turn the relay reads one event at a time until a turn
+	// succeeds.
 	BatchSize int
-	// IdleDelay is the pause after a turn that found the queue empty. After
-	// a turn that sent something, a full batch or one event, the next turn
-	// follows at once. It is also the pause of a relay that does not hold
-	// the lease before it looks at the lease again.
+	// IdleDelay is the pause after a turn that found the queue empty, and
+	// between a waiting relay's looks at the lease. A turn that sent
+	// anything is followed at once.
 	IdleDelay time.Duration
-	// IterationTimeout is the time one iteration has to take the lease,
-	// read a batch and send it. The mark of what was confirmed has two
-	// seconds of its own after that.
+	// IterationTimeout bounds a turn: taking the lease, reading a batch and
+	// sending it. Marking what was confirmed has two seconds more.
 	IterationTimeout time.Duration
-	// LeaseTTL is how long the lease lasts after the relay last extended it.
-	// The holder extends it when less is left of it than an iteration and
-	// its mark may take, IterationTimeout and two seconds, and not before:
-	// with the defaults, every three seconds. A relay that died is replaced
-	// LeaseTTL after it last extended the lease. LeaseTTL has to be longer
-	// than IterationTimeout and the two seconds of the mark together.
+	// LeaseTTL is how long the lease lasts after its last extension. The
+	// holder extends it only when less than IterationTimeout plus the mark's
+	// two seconds is left: every three seconds with the defaults. A dead
+	// relay is replaced LeaseTTL after its last extension. LeaseTTL must
+	// exceed IterationTimeout plus two seconds.
 	LeaseTTL time.Duration
 
-	// RetryMinDelay and RetryMaxDelay are the pause after the first failed
-	// iteration and the longest one; the pause doubles from one to the
-	// other. There is no limit on the number of attempts.
+	// RetryMinDelay and RetryMaxDelay bound the pause after a failed turn,
+	// which doubles from one to the other. Attempts are unlimited.
 	RetryMinDelay time.Duration
 	RetryMaxDelay time.Duration
-	// RetryJitter moves every such pause by up to this share of itself,
-	// either way: 0.2 is 20 %.
+	// RetryJitter shifts each such pause by up to this share either way:
+	// 0.2 is 20 %.
 	RetryJitter float64
 
 	// Retention is how long a sent event is kept.
 	Retention time.Duration
-	// CleanupInterval is the pause between two passes that delete the sent
-	// events older than Retention.
+	// CleanupInterval is the pause between passes that delete sent events
+	// older than Retention.
 	CleanupInterval time.Duration
-	// CleanupBatchSize is how many events one statement of such a pass
-	// deletes at most.
+	// CleanupBatchSize caps the rows one cleanup statement deletes.
 	CleanupBatchSize int
 }
 
@@ -109,22 +102,18 @@ func DefaultRelayConfig() RelayConfig {
 	}
 }
 
-// Validate checks the rules a value has to hold beyond having the type of
-// its field.
+// Validate checks the rules the field types cannot express.
 func (c RelayConfig) Validate() error {
 	switch {
 	case c.BatchSize < 1:
 		return errors.New("outbox batch size: must be at least 1")
 	case c.IdleDelay <= 0:
-		// With no pause a relay with nothing to send would ask the database
-		// without a break.
+		// Without a pause an idle relay would query the database nonstop.
 		return errors.New("outbox idle delay: must be positive")
 	case c.IterationTimeout <= 0:
 		return errors.New("outbox iteration timeout: must be positive")
-	// A send is cut off at the iteration timeout, and the mark that follows
-	// it at markTimeout. A lease that lasts longer than both is still held
-	// when that happens: a relay that works never loses it in the middle of
-	// a send or of a mark.
+	// A working relay must never lose its lease mid-send or mid-mark, so
+	// the lease outlasts a turn and its mark.
 	case c.LeaseTTL <= c.IterationTimeout+markTimeout:
 		return fmt.Errorf("outbox lease TTL: must be longer than the iteration timeout and the %s of the mark together", markTimeout)
 	case c.RetryMinDelay <= 0:
@@ -134,8 +123,8 @@ func (c RelayConfig) Validate() error {
 	case c.RetryJitter < 0 || c.RetryJitter >= 1:
 		return errors.New("outbox retry jitter: must be at least 0 and below 1")
 	case c.Retention <= 0:
-		// With no retention an event would be deleted the moment it is
-		// sent, and nobody could look up what was sent.
+		// Without retention an event would be deleted as soon as it is
+		// sent, leaving nothing to look up.
 		return errors.New("outbox retention: must be positive")
 	case c.CleanupInterval <= 0:
 		return errors.New("outbox cleanup interval: must be positive")
@@ -145,34 +134,21 @@ func (c RelayConfig) Validate() error {
 	return nil
 }
 
-// Relay moves the events of the outbox to Kafka.
+// Relay moves outbox events to Kafka.
 //
-// Any number of relays may run on one table, one in every instance of a
-// service: the one that holds the lease sends, the others wait for the
-// lease to run out. How one turn of the holder goes:
+// Any number of relays may run on one table, one per service instance: the
+// lease holder sends, the others wait for the lease to expire. A turn makes
+// sure of the lease, reads the head of the queue in seq order, sends it
+// within IterationTimeout and marks only what Kafka confirmed; a waiting
+// relay only reads the lease. An event is tried until it is sent.
 //
-//  1. It makes sure the lease is its own for longer than the turn can take.
-//     Most turns that costs nothing: the relay remembers until when it has
-//     the lease, and writes to the database only to take the lease or to
-//     extend one that is about to get too short. A relay that waits for the
-//     lease only reads, until the lease is there to take.
-//  2. It reads the head of the queue: the first BatchSize pending events in
-//     the order of seq.
-//  3. It sends them in that order, within what is left of
-//     IterationTimeout.
-//  4. It marks sent the events Kafka has confirmed, and no other. After a
-//     failed send it pauses, longer every time, and starts again from the
-//     head: an event is tried until it is sent.
+// A failed turn is retried after a growing pause with the head alone. The
+// events behind a failed head may lie in other partitions and be written
+// already; resending the whole batch would write them again at every
+// attempt.
 //
-// After a turn that failed, the next turns read one event, the head, until
-// a turn succeeds. A send can fail on the head and still have written the
-// events behind it, which lie in other partitions: with nothing confirmed
-// before them they stay unmarked, and a relay that sent the whole batch
-// again at every attempt would write them to Kafka again every time, for as
-// long as the head cannot be sent.
-//
-// Between two turns the holder deletes, one batch at a time, the sent
-// events that are older than Retention.
+// Between turns the holder deletes sent events older than Retention, one
+// batch at a time.
 type Relay struct {
 	cfg      RelayConfig
 	pool     *pgxpool.Pool
@@ -181,36 +157,30 @@ type Relay struct {
 	watchdog *obs.Watchdog
 
 	queries *outboxdb.Queries
-	// holder names this relay in the lease. It is made up at the start: a
-	// relay that restarts is a new one and waits like any other for the
-	// lease of the old one to run out.
+	// holder names this relay in the lease. A restarted relay is a new
+	// holder and waits for the old lease to expire like any other.
 	holder uuid.UUID
-	// holding tells whether this relay held the lease when it last asked
-	// for it, and leaseUntil is the moment the relay counts on the lease
-	// until. The clock of the database decides when a lease runs out; this
-	// moment is counted from before the statement that set it, so it is no
-	// later than the one the database keeps for as long as the clock of
-	// this process runs as fast as the clock of the database.
+	// holding is whether this relay held the lease when it last asked, and
+	// leaseUntil is when it stops counting on it. The database's clock
+	// decides expiry; leaseUntil is counted from before the statement that
+	// set it, so it is never later than the database's while both clocks
+	// run at the same rate.
 	//
-	// It does not when the machine of the relay is paused, a virtual
-	// machine that is frozen or a laptop that sleeps: the clock the relay
-	// counts by stands still, the lease runs out in the database, and the
-	// relay that wakes up goes on starting turns until it next asks the
-	// database, for three seconds at the most with the defaults, beside the
-	// relay that took the lease. The price is events sent twice, which a
-	// consumer drops; none is lost.
+	// A paused machine, such as a frozen VM or a sleeping laptop, breaks
+	// that: the relay wakes and keeps starting turns beside the relay that
+	// took over until it next asks the database, three seconds at most with
+	// the defaults. That costs duplicates, which consumers drop, and loses
+	// nothing.
 	//
-	// Only the goroutine of Run reads and writes the two.
+	// Only Run's goroutine touches the two.
 	holding    bool
 	leaseUntil time.Time
 
 	queue *queueCollector
 }
 
-// NewRelay returns a relay that has not touched the database yet. Run
-// starts it.
-//
-// The relay runs every statement on its own, outside any transaction, so it
+// NewRelay returns a relay that has not touched the database yet; Run
+// starts it. The relay runs each statement outside any transaction, so it
 // takes a pool.
 func NewRelay(cfg RelayConfig, pool *pgxpool.Pool, producer Producer, logger *slog.Logger, watchdog *obs.Watchdog) (*Relay, error) {
 	if err := cfg.Validate(); err != nil {
@@ -228,33 +198,29 @@ func NewRelay(cfg RelayConfig, pool *pgxpool.Pool, producer Producer, logger *sl
 	}, nil
 }
 
-// Collectors returns the metrics of the queue, for Telemetry.Register.
-//
-// They are read from the table at every scrape, whatever the relay does: a
-// relay that hangs, or one that does not hold the lease, still shows how
-// many events wait and for how long.
+// Collectors returns the queue metrics, for Telemetry.Register. They are
+// read from the table at every scrape, so a hung relay, or one without the
+// lease, still shows how many events wait and for how long.
 func (r *Relay) Collectors() []prometheus.Collector {
 	return []prometheus.Collector{r.queue}
 }
 
 // Run sends events until ctx is cancelled, then gives up the lease and
-// returns. Nothing it runs into stops it: a database or a Kafka that is
-// away is asked again after a pause.
-//
-// Run is called once.
+// returns. Nothing stops it earlier: an unreachable database or Kafka is
+// asked again after a pause. Run is called once.
 func (r *Relay) Run(ctx context.Context) {
 	defer r.releaseLease()
 
 	var (
-		// retryDelay is the pause after the last failed iteration, before
-		// the random share; zero after one that succeeded.
+		// retryDelay is the last failed turn's pause before jitter; zero
+		// after a turn that succeeded.
 		retryDelay time.Duration
-		// nextCleanup is when the next pass of the cleanup starts. The zero
-		// time: with the first turn that holds the lease.
+		// nextCleanup is when the next cleanup pass starts; the zero time
+		// starts one with the first turn that holds the lease.
 		nextCleanup time.Time
 	)
 	for ctx.Err() == nil {
-		// One event after a turn that failed, the whole batch otherwise.
+		// The head alone after a failed turn.
 		batch := r.cfg.BatchSize
 		if retryDelay > 0 {
 			batch = 1
@@ -262,7 +228,7 @@ func (r *Relay) Run(ctx context.Context) {
 		sent, err := r.iterate(ctx, batch)
 		if err != nil {
 			if ctx.Err() != nil {
-				// The relay is stopping and took the iteration with it.
+				// Stopping: the turn failed because ctx ended.
 				return
 			}
 			retryDelay = min(max(2*retryDelay, r.cfg.RetryMinDelay), r.cfg.RetryMaxDelay)
@@ -274,10 +240,9 @@ func (r *Relay) Run(ctx context.Context) {
 		}
 		retryDelay = 0
 
-		// A pass of the cleanup is spread over the turns, one batch after
-		// each: the events that wait to be sent never wait for a long
-		// delete. A batch that came back full means there is more, and the
-		// pass goes on with the next turn.
+		// A cleanup pass is spread over turns, one batch after each, so
+		// waiting events never wait for a long delete. A full batch means
+		// more is left, and the pass goes on after the next turn.
 		passGoesOn := false
 		if r.holding && !time.Now().Before(nextCleanup) {
 			passGoesOn = r.cleanup(ctx) == r.cfg.CleanupBatchSize
@@ -286,19 +251,17 @@ func (r *Relay) Run(ctx context.Context) {
 			}
 		}
 
-		// The pause is for an empty queue, and for a relay that waits for
-		// the lease. After a turn that sent something the next one follows
-		// at once, however short the batch was: events that came in during
-		// the send do not wait out a pause.
+		// Pause only on an empty queue or while waiting for the lease: events
+		// written during a send, however short its batch, must not wait out
+		// a pause.
 		if sent == 0 && !passGoesOn {
 			sleep(ctx, r.cfg.IdleDelay)
 		}
 	}
 }
 
-// iterate makes one turn: the lease, the first batch events of the queue,
-// the send, the mark. It returns how many events it sent and marked; a relay
-// that does not hold the lease sends none.
+// iterate makes one turn: lease, batch, send, mark. It returns how many
+// events it sent and marked; a relay without the lease sends none.
 func (r *Relay) iterate(ctx context.Context, batch int) (sent int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, r.cfg.IterationTimeout)
 	defer cancel()
@@ -339,21 +302,20 @@ func (r *Relay) iterate(ctx context.Context, batch int) (sent int, err error) {
 	if confirmed < 0 || confirmed > len(messages) {
 		return 0, fmt.Errorf("the producer confirmed %d of %d messages", confirmed, len(messages))
 	}
-	// Only what Kafka has confirmed is marked, also after a failed send: the
-	// events behind the first one that failed stay pending and are sent
-	// again, in their order, with the next turn.
+	// Only what Kafka confirmed is marked, after a failed send too: the
+	// events behind the first failure stay pending and go again, in order,
+	// next turn.
 	if confirmed > 0 {
-		// The mark does not share the deadline of the turn, nor its
-		// cancellation. A send that returned because the turn ran out of
-		// time, or because the relay is stopping, has left a context that is
-		// done, and a mark under it would fail before it reached the
-		// database.
+		// The mark has its own deadline, detached from the turn's: a send
+		// that returned because the turn ran out of time, or because the
+		// relay is stopping, left ctx done, and a mark under it would fail
+		// before it reached the database.
 		markCtx, cancelMark := context.WithTimeout(context.WithoutCancel(ctx), markTimeout)
 		err := r.queries.MarkSent(markCtx, r.pool, ids[:confirmed])
 		cancelMark()
 		if err != nil {
-			// The events are in Kafka and still pending here: they are sent
-			// once more, and a consumer drops the copies.
+			// The events are in Kafka and still pending here: they go once
+			// more, and consumers drop the copies.
 			return 0, errors.Join(sendErr, fmt.Errorf("mark %d events sent: %w", confirmed, err))
 		}
 	}
@@ -363,21 +325,19 @@ func (r *Relay) iterate(ctx context.Context, batch int) (sent int, err error) {
 	return confirmed, nil
 }
 
-// ensureLease makes sure, before a turn sends anything, that the lease is
-// this relay's for longer than the turn can take: IterationTimeout for the
-// send and markTimeout for the mark. It leaves the answer in r.holding.
-//
-// It writes to the database only when it has to. A relay that runs in every
-// instance of a service, most of the time with nothing to send, would
-// otherwise commit a transaction at every turn.
+// ensureLease makes sure the lease is this relay's for longer than a turn
+// can take, IterationTimeout plus markTimeout, and leaves the answer in
+// r.holding. It writes to the database only when it must: relays run in
+// every instance and are idle most of the time, and would otherwise commit
+// a transaction every turn.
 func (r *Relay) ensureLease(ctx context.Context) error {
-	// The holder: nothing to ask while enough of its lease is left.
+	// The holder asks nothing while enough of its lease is left.
 	if r.holding && time.Until(r.leaseUntil) > r.cfg.IterationTimeout+markTimeout {
 		return nil
 	}
 
-	// A relay that waits looks first, and takes only a lease that is there
-	// to take: nobody holds it, or the holder let it run out.
+	// A waiting relay reads first and takes only a lease nobody holds or
+	// whose holder let it expire.
 	if !r.holding {
 		held, err := r.queries.LeaseHeldByAnother(ctx, r.pool, outboxdb.LeaseHeldByAnotherParams{
 			Name:   leaseName,
@@ -391,9 +351,9 @@ func (r *Relay) ensureLease(ctx context.Context) error {
 		}
 	}
 
-	// Taken before the statement: the database counts the lease from its
-	// own clock at a moment after this one, so the relay stops counting on
-	// the lease no later than the database lets another relay have it.
+	// Taken before the statement: the database counts the lease from a later
+	// moment on its own clock, so the relay stops counting on the lease no
+	// later than the database lets another relay have it.
 	asked := time.Now()
 	taken, err := r.queries.TakeLease(ctx, r.pool, outboxdb.TakeLeaseParams{
 		Name:   leaseName,
@@ -403,8 +363,8 @@ func (r *Relay) ensureLease(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("take the lease: %w", err)
 	}
-	// Noted before anything else can fail: a relay that is stopped in the
-	// middle of this turn still knows it has a lease to give up.
+	// Noted before anything else can fail, so a relay stopped mid-turn
+	// still knows it has a lease to give up.
 	r.noteLease(taken == 1)
 	if r.holding {
 		r.leaseUntil = asked.Add(r.cfg.LeaseTTL)
@@ -412,9 +372,9 @@ func (r *Relay) ensureLease(ctx context.Context) error {
 	return nil
 }
 
-// cleanup deletes one batch of the sent events older than Retention and
-// returns how many it deleted. A delete that failed has deleted nothing:
-// the events stay for the next pass.
+// cleanup deletes one batch of sent events older than Retention and returns
+// how many it deleted. A failed delete deleted nothing, and the events wait
+// for the next pass.
 func (r *Relay) cleanup(ctx context.Context) int {
 	batchCtx, cancel := context.WithTimeout(ctx, r.cfg.IterationTimeout)
 	defer cancel()
@@ -426,7 +386,7 @@ func (r *Relay) cleanup(ctx context.Context) int {
 		Batch:     int32(r.cfg.CleanupBatchSize),
 	})
 	if err != nil {
-		// Not when the relay is stopping and took the delete with it.
+		// Quiet when the relay is stopping: the stop cut the delete short.
 		if ctx.Err() == nil {
 			r.logger.Warn("outbox cleanup failed, the next pass tries again", "error", err.Error())
 		}
@@ -435,8 +395,8 @@ func (r *Relay) cleanup(ctx context.Context) int {
 	return int(deleted)
 }
 
-// noteLease writes a line when the relay gets the lease and when it loses
-// it: which instance of a service sends is then in the log.
+// noteLease logs when the relay gains or loses the lease, so the log shows
+// which instance sends.
 func (r *Relay) noteLease(held bool) {
 	switch {
 	case held && !r.holding:
@@ -447,9 +407,9 @@ func (r *Relay) noteLease(held bool) {
 	r.holding = held
 }
 
-// releaseLease gives the lease up, so that another relay takes over at once
-// and not when the lease runs out. The context of Run is cancelled by now,
-// so the statement gets a short time of its own.
+// releaseLease gives the lease up, so another relay takes over at once
+// rather than at expiry. Run's ctx is cancelled by now, so the statement
+// gets a short deadline of its own.
 func (r *Relay) releaseLease() {
 	if !r.holding {
 		return
@@ -463,9 +423,8 @@ func (r *Relay) releaseLease() {
 	}
 }
 
-// withJitter moves d by a random share of itself, up to jitter either way,
-// so that the relays stopped by one outage do not all try again at the same
-// instant.
+// withJitter shifts d by a random share of up to jitter either way, so
+// relays stopped by one outage do not all retry at the same instant.
 func withJitter(d time.Duration, jitter float64) time.Duration {
 	// A number in [-jitter, +jitter).
 	share := (rand.Float64()*2 - 1) * jitter

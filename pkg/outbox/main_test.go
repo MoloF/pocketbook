@@ -20,37 +20,31 @@ import (
 	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
-// The tests of this package run against a real PostgreSQL and a real Kafka:
-// one container of each for the package, from the images of the stand, and
-// a database and topics of its own for every test.
+// The tests run against real PostgreSQL and Kafka, one container each per
+// package and a database and topics per test. The database holds the
+// package's own history alone, under wallet-service's role: the package
+// must work in a schema with nothing but its tables.
 //
-// The database is built by the history of the package alone, under the role
-// of a service, wallet: the package has to work in a schema that holds
-// nothing but its own tables.
-//
-// No test sleeps in the hope that something has happened by then. What the
-// relay does to Kafka a test learns from the producer it gave the relay;
-// what the relay does to the database it learns by looking there until it
-// is so, up to a deadline.
+// No test sleeps hoping something has happened. A test learns what the relay
+// did to Kafka from the producer it gave the relay, and what it did to the
+// database by polling there up to a deadline.
 
-// repoRoot is the root of the repository from the directory of this package.
 const repoRoot = "../.."
 
 const (
-	// testTimeout is the deadline of the context every test works under.
 	testTimeout = 2 * time.Minute
-	// waitTimeout is how long a test waits for one thing to happen.
+	// waitTimeout bounds a single wait.
 	waitTimeout = 45 * time.Second
-	// pollInterval is how often a test looks at the database while it waits
-	// for the relay to have changed it.
+	// pollInterval is how often a test polls the database for the relay's
+	// change.
 	pollInterval = 5 * time.Millisecond
 )
 
-// theStand is set by TestMain before the first test and never changes.
+// theStand is set by TestMain and never changes.
 var theStand *standtest.Stand
 
 // TestMain fails the package if a test leaves a goroutine running: a relay
-// that has returned from Run must have stopped everything it started.
+// back from Run must have stopped everything it started.
 func TestMain(m *testing.M) {
 	os.Exit(standtest.Run(m, standtest.Config{
 		RepoRoot: repoRoot,
@@ -69,8 +63,8 @@ func testContext(t *testing.T) context.Context {
 	return ctx
 }
 
-// newPool gives the test a database of its own and returns a pool to it
-// under the role of the service. The pool is closed when the test ends.
+// newPool gives the test its own database and returns a pool to it under
+// the service's role, closed when the test ends.
 func newPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	ctx := testContext(t)
@@ -83,7 +77,7 @@ func newPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// newProducer returns a producer of the Kafka of the tests.
+// newProducer returns a producer for the test broker.
 func newProducer(t *testing.T) *kafkax.Producer {
 	t.Helper()
 	producer, err := kafkax.NewProducer(kafkax.ProducerConfig{Brokers: theStand.KafkaBrokers(t)})
@@ -112,7 +106,7 @@ func add(ctx context.Context, t *testing.T, pool *pgxpool.Pool, topic, key strin
 	}
 }
 
-// count returns how many events of the outbox match the condition.
+// count returns how many outbox events match the condition.
 func count(ctx context.Context, t *testing.T, pool *pgxpool.Pool, condition string) int {
 	t.Helper()
 	var n int
@@ -122,8 +116,8 @@ func count(ctx context.Context, t *testing.T, pool *pgxpool.Pool, condition stri
 	return n
 }
 
-// eventually waits until reached reports true, looking often, and fails the
-// test at waitTimeout.
+// eventually polls until reached reports true and fails the test at
+// waitTimeout.
 func eventually(t *testing.T, what string, reached func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(waitTimeout)
@@ -147,8 +141,17 @@ func receive[T any](t *testing.T, ch <-chan T, what string) T {
 	}
 }
 
-// relayConfig returns the configuration the relays of the tests start from:
-// the defaults, with the pauses cut down to what a test can wait for.
+// succeeded waits for a goroutine's error and fails the test unless it is
+// nil.
+func succeeded(t *testing.T, done <-chan error, what string) {
+	t.Helper()
+	if err := receive(t, done, what); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// relayConfig returns the defaults with the pauses cut down to what a test
+// can wait for.
 func relayConfig() outbox.RelayConfig {
 	cfg := outbox.DefaultRelayConfig()
 	cfg.IdleDelay = 5 * time.Millisecond
@@ -157,8 +160,7 @@ func relayConfig() outbox.RelayConfig {
 	return cfg
 }
 
-// lockedBuffer is a log the relay writes to from its goroutine while a test
-// reads it.
+// lockedBuffer is a log the relay's goroutine writes while a test reads it.
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -176,16 +178,15 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
-// runningRelay is a relay whose Run is in progress.
 type runningRelay struct {
 	relay  *outbox.Relay
 	cancel context.CancelFunc
 	done   chan struct{}
 }
 
-// startRelay runs a relay that writes its log, and the log of its watchdog,
-// to log. The relay is stopped when the test ends, before the pool of the
-// test is closed, unless the test has stopped it.
+// startRelay runs a relay that writes its own and its watchdog's log to log.
+// The relay stops when the test ends, before the test's pool closes, unless
+// the test stopped it already.
 func startRelay(t *testing.T, cfg outbox.RelayConfig, pool *pgxpool.Pool, producer outbox.Producer, log io.Writer) *runningRelay {
 	t.Helper()
 	logger := slog.New(slog.NewJSONHandler(log, nil))
@@ -210,17 +211,16 @@ func startRelay(t *testing.T, cfg outbox.RelayConfig, pool *pgxpool.Pool, produc
 	return running
 }
 
-// stop cancels the context of the relay, as the shutdown of a service does,
-// and waits for Run to return.
+// stop cancels the relay's context, as a service's shutdown does, and waits
+// for Run to return.
 func (r *runningRelay) stop(t *testing.T) {
 	t.Helper()
 	r.cancel()
 	receive(t, r.done, "the relay to stop")
 }
 
-// readTopic reads the topic from its start to the end it has now and
-// returns the records in the order they were read, which within a partition
-// is the order they were written in.
+// readTopic reads the topic from its start to its current end and returns
+// the records in read order, which within a partition is write order.
 func readTopic(ctx context.Context, t *testing.T, topic string) []*kgo.Record {
 	t.Helper()
 	client, err := kgo.NewClient(
@@ -239,7 +239,7 @@ func readTopic(ctx context.Context, t *testing.T, topic string) []*kgo.Record {
 	if err != nil {
 		t.Fatalf("end offsets of %s: %v", topic, err)
 	}
-	// The offsets of a topic of a test start at zero.
+	// A test topic's offsets start at zero.
 	var want int64
 	ends.Each(func(end kadm.ListedOffset) {
 		if end.Err != nil {
@@ -261,8 +261,8 @@ func readTopic(ctx context.Context, t *testing.T, topic string) []*kgo.Record {
 	return records
 }
 
-// header returns the value of the first header of the record with the given
-// name, "" when the record has none.
+// header returns the record's first header value by name, "" when it has
+// none.
 func header(record *kgo.Record, name string) string {
 	for _, h := range record.Headers {
 		if h.Key == name {

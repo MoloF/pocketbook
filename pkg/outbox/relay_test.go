@@ -25,14 +25,12 @@ import (
 	"github.com/MoloF/pocketbook/pkg/outbox/outboxtest"
 )
 
-func TestRelayConfigValidate(t *testing.T) {
+func TestRelayConfig(t *testing.T) {
 	tests := []struct {
 		name string
-		// change breaks one rule of the defaults; nil leaves them as they
-		// are.
+		// change breaks one rule of the defaults; nil keeps them.
 		change func(cfg *outbox.RelayConfig)
-		// wantError is a part of the error; empty when the configuration is
-		// valid.
+		// wantError is part of the error; empty for a valid configuration.
 		wantError string
 	}{
 		{name: "the defaults"},
@@ -45,8 +43,8 @@ func TestRelayConfigValidate(t *testing.T) {
 			wantError: "lease TTL",
 		},
 		{
-			// The mark of what a send confirmed has two seconds after the
-			// iteration: the lease has to outlast them too.
+			// The mark has two seconds after the turn, and the lease must
+			// outlast them too.
 			name:      "a lease that runs out with the mark",
 			change:    func(cfg *outbox.RelayConfig) { cfg.LeaseTTL = cfg.IterationTimeout + 2*time.Second },
 			wantError: "lease TTL",
@@ -80,7 +78,7 @@ func TestRelayConfigValidate(t *testing.T) {
 			case tt.wantError != "" && (err == nil || !strings.Contains(err.Error(), tt.wantError)):
 				t.Errorf("Validate = %v, want an error about the %s", err, tt.wantError)
 			}
-			// A relay is not built on a configuration that is not valid.
+			// No relay is built on an invalid configuration.
 			if _, newErr := outbox.NewRelay(cfg, nil, nil, nil, nil); (newErr == nil) != (err == nil) {
 				t.Errorf("NewRelay = %v, Validate = %v: want both to accept the configuration or both to refuse it", newErr, err)
 			}
@@ -88,8 +86,8 @@ func TestRelayConfigValidate(t *testing.T) {
 	}
 }
 
-// scripted stands in for Kafka: the sends whose numbers, from zero, are in
-// fail confirm nothing and return an error, the others confirm everything.
+// scripted stands in for Kafka: sends numbered, from zero, in fail confirm
+// nothing and return an error; the others confirm everything.
 type scripted struct {
 	fail []int
 
@@ -108,11 +106,10 @@ func (p *scripted) Send(_ context.Context, messages []kafkax.Message) (int, erro
 	return len(messages), nil
 }
 
-// The pause after a failed iteration doubles from the shortest to the
-// longest and starts from the shortest again after an iteration that went
-// well. The relay says in its log how long it waits, and the test reads it
-// there: the clock is not asked.
-func TestRelayPausesLongerAfterEveryFailure(t *testing.T) {
+// The pause after a failed turn doubles from the shortest to the longest and
+// starts over after a turn that succeeded. The test reads the pauses from
+// the relay's log, not from the clock.
+func TestRelay_retryPauseDoubles(t *testing.T) {
 	ctx := testContext(t)
 	pool := newPool(t)
 
@@ -151,10 +148,9 @@ func TestRelayPausesLongerAfterEveryFailure(t *testing.T) {
 	}
 }
 
-// confirmsLate is a producer whose first send comes back only when its
-// context is done, with the first events of the batch confirmed and the
-// error of the context for the rest: a send that ran into the deadline of
-// its iteration, or into the stop of the relay, with a part of the batch
+// confirmsLate's first send returns only when its context is done, with the
+// batch's first events confirmed and ctx's error for the rest: a send cut
+// short by its turn's deadline or by the relay's stop, part of its batch
 // written. Every later send confirms its whole batch.
 type confirmsLate struct {
 	confirmFirst int
@@ -179,8 +175,7 @@ func (p *confirmsLate) Send(ctx context.Context, messages []kafkax.Message) (int
 	return len(messages), nil
 }
 
-// given returns how many times the producer was handed each event, by its
-// event_id.
+// given counts, by event_id, how often the producer was handed each event.
 func (p *confirmsLate) given(t *testing.T) map[string]int {
 	t.Helper()
 	p.mu.Lock()
@@ -194,7 +189,7 @@ func (p *confirmsLate) given(t *testing.T) map[string]int {
 	return times
 }
 
-// eventIDs returns the event_id of every message, in their order.
+// eventIDs returns the messages' event_ids, in order.
 func eventIDs(t *testing.T, messages []kafkax.Message) []string {
 	t.Helper()
 	ids := make([]string, len(messages))
@@ -208,11 +203,10 @@ func eventIDs(t *testing.T, messages []kafkax.Message) []string {
 	return ids
 }
 
-// What Kafka has confirmed is marked sent even when the send came back with
-// nothing left of the iteration: the mark has a time of its own. Otherwise
-// the confirmed events would be sent again by every later iteration, for as
-// long as the send keeps running into its deadline.
-func TestConfirmedEventsAreMarkedAfterASendThatUsedUpItsTime(t *testing.T) {
+// What Kafka confirmed is marked sent even when the send used up its turn:
+// the mark has its own time. Otherwise every later turn would resend the
+// confirmed events for as long as the send keeps hitting its deadline.
+func TestRelay_marksAfterSendTimeout(t *testing.T) {
 	const (
 		events    = 5
 		confirmed = 3
@@ -221,9 +215,8 @@ func TestConfirmedEventsAreMarkedAfterASendThatUsedUpItsTime(t *testing.T) {
 	t.Run("the send ran into the deadline of the iteration", func(t *testing.T) {
 		ctx := testContext(t)
 		pool := newPool(t)
-		// The events are made from the last to the first, so that their
-		// ids fall as they are written: a relay that sent by id would have
-		// the wrong ones confirmed.
+		// The events are made from the last down, so their ids fall as they
+		// are written: a relay that sent by id would confirm the wrong ones.
 		made := make([]outbox.Message, events+1)
 		for n := events; n >= 1; n-- {
 			made[n] = outboxtest.NewEvent(int64(n))
@@ -235,10 +228,10 @@ func TestConfirmedEventsAreMarkedAfterASendThatUsedUpItsTime(t *testing.T) {
 			add(ctx, t, pool, "outbox.test", "player-1", message)
 		}
 
-		// A second, not less: the turn has to take the lease and read the
-		// queue within it before the send can run into its end. With a
-		// tenth of a second a busy machine had the turn fail before its
-		// send, and the relay then came with the head of the queue alone.
+		// A second, not less: the turn must take the lease and read the
+		// queue before the send hits the deadline. With a tenth of a second
+		// a busy machine failed the turn before its send, and the relay
+		// then came back with the head alone.
 		cfg := relayConfig()
 		cfg.IterationTimeout = time.Second
 		cfg.LeaseTTL = 3100 * time.Millisecond
@@ -250,8 +243,8 @@ func TestConfirmedEventsAreMarkedAfterASendThatUsedUpItsTime(t *testing.T) {
 		})
 		given := kafka.given(t)
 		for n, id := range written {
-			// The confirmed events went to Kafka once. The two behind them
-			// were not confirmed by the first send and went again.
+			// The confirmed events went once; the two behind them, which the
+			// first send did not confirm, went again.
 			want := 1
 			if n >= confirmed {
 				want = 2
@@ -283,14 +276,13 @@ func TestConfirmedEventsAreMarkedAfterASendThatUsedUpItsTime(t *testing.T) {
 	})
 }
 
-// refusesTopic is a producer that fails, with nothing confirmed, every batch
-// that starts with an event for one topic, for as long as the test says. It
-// counts how many times it was handed each event: in Kafka the events behind
-// such a head lie in other partitions and are written all the same.
+// refusesTopic fails, confirming nothing, every batch whose head goes to one
+// topic, for as long as the test says. It counts how often it was handed
+// each event: in Kafka the events behind such a head lie in other
+// partitions and get written all the same.
 type refusesTopic struct {
 	topic string
-	// reachedAfter is the number of refused sends after which reached is
-	// closed.
+	// reached is closed after reachedAfter refused sends.
 	reachedAfter int
 	reached      chan struct{}
 
@@ -320,11 +312,10 @@ func (p *refusesTopic) Send(_ context.Context, messages []kafkax.Message) (int, 
 	return len(messages), nil
 }
 
-// An event that cannot be sent stands at the head of the queue, and the
-// relay tries it again and again. It tries the head alone: the events
-// behind it, which the first attempt handed to Kafka with it, are not
-// handed over again at every attempt.
-func TestFailedHeadIsTriedAgainAlone(t *testing.T) {
+// An event that cannot be sent blocks the head of the queue, and the relay
+// keeps retrying it alone: the events behind it, handed to Kafka with the
+// first attempt, are not handed over again at every attempt.
+func TestRelay_failedHeadAlone(t *testing.T) {
 	ctx := testContext(t)
 	pool := newPool(t)
 	const (
@@ -333,7 +324,7 @@ func TestFailedHeadIsTriedAgainAlone(t *testing.T) {
 		attempts = 6
 	)
 
-	// The head is made after the events behind it: its id is the newest,
+	// The head is made after the events behind it, so its id is the newest
 	// and a relay that sent by id would come to it last.
 	var behind []outbox.Message
 	for n := 1; n <= tail; n++ {
@@ -385,8 +376,8 @@ func TestFailedHeadIsTriedAgainAlone(t *testing.T) {
 	}
 }
 
-// hangs is a producer whose send does not return, whatever its context
-// says, until the test ends.
+// hangs is a producer whose send ignores its context and returns only when
+// the test ends.
 type hangs struct {
 	called chan struct{}
 	once   sync.Once
@@ -399,10 +390,9 @@ func (p *hangs) Send(context.Context, []kafkax.Message) (int, error) {
 	return 0, errors.New("the send of the test hung")
 }
 
-// An iteration is cut off by its timeout, and what the timeout does not
-// stop the watchdog reports: one error line that names the loop, and a
-// stall counted in watchdog_stalls_total.
-func TestHungIterationIsReportedByTheWatchdog(t *testing.T) {
+// What a turn's timeout does not stop, the watchdog reports: one error line
+// naming the loop, and a stall in watchdog_stalls_total.
+func TestRelay_watchdogSeesHungTurn(t *testing.T) {
 	ctx := testContext(t)
 	pool := newPool(t)
 	add(ctx, t, pool, "outbox.test", "player-1", outboxtest.NewEvent(1))
@@ -442,22 +432,17 @@ func TestHungIterationIsReportedByTheWatchdog(t *testing.T) {
 	}
 }
 
-// A relay runs in every instance of a service, and most of the time it has
-// nothing to send. It must not write to the database at every turn then:
-// the holder extends its lease only when the lease is about to get too
-// short for a turn, and a relay that waits for the lease reads it and writes
-// nothing while another relay holds it.
-//
-// The test counts the statements that take or extend the lease, whether
-// they changed it or not, over a second in which each relay makes more than
-// a hundred turns.
-func TestIdleRelaysDoNotWriteTheLeaseAtEveryTurn(t *testing.T) {
+// A relay runs in every service instance and mostly has nothing to send, so
+// it must not write the database every turn: the holder extends its lease
+// only when it is about to get too short for a turn, and a waiting relay
+// only reads it. The test counts the statements that take or extend the
+// lease, changed or not, over a second of more than a hundred turns each.
+func TestRelay_idleRarelyWritesLease(t *testing.T) {
 	ctx := testContext(t)
 	pool := newPool(t)
 
-	// A statement-level trigger: it runs for every INSERT into the table of
-	// the lease, also for one that met the row of another holder and
-	// changed nothing.
+	// A statement-level trigger fires for every INSERT into the lease
+	// table, even one that met another holder's row and changed nothing.
 	for _, statement := range []string{
 		`CREATE TABLE lease_statements (at timestamptz NOT NULL DEFAULT now())`,
 		`CREATE FUNCTION note_lease_statement() RETURNS trigger LANGUAGE plpgsql AS
@@ -497,9 +482,9 @@ func TestIdleRelaysDoNotWriteTheLeaseAtEveryTurn(t *testing.T) {
 			got, watched)
 	}
 
-	// Both relays were at work all that time, not standing: the holder sends
-	// an event, and once it has stopped the other one takes the lease and
-	// sends the next.
+	// Both relays were working all along, not stuck: the holder sends an
+	// event, and once it stops the other takes the lease and sends the
+	// next.
 	add(ctx, t, pool, "outbox.test", "player-1", outboxtest.NewEvent(1))
 	eventually(t, "the holder to send an event", func() bool {
 		return count(ctx, t, pool, "status = 'sent'") == 1
@@ -511,8 +496,8 @@ func TestIdleRelaysDoNotWriteTheLeaseAtEveryTurn(t *testing.T) {
 	})
 }
 
-// timed confirms every batch and notes when each send came. Before its first
-// send returns it runs first, on the goroutine of the relay.
+// timed confirms every batch and notes when each send came. Its first send
+// runs first, on the relay's goroutine, before returning.
 type timed struct {
 	first func()
 
@@ -537,12 +522,11 @@ func (p *timed) times() []time.Time {
 	return slices.Clone(p.sends)
 }
 
-// IdleDelay is the pause on an empty queue, and on nothing else: an event
-// that comes in while a batch is being sent does not wait it out.
-func TestRelayPausesOnlyOnAnEmptyQueue(t *testing.T) {
-	// The batch is three events of ten: short, and not empty. The fourth
-	// event is written while that batch is being sent, so it is in the
-	// queue the moment the turn ends.
+// IdleDelay is the pause on an empty queue and nothing else: an event
+// written while a batch is being sent does not wait it out.
+func TestRelay_pausesOnEmptyQueue(t *testing.T) {
+	// The batch is three events of ten: short, not empty. The fourth event
+	// is written during that send, so it is queued when the turn ends.
 	t.Run("after a batch that came back short the next turn follows at once", func(t *testing.T) {
 		ctx := testContext(t)
 		pool := newPool(t)
@@ -553,8 +537,8 @@ func TestRelayPausesOnlyOnAnEmptyQueue(t *testing.T) {
 		cfg := relayConfig()
 		cfg.BatchSize = 10
 		cfg.IdleDelay = time.Hour
-		// Written on the goroutine of the relay, which must not fail the
-		// test itself: the error is looked at below.
+		// Written on the relay's goroutine, which must not fail the test
+		// itself: the error is checked below.
 		var written error
 		kafka := &timed{first: func() {
 			written = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
@@ -563,9 +547,8 @@ func TestRelayPausesOnlyOnAnEmptyQueue(t *testing.T) {
 		}}
 		startRelay(t, cfg, pool, kafka, io.Discard)
 
-		// With an hour between two turns, only a turn that follows the
-		// short batch at once sends the fourth event within the time of
-		// the test.
+		// With an hour between turns, only a turn that follows the short
+		// batch at once sends the fourth event in time.
 		eventually(t, "the event written during the first send to be marked sent", func() bool {
 			return count(ctx, t, pool, "status = 'sent'") == 4
 		})
@@ -577,11 +560,10 @@ func TestRelayPausesOnlyOnAnEmptyQueue(t *testing.T) {
 		}
 	})
 
-	// The event has to appear after the relay has found its queue empty and
-	// before it looks again. Between two turns the relay runs its cleanup,
-	// a DELETE: a trigger on that statement puts back into the queue an
-	// event that was taken out of it, the way an operator takes one out,
-	// by its status.
+	// The event must appear after the relay found its queue empty and
+	// before it looks again. Between turns the relay runs its cleanup, a
+	// DELETE, and a trigger on it puts back an event taken out of the queue
+	// by its status, the way an operator takes one out.
 	t.Run("after a turn that found the queue empty the relay waits its idle delay", func(t *testing.T) {
 		ctx := testContext(t)
 		pool := newPool(t)
@@ -590,8 +572,8 @@ func TestRelayPausesOnlyOnAnEmptyQueue(t *testing.T) {
 			`UPDATE outbox_events SET status = 'failed'`,
 			`CREATE FUNCTION put_back() RETURNS trigger LANGUAGE plpgsql AS
 				$$ BEGIN UPDATE outbox_events SET status = 'pending' WHERE status = 'failed'; RETURN NULL; END $$`,
-			// A statement-level trigger runs whether the statement deleted
-			// a row or not.
+			// A statement-level trigger fires whether or not a row was
+			// deleted.
 			`CREATE TRIGGER put_back AFTER DELETE ON outbox_events
 				FOR EACH STATEMENT EXECUTE FUNCTION put_back()`,
 		} {
@@ -602,7 +584,7 @@ func TestRelayPausesOnlyOnAnEmptyQueue(t *testing.T) {
 
 		cfg := relayConfig()
 		cfg.IdleDelay = time.Second
-		// One pass of the cleanup: the one that follows the first turn.
+		// One cleanup pass: the one after the first turn.
 		cfg.CleanupInterval = time.Hour
 		kafka := &timed{}
 		started := time.Now()
@@ -615,8 +597,8 @@ func TestRelayPausesOnlyOnAnEmptyQueue(t *testing.T) {
 		if len(sends) != 1 {
 			t.Fatalf("the relay sent %d batches, want the 1 event", len(sends))
 		}
-		// The first turn found nothing, and the event was in the queue
-		// before the pause began. A sleep is never shorter than asked for.
+		// The first turn found nothing, and the event was queued before the
+		// pause began. A sleep is never shorter than asked.
 		if after := sends[0].Sub(started); after < cfg.IdleDelay {
 			t.Errorf("the relay sent the event %s after its start, want it to wait its idle delay of %s after the turn that found nothing",
 				after, cfg.IdleDelay)
@@ -624,8 +606,8 @@ func TestRelayPausesOnlyOnAnEmptyQueue(t *testing.T) {
 	})
 }
 
-// A full batch says there may be more: the next turn follows at once.
-func TestRelayGoesOnAtOnceAfterAFullBatch(t *testing.T) {
+// A full batch means there may be more, so the next turn follows at once.
+func TestRelay_fullBatchNoPause(t *testing.T) {
 	ctx := testContext(t)
 	pool := newPool(t)
 	for n := 1; n <= 4; n++ {
@@ -638,8 +620,8 @@ func TestRelayGoesOnAtOnceAfterAFullBatch(t *testing.T) {
 	kafka := &timed{}
 	startRelay(t, cfg, pool, kafka, io.Discard)
 
-	// With an hour between two turns, only turns that follow each other at
-	// once get both batches sent within the time of the test.
+	// With an hour between turns, only back-to-back turns send both batches
+	// in time.
 	eventually(t, "both full batches to be marked sent", func() bool {
 		return count(ctx, t, pool, "status = 'sent'") == 4
 	})
@@ -648,9 +630,9 @@ func TestRelayGoesOnAtOnceAfterAFullBatch(t *testing.T) {
 	}
 }
 
-// A relay that is stopped gives its lease up: the next one does not wait
-// for it to run out.
-func TestStoppedRelayGivesUpTheLease(t *testing.T) {
+// A stopped relay gives its lease up, so the next one need not wait for it
+// to expire.
+func TestRelay_stopReleasesLease(t *testing.T) {
 	ctx := testContext(t)
 	pool := newPool(t)
 	leases := func() int {
@@ -670,7 +652,7 @@ func TestStoppedRelayGivesUpTheLease(t *testing.T) {
 	}
 }
 
-// logLines decodes the JSON lines a logger wrote.
+// logLines decodes a logger's JSON lines.
 func logLines(t *testing.T, log string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -684,12 +666,12 @@ func logLines(t *testing.T, log string) []map[string]any {
 	return lines
 }
 
-// A queue that cannot be read is missing from the scrape: a zero would say
-// that nothing waits. The relay writes one error line about it.
-func TestQueueMetricsAreMissingWhenTheDatabaseIsAway(t *testing.T) {
+// A queue that cannot be read is missing from the scrape, since a zero
+// would say nothing waits, and the relay logs one error line about it.
+func TestCollectors_databaseAway(t *testing.T) {
 	ctx := testContext(t)
 
-	// An address nobody listens on: the listener is closed again at once.
+	// An address nobody listens on: the listener closes at once.
 	var listenConfig net.ListenConfig
 	listener, err := listenConfig.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -699,7 +681,7 @@ func TestQueueMetricsAreMissingWhenTheDatabaseIsAway(t *testing.T) {
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// A pool connects only when it is asked for a connection.
+	// A pool connects only when asked for a connection.
 	pool, err := pgxpool.New(ctx, "postgres://wallet:password-of-the-test@"+address+"/pocketbook?sslmode=disable")
 	if err != nil {
 		t.Fatal(err)

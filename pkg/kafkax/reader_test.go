@@ -17,8 +17,8 @@ import (
 	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
-// The reader is tested against the broker of the package: its group, its
-// start and the ends it reads to are what Kafka says they are.
+// The reader is tested against the package's broker: its group, its start
+// and the ends it reads to are what Kafka says they are.
 
 func TestReaderConfig(t *testing.T) {
 	valid := ReaderConfig{Brokers: []string{"localhost:9092"}, Topics: []string{"line.odds"}, GroupPrefix: "wallet-line-", LeaveTimeout: time.Second}
