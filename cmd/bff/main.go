@@ -1,4 +1,4 @@
-// Command bff runs BFF, the REST entry of the clients.
+// Command bff runs BFF, the clients' REST entry.
 package main
 
 import (

@@ -86,8 +86,8 @@ func TestConfigFromEnv(t *testing.T) {
 		{name: "no secret of the service account of the realm", environ: []string{theSecrets[0], theSecrets[1], theSecrets[3], theSecrets[4]}, wantInErr: "KEYCLOAK_BFF_ADMIN_CLIENT_SECRET"},
 		{name: "no secret of the sign-in client of the realm", environ: []string{theSecrets[0], theSecrets[1], theSecrets[2], theSecrets[4]}, wantInErr: "KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET"},
 		{name: "no secret of the client of the staff", environ: theSecrets[:4], wantInErr: "KEYCLOAK_BFF_STAFF_CLIENT_SECRET"},
-		// MEC-WEB: no origin of the pages, or one a browser never sends, and
-		// no trusted proxy are refused at the start.
+		// No pages' origin, or one a browser never sends, and no trusted proxy
+		// are refused at the start.
 		{name: "no origins of the pages", environ: with("BFF_WEB_ORIGINS=,"), wantInErr: "BFF_WEB_ORIGINS"},
 		{name: "an origin with a path", environ: with("BFF_WEB_ORIGINS=http://brand-a.localhost:8000/"), wantInErr: "BFF_WEB_ORIGINS"},
 		{name: "no trusted proxy", environ: with("BFF_TRUSTED_PROXIES=,"), wantInErr: "BFF_TRUSTED_PROXIES"},
@@ -104,8 +104,8 @@ func TestConfigFromEnv(t *testing.T) {
 		},
 		{name: "no deadline of a call of player-service", environ: with("BFF_PLAYER_TIMEOUT=0s"), wantInErr: "BFF_PLAYER_TIMEOUT: must be positive"},
 		{name: "a call of player-service that outlives the answer", environ: with("BFF_PLAYER_TIMEOUT=9500ms"), wantInErr: "BFF_PLAYER_TIMEOUT: must be shorter than BFF_WRITE_TIMEOUT less 500ms"},
-		// POST /signup: one call of Redis of 1s, three of player-service of
-		// 1s and seven of Keycloak end before 10s less 500ms (PR-100308).
+		// POST /signup: a 1s Redis call, three 1s player-service calls and
+		// seven Keycloak calls end before 10s less 500ms.
 		{name: "a sign-up that outlives the answer", environ: with("BFF_KEYCLOAK_TIMEOUT=786ms"), wantInErr: "POST /signup makes 1 calls of Redis, 3 of player-service and 7 of Keycloak, 9.502s in all"},
 		{name: "a sign-up that just fits", environ: with("BFF_KEYCLOAK_TIMEOUT=785ms"), want: func() bff.Config {
 			cfg := defaultConfig
@@ -173,9 +173,9 @@ func TestConfigFromEnv(t *testing.T) {
 	}
 }
 
-// The configuration comes from the argument, never from the environment of
-// the process.
-func TestConfigFromEnvReadsOnlyItsArgument(t *testing.T) {
+// The configuration comes from the argument, never from the process's
+// environment.
+func TestConfigFromEnv_onlyItsArgument(t *testing.T) {
 	t.Setenv("BFF_REDIS_PASSWORD", "from-the-process")
 	t.Setenv("BFF_PROFILE", "dev")
 	got, err := svc.ConfigFromEnv[bff.Config](theSecrets)
@@ -187,11 +187,11 @@ func TestConfigFromEnvReadsOnlyItsArgument(t *testing.T) {
 	}
 }
 
-// The defaults of the service are the values of .env.example, and the file
-// sets every variable of the service. Two exceptions: the secrets have no
-// default in the code, and the profile of the stand is dev, while a BFF
-// started without BFF_PROFILE gives no free money.
-func TestDefaultsMatchEnvExample(t *testing.T) {
+// The service's defaults are the values of .env.example, which sets every
+// variable the service has. Two are the exceptions: the secrets have no
+// default in the code, and the stand's profile is dev, while a BFF started
+// without BFF_PROFILE gives no free money.
+func TestConfigFromEnv_envExample(t *testing.T) {
 	data, err := os.ReadFile("../../.env.example")
 	if err != nil {
 		t.Fatal(err)
