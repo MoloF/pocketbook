@@ -261,7 +261,7 @@ func TestLockAccounts_cutWhileWaiting(t *testing.T) {
 				}
 				// Does nothing after the rollback below.
 				t.Cleanup(func() { _ = blocker.Rollback(context.Background()) })
-				_, err = blocker.Exec(p.ctx, `SELECT id FROM wallet.accounts WHERE owner_id = $1 FOR NO KEY UPDATE`, p.playerID)
+				_, err = blocker.Exec(p.ctx, `SELECT id FROM wallet.accounts WHERE owner_id = $1 FOR NO KEY UPDATE`, p.playerID.UUID)
 				if err != nil {
 					t.Fatalf("lock the accounts of the player: %v", err)
 				}

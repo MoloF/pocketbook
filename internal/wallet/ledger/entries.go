@@ -11,20 +11,21 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MoloF/pocketbook/internal/wallet/ledger/ledgerdb"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
 // OperationsParams are the arguments of Operations.
 type OperationsParams struct {
-	BrandID uuid.UUID
+	BrandID ids.BrandID
 	// PlayerID owns the accounts whose entries are read.
-	PlayerID uuid.UUID
-	// BetID keeps only the bet's operations; unset, every operation of the
+	PlayerID ids.PlayerID
+	// BetID keeps only the bet's operations; nil, every operation of the
 	// player.
-	BetID uuid.NullUUID
+	BetID *ids.BetID
 	// After is the id of the previous page's last operation; uuid.Max for
 	// the first page.
-	After uuid.UUID
+	After ids.OperationID
 	// Limit is the most operations returned.
 	Limit int32
 }
@@ -41,9 +42,10 @@ type Entry struct {
 // when it was made and its entries on the player's accounts, without the
 // house entries that balance them.
 type OperationView struct {
-	ID        uuid.UUID
-	Kind      string
-	BetID     uuid.NullUUID
+	ID   ids.OperationID
+	Kind string
+	// BetID is nil for a deposit, which has no bet.
+	BetID     *ids.BetID
 	CreatedAt time.Time
 	// ResultVersion is the feed result version a settlement or resettlement
 	// applied, read from its key; 0 for any other operation.
@@ -72,7 +74,7 @@ type operationRow struct {
 // house account. A page reads each of the player's accounts up to its own
 // size, whatever the history, and takes no lock.
 func Operations(ctx context.Context, db ledgerdb.DBTX, p OperationsParams) ([]OperationView, error) {
-	if p.PlayerID == uuid.Nil || p.PlayerID == houseOwnerID {
+	if p.PlayerID.UUID == uuid.Nil || p.PlayerID.UUID == houseOwnerID {
 		return nil, ErrNotAPlayer
 	}
 	queries := ledgerdb.New()
@@ -85,14 +87,17 @@ func Operations(ctx context.Context, db ledgerdb.DBTX, p OperationsParams) ([]Op
 	}
 	views := make([]OperationView, len(rows))
 	byID := make(map[uuid.UUID]*OperationView, len(rows))
-	ids := make([]uuid.UUID, len(rows))
+	txIDs := make([]uuid.UUID, len(rows))
 	for i, row := range rows {
-		views[i] = OperationView{ID: row.id, Kind: row.kind, BetID: row.betID, CreatedAt: row.createdAt}
+		views[i] = OperationView{ID: ids.OperationID{UUID: row.id}, Kind: row.kind, CreatedAt: row.createdAt}
+		if row.betID.Valid {
+			views[i].BetID = &ids.BetID{UUID: row.betID.UUID}
+		}
 		views[i].ResultVersion, views[i].Manual = readKey(row.idempotencyKey)
 		byID[row.id] = &views[i]
-		ids[i] = row.id
+		txIDs[i] = row.id
 	}
-	entries, err := queries.ListOwnerEntries(ctx, db, ledgerdb.ListOwnerEntriesParams{TxIds: ids, BrandID: p.BrandID, OwnerID: p.PlayerID})
+	entries, err := queries.ListOwnerEntries(ctx, db, ledgerdb.ListOwnerEntriesParams{TxIds: txIDs, BrandID: p.BrandID.UUID, OwnerID: p.PlayerID.UUID})
 	if err != nil {
 		return nil, fmt.Errorf("ledger: read the entries of the operations: %w", err)
 	}
@@ -109,9 +114,9 @@ func Operations(ctx context.Context, db ledgerdb.DBTX, p OperationsParams) ([]Op
 // the player's otherwise.
 func listOperations(ctx context.Context, db ledgerdb.DBTX, queries *ledgerdb.Queries, p OperationsParams) ([]operationRow, error) {
 	var rows []operationRow
-	if !p.BetID.Valid {
+	if p.BetID == nil {
 		found, err := queries.ListPlayerOperations(ctx, db, ledgerdb.ListPlayerOperationsParams{
-			BrandID: p.BrandID, OwnerID: p.PlayerID, AfterID: p.After, PageSize: p.Limit,
+			BrandID: p.BrandID.UUID, OwnerID: p.PlayerID.UUID, AfterID: p.After.UUID, PageSize: p.Limit,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("ledger: read the operations of the player: %w", err)
@@ -122,7 +127,7 @@ func listOperations(ctx context.Context, db ledgerdb.DBTX, queries *ledgerdb.Que
 		return rows, nil
 	}
 	found, err := queries.ListBetOperations(ctx, db, ledgerdb.ListBetOperationsParams{
-		BetID: p.BetID, BrandID: p.BrandID, OwnerID: p.PlayerID, AfterID: p.After, PageSize: p.Limit,
+		BetID: uuid.NullUUID{UUID: p.BetID.UUID, Valid: true}, BrandID: p.BrandID.UUID, OwnerID: p.PlayerID.UUID, AfterID: p.After.UUID, PageSize: p.Limit,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("ledger: read the operations of the bet: %w", err)

@@ -529,7 +529,7 @@ func checkSecond(t *testing.T, want behindAnswer, firstOp, got Operation, err er
 			t.Errorf("the second call returned %+v, want the operation %s of the first call as a repeat", got, firstOp.ID)
 		}
 	default:
-		if got.Repeated || got.ID == uuid.Nil || got.ID == firstOp.ID {
+		if got.Repeated || got.ID.UUID == uuid.Nil || got.ID == firstOp.ID {
 			t.Errorf("the second call returned %+v, want an operation of its own", got)
 		}
 		return true

@@ -234,13 +234,13 @@ func TestViolations_acrossCurrencies(t *testing.T) {
 			sql: `INSERT INTO wallet.ledger_entries (tx_id, account_id, amount)
 			      SELECT $1, id, CASE currency WHEN 'EUR' THEN -10 ELSE 10 END
 			      FROM wallet.accounts WHERE owner_id = $2 AND kind = 'cash'`,
-			args: []any{forged, eur.playerID},
+			args: []any{forged, eur.playerID.UUID},
 		},
 		{
 			sql: `UPDATE wallet.accounts
 			      SET balance = balance + CASE currency WHEN 'EUR' THEN -10 ELSE 10 END
 			      WHERE owner_id = $1 AND kind = 'cash'`,
-			args: []any{eur.playerID},
+			args: []any{eur.playerID.UUID},
 		},
 	}
 	for _, statement := range statements {

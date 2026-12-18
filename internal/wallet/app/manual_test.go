@@ -19,6 +19,7 @@ import (
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
 	"github.com/MoloF/pocketbook/internal/wallet/grpcapi"
 	"github.com/MoloF/pocketbook/internal/wallet/store"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
@@ -446,11 +447,11 @@ func TestListBets_filters(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var ids []string
+		var betIDs []string
 		for _, bet := range response.GetBets() {
-			ids = append(ids, bet.GetBetId())
+			betIDs = append(betIDs, bet.GetBetId())
 		}
-		return ids
+		return betIDs
 	}
 	got, err := f.client.GetBet(f.ctx, &walletv1.GetBetRequest{BrandId: f.brand.String(), BetId: settled.String()})
 	if err != nil {
@@ -473,8 +474,8 @@ func TestListBets_filters(t *testing.T) {
 		} {
 			t.Run(tt.name+" of the player "+player, func(t *testing.T) {
 				tt.req.PlayerId = player
-				if ids := read(tt.req); !equalStrings(ids, tt.want) {
-					t.Errorf("listed %v, want %v", ids, tt.want)
+				if betIDs := read(tt.req); !equalStrings(betIDs, tt.want) {
+					t.Errorf("listed %v, want %v", betIDs, tt.want)
 				}
 			})
 		}
@@ -518,11 +519,11 @@ func TestSettle_statementsPassHand(t *testing.T) {
 	}
 	statesBefore := []betState{f.betState(beforeResult), f.betState(afterResult)}
 
-	_, err := store.SettleBet(f.ctx, f.pool, beforeResult, betting.OutcomeWin, 1, mustAmount("25"))
+	_, err := store.SettleBet(f.ctx, f.pool, ids.BetID{UUID: beforeResult}, betting.OutcomeWin, 1, mustAmount("25"))
 	if !errors.Is(err, pgx.ErrNoRows) {
 		t.Errorf("SettleBet on a bet settled by hand: %v, want no row", err)
 	}
-	_, err = store.ResettleBet(f.ctx, f.pool, afterResult, betting.OutcomeLose, 2, mustAmount("0"))
+	_, err = store.ResettleBet(f.ctx, f.pool, ids.BetID{UUID: afterResult}, betting.OutcomeLose, 2, mustAmount("0"))
 	if !errors.Is(err, pgx.ErrNoRows) {
 		t.Errorf("ResettleBet on a bet settled by hand: %v, want no row", err)
 	}

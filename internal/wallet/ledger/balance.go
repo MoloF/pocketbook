@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/MoloF/pocketbook/internal/wallet/ledger/ledgerdb"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
@@ -27,13 +27,13 @@ type Balance struct {
 // in, by currency, reading and locking nothing. db is a pool, a connection
 // or the caller's transaction; after an operation in that transaction it
 // reads the balances the operation left.
-func Balances(ctx context.Context, db ledgerdb.DBTX, brandID, playerID uuid.UUID) ([]Balance, error) {
+func Balances(ctx context.Context, db ledgerdb.DBTX, brandID ids.BrandID, playerID ids.PlayerID) ([]Balance, error) {
 	return readBalances(ctx, db, brandID, playerID, pgtype.Text{})
 }
 
 // BalanceOf returns a player's balance in one currency: zero at version
 // zero when the player never had money in it.
-func BalanceOf(ctx context.Context, db ledgerdb.DBTX, brandID, playerID uuid.UUID, currency string) (Balance, error) {
+func BalanceOf(ctx context.Context, db ledgerdb.DBTX, brandID ids.BrandID, playerID ids.PlayerID, currency string) (Balance, error) {
 	balances, err := readBalances(ctx, db, brandID, playerID, pgtype.Text{String: currency, Valid: true})
 	if err != nil {
 		return Balance{}, err
@@ -46,10 +46,10 @@ func BalanceOf(ctx context.Context, db ledgerdb.DBTX, brandID, playerID uuid.UUI
 
 // readBalances reads the balances in the currency, or in every currency
 // when currency is NULL.
-func readBalances(ctx context.Context, db ledgerdb.DBTX, brandID, playerID uuid.UUID, currency pgtype.Text) ([]Balance, error) {
+func readBalances(ctx context.Context, db ledgerdb.DBTX, brandID ids.BrandID, playerID ids.PlayerID, currency pgtype.Text) ([]Balance, error) {
 	rows, err := ledgerdb.New().ListBalanceAccounts(ctx, db, ledgerdb.ListBalanceAccountsParams{
-		BrandID:  brandID,
-		OwnerID:  playerID,
+		BrandID:  brandID.UUID,
+		OwnerID:  playerID.UUID,
 		Kinds:    []string{string(accountCash), string(accountHold)},
 		Currency: currency,
 	})

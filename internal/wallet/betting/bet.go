@@ -10,8 +10,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
-
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/latch"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
@@ -41,9 +40,9 @@ const (
 
 // Bet is a bet as bet.bets and bet.bet_selections keep it.
 type Bet struct {
-	ID       uuid.UUID
-	BrandID  uuid.UUID
-	PlayerID uuid.UUID
+	ID       ids.BetID
+	BrandID  ids.BrandID
+	PlayerID ids.PlayerID
 	Currency string
 	Stake    money.Amount
 	// Selection is the bet's one selection: only single bets are taken.
@@ -66,7 +65,7 @@ type Bet struct {
 // Selection is a bet's selection with the odds it was accepted at and their
 // version, as the client saw them.
 type Selection struct {
-	ID          uuid.UUID
+	ID          ids.SelectionID
 	Odds        money.Amount
 	OddsVersion int64
 }

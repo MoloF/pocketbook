@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	playerv1 "github.com/MoloF/pocketbook/gen/pocketbook/player/v1"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
@@ -24,8 +25,8 @@ const (
 // Player is the copy of a player's state that bets are checked against,
 // kept from player.events.
 type Player struct {
-	ID      uuid.UUID
-	BrandID uuid.UUID
+	ID      ids.PlayerID
+	BrandID ids.BrandID
 	Status  PlayerStatus
 	// Currency is the player's active currency, empty when the event has none.
 	Currency string
@@ -39,7 +40,7 @@ type Player struct {
 
 // MayBet reports whether the player may bet in the brand: an active player
 // of that brand who is not deleted.
-func (p Player) MayBet(brandID uuid.UUID) bool {
+func (p Player) MayBet(brandID ids.BrandID) bool {
 	return !p.Deleted && p.Status == PlayerStatusActive && p.BrandID == brandID
 }
 
@@ -73,8 +74,8 @@ func ReadPlayer(event *playerv1.PlayerUpdated) (Player, error) {
 		return Player{}, fmt.Errorf("%w: the player %s has the currency %q", ErrInvalidPlayer, playerID, currency)
 	}
 	player := Player{
-		ID:       playerID,
-		BrandID:  brandID,
+		ID:       ids.PlayerID{UUID: playerID},
+		BrandID:  ids.BrandID{UUID: brandID},
 		Status:   playerStatusOf(event.GetStatus()),
 		Currency: currency,
 		Version:  version,

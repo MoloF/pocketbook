@@ -5,25 +5,30 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
 	"github.com/MoloF/pocketbook/internal/wallet/ledger"
 	"github.com/MoloF/pocketbook/pkg/idem"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 	"github.com/MoloF/pocketbook/pkg/outbox"
 )
 
 // DepositRequest is a Deposit the transport could read.
 type DepositRequest struct {
-	BrandID  uuid.UUID
-	PlayerID uuid.UUID
+	BrandID  ids.BrandID
+	PlayerID ids.PlayerID
 	Key      string
 	Currency string
 	// Amount is positive.
 	Amount money.Amount
+}
+
+// hash tells this deposit from another one under the same key.
+func (d DepositRequest) hash() idem.Hash {
+	return idem.HashOf(d.Amount.String(), d.Currency)
 }
 
 // Deposit tops up the player's cash in a currency: a test top-up of the dev
@@ -36,7 +41,7 @@ func (w *Wallet) Deposit(ctx context.Context, d DepositRequest) (*walletv1.Depos
 	var answer []byte
 	err := pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
 		var err error
-		answer, _, err = w.keys.Run(ctx, tx, key, idem.HashOf(d.Amount.String(), d.Currency), func(ctx context.Context) ([]byte, error) {
+		answer, _, err = w.keys.Run(ctx, tx, key, d.hash(), func(ctx context.Context) ([]byte, error) {
 			return w.deposit(ctx, tx, d)
 		})
 		return err

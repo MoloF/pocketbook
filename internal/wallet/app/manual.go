@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
 	"github.com/MoloF/pocketbook/internal/wallet/ledger"
 	"github.com/MoloF/pocketbook/internal/wallet/store"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/outbox"
 )
 
@@ -27,7 +27,7 @@ import (
 // key "manual:<bet_id>" besides. An unset player is BFF acting for a member
 // of the brand's staff.
 func (w *Wallet) SettleBetManually(
-	ctx context.Context, brandID uuid.UUID, player uuid.NullUUID, betID uuid.UUID, outcome betting.Outcome,
+	ctx context.Context, brandID ids.BrandID, player *ids.PlayerID, betID ids.BetID, outcome betting.Outcome,
 ) (betting.Bet, error) {
 	var bet betting.Bet
 	err := pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
@@ -39,7 +39,7 @@ func (w *Wallet) SettleBetManually(
 }
 
 func (w *Wallet) settleManually(
-	ctx context.Context, tx pgx.Tx, brandID uuid.UUID, player uuid.NullUUID, betID uuid.UUID, outcome betting.Outcome,
+	ctx context.Context, tx pgx.Tx, brandID ids.BrandID, player *ids.PlayerID, betID ids.BetID, outcome betting.Outcome,
 ) (betting.Bet, error) {
 	bet, err := lockBet(ctx, tx, brandID, player, betID)
 	if err != nil {

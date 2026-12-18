@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
@@ -204,19 +205,20 @@ func (c ledgerCall) String() string {
 
 // make calls the function of the ledger the call stands for.
 func (c ledgerCall) make(ctx context.Context, tx pgx.Tx) (Operation, error) {
+	brandID, playerID, betID := ids.BrandID{UUID: c.brandID}, ids.PlayerID{UUID: c.playerID}, ids.BetID{UUID: c.betID}
 	switch c.kind {
 	case kindDeposit:
-		return Deposit(ctx, tx, DepositParams{BrandID: c.brandID, PlayerID: c.playerID, Currency: c.currency, Amount: c.amount, IdempotencyKey: c.key})
+		return Deposit(ctx, tx, DepositParams{BrandID: brandID, PlayerID: playerID, Currency: c.currency, Amount: c.amount, IdempotencyKey: c.key})
 	case kindHold:
-		return Reserve(ctx, tx, ReserveParams{BrandID: c.brandID, PlayerID: c.playerID, Currency: c.currency, Amount: c.amount, BetID: c.betID})
+		return Reserve(ctx, tx, ReserveParams{BrandID: brandID, PlayerID: playerID, Currency: c.currency, Amount: c.amount, BetID: betID})
 	case kindRelease:
-		return Release(ctx, tx, ReleaseParams{BrandID: c.brandID, PlayerID: c.playerID, Currency: c.currency, Amount: c.amount, BetID: c.betID})
+		return Release(ctx, tx, ReleaseParams{BrandID: brandID, PlayerID: playerID, Currency: c.currency, Amount: c.amount, BetID: betID})
 	case kindLoss:
-		return Lose(ctx, tx, LoseParams{BrandID: c.brandID, PlayerID: c.playerID, Currency: c.currency, Stake: c.amount, BetID: c.betID, ResultVersion: c.version})
+		return Lose(ctx, tx, LoseParams{BrandID: brandID, PlayerID: playerID, Currency: c.currency, Stake: c.amount, BetID: betID, ResultVersion: c.version})
 	case kindWin:
-		return Win(ctx, tx, WinParams{BrandID: c.brandID, PlayerID: c.playerID, Currency: c.currency, Stake: c.amount, Payout: c.payout, BetID: c.betID, ResultVersion: c.version})
+		return Win(ctx, tx, WinParams{BrandID: brandID, PlayerID: playerID, Currency: c.currency, Stake: c.amount, Payout: c.payout, BetID: betID, ResultVersion: c.version})
 	default:
-		return Resettle(ctx, tx, ResettleParams{BrandID: c.brandID, PlayerID: c.playerID, Currency: c.currency, Payout: c.payout, BetID: c.betID, ResultVersion: c.version})
+		return Resettle(ctx, tx, ResettleParams{BrandID: brandID, PlayerID: playerID, Currency: c.currency, Payout: c.payout, BetID: betID, ResultVersion: c.version})
 	}
 }
 

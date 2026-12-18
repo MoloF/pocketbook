@@ -16,7 +16,7 @@ type accountState struct {
 // accounts reads every account of the brand of the player.
 func (p *player) accounts() map[int64]accountState {
 	p.t.Helper()
-	rows, err := p.pool.Query(p.ctx, `SELECT id, version, owner_id = $2, kind FROM wallet.accounts WHERE brand_id = $1`, p.brandID, houseOwnerID)
+	rows, err := p.pool.Query(p.ctx, `SELECT id, version, owner_id = $2, kind FROM wallet.accounts WHERE brand_id = $1`, p.brandID.UUID, houseOwnerID)
 	if err != nil {
 		p.t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func (p *player) accounts() map[int64]accountState {
 // one entry is one debit or one credit of the account.
 func (p *player) entriesOn(op Operation) map[int64]int64 {
 	p.t.Helper()
-	rows, err := p.pool.Query(p.ctx, `SELECT account_id, count(*) FROM wallet.ledger_entries WHERE tx_id = $1 GROUP BY account_id`, op.ID)
+	rows, err := p.pool.Query(p.ctx, `SELECT account_id, count(*) FROM wallet.ledger_entries WHERE tx_id = $1 GROUP BY account_id`, op.ID.UUID)
 	if err != nil {
 		p.t.Fatal(err)
 	}

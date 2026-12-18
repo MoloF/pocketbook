@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
 	"github.com/MoloF/pocketbook/internal/wallet/store"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
@@ -24,7 +24,7 @@ const maxDecimals = 18
 // the amount against it: a betting.ArgumentError rolls the transaction back
 // and stores nothing. A brand without settings takes the configuration's
 // bounds, and its amounts any digits the ledger keeps.
-func (w *Wallet) stakeBounds(ctx context.Context, tx pgx.Tx, brandID uuid.UUID, currency string, amount money.Amount) (betting.StakeBounds, error) {
+func (w *Wallet) stakeBounds(ctx context.Context, tx pgx.Tx, brandID ids.BrandID, currency string, amount money.Amount) (betting.StakeBounds, error) {
 	c, found, err := store.BrandCurrency(ctx, tx, brandID, currency)
 	if err != nil {
 		return betting.StakeBounds{}, fmt.Errorf("read the currency of the brand: %w", err)
@@ -40,7 +40,7 @@ func (w *Wallet) stakeBounds(ctx context.Context, tx pgx.Tx, brandID uuid.UUID, 
 
 // GetBrand returns the brand's settings, or the configuration's for a brand
 // without them.
-func (w *Wallet) GetBrand(ctx context.Context, brandID uuid.UUID) (betting.Brand, error) {
+func (w *Wallet) GetBrand(ctx context.Context, brandID ids.BrandID) (betting.Brand, error) {
 	brand, found, err := store.GetBrand(ctx, w.pool, brandID)
 	if err != nil {
 		return betting.Brand{}, err
@@ -54,7 +54,7 @@ func (w *Wallet) GetBrand(ctx context.Context, brandID uuid.UUID) (betting.Brand
 // configuredBrand is a brand without settings: every currency the service
 // takes, enabled, with the configuration's bounds and the ledger's
 // decimals, the first one the default; nothing for a site to show.
-func (w *Wallet) configuredBrand(brandID uuid.UUID) betting.Brand {
+func (w *Wallet) configuredBrand(brandID ids.BrandID) betting.Brand {
 	brand := betting.Brand{ID: brandID}
 	for i, currency := range w.cfg.Currencies {
 		brand.Currencies = append(brand.Currencies, betting.BrandCurrency{
@@ -95,7 +95,7 @@ func (w *Wallet) GetPublicBrand(ctx context.Context, domain string) (betting.Bra
 // ListBrands returns up to limit brands with settings by id, after the one
 // named: the list root picks a brand from. A brand without settings is left
 // out, as root acts only in a brand that has them.
-func (w *Wallet) ListBrands(ctx context.Context, after uuid.UUID, limit int32) ([]betting.Brand, error) {
+func (w *Wallet) ListBrands(ctx context.Context, after ids.BrandID, limit int32) ([]betting.Brand, error) {
 	return store.ListBrands(ctx, w.pool, after, limit)
 }
 

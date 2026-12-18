@@ -107,10 +107,10 @@ func count(operations []Operation, results []error) tally {
 		switch {
 		case err == nil && operations[i].Repeated:
 			t.repeated++
-			t.ids[operations[i].ID] = true
+			t.ids[operations[i].ID.UUID] = true
 		case err == nil:
 			t.made++
-			t.ids[operations[i].ID] = true
+			t.ids[operations[i].ID.UUID] = true
 		case errors.Is(err, ErrInsufficientFunds):
 			t.refused[ErrInsufficientFunds]++
 		case errors.Is(err, ErrKeyReused):

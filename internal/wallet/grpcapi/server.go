@@ -20,6 +20,7 @@ import (
 	"github.com/MoloF/pocketbook/internal/wallet/app"
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
 	"github.com/MoloF/pocketbook/pkg/grpcx"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
@@ -105,24 +106,29 @@ func invalid(format string, args ...any) error {
 }
 
 // parsePlayer reads the brand and the player most requests name.
-func parsePlayer(brand, player string) (brandID, playerID uuid.UUID, err error) {
-	if brandID, err = parseID("brand_id", brand); err != nil {
-		return uuid.Nil, uuid.Nil, err
+func parsePlayer(brand, player string) (ids.BrandID, ids.PlayerID, error) {
+	brandID, err := parseID("brand_id", brand)
+	if err != nil {
+		return ids.BrandID{}, ids.PlayerID{}, err
 	}
-	if playerID, err = parseID("player_id", player); err != nil {
-		return uuid.Nil, uuid.Nil, err
+	playerID, err := parseID("player_id", player)
+	if err != nil {
+		return ids.BrandID{}, ids.PlayerID{}, err
 	}
-	return brandID, playerID, nil
+	return ids.BrandID{UUID: brandID}, ids.PlayerID{UUID: playerID}, nil
 }
 
-// parseOptionalPlayer reads a player that may be unset: BFF acting for a
-// member of the brand's staff.
-func parseOptionalPlayer(player string) (uuid.NullUUID, error) {
+// parseOptionalPlayer reads a player that may be unset: nil is BFF acting
+// for a member of the brand's staff.
+func parseOptionalPlayer(player string) (*ids.PlayerID, error) {
 	if player == "" {
-		return uuid.NullUUID{}, nil
+		return nil, nil
 	}
 	id, err := parseID("player_id", player)
-	return uuid.NullUUID{UUID: id, Valid: err == nil}, err
+	if err != nil {
+		return nil, err
+	}
+	return &ids.PlayerID{UUID: id}, nil
 }
 
 // parseID reads an identifier: a UUID that is not the zero one.

@@ -1,8 +1,7 @@
 package betting
 
 import (
-	"github.com/google/uuid"
-
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
@@ -10,7 +9,7 @@ import (
 // bets and deposits are checked against. A brand without settings runs on
 // the configuration's currencies and bounds, at version 0.
 type Brand struct {
-	ID               uuid.UUID
+	ID               ids.BrandID
 	Name             string
 	Domain           string
 	Region           string

@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
@@ -28,7 +29,7 @@ type Line struct {
 	now        func() time.Time
 
 	mu         sync.RWMutex
-	selections map[uuid.UUID]lineState
+	selections map[ids.SelectionID]lineState
 	partitions map[int32]*partitionProgress
 	// toReach holds each partition's end when the reader started, known
 	// once started is true. The copy is ready, for good, once the reader
@@ -71,7 +72,7 @@ func NewLine(staleAfter time.Duration, now func() time.Time) *Line {
 	return &Line{
 		staleAfter: staleAfter,
 		now:        now,
-		selections: map[uuid.UUID]lineState{},
+		selections: map[ids.SelectionID]lineState{},
 		partitions: map[int32]*partitionProgress{},
 		ready:      make(chan struct{}),
 	}
@@ -113,7 +114,7 @@ func (l *Line) Remove(selectionID string, at Position) error {
 	if err != nil {
 		return fmt.Errorf("%w: the tombstone of %q, which is not a UUID", ErrInvalidState, selectionID)
 	}
-	delete(l.selections, id)
+	delete(l.selections, ids.SelectionID{UUID: id})
 	return nil
 }
 
@@ -217,7 +218,7 @@ func (l *Line) lagOf(progress *partitionProgress) time.Duration {
 // selection's odds now. A bet passes when the line's odds are not below the
 // requested ones, and is fixed at those; with refuseHigher, only when they
 // are equal.
-func (l *Line) Check(selectionID uuid.UUID, odds money.Amount, refuseHigher bool) (Refusal, money.Amount) {
+func (l *Line) Check(selectionID ids.SelectionID, odds money.Amount, refuseHigher bool) (Refusal, money.Amount) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	state, found := l.selections[selectionID]
@@ -232,18 +233,18 @@ func (l *Line) Check(selectionID uuid.UUID, odds money.Amount, refuseHigher bool
 	return NotRefused, money.Amount{}
 }
 
-func readLineState(update *linev1.LineUpdated, partition int32) (lineState, uuid.UUID, error) {
+func readLineState(update *linev1.LineUpdated, partition int32) (lineState, ids.SelectionID, error) {
 	id, err := uuid.Parse(update.GetSelectionId())
 	if err != nil {
-		return lineState{}, uuid.Nil, fmt.Errorf("%w: selection_id %q is not a UUID", ErrInvalidState, update.GetSelectionId())
+		return lineState{}, ids.SelectionID{}, fmt.Errorf("%w: selection_id %q is not a UUID", ErrInvalidState, update.GetSelectionId())
 	}
 	version := update.GetEnvelope().GetEntityVersion()
 	if version < 1 {
-		return lineState{}, uuid.Nil, fmt.Errorf("%w: the selection %s has version %d, versions start at 1", ErrInvalidState, id, version)
+		return lineState{}, ids.SelectionID{}, fmt.Errorf("%w: the selection %s has version %d, versions start at 1", ErrInvalidState, id, version)
 	}
 	odds, err := money.Parse(update.GetOdds())
 	if err != nil {
-		return lineState{}, uuid.Nil, fmt.Errorf("%w: the odds of the selection %s: %w", ErrInvalidState, id, err)
+		return lineState{}, ids.SelectionID{}, fmt.Errorf("%w: the odds of the selection %s: %w", ErrInvalidState, id, err)
 	}
-	return lineState{odds: odds, status: update.GetMarketStatus(), version: version, partition: partition}, id, nil
+	return lineState{odds: odds, status: update.GetMarketStatus(), version: version, partition: partition}, ids.SelectionID{UUID: id}, nil
 }

@@ -3,18 +3,17 @@ package app
 import (
 	"context"
 
-	"github.com/google/uuid"
-
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
 	"github.com/MoloF/pocketbook/internal/wallet/ledger"
 	"github.com/MoloF/pocketbook/internal/wallet/store"
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // The reads below take no lock and write nothing. An unset player is BFF
 // acting for a member of the brand's staff.
 
 // GetBet returns a bet of the brand, of the player when one is named.
-func (w *Wallet) GetBet(ctx context.Context, brandID uuid.UUID, player uuid.NullUUID, betID uuid.UUID) (betting.Bet, error) {
+func (w *Wallet) GetBet(ctx context.Context, brandID ids.BrandID, player *ids.PlayerID, betID ids.BetID) (betting.Bet, error) {
 	bet, found, err := store.GetBet(ctx, w.pool, brandID, player, betID)
 	if err != nil {
 		return betting.Bet{}, err
@@ -36,12 +35,12 @@ func (w *Wallet) ListBets(ctx context.Context, page BetPage) ([]betting.Bet, err
 
 // Balances returns the player's balance in every currency it has had money
 // in.
-func (w *Wallet) Balances(ctx context.Context, brandID, playerID uuid.UUID) ([]ledger.Balance, error) {
+func (w *Wallet) Balances(ctx context.Context, brandID ids.BrandID, playerID ids.PlayerID) ([]ledger.Balance, error) {
 	return ledger.Balances(ctx, w.pool, brandID, playerID)
 }
 
 // Balance returns the player's balance in the currency: zero before the
 // first operation in it.
-func (w *Wallet) Balance(ctx context.Context, brandID, playerID uuid.UUID, currency string) (ledger.Balance, error) {
+func (w *Wallet) Balance(ctx context.Context, brandID ids.BrandID, playerID ids.PlayerID, currency string) (ledger.Balance, error) {
 	return ledger.BalanceOf(ctx, w.pool, brandID, playerID, currency)
 }

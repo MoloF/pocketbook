@@ -16,6 +16,7 @@ import (
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
 	"github.com/MoloF/pocketbook/internal/wallet/ledger"
 	"github.com/MoloF/pocketbook/internal/wallet/store"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/inbox"
 	"github.com/MoloF/pocketbook/pkg/money"
 	"github.com/MoloF/pocketbook/pkg/outbox"
@@ -88,9 +89,9 @@ func (s *Settler) Collectors() []prometheus.Collector {
 // settled is a BetSettled that could be read.
 type settled struct {
 	eventID       uuid.UUID
-	brandID       uuid.UUID
-	betID         uuid.UUID
-	playerID      uuid.UUID
+	brandID       ids.BrandID
+	betID         ids.BetID
+	playerID      ids.PlayerID
 	outcome       betting.Outcome
 	payout        money.Amount
 	resultVersion int64
@@ -250,23 +251,26 @@ func ledgerError(in settled, err error) error {
 // readSettled reads a BetSettled; what cannot be read is an invalid
 // settlement.
 func readSettled(event *settlementv1.BetSettled) (settled, error) {
-	var in settled
-	var err error
 	invalid := func(format string, args ...any) error {
 		return fmt.Errorf("%w: %s", ErrInvalidSettlement, fmt.Sprintf(format, args...))
 	}
-	if in.eventID, err = uuid.Parse(event.GetEnvelope().GetEventId()); err != nil || in.eventID == uuid.Nil {
+	eventID, err := uuid.Parse(event.GetEnvelope().GetEventId())
+	if err != nil || eventID == uuid.Nil {
 		return settled{}, invalid("event_id %q is not a UUID", event.GetEnvelope().GetEventId())
 	}
-	if in.brandID, err = uuid.Parse(event.GetEnvelope().GetBrandId()); err != nil || in.brandID == uuid.Nil {
+	brandID, err := uuid.Parse(event.GetEnvelope().GetBrandId())
+	if err != nil || brandID == uuid.Nil {
 		return settled{}, invalid("brand_id %q is not a UUID", event.GetEnvelope().GetBrandId())
 	}
-	if in.betID, err = uuid.Parse(event.GetBetId()); err != nil || in.betID == uuid.Nil {
+	betID, err := uuid.Parse(event.GetBetId())
+	if err != nil || betID == uuid.Nil {
 		return settled{}, invalid("bet_id %q is not a UUID", event.GetBetId())
 	}
-	if in.playerID, err = uuid.Parse(event.GetPlayerId()); err != nil || in.playerID == uuid.Nil {
+	playerID, err := uuid.Parse(event.GetPlayerId())
+	if err != nil || playerID == uuid.Nil {
 		return settled{}, invalid("player_id %q is not a UUID", event.GetPlayerId())
 	}
+	in := settled{eventID: eventID, brandID: ids.BrandID{UUID: brandID}, betID: ids.BetID{UUID: betID}, playerID: ids.PlayerID{UUID: playerID}}
 	var known bool
 	if in.outcome, known = ReadOutcome(event.GetOutcome()); !known {
 		return settled{}, invalid("the bet %s has the outcome %s", in.betID, event.GetOutcome())

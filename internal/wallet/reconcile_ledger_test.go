@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/MoloF/pocketbook/internal/wallet/ledger"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
@@ -42,8 +43,8 @@ func sum(t *testing.T, s string) money.Amount {
 // bettor makes the calls of one player in one brand.
 type bettor struct {
 	t        *testing.T
-	brandID  uuid.UUID
-	playerID uuid.UUID
+	brandID  ids.BrandID
+	playerID ids.PlayerID
 }
 
 func (b bettor) deposit(currency, amount, key string) ledgerCall {
@@ -55,35 +56,35 @@ func (b bettor) deposit(currency, amount, key string) ledgerCall {
 
 func (b bettor) hold(currency string, betID uuid.UUID, amount string) ledgerCall {
 	return func(ctx context.Context, tx pgx.Tx) error {
-		_, err := ledger.Reserve(ctx, tx, ledger.ReserveParams{BrandID: b.brandID, PlayerID: b.playerID, Currency: currency, Amount: sum(b.t, amount), BetID: betID})
+		_, err := ledger.Reserve(ctx, tx, ledger.ReserveParams{BrandID: b.brandID, PlayerID: b.playerID, Currency: currency, Amount: sum(b.t, amount), BetID: ids.BetID{UUID: betID}})
 		return err
 	}
 }
 
 func (b bettor) release(currency string, betID uuid.UUID, amount string) ledgerCall {
 	return func(ctx context.Context, tx pgx.Tx) error {
-		_, err := ledger.Release(ctx, tx, ledger.ReleaseParams{BrandID: b.brandID, PlayerID: b.playerID, Currency: currency, Amount: sum(b.t, amount), BetID: betID})
+		_, err := ledger.Release(ctx, tx, ledger.ReleaseParams{BrandID: b.brandID, PlayerID: b.playerID, Currency: currency, Amount: sum(b.t, amount), BetID: ids.BetID{UUID: betID}})
 		return err
 	}
 }
 
 func (b bettor) lose(currency string, betID uuid.UUID, stake string) ledgerCall {
 	return func(ctx context.Context, tx pgx.Tx) error {
-		_, err := ledger.Lose(ctx, tx, ledger.LoseParams{BrandID: b.brandID, PlayerID: b.playerID, Currency: currency, Stake: sum(b.t, stake), BetID: betID, ResultVersion: 1})
+		_, err := ledger.Lose(ctx, tx, ledger.LoseParams{BrandID: b.brandID, PlayerID: b.playerID, Currency: currency, Stake: sum(b.t, stake), BetID: ids.BetID{UUID: betID}, ResultVersion: 1})
 		return err
 	}
 }
 
 func (b bettor) win(currency string, betID uuid.UUID, stake, payout string) ledgerCall {
 	return func(ctx context.Context, tx pgx.Tx) error {
-		_, err := ledger.Win(ctx, tx, ledger.WinParams{BrandID: b.brandID, PlayerID: b.playerID, Currency: currency, Stake: sum(b.t, stake), Payout: sum(b.t, payout), BetID: betID, ResultVersion: 1})
+		_, err := ledger.Win(ctx, tx, ledger.WinParams{BrandID: b.brandID, PlayerID: b.playerID, Currency: currency, Stake: sum(b.t, stake), Payout: sum(b.t, payout), BetID: ids.BetID{UUID: betID}, ResultVersion: 1})
 		return err
 	}
 }
 
 func (b bettor) resettle(currency string, betID uuid.UUID, version int64, payout string) ledgerCall {
 	return func(ctx context.Context, tx pgx.Tx) error {
-		_, err := ledger.Resettle(ctx, tx, ledger.ResettleParams{BrandID: b.brandID, PlayerID: b.playerID, Currency: currency, Payout: sum(b.t, payout), BetID: betID, ResultVersion: version})
+		_, err := ledger.Resettle(ctx, tx, ledger.ResettleParams{BrandID: b.brandID, PlayerID: b.playerID, Currency: currency, Payout: sum(b.t, payout), BetID: ids.BetID{UUID: betID}, ResultVersion: version})
 		return err
 	}
 }
@@ -97,7 +98,7 @@ func commitCall(ctx context.Context, pool *pgxpool.Pool, call ledgerCall) error 
 // currencies, and returns the player they were made for.
 func soundLedger(ctx context.Context, t *testing.T, pool *pgxpool.Pool) bettor {
 	t.Helper()
-	b := bettor{t: t, brandID: uuid.Must(uuid.NewV7()), playerID: uuid.Must(uuid.NewV7())}
+	b := bettor{t: t, brandID: ids.BrandID{UUID: uuid.Must(uuid.NewV7())}, playerID: ids.PlayerID{UUID: uuid.Must(uuid.NewV7())}}
 	lost, won, released := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	calls := []ledgerCall{
 		b.deposit("EUR", "100", "top-up in EUR"),
@@ -268,7 +269,7 @@ func TestReconcile_brokenLedger(t *testing.T) {
 			}
 			sound := gaugeValue(t, checks.lastSuccess)
 
-			breakLedger(ctx, t, pool, tt.statements, pgx.NamedArgs{"player": player.playerID, "forged": uuid.Must(uuid.NewV7())})
+			breakLedger(ctx, t, pool, tt.statements, pgx.NamedArgs{"player": player.playerID.UUID, "forged": uuid.Must(uuid.NewV7())})
 			checks.check(ctx)
 
 			want := tt.operations + tt.balances + tt.currencies
@@ -341,7 +342,7 @@ func TestReconcile_whileWritten(t *testing.T) {
 	service.waitForGauge(t, lastSuccess, func(value float64) bool { return value > 0 })
 
 	currencies := []string{"USD", "EUR", "USDT"}
-	brandID := uuid.Must(uuid.NewV7())
+	brandID := ids.BrandID{UUID: uuid.Must(uuid.NewV7())}
 	var mu sync.Mutex
 	var failures []error
 	fail := func(err error) {
@@ -352,7 +353,7 @@ func TestReconcile_whileWritten(t *testing.T) {
 
 	var writers sync.WaitGroup
 	for i := range players {
-		b := bettor{t: t, brandID: brandID, playerID: uuid.Must(uuid.NewV7())}
+		b := bettor{t: t, brandID: brandID, playerID: ids.PlayerID{UUID: uuid.Must(uuid.NewV7())}}
 		currency := currencies[i%len(currencies)]
 		writers.Go(func() {
 			if err := writeCycles(ctx, pool, b, currency, cycles); err != nil {
