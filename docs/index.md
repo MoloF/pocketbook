@@ -83,6 +83,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [ADR-100023](adr/ADR-100023-wallet-brand-settings-and-settlement-by-hand.md) Wallet: brand settings read in the transaction of the bet, settlement by hand under the lock of the bet · betting · accepted
 - [ADR-100024](adr/ADR-100024-bff-root-staff-across-brands-brand-named-by-request.md) BFF: root, a staff role across brands, the brand named by the request · edge · accepted
 - [ADR-100025](adr/ADR-100025-code-structure-service-layers-process-plumbing-in-pkg.md) Code structure: layers inside a service, process plumbing in pkg/ · platform · accepted
+- [ADR-100026](adr/ADR-100026-typed-entity-ids-and-money-values.md) Typed entity ids and money values · platform · accepted
 - [DEC-0001](records/DEC/DEC-0001.md) Pocketbook ведётся через SpecEngine и его хаб · docs · accepted
 - [DEC-100001](records/DEC/DEC-100001.md) Первый слой Terraform уже сейчас · docs · accepted
 - [DEC-100002](records/DEC/DEC-100002.md) Пустой сервис — `cmd/wallet` (wallet-service): запуск и сборка HTTP-сервера в `internal/wa… · docs · accepted
