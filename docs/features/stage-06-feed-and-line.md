@@ -1,6 +1,6 @@
 ---
 id: RM-0006
-rev: 4
+rev: 5
 class: spec
 status: shipped
 shipped: "2026-12-11"
@@ -92,16 +92,16 @@ line-service собирает каталог событий в Redis.
 
 | Критерий | Тесты |
 | --- | --- |
-| AC-01 | `TestFeedHoldsItsRate` в `internal/feedsim`: 500 обновлений/с на брокере, десять целых секунд держат 5000 сообщений и каждая — около 500; `TestPublisherDoesNotCatchUpMissedSlots` |
-| AC-02 | `TestScenarioIsReproducible`: тот же seed — тот же поток, другой — другой; `TestFeedIsReproducibleThroughKafka`: то же через Kafka, `event_id` конверта у прогонов разный |
-| AC-03 | `TestUpdateNotNewerChangesNothing` в `internal/line`: меньше, равно, больше, повтор, устаревшая после новой; отброшенное ничего не пишет в `line.odds` |
-| AC-04 | `TestLineIsReadBackAfterARestart`: та же линия без забытого рынка, повтор фида ничего не пишет, свежий коэффициент — следующая версия; `TestFeedIsReadOnlyAfterTheLine`, `TestReadingBackEndsAtAControlRecord`; у копии wallet-service `TestLineReader_readyAfterTransaction`, `TestLineReader_tombstoneEndsPartition` |
-| AC-05 | `TestCatalogIsKeptInRedis` в `internal/line` на Redis образа стенда: ровно события линии со статусами рынков, закрытие и забвение убирают их, рестарт переписывает каталог и убирает лишнее, пользователь `line` не может ничего другого |
+| AC-01 | `TestPublisher_holdsRate` в `internal/feedsim`: 500 обновлений/с на брокере, десять целых секунд держат 5000 сообщений и каждая — около 500; `TestSlot_noCatchUp` там же |
+| AC-02 | `TestScenario_reproducible` в `internal/feedsim/scenario`: тот же seed — тот же поток, другой — другой; `TestPublisher_reproducible` в `internal/feedsim`: то же через Kafka, `event_id` конверта у прогонов разный |
+| AC-03 | `TestOnOdds_notNewer` в `internal/line/line`: меньше, равно, больше, повтор, устаревшая после новой; отброшенное ничего не пишет в `line.odds` |
+| AC-04 | `TestServe_lineReadBack` в `internal/line`: та же линия без забытого рынка, повтор фида ничего не пишет, свежий коэффициент — следующая версия; `TestRun_feedAfterLine` там же; `TestRestoreLine_controlRecord` в `internal/line/events`; у копии wallet-service `TestLineReader_readyAfterTransaction`, `TestLineReader_tombstoneEndsPartition` |
+| AC-05 | `TestServe_catalogInRedis` в `internal/line` на Redis образа стенда: ровно события линии со статусами рынков, закрытие и забвение убирают их, рестарт переписывает каталог и убирает лишнее, пользователь `line` не может ничего другого |
 
 Сверх критериев:
 
-- Линия: `TestMargin`, `TestUpdatesTheLineCannotTakeAreInvalid`, `TestOddsTheLineCannotTakeGoToTheDeadLetterTopic`, `TestSilenceOfTheFeedSuspendsTheMatch`, `TestResultClosesTheMarketAndItIsForgottenAfterAPause`, `TestSelectionClosedByAResultTriedAgainStaysClosed`, `TestSilentMatchIsForgotten`, `TestMatchReadBackAndNeverHeardOfIsForgotten`, `TestFirstStateKafkaDidNotConfirmStaysInTheLine`, `TestVersionOfAWriteThatFailedIsNotUsedAgain`, `TestStatusOfAMarketInTheCatalog`, `TestCatalogListsMarketsWithSelectionsOnly`.
-- Старт и коммит: `TestOffsetOfTheFeedWaitsForTheBroker`, `TestServiceStopsWhenAPartCannotStart`, `TestConfigValidate`, `TestDefaultsMatchEnvExample`; у обоих читателей `line.odds` выборка до 256 КиБ и контрольные записи — `TestReader_options` в `pkg/kafkax`.
+- Линия: `TestWithMargin`, `TestOnOdds_invalid`, `TestOnResult_invalid`, `TestDue_silenceSuspends`, `TestOnResult_closesThenForgets`, `TestOnResult_retriedStaysClosed`, `TestDue_silentMatchForgotten`, `TestRestoreState_heardWhenWritten`, `TestCommit_unconfirmedFirstStays`, `TestCommit_failedVersionUsedUp`, `TestTakeChanges_marketStatus`, `TestTakeChanges_offeredMarketsOnly`, `TestStatus_contract` в `internal/line/line`; `TestEntryOf` в `internal/line/catalog`; `TestServe_oddsToDeadLetter` в `internal/line`.
+- Старт и коммит: `TestNewFeedConsumer_offsetAfterBroker` в `internal/line/events`; `TestRun_partCannotStart` и `TestValidate` в `internal/line`; `TestConfigFromEnv_envExample` в `cmd/line`; у обоих читателей `line.odds` выборка до 256 КиБ и контрольные записи — `TestReader_options` в `pkg/kafkax`.
 - Копия линии и tombstone: `TestPlaceBet_tombstone`, `TestLineReader_tombstoneRemoves`, `TestSendWritesAMessageWithoutPayloadAsATombstone` в `pkg/kafkax`.
 - Стенд: `TestRedisLimitsOfTheStand` с порчей на каждое правило, `TestRedisIsStartedAsOnTheStand`, `TestRedisOfTheStandGivesEachUserItsRights`, `TestTopicsOfTheStandAreDeclared`.
 - Выдержка: `TestMeasureChain`, `TestCompareCatalogs`, `TestMatchesStillSettlingAreNotCompared`, `TestTheEndOfTheChain`, `TestSoakWithoutOneBudgetIsRefused`, `TestShippedBudgetsAreTheRecordedOnes`.
