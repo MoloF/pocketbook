@@ -1,6 +1,6 @@
 ---
 id: RM-0010
-rev: 3
+rev: 4
 class: spec
 status: shipped
 shipped: "2026-12-13"
@@ -112,15 +112,15 @@ ADR-100020: шифрование в приложении, ключ данных 
 
 | Критерий | Тесты |
 | --- | --- |
-| AC-01 | `TestRegister_sealed` в `internal/player/app`; `TestSealedFieldOpensOnlyInItsPlace`, `TestWrappedKeyOpensForItsPlayerOnly`, `TestEverySealingDrawsANonceOfItsOwn`, `TestNewKeysRefusesWeakOrEqualSecrets` |
-| AC-02 | `TestFindByEmail_blindIndex`, `TestFindByEmail_indexOnly`, `TestFindByEmail_noDataKey`, `TestNewPlayers_oneOpener`, `TestRegister_oneOfTwoAtOnce` в `internal/player/app`; `TestBlindIndexNormalizesTheEmailAndBindsTheBrand` |
+| AC-01 | `TestRegister_sealed` в `internal/player/app`; `TestSeal`, `TestWrap`, `TestSeal_freshNonce`, `TestNewKeys` в `pkg/pii` |
+| AC-02 | `TestFindByEmail_blindIndex`, `TestFindByEmail_indexOnly`, `TestFindByEmail_noDataKey`, `TestNewPlayers_oneOpener`, `TestRegister_oneOfTwoAtOnce` в `internal/player/app`; `TestBlindIndex` в `pkg/pii` |
 | AC-03 | `TestErase_dataUnreadable` в `internal/player/app` |
-| AC-04 | `TestCanaryFindsTheMarkerInEveryForm`, `TestCanaryFailsOnAnEmptySource`, `TestCanaryReadsTheSpansOfTheRun`, `TestCanaryReadsEveryTopicFromItsStart`, `TestCanaryCopiesEveryTable`, `TestCanaryReadsTheDatabaseOfKeycloak`, `TestCanaryReadsKeycloakForTheRun`, `TestCanaryFailsOnAnEmptyKeycloakStore`, `TestCanarySearchesEverySourceItIsGiven` в `load/soak`; `TestNoEventCarriesPersonalData`; канарейка в каждой выдержке и smoke, CI тоже |
-| AC-100001 | `TestStringPrintsTheMask`, `TestReplaceAttrMasksSensitiveKeys`, `TestAGroupNamedAsPersonalDataIsMasked`, `TestCollectorDeletesTheSensitiveKeys`, `TestLoggerMasksPersonalData`, `TestStartupLoggerMasksPersonalData`, `TestPersonalDataOfABodyIsNotLogged`; `TestPlayers_noPersonalDataInLogs` в `internal/player/app` |
+| AC-04 | `TestCanaryForms`, `TestCanary_emptySource`, `TestCanary_spansOfTheRun`, `TestScanKafka`, `TestScanTables`, `TestScanCommand`, `TestCanary_keycloakOfTheRun`, `TestCanary_emptyKeycloakStore`, `TestCanary_everySource` в `load/soak/measure/canary`; `TestEvents_noPersonalData` в `proto`; канарейка в каждой выдержке и smoke, CI тоже |
+| AC-100001 | `TestString`, `TestReplaceAttr`, `TestReplaceAttr_group`, `TestSensitiveKeys_collector` в `pkg/pii`; `TestNew_masksPersonalData`, `TestNewLogger_masksPersonalData` в `pkg/obs`; `TestHandler_noPersonalDataInLogs` в `internal/bff/httpapi`; `TestPlayers_noPersonalDataInLogs` в `internal/player/app` |
 | AC-100002 | `TestGetProfile_journaled`, `TestGetProfile_journalInReadTx` в `internal/player/app` |
-| AC-100003 | `TestErasureLeavesTheMoneyWhole` в `e2e`; `TestDeleteMeErasesThenRemovesTheUser`, `TestTheErasureRemovesTheLoginByItsRecordedID`, `TestMeRoutesCallPlayerServiceForThePlayerOfTheToken` в BFF; `TestErase_recordedLogin` в `internal/player/app` |
+| AC-100003 | `TestErase_keepsMoney` в `e2e`; `TestErase`, `TestErase_recordedLogin`, `TestGetProfile` в `internal/bff/httpapi`; `TestErase_recordedLogin` в `internal/player/app` |
 
-Сверх критериев: связь с пользователем — `TestRecordLogin` и `TestRegister_repeatGetsLogin` (`internal/player/app`), `TestAStoredLoginIDIsUsedWithNoSearch`, `TestALoginWithNoStoredIDIsFoundBySearch`, `TestAStoredIDTheRealmLostIsMadeAnew`, `TestARetryAfterAFailedMembershipUsesTheStoredID`, `TestARepeatOfTheSignUpHandsTheStoredLoginOn`; мера горутин — `TestRequestsInFlightMakeNoSlopeOfTheGoroutines`, `TestALeakOfTwoGoroutinesAMinuteIsCaught`, `TestALeakOfBFFIsCaughtUnderItsRequests`, `TestAShortLastWindowIsNoMinimum`, `TestTheRequestsInFlightAreCounted`; регистрация — `TestRegister_repeat`, `TestRegister_anotherKey`, `TestRegister_expired`, `TestRegister_keyHashOnly`, `TestFinishRegistration_notFound` и `TestRegister_keyChecked` (`internal/player/app`), `TestASignUpThatDidNotFinishIsFinishedByItsRepeat`; защита BFF — `TestAnUnknownEmailAsksTheRealmOnce`, `TestWrongPasswordsLockTheSignIn`, `TestARefusedClientIsNotAWrongPassword`, `TestTheRefreshRenewsTheTokens`, `TestAnAddressAboveItsLimitGets429`, `TestTheOpenRoutesHaveSlotsOfTheirOwn`, `TestSignInRefusalsAreAlikeInEveryHeader`, `TestSignUpAndSignInBoundTheirBody`; realm — `TestRealmAdminMakesALoginWithoutPersonalData` и соседние; `TestSetLimits_versionOnChange`, `TestRegister_refusalsQuoteNothing`, `TestPlayers_waitsForTurn`, `TestGetProfile_panicGivesTurnBack` (`internal/player/app`), `TestServe_noMemoryPerCall` (`internal/player`), `TestBetsAreTakenWhilePlayerServiceIsDown`; лимиты и порчи `pkg/standtest`.
+Сверх критериев: связь с пользователем — `TestRecordLogin` и `TestRegister_repeatGetsLogin` (`internal/player/app`), `TestMakeLogin_knownID`, `TestMakeLogin_searched`, `TestMakeLogin_lostID`, `TestMakeLogin_retryKnownID` (`internal/bff/realm`), `TestSignUp_repeatHandsLoginOn` (`internal/bff/httpapi`); мера горутин — `TestGoroutineSlope_requestsInFlight`, `TestGoroutineSlope_leak`, `TestMeasureBFF_leak`, `TestGoroutineMinima_shortLastWindow` (`load/soak/measure`), `TestAPI_requestsInFlight` (`internal/bff/httpapi`); регистрация — `TestRegister_repeat`, `TestRegister_anotherKey`, `TestRegister_expired`, `TestRegister_keyHashOnly`, `TestFinishRegistration_notFound` и `TestRegister_keyChecked` (`internal/player/app`), `TestSignUp_finishedByRepeat` (`e2e`); защита BFF — `TestSignInPlayer_unknownEmail`, `TestSignInPlayer_lockout`, `TestRealmFailed_clientRefused`, `TestRefreshTokens`, `TestOpen_addressLimit`, `TestLimitInFlight_open`, `TestSignIn_refusalHeaders`, `TestReadBody_tokenFreeRoutes` (`internal/bff/httpapi`); realm — `TestMakeLogin_noPersonalData` и соседние (`internal/bff/realm`); `TestSetLimits_versionOnChange`, `TestRegister_refusalsQuoteNothing`, `TestPlayers_waitsForTurn`, `TestGetProfile_panicGivesTurnBack` (`internal/player/app`), `TestServe_noMemoryPerCall` (`internal/player`), `TestPlaceBet_playerServiceDown` (`e2e`); лимиты и порчи `pkg/standtest`.
 
 ### Числа выдержки
 
