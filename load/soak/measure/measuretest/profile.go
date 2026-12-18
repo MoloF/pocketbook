@@ -29,6 +29,7 @@ func SoakOfFiveMinutes() profile.Profile {
 		FeedRate:   100,
 		PlayerRate: 1,
 		SiteRate:   20,
+		SiteWarmup: profile.Duration(3 * time.Minute),
 		Duration:   profile.Duration(5 * time.Minute),
 		Budgets:    budgets,
 	}

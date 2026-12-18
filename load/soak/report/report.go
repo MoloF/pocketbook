@@ -31,9 +31,14 @@ type Report struct {
 	BetRate int `json:"bet_rate"`
 	// FeedRate is the target rate of the feed, in updates of odds per
 	// second; zero when the run has no feed.
-	FeedRate int  `json:"feed_rate"`
-	Host     Host `json:"host"`
-	Passed   bool `json:"passed"`
+	FeedRate int `json:"feed_rate"`
+	// SiteWarmup is how long k6 asked the site's pages before the load, left
+	// out when it asked none; SiteAgeAtLoadStart is how long the site had
+	// run when the load started, left out when the site did not run.
+	SiteWarmup         profile.Duration `json:"site_warmup,omitempty"`
+	SiteAgeAtLoadStart profile.Duration `json:"site_age_at_load_start,omitempty"`
+	Host               Host             `json:"host"`
+	Passed             bool             `json:"passed"`
 	// Failures are the reasons the run failed other than a budget: the
 	// service crashed, a sample got no answer, the load did not end, an
 	// answer of the scenario never came.

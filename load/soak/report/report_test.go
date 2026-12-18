@@ -11,6 +11,7 @@ import (
 
 	"github.com/MoloF/pocketbook/load/soak/measure"
 	"github.com/MoloF/pocketbook/load/soak/measure/measuretest"
+	"github.com/MoloF/pocketbook/load/soak/profile"
 	"github.com/MoloF/pocketbook/load/soak/verdict"
 )
 
@@ -40,20 +41,22 @@ func soakReport(t *testing.T) Report {
 	}
 	checks := verdict.Judge(p.Budgets, measured)
 	return Report{
-		Profile:          p.Name,
-		StartedAt:        time.Date(2026, 12, 11, 6, 0, 0, 0, time.UTC),
-		Duration:         p.Duration,
-		Rate:             p.Rate,
-		BetRate:          p.BetRate,
-		FeedRate:         p.FeedRate,
-		Host:             ThisHost(),
-		Passed:           verdict.AllPass(checks),
-		Failures:         []string{},
-		Checks:           checks,
-		Outcome:          &measured,
-		Samples:          samples,
-		ChainSamples:     chainSamples,
-		PgBouncerSamples: pgbouncerSamples,
+		Profile:            p.Name,
+		StartedAt:          time.Date(2026, 12, 11, 6, 0, 0, 0, time.UTC),
+		Duration:           p.Duration,
+		Rate:               p.Rate,
+		BetRate:            p.BetRate,
+		FeedRate:           p.FeedRate,
+		SiteWarmup:         p.SiteWarmup,
+		SiteAgeAtLoadStart: p.SiteWarmup + profile.Duration(12500*time.Millisecond),
+		Host:               ThisHost(),
+		Passed:             verdict.AllPass(checks),
+		Failures:           []string{},
+		Checks:             checks,
+		Outcome:            &measured,
+		Samples:            samples,
+		ChainSamples:       chainSamples,
+		PgBouncerSamples:   pgbouncerSamples,
 	}
 }
 
@@ -134,6 +137,8 @@ func fieldsOfTheRun(t *testing.T, document map[string]any) {
 		{path: "duration", want: "5m0s"},
 		{path: "rate", want: 100.0},
 		{path: "bet_rate", want: 50.0},
+		{path: "site_warmup", want: "3m0s"},
+		{path: "site_age_at_load_start", want: "3m12.5s"},
 		{path: "passed", want: true},
 		{path: "outcome.requests", want: 30000.0},
 		{path: "outcome.rate_share", want: 1.0},

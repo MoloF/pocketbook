@@ -8,6 +8,7 @@ import (
 	"github.com/MoloF/pocketbook/load/soak/chain"
 	"github.com/MoloF/pocketbook/load/soak/harness"
 	"github.com/MoloF/pocketbook/load/soak/measure"
+	"github.com/MoloF/pocketbook/load/soak/profile"
 	"github.com/MoloF/pocketbook/load/soak/report"
 	"github.com/MoloF/pocketbook/load/soak/verdict"
 )
@@ -33,6 +34,10 @@ func (r *runner) writeReport() (bool, error) {
 		result := r.feed.Result()
 		rep.ChainSamples = result.Samples
 		rep.Notes = append(rep.Notes, result.Notes...)
+	}
+	if r.site != nil {
+		rep.SiteWarmup = r.p.SiteWarmup
+		rep.SiteAgeAtLoadStart = profile.Duration(r.loadStarted.Sub(r.site.Started).Round(time.Millisecond))
 	}
 	if r.cfg.WithoutSite {
 		rep.Notes = append(rep.Notes, withoutSiteNote)
