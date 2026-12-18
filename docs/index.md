@@ -292,6 +292,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100207](records/DEC/DEC-100207.md) Тот же прокси, сайт в пяти дашбордах, шестой сценарий · docs · accepted
 - [DEC-100208](records/DEC/DEC-100208.md) The rule covers the contracts only · docs · accepted
 - [DEC-100209](records/DEC/DEC-100209.md) Канон описывает код · docs · accepted
+- [DEC-100210](records/DEC/DEC-100210.md) Общий блок pkg/ids, один файл: BrandID, PlayerID, BetID, SelectionID, MarketID, MatchID (матч, в proto… · docs · accepted
 
 ## Specs
 
