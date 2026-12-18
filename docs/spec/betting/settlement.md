@@ -1,6 +1,6 @@
 ---
 id: MEC-SETTLEMENT
-rev: 3
+rev: 4
 class: canon
 tier: 2
 title: "Расчёт и перерасчёт"
@@ -107,7 +107,8 @@ links:
 - `/healthz` и `/metrics` — на `SETTLEMENT_ADMIN_ADDR`. Сервис ничего не держит в памяти, что надо прочитать на старте: `/healthz` отвечает 200, пока он работает.
 - Пул: обработчики `feed.results` и `bet.events` берут по соединению в свой ход, воркеры потребителя сверх ходов ждут хода, а не пула. Relay outbox, его очистка и опрос `/metrics`, чьи `outbox_pending_rows` и `outbox_oldest_age_seconds` читают таблицу, берут ещё по одному. Сервис не стартует, если обработчики и эти три соединения не помещаются в пул.
 - Сторож следит за попыткой обработчика (`kafka-consumer`), оборотом relay (`outbox-relay`), проходом очистки (`outbox-cleanup`) и страницей задания (`settlement-batch`) (PRA-STAB-WATCHDOG).
-- Границы держит линтер импортов: `settlement-own-internal-only` — чужого `internal/` нет; `settlement-no-redis-grpc` — нет клиента Redis и gRPC (PRA-ENG-BOUNDARIES).
+- Код — по слоям (ADR-100025): домен `internal/settlement/settle` — версия результата, принятая ставка и её выплата по исходу, прочитанные из событий; сценарии `app` — `Results` (версия результата и её задание страницами), `Bets` (проекция ставок и поздняя ставка) и `Settler` (строка расчёта и `BetSettled` в транзакции вызывающего); `store` — запросы схемы `settlement` (sqlc, `store/settlementdb`); транспорт Kafka `events` — потребители `feed.results` и `bet.events`, которые отдают негодное сообщение в DLQ.
+- Границы держит линтер импортов (PRA-ENG-BOUNDARIES): `settlement-own-internal-only` — чужого `internal/` нет; `settlement-no-redis-grpc` — нет клиента Redis и gRPC; `domain-no-clients` — домен `settle` не импортирует ни pgx, ни franz-go, ни net/http; `transport-no-database` — транспорт `events` не берёт ни pgx, ни `store` с его запросами.
 - Остановка: HTTP-сервер, затем потребители и relay — работа в полёте отменяется, offset обработанного коммитится, — затем пул, который ждёт не дольше 1 с, и телеметрия; срок — `SETTLEMENT_SHUTDOWN_TIMEOUT`.
 
 ## Значения по умолчанию
