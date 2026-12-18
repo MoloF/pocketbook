@@ -115,6 +115,12 @@ func markdownCases(t *testing.T) []markdownCase {
 	repeated.Checks = verdict.Judge(measuretest.SoakOfFiveMinutes().Budgets, *repeated.Outcome)
 	repeated.Passed = verdict.AllPass(repeated.Checks)
 
+	// The broker did not answer when the chain started: the growth of its
+	// log is unknown, and a note says why.
+	kafkaUnread := soakReport(t)
+	kafkaUnread.Outcome.Chain.KafkaLog = nil
+	kafkaUnread.Notes = []string{"The Kafka log was not read at the start of the chain, so the report has no growth for it: connection refused"}
+
 	// A run with nothing measured: the service crashed under load.
 	crashed := soakReport(t)
 	crashed.Passed, crashed.Outcome, crashed.Checks = false, nil, nil
@@ -159,6 +165,7 @@ func markdownCases(t *testing.T) []markdownCase {
 				"| Time line-service took to open | 1.5 s |",
 				"| Time wallet-service took to open | 0.8 s |",
 				"| Mismatches of the catalog in Redis | 0, 0 matches still settling |",
+				"| Kafka log on the stand: at the start, at the end, growth; the topics that grew most | 2 MiB, 50.5 MiB, 48.5 MiB; feed.odds 20 MiB, line.odds 12.5 MiB, bet.events 6 MiB |",
 				"| RSS of line-service | slope 0.2 MiB/min, peak 41 MiB |",
 				"| RSS of feed-simulator | slope 0 MiB/min, peak 20 MiB |",
 				"| line updates lost, updates | 0 | <= 0 | ok |",
@@ -249,6 +256,18 @@ func markdownCases(t *testing.T) []markdownCase {
 			name:          "a soak with hangs",
 			report:        exceeded,
 			want:          []string{"# Load report: soak, FAIL", "| hangs, requests | 2 | <= 0 | EXCEEDED |"},
+			wantRows:      61,
+			wantChainRows: 61,
+		},
+		{
+			name:   "a soak whose Kafka log was not read",
+			report: kafkaUnread,
+			want: []string{
+				"# Load report: soak, PASS",
+				"## Notes, not judged",
+				"- The Kafka log was not read at the start of the chain, so the report has no growth for it: connection refused",
+			},
+			wantAbsent:    []string{"| Kafka log on the stand"},
 			wantRows:      61,
 			wantChainRows: 61,
 		},

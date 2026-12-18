@@ -21,6 +21,8 @@ type Result struct {
 	Failed     int
 	FirstError string
 	Failures   []string
+	// Notes tell what the chain could not read and does not judge.
+	Notes []string
 	// LineRecords are the line.odds states the harness read.
 	LineRecords []measure.LineRecord
 }
@@ -84,7 +86,7 @@ func (c *Run) Processes() []Process {
 func (c *Run) Result() Result {
 	return Result{
 		Samples: c.samples, Failed: c.failed, FirstError: c.firstError, Failures: c.failures,
-		LineRecords: c.lineRecords,
+		Notes: c.notes, LineRecords: c.lineRecords,
 	}
 }
 

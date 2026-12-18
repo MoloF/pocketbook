@@ -9,7 +9,7 @@ import (
 	"github.com/MoloF/pocketbook/pkg/standtest"
 )
 
-// theStand holds the PostgreSQL, PgBouncer and Redis the probes read.
+// theStand holds the PostgreSQL, PgBouncer, Redis and Kafka the probes read.
 // TestMain sets it before the first test.
 var theStand *standtest.Stand
 
@@ -25,6 +25,7 @@ func TestMain(m *testing.M) {
 			Histories: standtest.ServiceHistories("wallet", "idem", "inbox", "outbox"),
 		},
 		Redis: true,
+		Kafka: true,
 	}, func(stand *standtest.Stand) { theStand = stand }))
 }
 

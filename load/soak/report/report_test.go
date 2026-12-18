@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -101,6 +102,24 @@ func TestWrite_whatASoakMustShow(t *testing.T) {
 	t.Run("the service over time", func(t *testing.T) { samplesOfTheService(t, document) })
 	t.Run("the chain over time", func(t *testing.T) { samplesOfTheChain(t, document) })
 	t.Run("the pools of PgBouncer", func(t *testing.T) { pgBouncerPools(t, document) })
+	t.Run("the topics that grew most in Kafka", func(t *testing.T) { kafkaTopTopics(t, document) })
+}
+
+// kafkaTopTopics checks the topics that grew most in the Kafka log, the
+// largest growth first.
+func kafkaTopTopics(t *testing.T, document map[string]any) {
+	topics, present := field(document, "outcome.chain.kafka_log.top_topics")
+	if !present {
+		t.Fatal("the report has no field outcome.chain.kafka_log.top_topics")
+	}
+	want := []any{
+		map[string]any{"topic": "feed.odds", "growth_mib": 20.0},
+		map[string]any{"topic": "line.odds", "growth_mib": 12.5},
+		map[string]any{"topic": "bet.events", "growth_mib": 6.0},
+	}
+	if !reflect.DeepEqual(topics, want) {
+		t.Errorf("outcome.chain.kafka_log.top_topics = %v, want %v", topics, want)
+	}
 }
 
 // fieldsOfTheRun checks the value at every field of the report a program
@@ -165,6 +184,9 @@ func fieldsOfTheRun(t *testing.T, document map[string]any) {
 		{path: "outcome.chain.line_consumer_lag_worst", want: 2.0},
 		{path: "outcome.chain.catalog_age_worst_s", want: 1.0},
 		{path: "outcome.chain.redis_used_memory_peak_mib", want: 4.0},
+		{path: "outcome.chain.kafka_log.at_start_mib", want: 2.0},
+		{path: "outcome.chain.kafka_log.at_end_mib", want: 50.5},
+		{path: "outcome.chain.kafka_log.growth_mib", want: 48.5},
 		{path: "outcome.chain.line_memory.memory_peak_mib", want: 41.0},
 		{path: "outcome.chain.line_goroutines_peak", want: 40.0},
 		{path: "outcome.chain.feed_memory.memory_peak_mib", want: 20.0},

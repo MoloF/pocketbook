@@ -30,7 +30,9 @@ func (r *runner) writeReport() (bool, error) {
 		PgBouncerSamples: r.seen.pgbouncer,
 	}
 	if r.feed != nil {
-		rep.ChainSamples = r.feed.Result().Samples
+		result := r.feed.Result()
+		rep.ChainSamples = result.Samples
+		rep.Notes = append(rep.Notes, result.Notes...)
 	}
 	if r.cfg.WithoutSite {
 		rep.Notes = append(rep.Notes, withoutSiteNote)

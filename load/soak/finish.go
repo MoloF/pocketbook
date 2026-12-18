@@ -14,8 +14,8 @@ import (
 
 // finish ends a run whose load has stopped: the last events and samples
 // come in, the bets, players and settlement are checked, the feed chain
-// ends, and every service stops in order. A step an interrupt cuts short
-// leaves the run unjudged.
+// ends, every service stops in order, and the Kafka log they leave is read.
+// A step an interrupt cuts short leaves the run unjudged.
 func (r *runner) finish(ctx context.Context) {
 	r.endBets(ctx)
 	r.endRealtimeLoad(ctx)
@@ -26,6 +26,7 @@ func (r *runner) finish(ctx context.Context) {
 	r.judgeSettlement(ctx)
 	r.finishRealtime(ctx)
 	r.stopServices()
+	r.readKafkaLog(ctx)
 }
 
 // endBets waits for the bets, which run as long as the requests and were
@@ -182,6 +183,15 @@ func (r *runner) stopServices() {
 	if r.feed != nil {
 		r.feed.Halt()
 	}
+}
+
+// readKafkaLog reads what the run left in Kafka now that nothing writes to
+// it, before the canary reads every topic.
+func (r *runner) readKafkaLog(ctx context.Context) {
+	if r.feed == nil || !r.end.loadEnded {
+		return
+	}
+	r.feed.ReadKafkaLog(ctx, r.logger)
 }
 
 // searchCanary searches what the run left for the players' personal data,

@@ -130,3 +130,32 @@ func (c *Run) emptied(ctx context.Context, client *http.Client, serviceMetricsUR
 	})
 	return err
 }
+
+// ReadKafkaLog reads the stand's Kafka log at the end of the run: once
+// every service has stopped writing to it, and before the canary reads
+// every topic. Without a reading at the start there is no change to tell,
+// and the note on the start says why.
+func (c *Run) ReadKafkaLog(ctx context.Context, logger *log.Logger) {
+	if c.kafkaAtStart == nil {
+		return
+	}
+	atEnd := c.readKafkaLog(ctx, "at the end")
+	if atEnd == nil {
+		return
+	}
+	growth := measure.KafkaLogGrowthOf(*c.kafkaAtStart, *atEnd)
+	c.kafkaGrowth = &growth
+	logger.Printf("the Kafka log holds %s MiB, against %s MiB at the start of the chain",
+		measure.Format(growth.AtEndMiB), measure.Format(growth.AtStartMiB))
+}
+
+// readKafkaLog asks the broker what its log holds. A broker that does not
+// answer leaves a note and no reading: the log is reported, never judged.
+func (c *Run) readKafkaLog(ctx context.Context, when string) *measure.KafkaLog {
+	held, err := measure.LogSize(ctx, c.broker)
+	if err != nil {
+		c.notes = append(c.notes, fmt.Sprintf("The Kafka log was not read %s of the chain, so the report has no growth for it: %v", when, err))
+		return nil
+	}
+	return &held
+}

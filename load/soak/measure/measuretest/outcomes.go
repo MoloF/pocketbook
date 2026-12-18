@@ -48,6 +48,14 @@ func HealthyChain() *measure.ChainOutcome {
 		},
 		LineSelectionsPeak: map[string]float64{measure.LineProcess: 500, measure.WalletProcess: 500, measure.RealtimeProcess: 500},
 		RestoreS:           map[string]float64{measure.LineProcess: 1.5, measure.WalletProcess: 0.8, measure.RealtimeProcess: 0.6},
+		KafkaLog: &measure.KafkaLogGrowth{
+			AtStartMiB: 2, AtEndMiB: 50.5, GrowthMiB: 48.5,
+			TopTopics: []measure.TopicGrowth{
+				{Topic: "feed.odds", GrowthMiB: 20},
+				{Topic: "line.odds", GrowthMiB: 12.5},
+				{Topic: "bet.events", GrowthMiB: 6},
+			},
+		},
 	}
 }
 

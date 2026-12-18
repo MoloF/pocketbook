@@ -17,6 +17,7 @@ import (
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
 	"github.com/MoloF/pocketbook/load/soak/harness"
 	"github.com/MoloF/pocketbook/load/soak/measure"
+	"github.com/MoloF/pocketbook/load/soak/profile"
 	"github.com/MoloF/pocketbook/load/soak/soaktest"
 )
 
@@ -209,4 +210,23 @@ func catalogEntries(catalog map[string]measure.CatalogMatch) []*linev1.CatalogEv
 		entries = append(entries, entry)
 	}
 	return entries
+}
+
+// A broker that does not answer leaves a note and no change of the Kafka
+// log to report. Without the start the end is not read, so one cause leaves
+// one note.
+func TestRun_kafkaLogUnread(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	// Nothing listens on port 1.
+	c := &Run{broker: "127.0.0.1:1"}
+	c.kafkaAtStart = c.readKafkaLog(ctx, "at the start")
+	c.ReadKafkaLog(ctx, log.New(io.Discard, "", 0))
+
+	if notes := c.Result().Notes; len(notes) != 1 || !strings.HasPrefix(notes[0], "The Kafka log was not read at the start of the chain") {
+		t.Errorf("the notes are %q, want one on the start", notes)
+	}
+	if growth := c.Measured(profile.Profile{}, measure.Window{}, 0).KafkaLog; growth != nil {
+		t.Errorf("the run reports the Kafka log changed by %+v, want no change without readings", *growth)
+	}
 }
