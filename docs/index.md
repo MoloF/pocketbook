@@ -298,6 +298,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100211](records/DEC/DEC-100211.md) В pkg/money три типа рядом с Amount. Currency: ParseCurrency пускает от 1 до 8 байт текста… · docs · accepted
 - [DEC-100212](records/DEC/DEC-100212.md) Указатель на типизированный ID, nil — «не назван»: player *ids.PlayerID в GetBet, VoidB… · docs · accepted
 - [DEC-100213](records/DEC/DEC-100213.md) 1) pkg/money exports three names beyond the record: ErrOddsNotAboveOne (ParseOdds wraps it, so wallet's PlaceBet keeps its tw… · docs · accepted
+- [DEC-100214](records/DEC/DEC-100214.md) Счёт самой Kafka и занятое место, 1 ГиБ · docs · accepted
 
 ## Specs
 
