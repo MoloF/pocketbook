@@ -1,6 +1,6 @@
 ---
 id: RM-0001
-rev: 5
+rev: 6
 class: spec
 status: shipped
 shipped: "2026-12-09"
@@ -93,7 +93,7 @@ Workflow на pull request запускает линтер, тесты с `-race
 - **AC-03.** Ручная проверка по порядку DEC-100010. DEC-100010 называет исполнителем владельца; на деле проверку выполнила сессия-оркестратор (агент) по поручению владельца, не владелец лично. 2026-12-09 около 14:12 UTC на свежем стенде по шагам `README.md`: `make up`, `go run ./cmd/wallet`, 50 запросов к `/healthz`, все с ответом 200; через 40 секунд поиск в Grafana → Explore → Tempo по имени сервиса `wallet` нашёл 2 трейса `GET /healthz`. В открытом трейсе `d6bf0794c23cb90db659ab6936592878` сервис `wallet`, один спан `GET /healthz`, статус 200; тот же идентификатор есть в поле `trace_id` строки лога сервиса. Снимок экрана и лог остались на машине владельца и в репозиторий не входят.
 - **AC-04.** Прогон workflow на pull request этапа: в `checks` успешны `make lint`, `make test` и `make proto` (buf). Красный шаг показан локально: тестировщик запрещённым импортом и падающим тестом получил ненулевой код `make lint` и `make test`. Красной проверки pull request на GitHub не было; CI вызывает те же цели без `continue-on-error`.
 - **AC-05.** Девять команд выполнены в `checks` и `stand`, каждая с кодом 0; `make infra-up` и `make infra-down` — по два раза подряд; шаг «The commands left the working tree clean» успешен. Красное (тестировщик, локально): неотформатированный `.tf` и неверный аргумент ресурса роняют `make lint`; узел, не ставший готовым, роняет `make infra-up`.
-- **AC-06.** Тесты `load/soak` в `make test`: наклон на ровном ряде, на росте и на ряде с кратким провалом (`TestTheilSen`, `TestTheilSenIgnoresOneBriefDip`), последние две трети (`TestLastTwoThirds`), отказ прогону короче пяти минут (`TestLoadProfile`), ненулевой код при превышении бюджета (`TestExitCode`). Шаг `make load PROFILE=soak` задания `stand` успешен, отчёт — артефакт `load-reports`. Два локальных отчёта, оба PASS.
+- **AC-06.** Тесты программы выдержки в `make test`: наклон на ровном ряде, на росте и на ряде с кратким провалом (`TestTheilSen`, `TestTheilSen_oneBriefDip` в `load/soak/measure`), последние две трети (`TestLastTwoThirds`, там же), отказ прогону короче пяти минут (`TestLoad` в `load/soak/profile`), ненулевой код при превышении бюджета (`TestExitCode` в `load/soak`). Шаг `make load PROFILE=soak` задания `stand` успешен, отчёт — артефакт `load-reports`. Два локальных отчёта, оба PASS.
 
 ### Числа выдержки
 
