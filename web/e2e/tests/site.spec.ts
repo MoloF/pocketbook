@@ -210,8 +210,9 @@ async function screens(request: Parameters<typeof catalogEvents>[0]): Promise<st
 }
 
 // hydrated opens a screen and waits until it knows its visitor: its
-// personal widgets have rendered then. The page keeps its WebSocket open, so
-// the network is never idle.
+// personal widgets have rendered then, but not what the screen reads for
+// itself after it, as the forms of the profile. The page keeps its
+// WebSocket open, so the network is never idle.
 async function hydrated(page: Page, url: string): Promise<void> {
   await page.goto(url);
   await page.locator('html[data-visitor]').waitFor({ state: 'attached', timeout: 15_000 });
@@ -249,6 +250,9 @@ for (const visitor of ['guest', 'player'] as const) {
       for (const path of await screens(request)) {
         await hydrated(page, `${brandA}${path}`);
         await expect(page.locator('html')).toHaveAttribute('data-visitor', visitor);
+        if (visitor === 'player' && path === '/profile') {
+          await expect(page.getByLabel('Лимит на день, USD')).toBeVisible();
+        }
         const small = await page.evaluate(() =>
           [...document.querySelectorAll('a[href], button, input, select, textarea, summary, [role="option"], [role="button"], [role="tab"], [tabindex]:not([tabindex="-1"])')]
             .map((element) => {
