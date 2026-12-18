@@ -3,6 +3,7 @@ package measure
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // What the harness reads of realtime-service: the gauges must be there; the
@@ -39,5 +40,59 @@ watchdog_stalls_total{loop="realtime-hub"} 1
 		if _, err := parseRealtimeMetrics(strings.NewReader(strings.Replace(body, series, "", 1))); err == nil {
 			t.Errorf("a /metrics without %s was taken", series)
 		}
+	}
+}
+
+// The slope of realtime-service is taken of its goroutines less two for
+// every connection: connections that come and go are no growth, while a
+// goroutine left behind still fails the run.
+func TestRealtimeOutcome_goroutines(t *testing.T) {
+	run := 5 * time.Minute
+	halfway := func(at time.Duration) float64 {
+		if at >= 200*time.Second {
+			return 122
+		}
+		return 120
+	}
+	tests := []struct {
+		name        string
+		connections func(at time.Duration) float64
+		leak        float64
+		// rawAbove says the goroutines themselves climb above the budget,
+		// for the case to mean something.
+		rawAbove  bool
+		wantAbove bool
+	}{
+		{name: "connections from 120 to 122 halfway", connections: halfway, rawAbove: true},
+		{name: "connections that come and go", connections: func(time.Duration) float64 { return 121 }},
+		{name: "a leak of 1.5 a minute", connections: halfway, leak: 1.5, rawAbove: true, wantAbove: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			jitter := noise(2)
+			var samples []ChainSample
+			var raw []point
+			for at := time.Duration(0); at < run; at += 5 * time.Second {
+				connections := tt.connections(at) + jitter()
+				goroutines := 29 + tt.leak*at.Minutes() + goroutinesPerConnection*connections
+				samples = append(samples, ChainSample{At: at, Realtime: &RealtimeScraped{
+					RSSBytes: 30 * MiB, HeapInuseBytes: 8 * MiB, Goroutines: goroutines, Connections: connections,
+				}})
+				raw = append(raw, point{at: at, value: goroutines})
+			}
+			if rawSlope, _ := goroutineSlope(raw, run); tt.rawAbove && rawSlope <= 1 {
+				t.Fatalf("the goroutines themselves have the slope %.2f, want above 1 for the test to mean something", rawSlope)
+			}
+			var o RealtimeOutcome
+			if err := o.fromSamples(samples, run); err != nil {
+				t.Fatal(err)
+			}
+			if above := o.GoroutinesSlopePerMin > 1; above != tt.wantAbove {
+				t.Fatalf("the slope of realtime-service is %.2f a minute; want above the budget of 1: %v", o.GoroutinesSlopePerMin, tt.wantAbove)
+			}
+			if !tt.wantAbove && (o.GoroutinesFloorStart != 29 || o.GoroutinesFloorEnd != 29) {
+				t.Fatalf("the floor is %v at the start and %v at the end, want 29 at both, the goroutines of no connection", o.GoroutinesFloorStart, o.GoroutinesFloorEnd)
+			}
+		})
 	}
 }

@@ -18,6 +18,8 @@ func realtimeSection(b *strings.Builder, r *measure.RealtimeOutcome) {
 	tableHead(b, "What", "Value")
 	memoryRows(b, "realtime-service", "Heap in use of realtime-service", r.MemoryOutcome)
 	fmt.Fprintf(b, "| Goroutines slope / peak | %s per min / %s |\n", measure.Format(r.GoroutinesSlopePerMin), measure.Format(r.GoroutinesPeak))
+	fmt.Fprintf(b, "| Goroutines less two for every connection, floor at the start and the end of the last two thirds | %s, %s |\n",
+		measure.Format(r.GoroutinesFloorStart), measure.Format(r.GoroutinesFloorEnd))
 	fmt.Fprintf(b, "| Goroutines before the clients, once they had gone, excess | %s, %s, %s |\n",
 		measure.Format(r.GoroutinesBaseline), measure.Format(r.GoroutinesEnd), measure.Format(r.GoroutinesEndExcess))
 	fmt.Fprintf(b, "| Connections, highest in a sample and once the clients had gone | %s, %s |\n",
