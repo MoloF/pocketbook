@@ -170,7 +170,7 @@ gen-ready: $(BUF_STAMP) $(PROTOC_GEN_GO_STAMP) $(PROTOC_GEN_GO_GRPC_STAMP) $(SQL
 #
 # The number is the count on main when a part of the restructuring starts,
 # less one test of load/soak that skips when Redis reclaims its keys at once.
-PASSED_TESTS_BASELINE := 4140
+PASSED_TESTS_BASELINE := 4162
 
 test: docker-ready gen-ready web-ready $(BUF_STAMP)
 	bash -o pipefail -c 'go test -race -json ./... | go run ./tools/testcount -min $(PASSED_TESTS_BASELINE)'

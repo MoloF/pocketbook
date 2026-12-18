@@ -103,11 +103,16 @@ type RealtimeOutcome struct {
 	LineSelectionsPeak  float64 `json:"line_selections_peak"`
 	MessagesSkipped     float64 `json:"messages_skipped"`
 	WatchdogStalls      float64 `json:"watchdog_stalls"`
-	// Deltas counts the selections the deltas carried to the clients, and
-	// DeltasUnmatched those with no state of line.odds the harness read.
-	Deltas          int     `json:"deltas"`
-	DeltasUnmatched int     `json:"deltas_unmatched"`
-	DeltaLatencyMs  Latency `json:"delta_latency_ms"`
+	// Deltas counts the selections the deltas carried to the clients,
+	// DeltasUnmatched those with no state of line.odds the harness read, and
+	// DeltasBeforeLoad those whose state line.odds got before the load. The
+	// latency is the rest's: the clients connect before the load and run
+	// through the site's warm-up, and the budget was measured from the load's
+	// start to the clients' end.
+	Deltas           int     `json:"deltas"`
+	DeltasUnmatched  int     `json:"deltas_unmatched"`
+	DeltasBeforeLoad int     `json:"deltas_before_load"`
+	DeltaLatencyMs   Latency `json:"delta_latency_ms"`
 	// The events of the accepted bets: those a player had to get, those it
 	// did not, and those it was excused for, having had no connection then.
 	BetEvents      int     `json:"bet_events"`
