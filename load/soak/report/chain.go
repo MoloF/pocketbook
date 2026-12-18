@@ -43,6 +43,7 @@ func chainSection(b *strings.Builder, chain *measure.ChainOutcome) {
 	}
 	fmt.Fprintf(b, "| Memory of the Redis of the stand: at the start, highest in a sample, growth | %s MiB, %s MiB, %s MiB |\n",
 		measure.Format(chain.RedisUsedMemoryAtStartMiB), measure.Format(chain.RedisUsedMemoryPeakMiB), measure.Format(chain.RedisUsedMemoryGrowthMiB))
+	kafkaLogRow(b, chain.KafkaLog)
 	fmt.Fprintf(b, "| Keys the run left in Redis, the names of the history | %s for %d selections of %d matches of the line: %s beyond one each |\n",
 		measure.Format(chain.RedisKeysAdded), chain.LineSelections.Selections, chain.LineSelections.Matches, measure.Format(chain.LineNamesKeysEnd))
 	fmt.Fprintf(b, "| Selections and matches of the run without their names through BFF | %d |\n", chain.LineNamesMissing)
@@ -55,6 +56,25 @@ func chainSection(b *strings.Builder, chain *measure.ChainOutcome) {
 	fmt.Fprintf(b, "| Watchdog stalls of line-service, of feed-simulator | %s, %s |\n",
 		measure.Format(chain.LineWatchdogStalls), measure.Format(chain.FeedWatchdogStalls))
 	chainScenario(b)
+}
+
+// kafkaLogRow writes how the stand's Kafka log changed over the run, by
+// Kafka's own count, and the topics that grew most. A log the broker did not
+// report has no row: the report's notes say why.
+func kafkaLogRow(b *strings.Builder, growth *measure.KafkaLogGrowth) {
+	if growth == nil {
+		return
+	}
+	topics := "none grew"
+	if len(growth.TopTopics) > 0 {
+		grown := make([]string, 0, len(growth.TopTopics))
+		for _, topic := range growth.TopTopics {
+			grown = append(grown, topic.Topic+" "+measure.Format(topic.GrowthMiB)+" MiB")
+		}
+		topics = strings.Join(grown, ", ")
+	}
+	fmt.Fprintf(b, "| Kafka log on the stand: at the start, at the end, growth; the topics that grew most | %s MiB, %s MiB, %s MiB; %s |\n",
+		measure.Format(growth.AtStartMiB), measure.Format(growth.AtEndMiB), measure.Format(growth.GrowthMiB), topics)
 }
 
 // chainScenario tells how line latency is counted, when an update is lost
@@ -71,4 +91,9 @@ func chainScenario(b *strings.Builder) {
 	b.WriteString("the harness has just read a message about is left to settle, because the\n")
 	b.WriteString("catalog follows the line by up to one sync. Then both copies of the line have\n")
 	b.WriteString("to empty: the tombstones of the closed markets are what bounds their memory.\n")
+	b.WriteString("The Kafka log is the broker's own count of the bytes in its segments, read as\n")
+	b.WriteString("the chain starts and once every service has stopped; no budget judges it. Its\n")
+	b.WriteString("growth is the net change: what retention and compaction removed during the\n")
+	b.WriteString("run is subtracted, so on a stand an earlier run left hours before it can be\n")
+	b.WriteString("zero or negative.\n")
 }

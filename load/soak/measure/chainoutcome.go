@@ -29,6 +29,11 @@ type ChainOutcome struct {
 	// which live LINE_NAMES_TTL.
 	RedisUsedMemoryAtStartMiB float64 `json:"redis_used_memory_at_start_mib"`
 	RedisUsedMemoryGrowthMiB  float64 `json:"redis_used_memory_growth_mib"`
+	// KafkaLog is how the stand's Kafka log changed over the run, net of
+	// retention and compaction, read when the chain started and once every
+	// service had stopped; nil when the broker could not be asked, which a
+	// note in the report says.
+	KafkaLog *KafkaLogGrowth `json:"kafka_log,omitempty"`
 	// The memory and the goroutines of the two processes, as those of the
 	// service: the slopes over the last two thirds, the peaks over all of
 	// the run.

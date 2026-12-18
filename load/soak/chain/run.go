@@ -86,6 +86,14 @@ type Run struct {
 	keysAtStart   float64
 	keysAdded     float64
 	memoryAtStart float64
+	// broker is the stand's Kafka. kafkaAtStart is what its log held when
+	// the chain started, kafkaGrowth how it had changed once every service
+	// had stopped; each is nil when the broker could not be asked, and notes
+	// say why.
+	broker       string
+	kafkaAtStart *measure.KafkaLog
+	kafkaGrowth  *measure.KafkaLogGrowth
+	notes        []string
 	// namesMissing counts the run's selections and matches whose names BFF
 	// does not give at the end; -1 until they are asked for.
 	namesMissing int
@@ -139,6 +147,7 @@ func Start(ctx context.Context, cfg Config, p profile.Profile, client *http.Clie
 		feedMetricsURL:   feedURL + "/metrics",
 		seed:             rand.Uint64(),
 		redis:            redis,
+		broker:           cfg.KafkaBroker,
 		closeWait:        closeWait,
 		emptyWait:        cfg.LineRemoveAfter + emptyGrace,
 		catalogSyncEvery: cfg.CatalogSyncEvery,
@@ -158,6 +167,10 @@ func Start(ctx context.Context, cfg Config, p profile.Profile, client *http.Clie
 	cancel()
 	if err != nil {
 		return nil, err
+	}
+	// A demo runs until it is interrupted and has no end to compare with.
+	if !p.Demo {
+		c.kafkaAtStart = c.readKafkaLog(ctx, "at the start")
 	}
 	c.started = time.Now()
 	if c.line, err = StartChild(c.lineLog, StopGrace, cfg.OwnGroups, LineEnv(cfg), cfg.LinePath); err != nil {
@@ -239,6 +252,7 @@ func (c *Run) Measured(p profile.Profile, load measure.Window, restoreOfTheServi
 		CatalogMismatches:         len(c.mismatches),
 		CatalogSettling:           c.settling,
 		RedisUsedMemoryAtStartMiB: c.memoryAtStart / measure.MiB,
+		KafkaLog:                  c.kafkaGrowth,
 		RedisKeysAdded:            c.keysAdded,
 		LineNamesKeysEnd:          c.keysAdded - float64(ofTheRun.Selections+ofTheRun.Matches),
 		LineSelections:            ofTheRun,
