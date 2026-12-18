@@ -2,8 +2,10 @@
 // purpose: a player's for a bet's, a brand's for a player's, a bet's for a
 // ledger operation's, a Kafka event's for a bet's, a selection's for a
 // market's and back, and a match's for a market's, then a bare UUID to each
-// of the eight kinds, fifteen uses in all. `make lint` builds the package
-// and fails unless the compiler refuses all fifteen. A type of
+// of the eight kinds. Then the money: a stake as the odds of MulTrunc, odds
+// as an amount, an amount as money in its currency, and a string variable
+// and a string literal as a currency; twenty uses in all. `make lint` builds
+// the package and fails unless the compiler refuses all twenty. A type of
 // pkg/ids turned into an alias of uuid.UUID takes the bare UUID, and the
 // step fails.
 //
@@ -15,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/MoloF/pocketbook/pkg/ids"
+	"github.com/MoloF/pocketbook/pkg/money"
 )
 
 func brand(ids.BrandID)         {}
@@ -52,4 +55,19 @@ func Bare(raw uuid.UUID) {
 	match(raw)
 	operation(raw)
 	event(raw)
+}
+
+func amount(money.Amount)     {}
+func inCurrency(money.Money)  {}
+func currency(money.Currency) {}
+
+// SwappedMoney multiplies a stake by a stake, and hands odds where an amount
+// is wanted, an amount where money in its currency is, and a string, held
+// or written, where a currency is.
+func SwappedMoney(stake money.Amount, odds money.Odds, code string) {
+	_, _ = stake.MulTrunc(stake)
+	amount(odds)
+	inCurrency(stake)
+	currency(code)
+	currency("EUR")
 }
