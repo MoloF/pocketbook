@@ -2904,15 +2904,37 @@ for 2 s (`bffIdleConnTimeout`, `load/soak/load/bffclient.go`), and the renewals 
 client: in the same profile the harness holds 6 to 7 connections from 30 s on, and BFF 80
 to 85 goroutines, with no step. The renewals of the tokens of the players, who all sign in
 just before the load, came in one wave at 210 to 300 s, inside the window of the slopes;
-they are spread over the run since (`firstRenewal`, `load/soak/load/tokens.go`). The slope of
-the goroutines of every process is the Theil–Sen slope of the minimum of its samples of
-every 30 s of the last two thirds of the run, with the budget of 1 a minute, as the owner
-decided: a request in flight lifts a sample, never the minimum of 30 s, while a goroutine
-left behind lifts every minimum after it. BFF counts its requests in flight in
-`bff_requests_in_flight`, which the soak takes from its goroutines before the minimum; the
-peaks stay judged on the samples themselves. Only whole windows of 30 s count, six in a soak
-of five minutes, from 100 to 280 s: a shorter last one holds fewer samples, so a higher
-minimum, and lifted a flat count of CI run 49045721503 to 1.043 a minute.
+they are spread over the run since (`firstRenewal`, `load/soak/load/tokens.go`).
+
+**The slope of the goroutines is taken of their floor.** Every sample of the goroutines of
+a process in the last two thirds of the run, before its end, is lowered to the lowest of
+the last three samples, itself and the two before it, and the budget, 1 a minute, judges
+the Theil–Sen slope of all of them, 40 points in a soak of five minutes. The three are the
+samples of the 12.5 s up to it: a sample is taken a few milliseconds after its tick, and
+15 s took in a fourth one, the sample three steps back whenever it was later than the one
+judged, at 28 to 43 % of the points of the 39 soaks of CI, as the scheduler had it. A
+request in flight lifts a sample, never the floor; a goroutine left behind lifts the floor
+from then on. BFF counts its requests in flight in `bff_requests_in_flight`, and
+realtime-service its connections in `realtime_connections`, two goroutines each, the one
+that reads and the one that writes; the soak takes both from the goroutines before the
+floor, and the peaks stay judged on the samples themselves. The slope was first taken of
+the minimum of every whole 30 s, six points from 100 to 280 s, and one step of two
+goroutines with a dip beside it read as 1.33 a minute: once for BFF in a soak of CI, minima
+79, 79, 81, 81, 79, 83, and once for realtime-service, 269, 267, 269, 269, 270, 271.
+Goroutine profiles of BFF taken every second in two soaks of CI on the laptop, the second
+beside its TCP connections read by `lsof`, showed where the steps of BFF come from, and no
+stack of BFF growing. The transport of the realm opens a second connection to Keycloak when
+two calls meet (`MaxConnsPerHost` 2) and closes it after its idle minute, 61 to 78 s later:
+two goroutines, `persistConn.readLoop` and `writeLoop`. The keys of the realm are read on
+`http.DefaultTransport` when BFF starts and every 5 minutes, about 10 s before a soak ends,
+on a connection kept 90 s. The connections of the load program to BFF move by one or two.
+The report shows the floor of BFF and of realtime-service at the start and at the end of
+the last two thirds. Over the 39 soaks of CI before the floor it keeps every process within
+the budget, BFF at 0.77 at the most and the others at 0, while a leak of 1.25 goroutines a
+minute added to their samples fails 34 of the 39 for BFF and all 39 for the others, and one
+goroutine left for every 50 requests, about 205 a minute, fails every one. A run whose
+samples stopped, 30 s of the last two thirds without one, fails: the samples left would
+tell a slope of 0. The smoke of 30 s has no slope; no budget of it judges the goroutines.
 
 **`/metrics` is never compressed** (`pkg/obs`, `DisableCompression`): its scrapes are local,
 Prometheus of the stand and the soak, and the gzip writer of a scrape, about 1.5 MiB, was
