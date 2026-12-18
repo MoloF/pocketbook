@@ -28,6 +28,18 @@ test('a scrape resets nothing, and a stall of the loop shows in the histogram of
   }
 });
 
+// The soak tells a heap V8 grew from pages the allocator kept by the heap V8
+// allocated, the part of it the process touched and its spaces.
+test('the heap V8 allocated holds the heap in use, and each of its spaces has a series', () => {
+  const text = new Metrics(() => 0, () => 0).text();
+  const read = (name: string) => +(new RegExp(`^${name} (\\d+)$`, 'm').exec(text)?.[1] ?? 'NaN');
+  expect(read('site_heap_total_bytes')).toBeGreaterThanOrEqual(read('site_heap_used_bytes'));
+  expect(read('site_heap_physical_bytes')).toBeGreaterThan(0);
+  for (const space of ['new_space', 'old_space']) {
+    expect(text).toMatch(new RegExp(`^site_heap_space_size_bytes\\{space="${space}"\\} \\d+$`, 'm'));
+  }
+});
+
 // The live heap is read after a major GC: what is held shows in it, and
 // what is let go leaves it, whatever the young generation does meanwhile.
 test('the heap after a major GC holds what is kept and loses what is let go', async () => {

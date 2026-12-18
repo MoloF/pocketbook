@@ -1,14 +1,14 @@
 // The metrics of the server of the site on /metrics, in the text format of
 // Prometheus (MEC-WEB, «Наблюдаемость»): the length of a request by route
-// and status, the delay of the event loop, the heap of V8 and its live part,
-// the memory of the process outside it, its open handles, the age of the
-// catalog and the stalls the watchdog saw. Few and fixed, so they are
-// written here by hand.
+// and status, the delay of the event loop, the heap of V8, its live part and
+// what it allocated by space, the memory of the process outside it, its open
+// handles, the age of the catalog and the stalls the watchdog saw. Few and
+// fixed, so they are written here by hand.
 // Nothing is reset by a scrape: Prometheus and the soak program read the
 // same counters, each its own window.
 
 import { constants, PerformanceObserver } from 'node:perf_hooks';
-import { getHeapStatistics } from 'node:v8';
+import { getHeapSpaceStatistics, getHeapStatistics } from 'node:v8';
 
 // The upper bounds of the buckets of the length of a request, in seconds.
 const buckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.15, 0.25, 0.3, 0.5, 1, 2.5, 5];
@@ -110,12 +110,25 @@ export class Metrics {
     lines.push(`site_event_loop_delay_max_seconds ${this.delayMax}`);
 
     const memory = process.memoryUsage();
+    const heap = getHeapStatistics();
     metric('site_heap_used_bytes', 'gauge', 'The heap of V8 in use.');
     lines.push(`site_heap_used_bytes ${memory.heapUsed}`);
     metric('site_heap_used_after_major_gc_bytes', 'gauge', 'The heap of V8 in use right after the last major GC, the live heap; 0 before the first.');
     lines.push(`site_heap_used_after_major_gc_bytes ${this.heapAfterMajorGC}`);
+    // The heap V8 allocated tells its growth from what the allocator keeps:
+    // the memory of the process less the pages of the heap it touched is
+    // what lives outside V8, and a step there with a flat heap is the
+    // allocator's. V8 names the spaces, so a scrape adds no series.
+    metric('site_heap_total_bytes', 'gauge', 'The heap of V8 allocated, in use or not.');
+    lines.push(`site_heap_total_bytes ${memory.heapTotal}`);
+    metric('site_heap_physical_bytes', 'gauge', 'The pages of the heap of V8 the process touched.');
+    lines.push(`site_heap_physical_bytes ${heap.total_physical_size}`);
+    metric('site_heap_space_size_bytes', 'gauge', 'The heap of V8 allocated, by its space.');
+    for (const space of getHeapSpaceStatistics()) {
+      lines.push(`site_heap_space_size_bytes{space="${space.space_name}"} ${space.space_size}`);
+    }
     metric('site_heap_limit_bytes', 'gauge', 'The limit of the heap of V8, --max-old-space-size and the young space.');
-    lines.push(`site_heap_limit_bytes ${getHeapStatistics().heap_size_limit}`);
+    lines.push(`site_heap_limit_bytes ${heap.heap_size_limit}`);
     metric('site_resident_memory_bytes', 'gauge', 'The resident memory of the process.');
     lines.push(`site_resident_memory_bytes ${memory.rss}`);
     // Memory outside the heap of V8: of the objects of C++ bound to
@@ -126,7 +139,7 @@ export class Metrics {
     metric('site_array_buffers_bytes', 'gauge', 'The memory of the ArrayBuffers and Buffers, part of the external memory.');
     lines.push(`site_array_buffers_bytes ${memory.arrayBuffers}`);
     metric('site_malloced_memory_bytes', 'gauge', 'The memory V8 took with malloc.');
-    lines.push(`site_malloced_memory_bytes ${getHeapStatistics().malloced_memory}`);
+    lines.push(`site_malloced_memory_bytes ${heap.malloced_memory}`);
     metric('site_active_handles', 'gauge', 'The handles that keep the event loop alive: sockets, timers, servers.');
     lines.push(`site_active_handles ${process.getActiveResourcesInfo().length}`);
     metric('site_requests_in_flight', 'gauge', 'The renders under way.');
