@@ -3077,14 +3077,24 @@ CI measured the wait in the stand job of run 50071497978 (PR #35), whose five so
 `soak-ci-20261217T143059Z`) on an AMD EPYC 7763. One processor model spread twentyfold:
 29.1 of the 31.17 s came within a single 5 s sample, 225 to 230 s into the load. Both
 7763 soaks failed on the 1 s the budget then had and on nothing else: no pool timeout, no
-failure of the limit, no error. So `soak-ci` follows PRA-BUDGETS-RULE: twice the worst,
-62.3 s, rounded up to 65 s. A pool that starves waits on most of its calls, some 400 a
-second in the soak, three for every catalog request (an estimate from the profile's
-rates, not a measurement); at 10 ms a wait that is about 1,200 s over five minutes,
-orders of magnitude above the milliseconds of the fast processors and the 1.3 s of the
-slow one, and far above 65 s. The laptop's `soak` keeps 1 s, the floor of the
-background's wait, until a laptop soak measures BFF's. The goroutine slope of BFF reached 0.67 to 1 per minute in six runs on three processors,
-against 1: card C-0017.
+failure of the limit, no error. So `soak-ci` first followed PRA-BUDGETS-RULE: twice the
+worst, 62.3 s, rounded up to 65 s. The next 7763 soaks waited longer: 36.43 s (792
+waits) in run 50088447855, 43.99 s (1,104) in 50159799767, 54.64 s (1,840) in
+50224364240, and 80.90 s (2,203) and 94.39 s (2,127, 44 ms each on average) in the two
+attempts of 50229029230, both above 65 s. The AMD EPYC 9V74 and 9V45 and the Intel Xeon
+Platinum 8573C measured 0 to 7.74 s. No run had a pool timeout or a failure of the limit.
+BFF's requests by route matched within 1 to 3 % before and after the soak program was
+split, about 16,200 `GET /catalog/events`, 14,900 `GET /catalog/events/{id}`, 16,500
+`POST /bets` and 427 `POST /signin` a run, so the spread is the runner's, not the
+program's. The budget is now twice the new worst, 188.8 s, rounded up to 190 s. A pool
+that starves waits on most of its calls, some 400 a second in the soak, three for every
+catalog request (an estimate from the profile's rates, not a measurement); at 10 ms a
+wait that is about 1,200 s over five minutes, two orders of magnitude above the 7.74 s of
+the fast processors and more than six times 190 s, so the budget still tells a starved
+pool from a slow processor. What makes the burst on the 7763 is not yet found (card
+C-0031). The laptop's `soak` keeps 1 s, the floor of the background's wait, until a
+laptop soak measures BFF's. The goroutine slope of BFF reached 0.67 to 1 per minute in
+six runs on three processors, against 1: card C-0017.
 
 Twice on an AMD EPYC 7763, 3,290 and 377 requests failed in one burst about four minutes
 into the load: BFF answered 503 to `POST /signin` and `POST /token/refresh`. Most of the
