@@ -275,7 +275,7 @@ PLUMBING_FIXTURE_CALLS      := 6
 UUID_FIXTURE_CALLS          := 12
 UUID_SQL_PATTERN            := gen_random_uuid|uuidv4|uuid_generate_v|uuid-ossp
 UUID_SQL_FIXTURE_LINES      := 4
-TYPED_FIXTURE_ERRORS        := 12
+TYPED_FIXTURE_ERRORS        := 15
 
 #
 # The web layer is linted by its packages — the type check of each — then
@@ -394,9 +394,10 @@ lint: gen-ready web-ready style $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLI
 #   4. Process numbers: tasks, cards, queue records and review rounds tell
 #      how the code was made, and git history keeps that. A grep looks for
 #      them in Go files, strings included.
-#   5. Test names, spec IDs in comments, a leak check in each test package
-#      and the Go names the spec glossary STYLE_GLOSSARY gives, each declared
-#      in the directory its row names: tools/codestyle.
+#   5. Test names, spec IDs in comments, a leak check in each test package,
+#      no bare UUID in what a package under internal/ exports, and the Go
+#      names the spec glossary STYLE_GLOSSARY gives, each declared in the
+#      directory its row names: tools/codestyle.
 #   6. File length: a production file has at most STYLE_MAX_FILE_LINES lines
 #      of code, blank and comment lines aside.
 #
@@ -431,7 +432,7 @@ STYLE_TEST_FIXTURE_FINDINGS  := 4
 SUPPRESSION_FIXTURE_LINES    := 13
 CLONE_FIXTURE_LINES          := 2
 PROCESS_NUMBER_FIXTURE_LINES := 5
-CODESTYLE_FIXTURE_FINDINGS   := 10
+CODESTYLE_FIXTURE_FINDINGS   := 23
 GLOSSARY_FIXTURE_FINDINGS    := 1
 
 # The Go code the checks read; the fixtures in testdata/ are read apart.

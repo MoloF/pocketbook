@@ -2,8 +2,8 @@
 // (PRA-ENG-CODE-STYLE, PRA-ENG-STABILITY, MEC-GLOSSARY): a test is named
 // TestX or TestX_condition, a comment cites the spec only by canon IDs, on
 // one line of the package doc, a test package fails when a test leaves a
-// goroutine running, and a Go name the spec glossary gives is declared where
-// it says.
+// goroutine running, a package under internal/ exports no bare UUID, and a
+// Go name the spec glossary gives is declared where it says.
 //
 // It reads the Go files given as arguments and, with -glossary, a glossary
 // of the spec, prints each finding as path:line: message and exits with 1
@@ -122,6 +122,7 @@ func check(paths []string) ([]finding, error) {
 			inFile = append(inFile, leak)
 		}
 		inFile = append(inFile, specIDs(fset, files[i])...)
+		inFile = append(inFile, bareUUIDs(fset, path, files[i])...)
 		slices.SortStableFunc(inFile, func(a, b finding) int { return cmp.Compare(a.line, b.line) })
 		findings = append(findings, inFile...)
 	}
