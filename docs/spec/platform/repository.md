@@ -1,6 +1,6 @@
 ---
 id: MEC-REPOSITORY
-rev: 17
+rev: 18
 class: canon
 tier: 2
 title: "Репозиторий"
@@ -24,9 +24,10 @@ pocketbook/
   internal/<service>/<domain>/                # types and rules: stdlib, pkg/money, pkg/latch, uuid; event types where a projection applies an event; pkg/pii for the masked pii.String where it holds personal data
   internal/<service>/app/                     # scenarios, one function per operation, each with its transaction
   internal/<service>/store/                   # sqlc queries and rows to domain types, where the service has a database
-  internal/<service>/{grpcapi,httpapi,events}/   # transport, where requests or events come in: to a scenario's command, an error to a code
+  internal/<service>/{grpcapi,httpapi,wsapi,events}/   # transport, where requests or events come in: to a scenario's command, an error to a code
   internal/<service>/migrations/              # the service's own SQL migrations: one directory and one goose history; a shared package has a history of its own
   internal/<service>/sqlc.yaml                # sqlc: one configuration per service; the generated query code is not in git
+  internal/<service>/<service>test/           # test support the service's packages share; only tests import it
   internal/wallet/betting/                    # the bet domain
   internal/wallet/ledger/                     # the money module: its own SQL in the caller's transaction; imports neither betting nor store
   internal/wallet/{app,store,grpcapi,events}/ # scenarios Wallet, Settler, Players; the bets' queries (sqlc store/betdb); gRPC and Kafka transport
@@ -34,6 +35,15 @@ pocketbook/
   internal/player/{app,store,grpcapi}/        # scenarios Players, personal fields sealed before a connection is taken; the player schema's queries (sqlc store/playerdb); gRPC transport
   internal/settlement/settle/                 # the settlement domain: a version of a result, an accepted bet and its payout
   internal/settlement/{app,store,events}/     # scenarios Results, Bets, Settler; the settlement schema's queries (sqlc store/settlementdb); Kafka transport
+  internal/realtime/{line,personal}/          # the domains: the copy of the line, its topics, snapshots and deltas; a player's own events and whom each is for
+  internal/realtime/hub/                      # in place of app/, with no transaction: one hub per instance, its topics, seq and queues under its lock
+  internal/realtime/{wsapi,events}/           # transport: the WebSocket API, its handshake, connections and commands; the Kafka readers
+  internal/line/line/                         # the line domain: the line in memory, the feed's descriptions, what the catalog offers; reads contract events, builds none
+  internal/line/{app,catalog,events}/         # the Writer of LineUpdated; the catalog in Redis, an adapter; Kafka transport
+  internal/feedsim/scenario/                  # the feed domain: the scenario of a seed, names.json, the numbers of the configuration
+  internal/bff/access/                        # the BFF domain: who a verified token names, the roles, the rights table, root
+  internal/bff/httpapi/                       # transport: the route table, the checks in their order, handlers that pass a request on, one table of refusals
+  internal/bff/{realm,catalog,ratelimit,redisclient,grpcclient}/ # adapters: Keycloak; the catalog in Redis, read only; the counters; the Redis client; gRPC clients
   pkg/{money,outbox,inbox,idem,latch,kafkax,obs,pii,standtest,ticket}/
   pkg/{svc,pgpool,grpcx,pgcheck,pagetoken}/   # process plumbing written once (MEC-PACKAGES)
   pkg/<package>/{migrations/,sqlc.yaml}       # a shared package that owns tables: its own goose history and sqlc configuration
@@ -41,7 +51,12 @@ pocketbook/
   gen/                   # generated Go types; not in git: generated from proto/ before a build
   deploy/{compose,helm}/
   infra/                 # Terraform
-  load/                  # k6 scenarios and the soak program load/soak
+  load/                  # k6 scenarios and the budgets file load/healthz.budgets.json
+  load/soak/                                  # the soak program's main: flags, a run's steps in order, the demo
+  load/soak/{chain,load,measure,verdict,report}/   # a package per step of a run: processes, load, samples and outcome, budgets, report
+  load/soak/measure/canary/                   # the canary of personal data, a measure of its own
+  load/soak/{profile,harness}/                # the budgets file and its profiles; the waits and HTTP client every step shares
+  load/soak/{soaktest,measure/measuretest}/   # the soak program's test support; only tests import it
   tools/                 # programs make runs and nothing deploys: tools/codestyle, tools/testcount
   testdata/              # lint fixtures, each breaking a rule on purpose (PRA-ENG-BOUNDARIES, PRA-ENG-CODE-STYLE)
   web/                   # web layer: a pnpm workspace (MEC-WEB): ui/, site/, backoffice/, e2e/ and lint/
@@ -49,7 +64,9 @@ pocketbook/
   docs/{spec,features,adr,records,runbooks}/   # the spec is Russian, ADRs and runbooks English
 ```
 
-Слои сервиса — ADR-100025. Пакет появляется там, где есть что разделять: домен и сценарии — у каждого сервиса, `store/` — где есть база, транспорт — где приходят запросы или события. Зависимости идут в одну сторону, транспорт → `app/` → домен и `store/`; обе границы держит depguard с фикстурами, как только у сервиса появляются эти пакеты (PRA-ENG-BOUNDARIES). Сервисы получают раскладку по частям этапа 12 (RM-100002): wallet-service разложен по слоям в части 12c, player-service и settlement-service — в части 12d, а код остальных, пока часть не дошла до сервиса, лежит, как прежде, плоским пакетом. Домен player-service держит персональные значения типом `pii.String` из `pkg/pii`, который печатает маску; ключей, `Seal` и `Open` в домене нет — поля шифруют и открывают сценарии `app/` (MEC-PII). `cmd/` — программы, которые запускают; `tools/` — программы, которые запускает `make`: проверка стиля и счёт тестов.
+Слои сервиса — ADR-100025. Пакет появляется там, где есть что разделять: домен и сценарии — у каждого сервиса, `store/` — где есть база, транспорт — где приходят запросы или события. Зависимости идут в одну сторону, транспорт → `app/` → домен и `store/`; обе границы держит depguard с фикстурами, как только у сервиса появляются эти пакеты (PRA-ENG-BOUNDARIES). Сервисы получают раскладку по частям этапа 12 (RM-100002): wallet-service разложен по слоям в части 12c, player-service и settlement-service — в части 12d, realtime-service, line-service и feed-simulator — в части 12e, BFF — в части 12f; плоским пакетом не лежит ни один сервис. Раскладка отступает от схемы там, где схеме нечего делить. У realtime-service нет ни базы, ни транзакций, и на месте `app/` стоит `hub`: один хаб на экземпляр меняет подписки, `seq` и очереди клиентов под своей блокировкой; транспорт WebSocket — `wsapi` (DEC-100204). У line-service на месте `store/` — адаптер `catalog`: каталог в Redis, куда он переводит то, что решила предложить линия. У feed-simulator нет ни `app/`, ни транспорта: запросов и событий он не принимает, и конфигурация с паблишером лежат в корне сервиса (DEC-100203). У BFF нет ни `app/`, ни `store/`: бизнес-правил и базы у него нет, и транспорт `httpapi` сам передаёт проверенный запрос в сервис или в realm. Домен BFF `access` — кто назван проверенным токеном и что может его роль; остальное — адаптеры: `realm` к Keycloak, `catalog` и `ratelimit` к Redis через общий клиент `redisclient`, `grpcclient` к gRPC сервисов. Домен player-service держит персональные значения типом `pii.String` из `pkg/pii`, который печатает маску; ключей, `Seal` и `Open` в домене нет — поля шифруют и открывают сценарии `app/` (MEC-PII). `cmd/` — программы, которые запускают; `tools/` — программы, которые запускает `make`: проверка стиля и счёт тестов.
+
+Программа выдержки `load/soak` разложена по шагам прогона, пакет на шаг (RM-100002, часть 12g; DEC-100205): `chain` запускает и останавливает процессы с их окружением и секретами и ведёт цепочку фида, `load` даёт нагрузку — k6, ставки и игроков через BFF, клиентов realtime-service, страницы сайта, — `measure` снимает пробы и считает итог прогона, `verdict` судит итог по бюджетам, `report` пишет отчёт. Канарейка персональных данных — свой пакет `measure/canary`; файл бюджетов и его профили читает `profile`, ожидания и HTTP-клиент, общие всем шагам, — `harness`. В пакете `main` — флаги, шаги прогона по порядку и demo (PRA-ENG-SOAK-SCENARIO). Пакет импортирует только пакеты левее себя в ряду `harness`, `profile`, `measure/canary`, `measure`, `chain`, `load`, `verdict`, `report`, `main`; `soaktest` и `measure/measuretest` импортируют только тесты.
 
 Миграции самого сервиса лежат в его каталоге; каталога `migrations/` верхнего уровня нет. У wallet-service две схемы, `wallet` и `bet`: их миграции лежат в одной папке и применяются одной историей. У остальных сервисов с базой по одной схеме. Миграции общего пакета (outbox, inbox) лежат в самом пакете: команда миграций применяет их в схему сервиса отдельной историей, со своей таблицей версий на пакет (MEC-PACKAGES).
 
@@ -84,7 +101,7 @@ pocketbook/
 - `make migrate` подключается так же, как сервис: под ролью сервиса, по его строке подключения (`WALLET_POSTGRES_DSN` у wallet-service). В строке пароль, поэтому она приходит через окружение и не попадает в командную строку (DEC-100063). Для каждого сервиса сначала применяются истории его общих пакетов, затем его собственная (MEC-PACKAGES). Переменная `MIGRATIONS_ROOT` называет дерево, из которого берутся миграции; по умолчанию это сам репозиторий. Последним шагом, после миграций, команда даёт настройки брендам стенда из `deploy/compose/wallet/brands.sql` (MEC-INFRA, DEC-100175) — только с деревом самого репозитория: файлу нужны его таблицы. С другим деревом она применяет его миграции без этого шага и говорит, что он ждёт `make migrate` этого дерева. Бренд с настройками повтор не трогает; неудачный шаг валит команду.
 - `make test` требует Docker: тесты поднимают PostgreSQL, Kafka и Redis в контейнерах (PRA-ENG-TESTS-WITH-CODE).
 - `make test` пропускает вывод `go test -race -json ./...` через `tools/testcount`: тот печатает его как обычный `go test` и падает, если прошедших тестов и подтестов меньше `PASSED_TESTS_BASELINE` в `Makefile`. Изменение, которое убирает тесты нарочно, снижает это число в том же коммите (PRA-STYLE-TEST-NAMES).
-- `make lint` начинается с `make style` — стиля Go-кода в шести проверках с фикстурами (PRA-ENG-CODE-STYLE): golangci-lint с `.golangci.style.yml` и `.golangci.style-tests.yml`, поиск глушащих директив, dupl, поиск номеров процесса, `tools/codestyle` и длина файла. Каталоги из `STYLE_EXCEPTIONS` в `Makefile` он пропускает; список только сокращается, а запись, в каталоге которой нет своих Go-файлов, роняет шаг (PRA-STYLE-CHECKS).
+- `make lint` начинается с `make style` — стиля Go-кода в шести проверках с фикстурами (PRA-ENG-CODE-STYLE): golangci-lint с `.golangci.style.yml` и `.golangci.style-tests.yml`, поиск глушащих директив, dupl, поиск номеров процесса, `tools/codestyle` и длина файла. Каталоги из `STYLE_EXCEPTIONS` в `Makefile` он пропускает; после этапа 12 список пуст, каталог входит в него только решением владельца, а запись, в каталоге которой нет своих Go-файлов, роняет шаг (PRA-STYLE-CHECKS).
 - `make lint` и `make test` идут и по `web/` (раздел «Веб-слой»), поэтому им нужны pnpm и Node из `web/.nvmrc`.
 - `make load` с RM-100001 собирает и сервер сайта, `pnpm --dir web/site run build`, и запускает его в прогоне со ставками, а с 11e собирает и back-office, `pnpm --dir web/backoffice run build`, — его отдаёт прокси (MEC-INFRA); поэтому ему тоже нужны pnpm и Node (PRA-ENG-SOAK-SCENARIO).
 - `make e2e` — `make load PROFILE=e2e`: профиль e2e программы выдержки гоняет тесты `web/e2e` против стенда `make up` (MEC-WEB, раздел «e2e»); `E2E_GREP` — шаблон имён тестов без пробела. Браузер ставится один раз: `pnpm --dir web/e2e exec playwright install chromium`.
