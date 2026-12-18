@@ -1,6 +1,6 @@
 ---
 id: MEC-PACKAGES
-rev: 9
+rev: 10
 class: canon
 tier: 2
 title: "Общие пакеты"
@@ -43,7 +43,7 @@ Outbox, inbox, защёлки и идемпотентность реализов
 | `pkg/obs`, дополнение | `Watchdog.Every(ctx, Loop, pass, failed)` — проход по тикеру, с `Loop.AtOnce` и сразу на старте; `Watchdog.Pass` — один проход. Проход идёт под сторожем со своим сроком `Loop.Timeout`, два прохода не идут одновременно; ошибка уходит в `failed`, только пока жив контекст | wallet-service (с `AtOnce`), line-service, BFF, feed-simulator |
 | `pkg/pgcheck` | Проверка при старте: таблицы и индексы пакета лежат в схеме роли, и это не `public` | outbox, inbox, idem |
 | `pkg/pagetoken` | Курсор страницы ↔ строка: `Encode`/`Decode` — по (время, id), `EncodeID`/`DecodeID` — по id (DEC-100198); формат прежних токенов сохранён; чужая строка — `ErrToken` | wallet-service — `ListBets` по времени, `ListEntries` и `ListBrands` по id; player-service — `ListPlayers` по времени |
-| `pkg/standtest`, дополнение | `NewPool` — пул с пределом на своей базе теста, `Eventually` — ожидание условия вместо угаданной паузы | Только тесты |
+| `pkg/standtest`, дополнение | `NewPool` — пул с пределом на своей базе теста, `Eventually` — ожидание условия вместо угаданной паузы, `ReadUntil` — чтение топика с начала, пока тесту не хватит записей, со сроком | Только тесты |
 
 Пакет, который тянет pgx, grpc или franz-go, входит в запреты depguard тех сервисов, кому этот клиент запрещён, с фикстурой (PRA-ENG-BOUNDARIES). forbidigo отвергает `signal.NotifyContext`, `pgxpool.New`, `pgxpool.NewWithConfig`, `grpc.NewServer` и `kadm.NewClient` в продакшн-коде `internal/` и `cmd/` сервисов; вне запрета `pkg/`, где обвязка написана, тесты, `e2e/`, `load/`, `tools/` и инструмент `cmd/dlq` (DEC-100197). Фикстура `testdata/plumbing` делает 6 таких вызовов, и `make lint` требует отказа на каждый. У сервиса остаются конфиг и имена переменных (DEC-100097), проекции, судьба негодного сообщения, готовность копии линии (DEC-100197), остановка realtime-service долями (DEC-100090), пулы wallet-service и их бюджеты (DEC-100110, DEC-100137), клиент Redis и разбор id (DEC-100198), ключ регистрации player-service (MEC-PII), таблица кодов BFF и доменные правила.
 
