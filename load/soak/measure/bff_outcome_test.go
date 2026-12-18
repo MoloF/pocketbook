@@ -2,7 +2,6 @@ package measure_test
 
 import (
 	"math"
-	"slices"
 	"testing"
 	"time"
 
@@ -125,7 +124,7 @@ func TestMeasureBFF_redisPoolWait(t *testing.T) {
 }
 
 // The goroutines of the requests BFF is serving, bff_requests_in_flight, are
-// taken off before the minimum. A count whose requests in flight never fall
+// taken off before the floor. A count whose requests in flight never fall
 // to zero and grow late in the run has no slope once they are taken off.
 func TestMeasureBFF_requestsInFlight(t *testing.T) {
 	run := 5 * time.Minute
@@ -149,14 +148,14 @@ func TestMeasureBFF_requestsInFlight(t *testing.T) {
 	if measured.GoroutinesPeak != highest {
 		t.Fatalf("the peak of the goroutines of BFF is %v, want the highest sample itself, %v", measured.GoroutinesPeak, highest)
 	}
-	// The report shows the minima the slope is taken of.
-	if len(measured.GoroutineMinima) != 6 || slices.ContainsFunc(measured.GoroutineMinima, func(m float64) bool { return m != 80 }) {
-		t.Fatalf("the minima of BFF in the outcome are %v, want six of 80", measured.GoroutineMinima)
+	// The report shows the floor the slope is taken of at both ends.
+	if measured.GoroutinesFloorStart != 80 || measured.GoroutinesFloorEnd != 80 {
+		t.Fatalf("the floor of BFF is %v at the start and %v at the end, want 80 at both", measured.GoroutinesFloorStart, measured.GoroutinesFloorEnd)
 	}
 }
 
 // A goroutine BFF leaves behind, two a minute, still fails with its
-// requests in flight taken off: the leak lifts the minima, the requests do
+// requests in flight taken off: the leak lifts the floor, the requests do
 // not hide it.
 func TestMeasureBFF_leak(t *testing.T) {
 	run := 5 * time.Minute
@@ -174,5 +173,31 @@ func TestMeasureBFF_leak(t *testing.T) {
 	}
 	if measured.GoroutinesSlopePerMin <= 1 {
 		t.Fatalf("a leak of BFF of 2 goroutines a minute has the slope %.2f, want above the budget of 1", measured.GoroutinesSlopePerMin)
+	}
+}
+
+// A connection BFF keeps open for the last minute and a half, two goroutines
+// of its transport to Keycloak, is no leak: it lifts the floor by two for
+// that time, and the slope stays within the budget.
+func TestMeasureBFF_lateStep(t *testing.T) {
+	run := 5 * time.Minute
+	var samples []measure.ChainSample
+	for i, at := 0, time.Duration(0); at < run; i, at = i+1, at+5*time.Second {
+		inFlight := float64(i % 4)
+		goroutines := 80 + inFlight
+		if at >= 210*time.Second {
+			goroutines += 2
+		}
+		samples = append(samples, measure.ChainSample{At: at, BFF: &measure.BFFScraped{
+			RSSBytes: 40 * measure.MiB, HeapInuseBytes: 10 * measure.MiB,
+			Goroutines: goroutines, RequestsInFlight: inFlight,
+		}})
+	}
+	measured, err := measure.MeasureBFF(samples, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if measured.GoroutinesSlopePerMin > 1 {
+		t.Fatalf("two goroutines of BFF more over the last 90 s have the slope %.2f a minute, want 1 at the most", measured.GoroutinesSlopePerMin)
 	}
 }

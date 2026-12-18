@@ -81,11 +81,8 @@ func bffSection(b *strings.Builder, bff *measure.BFFOutcome, bets *measure.BetsO
 	}
 	memoryRows(b, "BFF", "Heap in use of BFF", bff.MemoryOutcome)
 	fmt.Fprintf(b, "| Goroutines slope / peak | %s per min / %s |\n", measure.Format(bff.GoroutinesSlopePerMin), measure.Format(bff.GoroutinesPeak))
-	minima := make([]string, 0, len(bff.GoroutineMinima))
-	for _, minimum := range bff.GoroutineMinima {
-		minima = append(minima, measure.Format(minimum))
-	}
-	fmt.Fprintf(b, "| Goroutines less the requests in flight, minimum of every 30 s of the last two thirds | %s |\n", strings.Join(minima, ", "))
+	fmt.Fprintf(b, "| Goroutines less the requests in flight, floor at the start and the end of the last two thirds | %s, %s |\n",
+		measure.Format(bff.GoroutinesFloorStart), measure.Format(bff.GoroutinesFloorEnd))
 	fmt.Fprintf(b, "| Watchdog stalls | %s |\n", measure.Format(bff.WatchdogStalls))
 	fmt.Fprintf(b, "| Requests that waited for a Redis pool turn over the run, time waited | %s, %s s |\n",
 		measure.Format(bff.RedisPoolWaits), measure.Format(bff.RedisPoolWaitS))
