@@ -144,8 +144,9 @@ export function PlayerProvider({ brandId, defaultCurrency, children }: { brandId
   }, [reload]);
 
   // The page says on <html> once it knows its visitor: a guest or a player.
-  // The personal widgets have rendered by then; the end-to-end tests wait
-  // for it.
+  // The personal widgets have rendered by then, but not what a screen reads
+  // for itself after it, as the forms of the profile; the end-to-end tests
+  // wait for it.
   useEffect(() => {
     if (state.kind !== 'unknown') {
       document.documentElement.dataset.visitor = state.kind;
