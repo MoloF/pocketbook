@@ -257,11 +257,14 @@ test: docker-ready gen-ready web-ready $(BUF_STAMP)
 # lines of its fixture in testdata/uuidsql: a generator dropped from the
 # pattern fails the step.
 #
-# The step after them proves that the ids of pkg/ids keep the kinds apart:
-# the fixture in testdata/typedids hands an id where an id of another kind
-# is wanted, and a bare UUID to each kind, TYPED_FIXTURE_ERRORS uses in all,
-# and the compiler has to refuse each, as "cannot use". No linter is needed,
-# go build says it. A type turned into an alias of uuid.UUID takes the bare
+# The step after them proves that the ids of pkg/ids keep the kinds apart,
+# and the money types of pkg/money theirs: the fixture in testdata/typedids
+# hands an id where an id of another kind is wanted, a bare UUID to each
+# kind, a stake where odds are wanted, odds where an amount is, an amount
+# where money in its currency is, and a string variable and a string
+# literal where a currency is, TYPED_FIXTURE_ERRORS uses in all, and the
+# compiler has to refuse each, as "cannot use". No linter is needed, go
+# build says it. A type turned into an alias of uuid.UUID takes the bare
 # UUID and fails the step.
 #
 # The last four steps check the Terraform code: its format, the layer as a
@@ -275,7 +278,7 @@ PLUMBING_FIXTURE_CALLS      := 6
 UUID_FIXTURE_CALLS          := 12
 UUID_SQL_PATTERN            := gen_random_uuid|uuidv4|uuid_generate_v|uuid-ossp
 UUID_SQL_FIXTURE_LINES      := 4
-TYPED_FIXTURE_ERRORS        := 15
+TYPED_FIXTURE_ERRORS        := 20
 
 #
 # The web layer is linted by its packages — the type check of each — then
