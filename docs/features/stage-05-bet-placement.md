@@ -1,6 +1,6 @@
 ---
 id: RM-0005
-rev: 7
+rev: 8
 class: spec
 status: shipped
 shipped: "2026-12-11"
@@ -97,7 +97,7 @@ ADR в том же pull request (PRA-ENG-DOCS): ADR-100012 — горячий п
 - Схема: `TestInsertBet_wrongRows` — каждую неверную строку плана отвергает база, а не код.
 - Проекции и статус: `TestPlayers_anyOrder`, `TestLine_anyOrder`, `TestPlaceBet_lineNotRead`, `TestLag`, `TestStatus`; тесты `pkg/latch`.
 - Конкуренция одного игрока: `TestLockDay_dailyLimitAtOnce`, `TestLockDay_allPassAtOnce` — ставки с разными ключами ждут друг друга без 409.
-- Пулы: `TestOpenPools_backgroundApart` в `internal/wallet`, `TestLimitsOfTheStand` в `pkg/standtest`.
+- Пулы: `TestOpenPools_backgroundApart` в `internal/wallet`, `TestPgBouncerConfig_limits` в `pkg/standtest`.
 - Версии: `TestAddEvents_versions`, `TestBalance_versionPerChange`.
 - Вызов gRPC: `TestUnaryInterceptor_deadline` и `TestUnaryInterceptor_spanStatus` в `pkg/grpcx`; `TestOpen_defaultDeadline`, `TestServe_callerTrace`.
 - `idemtest` идёт в тестах `pkg/idem` и на схеме wallet-service.
@@ -105,7 +105,7 @@ ADR в том же pull request (PRA-ENG-DOCS): ADR-100012 — горячий п
 ### Перенос из T-0009
 
 - Итог `SHOW STATS`, пошедший назад между пробами, валит выдержку с причиной «PgBouncer перезапущен»: `TestARestartOfPgBouncerFailsTheRun` в `load/soak`.
-- После прогрева второй клиент роли b получает новое серверное соединение, пока a держит всё, а пропавшая строка `SHOW STATS` валит тест: `TestRoleThatTookAllItsConnectionsDoesNotHoldUpAnother` в `pkg/standtest`.
+- После прогрева второй клиент роли b получает новое серверное соединение, пока a держит всё, а пропавшая строка `SHOW STATS` валит тест: `TestPgBouncerConfig_roleIsolation` в `pkg/standtest`.
 - Ожидание на транзакцию судится бюджетом `pgbouncer_wait_per_xact_ms` в каждом пуле (PRA-STAB-SOAK).
 
 ### Числа выдержки
