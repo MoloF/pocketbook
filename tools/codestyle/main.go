@@ -1,15 +1,18 @@
 // Command codestyle checks the code style rules no linter covers
-// (PRA-ENG-CODE-STYLE, PRA-ENG-STABILITY): a test is named TestX or
-// TestX_condition, a comment cites the spec only by canon IDs, on one line of
-// the package doc, and a test package fails when a test leaves a goroutine
-// running.
+// (PRA-ENG-CODE-STYLE, PRA-ENG-STABILITY, MEC-GLOSSARY): a test is named
+// TestX or TestX_condition, a comment cites the spec only by canon IDs, on
+// one line of the package doc, a test package fails when a test leaves a
+// goroutine running, and a Go name the spec glossary gives is declared where
+// it says.
 //
-// It reads the Go files given as arguments, prints each finding as
-// path:line: message and exits with 1 when there is any.
+// It reads the Go files given as arguments and, with -glossary, a glossary
+// of the spec, prints each finding as path:line: message and exits with 1
+// when there is any.
 package main
 
 import (
 	"cmp"
+	"flag"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -63,7 +66,9 @@ func (f finding) String() string {
 }
 
 func main() {
-	findings, err := check(os.Args[1:])
+	glossary := flag.String("glossary", "", "a spec glossary whose Go names must be declared in the directories its rows name, relative to the current one")
+	flag.Parse()
+	findings, err := run(*glossary, flag.Args())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "codestyle:", err)
 		os.Exit(2)
@@ -74,6 +79,17 @@ func main() {
 	if len(findings) > 0 {
 		os.Exit(1)
 	}
+}
+
+// run checks the Go files at paths and, when glossary names one, a glossary
+// of the spec.
+func run(glossary string, paths []string) ([]finding, error) {
+	findings, err := check(paths)
+	if err != nil || glossary == "" {
+		return findings, err
+	}
+	inGlossary, err := checkGlossary(glossary)
+	return append(findings, inGlossary...), err
 }
 
 // check reads the files at paths and returns their findings: file by file
