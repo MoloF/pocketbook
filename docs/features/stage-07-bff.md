@@ -1,6 +1,6 @@
 ---
 id: RM-0007
-rev: 3
+rev: 4
 class: spec
 status: shipped
 shipped: "2026-12-11"
@@ -101,10 +101,10 @@ ADR этапа (PRA-ENG-DOCS): ADR-100016 — BFF: REST на входе, gRPC в
 
 - REST: `TestEveryAnswerOfTheWalletHasItsRESTAnswer`, `TestTheTextOfAStatusStaysInTheLog`, `TestABadRequestIsRefusedBeforeTheService`, `TestARequestAboveTheLimitInFlightGets503`, `TestTheAnswerIsWrittenWithinWriteTimeout`, `TestACallOfTheWalletEndsAtItsDeadline`, `TestTheLogHasNoTokenAndNoBody`.
 - Ключи: `TestBFFIsNotServedBeforeItHasReadTheKeys`, `TestTheKeysAreReadAgainByTheirLoop`, `TestARealmWithoutKeysIsAnError`, `TestOnlyAKeyForSignaturesChecksAToken`, `TestAKeyTheRealmDroppedIsRefusedAfterTheNextRead`.
-- Redis: `TestTheCatalogIsReadFromRedis`, `TestWithoutRedisBetsPassAndTheCatalogIs503`, `TestAStarvedPoolIsCounted`, `TestARequestTheClientLeftIsNoFailureOfRedis`, `TestTheLimitOfOnePlayerLeavesTheOthersAlone`; `TestTheCatalogIsWrittenInsideThePoolOfTheService` в line-service.
+- Redis: `TestTheCatalogIsReadFromRedis`, `TestWithoutRedisBetsPassAndTheCatalogIs503`, `TestAStarvedPoolIsCounted`, `TestARequestTheClientLeftIsNoFailureOfRedis`, `TestTheLimitOfOnePlayerLeavesTheOthersAlone`; `TestWrite_insidePool` в `internal/line/catalog`.
 - Конфигурация: `TestConfigFromEnv` и `TestDefaultsMatchEnvExample` в `cmd/bff`.
 - Кошелёк: `TestNewGRPCServer_streamLimit` — предел 2, третий вызов не доходит до обработчика, пока не отпущен один; нулевой предел отвергает `TestValidate`.
-- Фид: `TestFeedHoldsItsRate` судит предел в секунду и итог ±2% (C-0009).
+- Фид: `TestPublisher_holdsRate` в `internal/feedsim` судит предел в секунду и итог ±2% (C-0009).
 - Стенд: `TestTheRealmHoldsNoSecret`, `TestRedisLimitsOfTheStand` с порчами для `bff`, `TestRedisOfTheStandGivesEachUserItsRights`.
 - Выдержка: `TestTheBetsGoThroughBFF`, `TestTheProbesOfAccess`, `TestParseBFFMetrics`.
 
