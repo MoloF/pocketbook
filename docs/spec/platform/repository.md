@@ -1,6 +1,6 @@
 ---
 id: MEC-REPOSITORY
-rev: 18
+rev: 19
 class: canon
 tier: 2
 title: "Репозиторий"
@@ -21,9 +21,9 @@ pocketbook/
   cmd/realtime/                                             # outer contour: WebSocket push, subscription commands only
   cmd/dlq/                                                  # the DLQ command of make dlq (MEC-KAFKA)
   internal/<service>/service.go               # Config, Validate, wiring of the parts, Run through pkg/svc
-  internal/<service>/<domain>/                # types and rules: stdlib, pkg/money, pkg/latch, uuid; event types where a projection applies an event; pkg/pii for the masked pii.String where it holds personal data
+  internal/<service>/<domain>/                # types and rules: stdlib, pkg/money, pkg/ids, pkg/latch, uuid; event types where a projection applies an event; pkg/pii for the masked pii.String where it holds personal data
   internal/<service>/app/                     # scenarios, one function per operation, each with its transaction
-  internal/<service>/store/                   # sqlc queries and rows to domain types, where the service has a database
+  internal/<service>/store/                   # sqlc queries and rows to domain types, uuid.UUID to pkg/ids at the boundary, where the service has a database
   internal/<service>/{grpcapi,httpapi,wsapi,events}/   # transport, where requests or events come in: to a scenario's command, an error to a code
   internal/<service>/migrations/              # the service's own SQL migrations: one directory and one goose history; a shared package has a history of its own
   internal/<service>/sqlc.yaml                # sqlc: one configuration per service; the generated query code is not in git
@@ -44,7 +44,7 @@ pocketbook/
   internal/bff/access/                        # the BFF domain: who a verified token names, the roles, the rights table, root
   internal/bff/httpapi/                       # transport: the route table, the checks in their order, handlers that pass a request on, one table of refusals
   internal/bff/{realm,catalog,ratelimit,redisclient,grpcclient}/ # adapters: Keycloak; the catalog in Redis, read only; the counters; the Redis client; gRPC clients
-  pkg/{money,outbox,inbox,idem,latch,kafkax,obs,pii,standtest,ticket}/
+  pkg/{money,ids,outbox,inbox,idem,latch,kafkax,obs,pii,standtest,ticket}/
   pkg/{svc,pgpool,grpcx,pgcheck,pagetoken}/   # process plumbing written once (MEC-PACKAGES)
   pkg/<package>/{migrations/,sqlc.yaml}       # a shared package that owns tables: its own goose history and sqlc configuration
   proto/                 # gRPC and Kafka event contracts, buf lint + buf breaking
@@ -64,7 +64,7 @@ pocketbook/
   docs/{spec,features,adr,records,runbooks}/   # the spec is Russian, ADRs and runbooks English
 ```
 
-Слои сервиса — ADR-100025. Пакет появляется там, где есть что разделять: домен и сценарии — у каждого сервиса, `store/` — где есть база, транспорт — где приходят запросы или события. Зависимости идут в одну сторону, транспорт → `app/` → домен и `store/`; обе границы держит depguard с фикстурами, как только у сервиса появляются эти пакеты (PRA-ENG-BOUNDARIES). Сервисы получают раскладку по частям этапа 12 (RM-100002): wallet-service разложен по слоям в части 12c, player-service и settlement-service — в части 12d, realtime-service, line-service и feed-simulator — в части 12e, BFF — в части 12f; плоским пакетом не лежит ни один сервис. Раскладка отступает от схемы там, где схеме нечего делить. У realtime-service нет ни базы, ни транзакций, и на месте `app/` стоит `hub`: один хаб на экземпляр меняет подписки, `seq` и очереди клиентов под своей блокировкой; транспорт WebSocket — `wsapi` (DEC-100204). У line-service на месте `store/` — адаптер `catalog`: каталог в Redis, куда он переводит то, что решила предложить линия. У feed-simulator нет ни `app/`, ни транспорта: запросов и событий он не принимает, и конфигурация с паблишером лежат в корне сервиса (DEC-100203). У BFF нет ни `app/`, ни `store/`: бизнес-правил и базы у него нет, и транспорт `httpapi` сам передаёт проверенный запрос в сервис или в realm. Домен BFF `access` — кто назван проверенным токеном и что может его роль; остальное — адаптеры: `realm` к Keycloak, `catalog` и `ratelimit` к Redis через общий клиент `redisclient`, `grpcclient` к gRPC сервисов. Домен player-service держит персональные значения типом `pii.String` из `pkg/pii`, который печатает маску; ключей, `Seal` и `Open` в домене нет — поля шифруют и открывают сценарии `app/` (MEC-PII). `cmd/` — программы, которые запускают; `tools/` — программы, которые запускает `make`: проверка стиля и счёт тестов.
+Слои сервиса — ADR-100025, `pkg/ids` в списке импортов домена — ADR-100026. Пакет появляется там, где есть что разделять: домен и сценарии — у каждого сервиса, `store/` — где есть база, транспорт — где приходят запросы или события. Зависимости идут в одну сторону, транспорт → `app/` → домен и `store/`; обе границы держит depguard с фикстурами, как только у сервиса появляются эти пакеты (PRA-ENG-BOUNDARIES). Сервисы получают раскладку по частям этапа 12 (RM-100002): wallet-service разложен по слоям в части 12c, player-service и settlement-service — в части 12d, realtime-service, line-service и feed-simulator — в части 12e, BFF — в части 12f; плоским пакетом не лежит ни один сервис. Раскладка отступает от схемы там, где схеме нечего делить. У realtime-service нет ни базы, ни транзакций, и на месте `app/` стоит `hub`: один хаб на экземпляр меняет подписки, `seq` и очереди клиентов под своей блокировкой; транспорт WebSocket — `wsapi` (DEC-100204). У line-service на месте `store/` — адаптер `catalog`: каталог в Redis, куда он переводит то, что решила предложить линия. У feed-simulator нет ни `app/`, ни транспорта: запросов и событий он не принимает, и конфигурация с паблишером лежат в корне сервиса (DEC-100203). У BFF нет ни `app/`, ни `store/`: бизнес-правил и базы у него нет, и транспорт `httpapi` сам передаёт проверенный запрос в сервис или в realm. Домен BFF `access` — кто назван проверенным токеном и что может его роль; остальное — адаптеры: `realm` к Keycloak, `catalog` и `ratelimit` к Redis через общий клиент `redisclient`, `grpcclient` к gRPC сервисов. Домен player-service держит персональные значения типом `pii.String` из `pkg/pii`, который печатает маску; ключей, `Seal` и `Open` в домене нет — поля шифруют и открывают сценарии `app/` (MEC-PII). `cmd/` — программы, которые запускают; `tools/` — программы, которые запускает `make`: проверка стиля и счёт тестов.
 
 Программа выдержки `load/soak` разложена по шагам прогона, пакет на шаг (RM-100002, часть 12g; DEC-100205): `chain` запускает и останавливает процессы с их окружением и секретами и ведёт цепочку фида, `load` даёт нагрузку — k6, ставки и игроков через BFF, клиентов realtime-service, страницы сайта, — `measure` снимает пробы и считает итог прогона, `verdict` судит итог по бюджетам, `report` пишет отчёт. Канарейка персональных данных — свой пакет `measure/canary`; файл бюджетов и его профили читает `profile`, ожидания и HTTP-клиент, общие всем шагам, — `harness`. В пакете `main` — флаги, шаги прогона по порядку и demo (PRA-ENG-SOAK-SCENARIO). Пакет импортирует только пакеты левее себя в ряду `harness`, `profile`, `measure/canary`, `measure`, `chain`, `load`, `verdict`, `report`, `main`; `soaktest` и `measure/measuretest` импортируют только тесты.
 
