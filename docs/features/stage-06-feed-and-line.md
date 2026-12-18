@@ -1,6 +1,6 @@
 ---
 id: RM-0006
-rev: 5
+rev: 6
 class: spec
 status: shipped
 shipped: "2026-12-11"
@@ -102,9 +102,9 @@ line-service собирает каталог событий в Redis.
 
 - Линия: `TestWithMargin`, `TestOnOdds_invalid`, `TestOnResult_invalid`, `TestDue_silenceSuspends`, `TestOnResult_closesThenForgets`, `TestOnResult_retriedStaysClosed`, `TestDue_silentMatchForgotten`, `TestRestoreState_heardWhenWritten`, `TestCommit_unconfirmedFirstStays`, `TestCommit_failedVersionUsedUp`, `TestTakeChanges_marketStatus`, `TestTakeChanges_offeredMarketsOnly`, `TestStatus_contract` в `internal/line/line`; `TestEntryOf` в `internal/line/catalog`; `TestServe_oddsToDeadLetter` в `internal/line`.
 - Старт и коммит: `TestNewFeedConsumer_offsetAfterBroker` в `internal/line/events`; `TestRun_partCannotStart` и `TestValidate` в `internal/line`; `TestConfigFromEnv_envExample` в `cmd/line`; у обоих читателей `line.odds` выборка до 256 КиБ и контрольные записи — `TestReader_options` в `pkg/kafkax`.
-- Копия линии и tombstone: `TestPlaceBet_tombstone`, `TestLineReader_tombstoneRemoves`, `TestSendWritesAMessageWithoutPayloadAsATombstone` в `pkg/kafkax`.
-- Стенд: `TestRedisLimitsOfTheStand` с порчей на каждое правило, `TestRedisIsStartedAsOnTheStand`, `TestRedisOfTheStandGivesEachUserItsRights`, `TestTopicsOfTheStandAreDeclared`.
-- Выдержка: `TestMeasureChain`, `TestCompareCatalogs`, `TestMatchesStillSettlingAreNotCompared`, `TestTheEndOfTheChain`, `TestSoakWithoutOneBudgetIsRefused`, `TestShippedBudgetsAreTheRecordedOnes`.
+- Копия линии и tombstone: `TestPlaceBet_tombstone`, `TestLineReader_tombstoneRemoves`, `TestSend_tombstone` в `pkg/kafkax`.
+- Стенд: `TestRedisConfig_limits` с порчей на каждое правило, `TestStartRedis`, `TestStartRedis_userRights`, `TestStand_topics` в `pkg/standtest`.
+- Выдержка: `TestChain`, `TestCompareCatalogs`, `TestLineView_settling` в `load/soak/measure`; `TestRun_finish` в `load/soak/chain`; `TestLoad_soakNeedsEveryBudget`, `TestLoad_shippedBudgets` в `load/soak/profile`.
 
 ### Числа выдержки
 
