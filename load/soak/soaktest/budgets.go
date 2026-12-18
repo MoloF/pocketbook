@@ -54,8 +54,9 @@ const AllBudgets = `{
 	"proxy_memory_slope_mib_per_min": 1
 }`
 
-// SoakRates is the five rates of the soak profile and its page rate.
-const SoakRates = `"rate": 100, "bet_rate": 50, "read_rate": 20, "feed_rate": 100, "player_rate": 1, "site_rate": 20`
+// SoakRates is the five rates of the soak profile, its page rate and the
+// site's warm-up at that rate.
+const SoakRates = `"rate": 100, "bet_rate": 50, "read_rate": 20, "feed_rate": 100, "player_rate": 1, "site_rate": 20, "site_warmup": "3m"`
 
 // WriteBudgets writes content as a budgets file of the test and returns its
 // path.

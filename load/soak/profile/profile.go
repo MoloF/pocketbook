@@ -50,6 +50,12 @@ type Profile struct {
 	// a leak of 0.9 KiB a page shows in the slope (README, «The site in the
 	// soak»).
 	SiteRate int `json:"site_rate,omitempty"`
+	// SiteWarmup is how long k6 asks the site's pages at SiteRate before the
+	// load starts; zero: the load starts once the site answers. The site's
+	// footprint climbs and falls for its first minutes, and the warm-up
+	// keeps that out of the last two thirds of the load, where its slope is
+	// judged (README, «The site in the soak»).
+	SiteWarmup Duration `json:"site_warmup,omitempty"`
 	// EndToEnd runs the web layer's end-to-end tests against the run's
 	// services while its load goes on, and the run waits for them
 	// (`make e2e`).

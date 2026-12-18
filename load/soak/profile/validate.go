@@ -31,6 +31,7 @@ func (p Profile) validate() error {
 		p.validateShares,
 		p.validateBetBudgets,
 		p.validateSite,
+		p.validateSiteWarmup,
 		p.validateFeed,
 		p.validateGrowthRun,
 	} {
@@ -173,6 +174,21 @@ func (p Profile) validateSite() error {
 		if budget.Value != nil && p.SiteRate == 0 {
 			return fmt.Errorf("budget %s is set and site_rate is not: no page of the site would be asked", budget.Name)
 		}
+	}
+	return nil
+}
+
+// validateSiteWarmup checks the site's warm-up: k6 asks its pages at the
+// page rate, and soak-ci, which runs without the site, has none to ask.
+func (p Profile) validateSiteWarmup() error {
+	warmup := time.Duration(p.SiteWarmup)
+	switch {
+	case p.Name == SoakCIProfile && warmup != 0:
+		return fmt.Errorf("site_warmup is %s: soak-ci runs without the site", warmup)
+	case warmup < 0:
+		return fmt.Errorf("site_warmup is %s, want zero or more", warmup)
+	case warmup > 0 && p.SiteRate == 0:
+		return errors.New("site_warmup is set and site_rate is not: k6 warms the site up with its pages at site_rate")
 	}
 	return nil
 }

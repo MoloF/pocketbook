@@ -528,9 +528,10 @@ func (b Budgets) ofSitePages() []NamedBudget {
 	}
 }
 
-// WithoutSite clears the page rate and the site and web-proxy budgets.
+// WithoutSite clears the page rate, the site's warm-up and the site and
+// web-proxy budgets.
 func (p Profile) WithoutSite() Profile {
-	p.SiteRate = 0
+	p.SiteRate, p.SiteWarmup = 0, 0
 	b := &p.Budgets
 	b.SiteTTFBP50Ms, b.SiteTTFBP95Ms, b.SiteTTFBP99Ms, b.SiteServerErrorShare = nil, nil, nil, nil
 	b.SiteMemorySlopeMiBPerMin, b.SiteHeapSlopeMiBPerMin, b.SiteMemoryPeakMiB = nil, nil, nil

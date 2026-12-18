@@ -52,6 +52,7 @@
     "feed_rate": 100,
     "player_rate": 1,
     "site_rate": 20,
+    "site_warmup": "3m",
     "result_correction_share": 0.05,
     "duration": "5m",
     "budgets": {

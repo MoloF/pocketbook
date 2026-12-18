@@ -29,10 +29,11 @@ func TestLoad_shippedProfiles(t *testing.T) {
 // sees it.
 func TestLoad_shippedBudgets(t *testing.T) {
 	tests := []struct {
-		profile  string
-		rates    [5]int // rate, bet_rate, read_rate, feed_rate, player_rate
-		duration time.Duration
-		budgets  map[string]float64
+		profile    string
+		rates      [5]int // rate, bet_rate, read_rate, feed_rate, player_rate
+		duration   time.Duration
+		siteWarmup time.Duration
+		budgets    map[string]float64
 	}{
 		{
 			// Errors only: the requests, the bets, their keys and events,
@@ -85,6 +86,9 @@ func TestLoad_shippedBudgets(t *testing.T) {
 			profile:  "soak",
 			rates:    [5]int{100, 50, 20, 100, 1},
 			duration: 5 * time.Minute,
+			// The site's footprint settles after its early falls, at 75
+			// to 215 s of its life: the judged window opens past them.
+			siteWarmup: 3 * time.Minute,
 			budgets: map[string]float64{
 				"latency_p50_ms":              5,
 				"latency_p95_ms":              20,
@@ -229,6 +233,9 @@ func TestLoad_shippedBudgets(t *testing.T) {
 			}
 			if got := time.Duration(p.Duration); got != tt.duration {
 				t.Errorf("duration = %s, want %s", got, tt.duration)
+			}
+			if got := time.Duration(p.SiteWarmup); got != tt.siteWarmup {
+				t.Errorf("site_warmup = %s, want %s", got, tt.siteWarmup)
 			}
 			// Both profiles correct a share of the results, so that a run
 			// settles bets again: the smoke at the stop of the feed.

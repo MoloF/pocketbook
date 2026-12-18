@@ -31,6 +31,7 @@ func TestLoad_demo(t *testing.T) {
 		{name: "a load", file: `{"demo": {` + demo + `, "rate": 20}}`, wantErr: "a demo loads nothing"},
 		{name: "bets", file: `{"demo": {` + demo + `, "bet_rate": 1}}`, wantErr: "a demo loads nothing"},
 		{name: "pages of the site", file: `{"demo": {` + demo + `, "site_rate": 5}}`, wantErr: "a demo loads nothing"},
+		{name: "a warm-up of the site", file: `{"demo": {` + demo + `, "site_warmup": "3m"}}`, wantErr: "a demo loads nothing"},
 		{name: "the end-to-end tests", file: `{"demo": {` + demo + `, "e2e": true}}`, wantErr: "a demo loads nothing"},
 		{name: "a length", file: `{"demo": {` + demo + `, "duration": "5m"}}`, wantErr: "runs until it is interrupted"},
 		{name: "a budget", file: `{"demo": {` + demo + `, "budgets": {"errors": 0}}}`, wantErr: "budget errors is set"},
