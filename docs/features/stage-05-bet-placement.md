@@ -1,6 +1,6 @@
 ---
 id: RM-0005
-rev: 8
+rev: 9
 class: spec
 status: shipped
 shipped: "2026-12-11"
@@ -104,7 +104,7 @@ ADR в том же pull request (PRA-ENG-DOCS): ADR-100012 — горячий п
 
 ### Перенос из T-0009
 
-- Итог `SHOW STATS`, пошедший назад между пробами, валит выдержку с причиной «PgBouncer перезапущен»: `TestARestartOfPgBouncerFailsTheRun` в `load/soak`.
+- Итог `SHOW STATS`, пошедший назад между пробами, валит выдержку с причиной «PgBouncer перезапущен»: `TestPgBouncer_restart` в `load/soak/measure`.
 - После прогрева второй клиент роли b получает новое серверное соединение, пока a держит всё, а пропавшая строка `SHOW STATS` валит тест: `TestPgBouncerConfig_roleIsolation` в `pkg/standtest`.
 - Ожидание на транзакцию судится бюджетом `pgbouncer_wait_per_xact_ms` в каждом пуле (PRA-STAB-SOAK).
 
