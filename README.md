@@ -3009,6 +3009,33 @@ second of one run and stayed down: the slope was -3.8 MiB a minute, and the run 
 The fall is not tied to the rate, and 20 does not avoid it. This is tracked on card
 C-0019.
 
+**The warm-up.** The site's footprint takes minutes to settle: it jumps to about 159 MiB
+while Node compiles the modules, falls back between the 75th and the 215th second of the
+site's life, then climbs again. A five-minute soak judges the slope from its 100th second,
+on that climb: six of ten clean runs on the laptop failed the budget of 1 MiB a minute with
+a flat live heap, while a 60-minute run levelled off at 161 MiB with a slope of 0.14. So
+the soak has `site_warmup`, 3 minutes: once the site answers its `/healthz`, k6 asks its
+pages at the soak's rate for that long, and only then does the load start. The judged
+window opens at about 280 s of the site's life, past the early falls; over four 20-minute
+runs its worst slope was 0.65 MiB a minute, against 0.91 without a warm-up, and no
+longer warm-up brought it under 0.6. The warm-up's pages count neither in the time to the
+first byte nor in the pages, but a failed k6, a 5xx among them or a site that exits ends
+the run with an error. The rest of the chain runs through the warm-up too, and whether a
+number covers it depends on where it is counted from:
+
+- From the load's start: the samples, and so every slope and peak; the site's pages and
+  their time to the first byte; the latency of the line, for the updates `feed.odds` got
+  during the load; the latency of realtime-service's deltas, for the states `line.odds`
+  got from the load's start until the clients go; the delay of the site's event loop;
+  BFF's waits for its Redis pool.
+- From the start of a process or of the chain, the warm-up included: the watchdog stalls
+  of every process, `site_watchdog_stalls` among them; BFF's rate-limit failures and Redis
+  pool timeouts; realtime-service's seq violations and unexpected closes, which its
+  clients count from their start; the updates the line lost; the growth of Redis's used
+  memory and the keys left at the end, against what Redis held when the chain started.
+
+The report gives the warm-up and the site's age when the load started.
+
 **The heap slope.** The heap of V8 in use at a sample is a sawtooth of its young
 generation, 16 to 47 MiB under the soak, and samples 5 s apart fall in a random phase of
 it. Its slope lay between -2.2 and 1.77 MiB a minute in eleven clean runs on the laptop,
