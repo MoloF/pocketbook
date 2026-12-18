@@ -257,6 +257,13 @@ test: docker-ready gen-ready web-ready $(BUF_STAMP)
 # lines of its fixture in testdata/uuidsql: a generator dropped from the
 # pattern fails the step.
 #
+# The step after them proves that the ids of pkg/ids keep the kinds apart:
+# the fixture in testdata/typedids hands an id where an id of another kind
+# is wanted, and a bare UUID to each kind, TYPED_FIXTURE_ERRORS uses in all,
+# and the compiler has to refuse each, as "cannot use". No linter is needed,
+# go build says it. A type turned into an alias of uuid.UUID takes the bare
+# UUID and fails the step.
+#
 # The last four steps check the Terraform code: its format, the layer as a
 # whole (`validate` needs the provider, so `init` downloads it first) and the
 # tflint rules in every directory under infra/.
@@ -268,6 +275,7 @@ PLUMBING_FIXTURE_CALLS      := 6
 UUID_FIXTURE_CALLS          := 12
 UUID_SQL_PATTERN            := gen_random_uuid|uuidv4|uuid_generate_v|uuid-ossp
 UUID_SQL_FIXTURE_LINES      := 4
+TYPED_FIXTURE_ERRORS        := 12
 
 #
 # The web layer is linted by its packages — the type check of each — then
@@ -355,6 +363,15 @@ lint: gen-ready web-ready style $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLI
 	fi; \
 	printf '%s\n' "$$out"; \
 	echo "lint: SQL UUID fixture rejected, as it must be"
+	@out=$$(go build -gcflags=-e ./testdata/typedids 2>&1); code=$$?; \
+	rejected=$$(printf '%s\n' "$$out" | grep -c 'cannot use'); \
+	if [ $$code -ne 1 ] || [ "$$rejected" -ne $(TYPED_FIXTURE_ERRORS) ]; then \
+		printf '%s\n' "$$out"; \
+		echo "lint: the compiler refused $$rejected of the $(TYPED_FIXTURE_ERRORS) ids of the wrong kind in the fixture (exit code $$code)"; \
+		exit 1; \
+	fi; \
+	printf '%s\n' "$$out" | grep 'cannot use'; \
+	echo "lint: typed id fixture refused by the compiler, as it must be"
 	$(TERRAFORM) fmt -check -diff -recursive infra
 	$(TERRAFORM) -chdir=$(INFRA_LAYER) init -input=false
 	$(TERRAFORM) -chdir=$(INFRA_LAYER) validate
