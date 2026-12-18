@@ -1,6 +1,6 @@
 ---
 id: RM-0009
-rev: 6
+rev: 7
 class: spec
 status: shipped
 shipped: "2026-12-12"
@@ -98,14 +98,14 @@ ADR-100019: перерасчёт знаковой разницей вместо 
 
 | Критерий | Тесты |
 | --- | --- |
-| AC-01 | `TestApply_settlesEveryBet`, `TestRunJob_carriesOnAfterCut`, `TestPage_failureKeepsCursor`, `TestAccepted_lateBet`, `TestAccepted_resultWaitsForBet`, `TestAccepted_waitsForResult` в `internal/settlement/app`; `TestApply_settlesEveryBet`, `TestRunJob_carriesOnAfterCut` и `TestAccepted_lateBet` сверяют и счётчик `settlement_bets_settled_total`; `TestServe_settlesFromKafka` в `internal/settlement`; `TestBetsAreSettledAcrossAKilledSettlementService` в `e2e` |
+| AC-01 | `TestApply_settlesEveryBet`, `TestRunJob_carriesOnAfterCut`, `TestPage_failureKeepsCursor`, `TestAccepted_lateBet`, `TestAccepted_resultWaitsForBet`, `TestAccepted_waitsForResult` в `internal/settlement/app`; `TestApply_settlesEveryBet`, `TestRunJob_carriesOnAfterCut` и `TestAccepted_lateBet` сверяют и счётчик `settlement_bets_settled_total`; `TestServe_settlesFromKafka` в `internal/settlement`; `TestSettlement_serviceKilled` в `e2e` |
 | AC-02 | `TestResettle_difference`: ставка 10 по 2.5 — выигрыш 25, проигрыш −25 с уходом в `debt`, снова +25; `TestApply_versions` в `internal/settlement/app`; `TestWin_settlementsMoveMoney` в ledger; `TestOpenBackground_settlements` |
 | AC-03 | `TestSettler_anyOrder`: шесть порядков трёх версий, каждая от одного до трёх раз; `TestLockSettledBet_waits`; `TestSkipReason`; `TestApply_olderVersionAfterNewer` в `internal/settlement/app` |
 | AC-04 | `TestApply_invalid` и `TestBets_invalid` в `internal/settlement/app`; `TestServe_betEvents` в `internal/settlement`: негодный `BetAccepted` уходит в `bet.events.dlq` с причиной и группой, а другие ставки рынка рассчитываются; `TestServe_temporaryFailureRetried` там же; `TestErrInvalidSettlement`, `TestLedgerError`, `TestOpenBackground_settlementRetried` в wallet-service |
-| AC-100001 | `TestVoidBet`, `TestVoidBet_notFound` в `internal/wallet/app`; `TestStaffVoidsABetOfItsBrand` в BFF; `TestServe_betEvents` в `internal/settlement`: ставку, возвращённую до результата, задание не рассчитывает; в выдержке — возвраты до и после расчёта |
-| AC-100002 | `TestReplayIsAppliedOnceByTheGroupThatFailed` в `cmd/dlq`; `TestReplaySendsTheMessageBackAsItCame`, `TestReplayRefuses`, `TestListDeadLetters` в `pkg/kafkax` |
+| AC-100001 | `TestVoidBet`, `TestVoidBet_notFound` в `internal/wallet/app`; `TestVoidBet` в `internal/bff/httpapi`; `TestServe_betEvents` в `internal/settlement`: ставку, возвращённую до результата, задание не рассчитывает; в выдержке — возвраты до и после расчёта |
+| AC-100002 | `TestReplay_appliedOnce` в `cmd/dlq`; `TestReplay`, `TestReplay_refuses`, `TestListDeadLetters` в `pkg/kafkax` |
 
-Сверх критериев: `TestMulTrunc`, `TestPayout` в `internal/settlement/settle`; `TestApply_payoutOverflow`, `TestPage_leftOutCountedOnce`, `TestNewLeftOutCounter` в `internal/settlement/app` (DEC-100138); `TestBalance_versionPerChange`, `TestLockAccounts_behindUncommitted`, `TestInsertOperation_wrongRows`, `TestSettle_resultWithLatch`, `TestSettle_operationByPayout`; `TestPage_hangIsStall`; `TestValidate` в `internal/settlement`; `TestSettlementHandlers`; `TestCollectors_waits` в `pkg/pgpool`; `TestConsumerReadsAMessageLargerThanItsFetch`; лимиты и порчи `pkg/standtest`.
+Сверх критериев: `TestMulTrunc`, `TestPayout` в `internal/settlement/settle`; `TestApply_payoutOverflow`, `TestPage_leftOutCountedOnce`, `TestNewLeftOutCounter` в `internal/settlement/app` (DEC-100138); `TestBalance_versionPerChange`, `TestLockAccounts_behindUncommitted`, `TestInsertOperation_wrongRows`, `TestSettle_resultWithLatch`, `TestSettle_operationByPayout`; `TestPage_hangIsStall`; `TestValidate` в `internal/settlement`; `TestSettlementHandlers`; `TestCollectors_waits` в `pkg/pgpool`; `TestConsumer_messageOverFetch` в `pkg/kafkax`; лимиты и порчи `pkg/standtest`.
 
 ### Числа выдержки
 
