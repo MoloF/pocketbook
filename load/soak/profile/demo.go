@@ -25,8 +25,8 @@ func (p Profile) DemoLive() time.Duration {
 // what only a measured run has: a load, a length, budgets.
 func (p Profile) validateDemo() error {
 	switch {
-	case p.Rate != 0 || p.BetRate != 0 || p.ReadRate != 0 || p.PlayerRate != 0 || p.SiteRate != 0 || p.EndToEnd:
-		return errors.New("a demo loads nothing: rate, bet_rate, read_rate, player_rate, site_rate and e2e stay unset")
+	case p.Rate != 0 || p.BetRate != 0 || p.ReadRate != 0 || p.PlayerRate != 0 || p.SiteRate != 0 || p.SiteWarmup != 0 || p.EndToEnd:
+		return errors.New("a demo loads nothing: rate, bet_rate, read_rate, player_rate, site_rate, site_warmup and e2e stay unset")
 	case p.Duration != 0:
 		return errors.New("a demo runs until it is interrupted: duration stays unset")
 	case p.FeedRate < 1 || p.FeedRate > demoFeedRateMax:
