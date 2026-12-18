@@ -13,6 +13,7 @@ import (
 	playerv1 "github.com/MoloF/pocketbook/gen/pocketbook/player/v1"
 	"github.com/MoloF/pocketbook/internal/player/app"
 	"github.com/MoloF/pocketbook/internal/player/profile"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/pagetoken"
 )
 
@@ -25,11 +26,12 @@ import (
 // With one it is a staff member's search, written to the journal and
 // answered with the player's summary.
 func (s *Server) FindPlayer(ctx context.Context, req *playerv1.FindPlayerRequest) (*playerv1.FindPlayerResponse, error) {
-	brandID, err := uuid.Parse(req.GetBrandId())
+	brand, err := uuid.Parse(req.GetBrandId())
 	email := readEmail(req.GetEmail())
-	if err != nil || brandID == uuid.Nil || !profile.ValidEmail(email) {
+	if err != nil || brand == uuid.Nil || !profile.ValidEmail(email) {
 		return nil, notFound()
 	}
+	brandID := ids.BrandID{UUID: brand}
 	if req.GetActorId() == "" && req.GetActorRole() == "" {
 		playerID, err := s.players.FindByEmail(ctx, brandID, email)
 		if err != nil {
@@ -81,7 +83,7 @@ func (s *Server) ListPlayers(ctx context.Context, req *playerv1.ListPlayersReque
 	if len(summaries) > int(size) {
 		summaries = summaries[:size]
 		last := summaries[len(summaries)-1]
-		response.NextPageToken = pagetoken.Encode(last.CreatedAt, last.ID)
+		response.NextPageToken = pagetoken.Encode(last.CreatedAt, last.ID.UUID)
 	}
 	for _, summary := range summaries {
 		answer, err := summaryProto(summary)
@@ -109,11 +111,13 @@ func readPage(req *playerv1.ListPlayersRequest) (app.PlayerPage, int32, error) {
 	case size > maxPageSize:
 		size = maxPageSize
 	}
-	page := app.PlayerPage{BrandID: brandID, AfterAt: firstPageAt, AfterID: uuid.Nil, Limit: size + 1}
+	page := app.PlayerPage{BrandID: brandID, AfterAt: firstPageAt, Limit: size + 1}
 	if token := req.GetPageToken(); token != "" {
-		if page.AfterAt, page.AfterID, err = pagetoken.Decode(token); err != nil {
+		at, id, err := pagetoken.Decode(token)
+		if err != nil {
 			return app.PlayerPage{}, 0, status.Error(codes.InvalidArgument, "page_token: not one ListPlayers gave")
 		}
+		page.AfterAt, page.AfterID = at, ids.PlayerID{UUID: id}
 	}
 	return page, size, nil
 }

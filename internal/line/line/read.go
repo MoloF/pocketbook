@@ -11,6 +11,7 @@ import (
 	commonv1 "github.com/MoloF/pocketbook/gen/pocketbook/common/v1"
 	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // The line's statuses and match states beside the contract's, one table
@@ -65,28 +66,37 @@ func keyOf[K, V comparable](m map[K]V, value V) (K, bool) {
 
 // odds is an update of the feed as the line reads it.
 type odds struct {
-	event, market, selection uuid.UUID
-	feedVersion              int64
-	sent                     time.Time
-	raw                      decimal.Decimal
+	event       ids.MatchID
+	market      ids.MarketID
+	selection   ids.SelectionID
+	feedVersion int64
+	sent        time.Time
+	raw         decimal.Decimal
 }
 
 // readOdds reads an update of the feed: the ids are UUIDs, the version is 1
 // or more, the feed says when it sent it, and the raw odds are a number
 // above 1.
 func readOdds(update *feedv1.OddsReceived) (odds, error) {
-	var o odds
-	var err error
-	if o.event, err = parseID("event_id", update.GetEventId()); err != nil {
+	eventID, err := parseID("event_id", update.GetEventId())
+	if err != nil {
 		return odds{}, err
 	}
-	if o.market, err = parseID("market_id", update.GetMarketId()); err != nil {
+	marketID, err := parseID("market_id", update.GetMarketId())
+	if err != nil {
 		return odds{}, err
 	}
-	if o.selection, err = parseID("selection_id", update.GetSelectionId()); err != nil {
+	selectionID, err := parseID("selection_id", update.GetSelectionId())
+	if err != nil {
 		return odds{}, err
 	}
-	if o.feedVersion = update.GetEnvelope().GetEntityVersion(); o.feedVersion < 1 {
+	o := odds{
+		event:       ids.MatchID{UUID: eventID},
+		market:      ids.MarketID{UUID: marketID},
+		selection:   ids.SelectionID{UUID: selectionID},
+		feedVersion: update.GetEnvelope().GetEntityVersion(),
+	}
+	if o.feedVersion < 1 {
 		return odds{}, fmt.Errorf("%w: the odds of the selection %s have the version %d, versions start at 1", ErrInvalid, o.selection, o.feedVersion)
 	}
 	sent := update.GetEnvelope().GetOccurredAt()
@@ -113,7 +123,7 @@ func readResult(result *feedv1.ResultReported) (marketKey, error) {
 	if version := result.GetEnvelope().GetEntityVersion(); version < 1 {
 		return marketKey{}, fmt.Errorf("%w: the result of the market %s has the version %d, versions start at 1", ErrInvalid, marketID, version)
 	}
-	return marketKey{eventID, marketID}, nil
+	return marketKey{ids.MatchID{UUID: eventID}, ids.MarketID{UUID: marketID}}, nil
 }
 
 // readState reads a selection's state out of its event of line.odds, and
@@ -140,9 +150,9 @@ func readState(update *linev1.LineUpdated) (State, time.Time, error) {
 		return State{}, time.Time{}, fmt.Errorf("%w: the selection %s has the status %s in line.odds", ErrInvalid, selectionID, update.GetMarketStatus())
 	}
 	return State{
-		Selection:   selectionID,
-		Event:       eventID,
-		Market:      marketID,
+		Selection:   ids.SelectionID{UUID: selectionID},
+		Event:       ids.MatchID{UUID: eventID},
+		Market:      ids.MarketID{UUID: marketID},
 		Odds:        update.GetOdds(),
 		Status:      status,
 		Version:     version,
@@ -153,22 +163,23 @@ func readState(update *linev1.LineUpdated) (State, time.Time, error) {
 // readDescription reads a description of the feed: the ids are UUIDs, the
 // version is 1 or more, the feed says when it sent it, and the state is one
 // of the three.
-func readDescription(update *feedv1.EventDescribed) (uuid.UUID, *description, error) {
-	eventID, err := parseID("event_id", update.GetEventId())
+func readDescription(update *feedv1.EventDescribed) (ids.MatchID, *description, error) {
+	parsed, err := parseID("event_id", update.GetEventId())
 	if err != nil {
-		return uuid.Nil, nil, err
+		return ids.MatchID{}, nil, err
 	}
+	eventID := ids.MatchID{UUID: parsed}
 	version := update.GetEnvelope().GetEntityVersion()
 	if version < 1 {
-		return uuid.Nil, nil, fmt.Errorf("%w: the description of the match %s has the version %d, versions start at 1", ErrInvalid, eventID, version)
+		return ids.MatchID{}, nil, fmt.Errorf("%w: the description of the match %s has the version %d, versions start at 1", ErrInvalid, eventID, version)
 	}
 	written := update.GetEnvelope().GetOccurredAt()
 	if written == nil {
-		return uuid.Nil, nil, fmt.Errorf("%w: the description of the match %s does not say when the feed sent it", ErrInvalid, eventID)
+		return ids.MatchID{}, nil, fmt.Errorf("%w: the description of the match %s does not say when the feed sent it", ErrInvalid, eventID)
 	}
 	state, known := matchStateOf(update.GetState())
 	if !known {
-		return uuid.Nil, nil, fmt.Errorf("%w: the match %s is described in the state %s", ErrInvalid, eventID, update.GetState())
+		return ids.MatchID{}, nil, fmt.Errorf("%w: the match %s is described in the state %s", ErrInvalid, eventID, update.GetState())
 	}
 	d := &description{
 		version: version,
@@ -185,12 +196,12 @@ func readDescription(update *feedv1.EventDescribed) (uuid.UUID, *description, er
 			HomeScore: update.GetHomeScore(),
 			AwayScore: update.GetAwayScore(),
 		},
-		markets:    make(map[uuid.UUID]Kind, len(update.GetMarkets())),
-		selections: map[uuid.UUID]selectionKind{},
+		markets:    make(map[ids.MarketID]Kind, len(update.GetMarkets())),
+		selections: map[ids.SelectionID]selectionKind{},
 	}
 	for _, market := range update.GetMarkets() {
 		if err := d.readMarket(market); err != nil {
-			return uuid.Nil, nil, err
+			return ids.MatchID{}, nil, err
 		}
 	}
 	return eventID, d, nil
@@ -198,17 +209,18 @@ func readDescription(update *feedv1.EventDescribed) (uuid.UUID, *description, er
 
 // readMarket keeps the kinds of a described market and of its selections.
 func (d *description) readMarket(market *feedv1.EventDescribed_Market) error {
-	marketID, err := parseID("market_id", market.GetMarketId())
+	parsed, err := parseID("market_id", market.GetMarketId())
 	if err != nil {
 		return err
 	}
+	marketID := ids.MarketID{UUID: parsed}
 	d.markets[marketID] = Kind{Name: market.GetKind(), Parameter: market.GetParameter()}
 	for _, s := range market.GetSelections() {
 		selectionID, err := parseID("selection_id", s.GetSelectionId())
 		if err != nil {
 			return err
 		}
-		d.selections[selectionID] = selectionKind{Kind: Kind{Name: s.GetKind(), Parameter: s.GetParameter()}, market: marketID}
+		d.selections[ids.SelectionID{UUID: selectionID}] = selectionKind{Kind: Kind{Name: s.GetKind(), Parameter: s.GetParameter()}, market: marketID}
 	}
 	return nil
 }

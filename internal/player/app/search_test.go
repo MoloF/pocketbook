@@ -15,6 +15,7 @@ import (
 	playerv1 "github.com/MoloF/pocketbook/gen/pocketbook/player/v1"
 	"github.com/MoloF/pocketbook/internal/player/grpcapi"
 	"github.com/MoloF/pocketbook/internal/player/profile"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/pii"
 )
 
@@ -27,14 +28,14 @@ func TestFindByEmail_blindIndex(t *testing.T) {
 	id := f.register("Player.One@Example.TEST")
 	f.opened.Store(0)
 
-	found, err := f.players.FindByEmail(f.ctx, f.brand, pii.String("  player.one@example.test\t"))
-	if err != nil || found != id {
+	found, err := f.players.FindByEmail(f.ctx, ids.BrandID{UUID: f.brand}, pii.String("  player.one@example.test\t"))
+	if err != nil || found.UUID != id {
 		t.Fatalf("FindByEmail = %s, %v, want %s", found, err, id)
 	}
 	if opened := f.opened.Load(); opened != 0 {
 		t.Fatalf("the search decrypted %d fields, want none", opened)
 	}
-	if _, err := f.players.FindByEmail(f.ctx, uuid.Must(uuid.NewV7()), pii.String("player.one@example.test")); !errors.Is(err, profile.ErrNotFound) {
+	if _, err := f.players.FindByEmail(f.ctx, ids.BrandID{UUID: uuid.Must(uuid.NewV7())}, pii.String("player.one@example.test")); !errors.Is(err, profile.ErrNotFound) {
 		t.Fatalf("FindByEmail in another brand = %v, want nothing", err)
 	}
 

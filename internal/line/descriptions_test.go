@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/protobuf/proto"
 
@@ -14,6 +13,7 @@ import (
 	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
 	"github.com/MoloF/pocketbook/internal/line/linetest"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/standtest"
 )
@@ -181,7 +181,7 @@ func TestServe_descriptionsAfterLine(t *testing.T) {
 
 // publishTombstone writes a tombstone of the description of the match, as
 // feed-simulator does once the match is over.
-func publishTombstone(ctx context.Context, t *testing.T, topic string, event uuid.UUID) {
+func publishTombstone(ctx context.Context, t *testing.T, topic string, event ids.MatchID) {
 	t.Helper()
 	producer, err := kafkax.NewProducer(kafkax.ProducerConfig{Brokers: theStand.KafkaBrokers(t)})
 	if err != nil {

@@ -10,13 +10,15 @@ package line
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
+
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // PassInterval is how often the line is looked over for silent matches and
@@ -68,16 +70,16 @@ type Line struct {
 	forgetAfter  time.Duration
 
 	mu         sync.Mutex
-	selections map[uuid.UUID]*selection
-	events     map[uuid.UUID]*event
+	selections map[ids.SelectionID]*selection
+	events     map[ids.MatchID]*event
 	// closing are the closed markets in the order they closed: the pass
 	// forgets them from the front.
 	closing []marketKey
 	// changed are the matches whose offer has changed since the catalog
 	// last took them: a selection came or went, a status or the
 	// description changed.
-	changed      map[uuid.UUID]bool
-	descriptions map[uuid.UUID]*description
+	changed      map[ids.MatchID]bool
+	descriptions map[ids.MatchID]*description
 }
 
 type selection struct {
@@ -95,18 +97,21 @@ type selection struct {
 type event struct {
 	// heardAt is when the line last had the match's odds from the feed.
 	heardAt time.Time
-	markets map[uuid.UUID]*market
+	markets map[ids.MarketID]*market
 	named   bool
 }
 
 type market struct {
-	selections map[uuid.UUID]bool
+	selections map[ids.SelectionID]bool
 	// closedAt is when the result came, or when the line was read back
 	// with the market closed; zero while the market is not closed.
 	closedAt time.Time
 }
 
-type marketKey struct{ event, market uuid.UUID }
+type marketKey struct {
+	event  ids.MatchID
+	market ids.MarketID
+}
 
 // New returns an empty line.
 func New(margin decimal.Decimal, suspendAfter, removeAfter, forgetAfter time.Duration) *Line {
@@ -115,10 +120,10 @@ func New(margin decimal.Decimal, suspendAfter, removeAfter, forgetAfter time.Dur
 		suspendAfter: suspendAfter,
 		removeAfter:  removeAfter,
 		forgetAfter:  forgetAfter,
-		selections:   map[uuid.UUID]*selection{},
-		events:       map[uuid.UUID]*event{},
-		changed:      map[uuid.UUID]bool{},
-		descriptions: map[uuid.UUID]*description{},
+		selections:   map[ids.SelectionID]*selection{},
+		events:       map[ids.MatchID]*event{},
+		changed:      map[ids.MatchID]bool{},
+		descriptions: map[ids.MatchID]*description{},
 	}
 }
 
@@ -140,7 +145,7 @@ func (l *Line) marketAt(key marketKey) *market {
 }
 
 // isClosed tells whether the market has its result. The caller holds mu.
-func (l *Line) isClosed(eventID, marketID uuid.UUID) bool {
+func (l *Line) isClosed(eventID ids.MatchID, marketID ids.MarketID) bool {
 	m := l.marketAt(marketKey{eventID, marketID})
 	return m != nil && !m.closedAt.IsZero()
 }
@@ -166,7 +171,7 @@ func (l *Line) put(next State, now time.Time) {
 		l.selections[next.Selection] = current
 		ev := l.events[next.Event]
 		if ev == nil {
-			ev = &event{heardAt: now, markets: map[uuid.UUID]*market{}}
+			ev = &event{heardAt: now, markets: map[ids.MarketID]*market{}}
 			l.events[next.Event] = ev
 		}
 		ev.marketOf(next.Market).selections[next.Selection] = true
@@ -180,7 +185,7 @@ func (l *Line) put(next State, now time.Time) {
 }
 
 // remove takes a selection out of the line. The caller holds mu.
-func (l *Line) remove(id uuid.UUID) {
+func (l *Line) remove(id ids.SelectionID) {
 	current := l.selections[id]
 	if current == nil {
 		return
@@ -212,22 +217,25 @@ func (l *Line) forget(key marketKey) {
 
 // marketOf returns the match's market, made empty when the match has none
 // yet.
-func (ev *event) marketOf(id uuid.UUID) *market {
+func (ev *event) marketOf(id ids.MarketID) *market {
 	m := ev.markets[id]
 	if m == nil {
-		m = &market{selections: map[uuid.UUID]bool{}}
+		m = &market{selections: map[ids.SelectionID]bool{}}
 		ev.markets[id] = m
 	}
 	return m
 }
 
-// sortedIDs returns a map's keys in one order, so that a change lists its
-// writes the same way every time.
-func sortedIDs[V any](m map[uuid.UUID]V) []uuid.UUID {
-	ids := make([]uuid.UUID, 0, len(m))
+// sortedIDs returns a map's keys, ids of pkg/ids, in one order, so that a
+// change lists its writes the same way every time.
+func sortedIDs[K interface {
+	comparable
+	fmt.Stringer
+}, V any](m map[K]V) []K {
+	keys := make([]K, 0, len(m))
 	for id := range m {
-		ids = append(ids, id)
+		keys = append(keys, id)
 	}
-	slices.SortFunc(ids, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
-	return ids
+	slices.SortFunc(keys, func(a, b K) int { return strings.Compare(a.String(), b.String()) })
+	return keys
 }

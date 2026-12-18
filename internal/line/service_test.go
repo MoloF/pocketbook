@@ -17,6 +17,7 @@ import (
 	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
 	"github.com/MoloF/pocketbook/internal/line/linetest"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/standtest"
 )
@@ -220,7 +221,7 @@ func TestServe_catalogInRedis(t *testing.T) {
 	cfg := testConfig(t, made)
 	admin := redisAs(t, "admin")
 
-	leftOver := uuid.Must(uuid.NewV7())
+	leftOver := ids.MatchID{UUID: uuid.Must(uuid.NewV7())}
 	putInCatalog(ctx, t, admin, leftOver)
 
 	service := startService(t, cfg)
@@ -247,7 +248,7 @@ func TestServe_catalogInRedis(t *testing.T) {
 	service.stop(t)
 
 	// Somebody else's match in the index while the service is away.
-	stranger := uuid.Must(uuid.NewV7())
+	stranger := ids.MatchID{UUID: uuid.Must(uuid.NewV7())}
 	putInCatalog(ctx, t, admin, append(indexOf(ctx, t, admin), stranger)...)
 	startService(t, cfg)
 	standtest.Eventually(t, waitTimeout, "the index written anew without the stranger", func() bool {
@@ -295,7 +296,7 @@ func TestServe_oddsToDeadLetter(t *testing.T) {
 
 // putInCatalog writes an index of the given matches and an entry of each, as
 // an earlier run or somebody else could have left them.
-func putInCatalog(ctx context.Context, t *testing.T, admin *redis.Client, matches ...uuid.UUID) {
+func putInCatalog(ctx context.Context, t *testing.T, admin *redis.Client, matches ...ids.MatchID) {
 	t.Helper()
 	index := &linev1.CatalogIndex{}
 	for _, id := range matches {
@@ -317,7 +318,7 @@ func putInCatalog(ctx context.Context, t *testing.T, admin *redis.Client, matche
 	}
 }
 
-func indexOf(ctx context.Context, t *testing.T, client *redis.Client) []uuid.UUID {
+func indexOf(ctx context.Context, t *testing.T, client *redis.Client) []ids.MatchID {
 	t.Helper()
 	value, err := client.Get(ctx, indexKey).Bytes()
 	if errors.Is(err, redis.Nil) {
@@ -330,11 +331,11 @@ func indexOf(ctx context.Context, t *testing.T, client *redis.Client) []uuid.UUI
 	if err := proto.Unmarshal(value, index); err != nil {
 		t.Fatal(err)
 	}
-	ids := make([]uuid.UUID, 0, len(index.GetEventIds()))
+	matches := make([]ids.MatchID, 0, len(index.GetEventIds()))
 	for _, id := range index.GetEventIds() {
-		ids = append(ids, uuid.MustParse(id))
+		matches = append(matches, ids.MatchID{UUID: uuid.MustParse(id)})
 	}
-	return ids
+	return matches
 }
 
 // entryOf reads the match's entry in the catalog; nil when it has none.
@@ -393,7 +394,7 @@ func entryHas(entry *linev1.CatalogEvent, m linetest.Match, statuses [2]linev1.M
 	return len(entry.GetMarkets()) == listed
 }
 
-func marketIndex(entry *linev1.CatalogEvent, market uuid.UUID) int {
+func marketIndex(entry *linev1.CatalogEvent, market ids.MarketID) int {
 	for i, m := range entry.GetMarkets() {
 		if m.GetMarketId() == market.String() {
 			return i

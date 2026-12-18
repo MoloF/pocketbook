@@ -3,11 +3,11 @@ package app
 import (
 	"context"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/MoloF/pocketbook/internal/player/profile"
 	"github.com/MoloF/pocketbook/internal/player/store"
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // eraseAttempts is how many times Erase looks at the player's row: a
@@ -26,7 +26,7 @@ const eraseAttempts = 3
 // registered gets a tombstone of version 1 and its event, so that a later
 // Register is refused. A player of another brand is profile.ErrNotFound, and
 // one that keeps being registered under the erasure profile.ErrRegistering.
-func (p *Players) Erase(ctx context.Context, brandID, playerID uuid.UUID) (*profile.Login, error) {
+func (p *Players) Erase(ctx context.Context, brandID ids.BrandID, playerID ids.PlayerID) (*profile.Login, error) {
 	var login *profile.Login
 	err := p.turns.Run(ctx, func() error {
 		if err := p.eraseRetrying(ctx, brandID, playerID); err != nil {
@@ -43,7 +43,7 @@ func (p *Players) Erase(ctx context.Context, brandID, playerID uuid.UUID) (*prof
 
 // eraseRetrying runs the erasure's transaction until it is not told to try
 // again, eraseAttempts times at most.
-func (p *Players) eraseRetrying(ctx context.Context, brandID, playerID uuid.UUID) error {
+func (p *Players) eraseRetrying(ctx context.Context, brandID ids.BrandID, playerID ids.PlayerID) error {
 	for range eraseAttempts {
 		again := false
 		err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
@@ -61,7 +61,7 @@ func (p *Players) eraseRetrying(ctx context.Context, brandID, playerID uuid.UUID
 // erase erases the player in tx: a live one of the brand, or none into a
 // tombstone. again tells that a registration committed after the erasure's
 // first statement began, and the next attempt sees it.
-func (p *Players) erase(ctx context.Context, tx pgx.Tx, brandID, playerID uuid.UUID) (again bool, err error) {
+func (p *Players) erase(ctx context.Context, tx pgx.Tx, brandID ids.BrandID, playerID ids.PlayerID) (again bool, err error) {
 	erased, err := p.eraseLive(ctx, tx, brandID, playerID)
 	if err != nil || erased {
 		return false, err
@@ -80,7 +80,7 @@ func (p *Players) erase(ctx context.Context, tx pgx.Tx, brandID, playerID uuid.U
 
 // bury writes the tombstone of a player that never registered, with its
 // event. again tells that the player_id got a row since the erasure looked.
-func (p *Players) bury(ctx context.Context, tx pgx.Tx, brandID, playerID uuid.UUID) (again bool, err error) {
+func (p *Players) bury(ctx context.Context, tx pgx.Tx, brandID ids.BrandID, playerID ids.PlayerID) (again bool, err error) {
 	inserted, err := store.InsertTombstone(ctx, tx, brandID, playerID)
 	if err != nil {
 		return false, err
@@ -94,7 +94,7 @@ func (p *Players) bury(ctx context.Context, tx pgx.Tx, brandID, playerID uuid.UU
 // eraseLive erases a live player of the brand in tx: its ciphertexts, its
 // key and its index go, and PlayerUpdated deleted with the next version goes
 // to the outbox. erased is false when the brand has no such live player.
-func (p *Players) eraseLive(ctx context.Context, tx pgx.Tx, brandID, playerID uuid.UUID) (erased bool, err error) {
+func (p *Players) eraseLive(ctx context.Context, tx pgx.Tx, brandID ids.BrandID, playerID ids.PlayerID) (erased bool, err error) {
 	state, erased, err := store.Erase(ctx, tx, brandID, playerID)
 	if err != nil || !erased {
 		return false, err

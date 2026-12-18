@@ -4,18 +4,18 @@ import (
 	"context"
 	"crypto/subtle"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/MoloF/pocketbook/internal/player/profile"
 	"github.com/MoloF/pocketbook/internal/player/store"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/pii"
 )
 
 // Registration is a sign-up as the transport read it.
 type Registration struct {
-	BrandID  uuid.UUID
-	PlayerID uuid.UUID
+	BrandID  ids.BrandID
+	PlayerID ids.PlayerID
 	FullName pii.String
 	// Email is trimmed of the spaces around it; its case is kept.
 	Email    pii.String
@@ -35,7 +35,7 @@ type Registered struct {
 // repeat is the unfinished registration a call repeats, read in its
 // transaction: the player sealed, and its login.
 type repeat struct {
-	playerID uuid.UUID
+	playerID ids.PlayerID
 	sealed   store.Sealed
 	login    *profile.Login
 }
@@ -113,7 +113,7 @@ func (p *Players) register(ctx context.Context, tx pgx.Tx, r Registration, seale
 // readRepeat reads the unfinished registration a call repeats, its login
 // and its player, with the player's journal row: the answer opens its
 // fields.
-func (p *Players) readRepeat(ctx context.Context, tx pgx.Tx, brandID, playerID uuid.UUID) (*repeat, error) {
+func (p *Players) readRepeat(ctx context.Context, tx pgx.Tx, brandID ids.BrandID, playerID ids.PlayerID) (*repeat, error) {
 	login, err := store.FindLogin(ctx, tx, brandID, playerID)
 	if err != nil {
 		return nil, err
@@ -127,7 +127,7 @@ func (p *Players) readRepeat(ctx context.Context, tx pgx.Tx, brandID, playerID u
 
 // eraseHeld erases the expired registration that holds the email, which tx
 // has locked.
-func (p *Players) eraseHeld(ctx context.Context, tx pgx.Tx, brandID, playerID uuid.UUID) error {
+func (p *Players) eraseHeld(ctx context.Context, tx pgx.Tx, brandID ids.BrandID, playerID ids.PlayerID) error {
 	erased, err := p.eraseLive(ctx, tx, brandID, playerID)
 	if err == nil && !erased {
 		return profile.ErrNotFound
@@ -138,7 +138,7 @@ func (p *Players) eraseHeld(ctx context.Context, tx pgx.Tx, brandID, playerID uu
 // insert writes the new player, its wrapped key, its email's blind index and
 // PlayerUpdated. The unique index of the brand's emails refuses an email a
 // registration committed since the lock found it free.
-func (p *Players) insert(ctx context.Context, tx pgx.Tx, brandID uuid.UUID, sealed sealedRegistration) error {
+func (p *Players) insert(ctx context.Context, tx pgx.Tx, brandID ids.BrandID, sealed sealedRegistration) error {
 	playerID := sealed.player.PlayerID
 	inserted, err := store.InsertPlayer(ctx, tx, sealed.player)
 	if err != nil {
@@ -158,7 +158,7 @@ func (p *Players) insert(ctx context.Context, tx pgx.Tx, brandID uuid.UUID, seal
 
 // refuseExisting refuses a registration whose player_id has a row: erased,
 // or registered.
-func refuseExisting(ctx context.Context, tx pgx.Tx, playerID uuid.UUID) error {
+func refuseExisting(ctx context.Context, tx pgx.Tx, playerID ids.PlayerID) error {
 	existing, found, err := store.FindExisting(ctx, tx, playerID)
 	switch {
 	case err != nil:

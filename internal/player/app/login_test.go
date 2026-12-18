@@ -14,6 +14,7 @@ import (
 	"github.com/MoloF/pocketbook/internal/player/profile"
 	"github.com/MoloF/pocketbook/internal/player/store"
 	"github.com/MoloF/pocketbook/internal/player/store/playerdb"
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // testRealm is the issuer of the tests' links.
@@ -110,14 +111,14 @@ func TestRecordLogin_brandOfPlayer(t *testing.T) {
 	if _, err := playerdb.New().GetLogin(f.ctx, f.pool, playerdb.GetLoginParams{PlayerID: player, BrandID: other}); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("GetLogin with another brand: %v, want no row", err)
 	}
-	if found, err := store.FindLogin(f.ctx, f.pool, other, player); err != nil || found != nil {
+	if found, err := store.FindLogin(f.ctx, f.pool, ids.BrandID{UUID: other}, ids.PlayerID{UUID: player}); err != nil || found != nil {
 		t.Fatalf("the link of the player in another brand: %v, %v; want none", found, err)
 	}
 	erased, err := f.api.Erase(f.ctx, &playerv1.EraseRequest{BrandId: other.String(), PlayerId: player.String()})
 	if status.Code(err) != codes.NotFound || erased.GetLogin() != nil {
 		t.Fatalf("Erase with another brand: %v, %v; want NOT_FOUND and no link", erased.GetLogin(), err)
 	}
-	found, err := store.FindLogin(f.ctx, f.pool, f.brand, player)
+	found, err := store.FindLogin(f.ctx, f.pool, ids.BrandID{UUID: f.brand}, ids.PlayerID{UUID: player})
 	if err != nil || found == nil || *found != (profile.Login{Issuer: login.GetIssuer(), UserID: login.GetUserId()}) {
 		t.Fatalf("the link of the player in its brand: %v, %v; want %v, not replaced by the call of another brand", found, err, login)
 	}

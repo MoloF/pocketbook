@@ -15,6 +15,7 @@ import (
 	settlementv1 "github.com/MoloF/pocketbook/gen/pocketbook/settlement/v1"
 	"github.com/MoloF/pocketbook/internal/settlement/settle"
 	"github.com/MoloF/pocketbook/internal/settlement/store"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 	"github.com/MoloF/pocketbook/pkg/outbox"
 )
@@ -104,7 +105,7 @@ func (s *Settler) count(n int) {
 
 // leaveOut counts a bet left out with settle.ErrPayoutTooLarge and writes
 // its line: the bet and the version, no amount.
-func (s *Settler) leaveOut(ctx context.Context, betID uuid.UUID, version int64) {
+func (s *Settler) leaveOut(ctx context.Context, betID ids.BetID, version int64) {
 	s.leftOut.WithLabelValues(leftOutOverflow).Inc()
 	s.logger.WarnContext(ctx, "a bet is left unsettled: its payout has more than 18 digits before the point",
 		"bet_id", betID.String(), "result_version", version)

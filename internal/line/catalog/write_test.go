@@ -17,6 +17,7 @@ import (
 
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
 	"github.com/MoloF/pocketbook/internal/line/line"
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // emptyLine is a line with nothing in it.
@@ -58,8 +59,8 @@ func TestWrite_insidePool(t *testing.T) {
 	}
 	defer func() { _ = held.Close() }()
 
-	id := uuid.Must(uuid.NewV7())
-	err := c.write(ctx, map[uuid.UUID]*linev1.CatalogEvent{id: {EventId: id.String()}}, &linev1.CatalogIndex{EventIds: []string{id.String()}}, names{}, false)
+	id := ids.MatchID{UUID: uuid.Must(uuid.NewV7())}
+	err := c.write(ctx, map[ids.MatchID]*linev1.CatalogEvent{id: {EventId: id.String()}}, &linev1.CatalogIndex{EventIds: []string{id.String()}}, names{}, false)
 	if err == nil {
 		t.Error("the catalog was written while the one connection of the pool was held: its pipeline took a connection outside the pool")
 	}
@@ -123,15 +124,15 @@ func TestWrite_namesFitStandRedis(t *testing.T) {
 // as the longest of feed-simulator's data file and kinds as long as its
 // longest.
 func sampleNames(matches, selections int) names {
-	toName := names{events: map[uuid.UUID]*linev1.CatalogEventName{}, selections: map[uuid.UUID]*linev1.CatalogSelectionName{}}
+	toName := names{events: map[ids.MatchID]*linev1.CatalogEventName{}, selections: map[ids.SelectionID]*linev1.CatalogSelectionName{}}
 	for range matches {
-		event := uuid.Must(uuid.NewV7())
+		event := ids.MatchID{UUID: uuid.Must(uuid.NewV7())}
 		toName.events[event] = &linev1.CatalogEventName{
 			Sport: "ice_hockey", League: "Ostrand Premier Division", HomeTeam: "Glimmerfjord Ptarmigans", AwayTeam: "Dravik Snow Leopards",
 			StartsAt: timestamppb.Now(),
 		}
 		for range selections {
-			toName.selections[uuid.Must(uuid.NewV7())] = &linev1.CatalogSelectionName{
+			toName.selections[ids.SelectionID{UUID: uuid.Must(uuid.NewV7())}] = &linev1.CatalogSelectionName{
 				EventId: event.String(), MarketKind: "match_result", MarketParameter: "-1.5", SelectionKind: "under", SelectionParameter: "+1.5",
 			}
 		}

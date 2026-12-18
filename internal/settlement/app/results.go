@@ -9,7 +9,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
@@ -17,6 +16,7 @@ import (
 	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
 	"github.com/MoloF/pocketbook/internal/settlement/settle"
 	"github.com/MoloF/pocketbook/internal/settlement/store"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/inbox"
 	"github.com/MoloF/pocketbook/pkg/obs"
 )
@@ -97,7 +97,7 @@ func (r *Results) keep(ctx context.Context, tx pgx.Tx, res settle.Result) (run b
 	// The inbox row is only a record here: a repeat of the event finds its
 	// version kept and carries on with its job, as a copy from the feed
 	// would.
-	if _, err := r.inbox.Record(ctx, tx, res.EventID); err != nil {
+	if _, err := r.inbox.Record(ctx, tx, res.EventID.UUID); err != nil {
 		return false, err
 	}
 	latest, err := store.LatestVersion(ctx, tx, res.MarketID)
@@ -124,11 +124,7 @@ func (r *Results) keep(ctx context.Context, tx pgx.Tx, res settle.Result) (run b
 // checkRepeat checks a version that comes again against the outcomes the
 // rows of its selections carry.
 func checkRepeat(ctx context.Context, tx pgx.Tx, res settle.Result) error {
-	ids := make([]uuid.UUID, 0, len(res.Selections))
-	for id := range res.Selections {
-		ids = append(ids, id)
-	}
-	kept, err := store.SelectionResults(ctx, tx, ids)
+	kept, err := store.SelectionResults(ctx, tx, slices.Collect(maps.Keys(res.Selections)))
 	if err != nil {
 		return fmt.Errorf("read the results of the selections of the market %s: %w", res.MarketID, err)
 	}
@@ -143,7 +139,7 @@ func writeVersion(ctx context.Context, tx pgx.Tx, res settle.Result) error {
 	}
 	// The rows are locked in the order of their ids, the same in every
 	// transaction that writes several of them.
-	byID := func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) }
+	byID := func(a, b ids.SelectionID) int { return bytes.Compare(a.UUID[:], b.UUID[:]) }
 	for _, selection := range slices.SortedFunc(maps.Keys(res.Selections), byID) {
 		if err := store.WriteSelection(ctx, tx, res.MarketID, res.Version, selection, res.Selections[selection]); err != nil {
 			return fmt.Errorf("write the result on the selection %s: %w", selection, err)
@@ -154,7 +150,7 @@ func writeVersion(ctx context.Context, tx pgx.Tx, res settle.Result) error {
 
 // runJob settles the market's bets by the version, a page at a time, until
 // a page comes back short.
-func (r *Results) runJob(ctx context.Context, marketID uuid.UUID, version int64) error {
+func (r *Results) runJob(ctx context.Context, marketID ids.MarketID, version int64) error {
 	for {
 		done, err := r.page(ctx, marketID, version)
 		if err != nil || done {
@@ -173,13 +169,13 @@ type pageTally struct {
 	// done is true when the job has no bet left.
 	done    bool
 	settled int
-	leftOut []uuid.UUID
+	leftOut []ids.BetID
 }
 
 // page settles one page of bets and moves the job's cursor past it, in one
 // transaction: a page is settled whole or not at all, and a job cut off goes
 // on after the last page that committed.
-func (r *Results) page(ctx context.Context, marketID uuid.UUID, version int64) (done bool, err error) {
+func (r *Results) page(ctx context.Context, marketID ids.MarketID, version int64) (done bool, err error) {
 	timeout := r.pageTimeout
 	if timeout == 0 {
 		timeout = pageTimeout
@@ -209,7 +205,7 @@ func (r *Results) page(ctx context.Context, marketID uuid.UUID, version int64) (
 
 // settlePage reads the job in tx, settles the next page of its bets and
 // moves the job on.
-func (r *Results) settlePage(ctx context.Context, tx pgx.Tx, marketID uuid.UUID, version int64) (pageTally, error) {
+func (r *Results) settlePage(ctx context.Context, tx pgx.Tx, marketID ids.MarketID, version int64) (pageTally, error) {
 	job, err := store.GetJob(ctx, tx, marketID, version)
 	if err != nil {
 		return pageTally{}, fmt.Errorf("read the job of version %d of the market %s: %w", version, marketID, err)
@@ -259,7 +255,7 @@ func (r *Results) settleBets(ctx context.Context, tx pgx.Tx, bets []store.PageBe
 
 // moveJob moves the job's cursor past the page's last bet, and sets the
 // job's done_at once a page comes back short.
-func moveJob(ctx context.Context, tx pgx.Tx, marketID uuid.UUID, version int64, bets []store.PageBet, done bool) error {
+func moveJob(ctx context.Context, tx pgx.Tx, marketID ids.MarketID, version int64, bets []store.PageBet, done bool) error {
 	if len(bets) > 0 {
 		last := bets[len(bets)-1]
 		if err := store.AdvanceJob(ctx, tx, marketID, version, store.Cursor{SelectionID: last.SelectionID, BetID: last.Bet.ID}); err != nil {

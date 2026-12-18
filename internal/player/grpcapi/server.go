@@ -18,6 +18,7 @@ import (
 	"github.com/MoloF/pocketbook/internal/player/app"
 	"github.com/MoloF/pocketbook/internal/player/profile"
 	"github.com/MoloF/pocketbook/pkg/grpcx"
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // Server is PlayerService over the scenarios of app.
@@ -89,20 +90,22 @@ func notFound() error {
 
 // readIDs reads a request's brand and player: both are UUIDs, from the
 // token BFF checked.
-func readIDs(brand, player string) (brandID, playerID uuid.UUID, err error) {
-	if brandID, err = readBrand(brand); err != nil {
-		return uuid.Nil, uuid.Nil, err
+func readIDs(brand, player string) (ids.BrandID, ids.PlayerID, error) {
+	brandID, err := readBrand(brand)
+	if err != nil {
+		return ids.BrandID{}, ids.PlayerID{}, err
 	}
-	if playerID, err = uuid.Parse(player); err != nil || playerID == uuid.Nil {
-		return uuid.Nil, uuid.Nil, status.Error(codes.InvalidArgument, "player_id: not a UUID")
+	playerID, err := uuid.Parse(player)
+	if err != nil || playerID == uuid.Nil {
+		return ids.BrandID{}, ids.PlayerID{}, status.Error(codes.InvalidArgument, "player_id: not a UUID")
 	}
-	return brandID, playerID, nil
+	return brandID, ids.PlayerID{UUID: playerID}, nil
 }
 
-func readBrand(brand string) (uuid.UUID, error) {
+func readBrand(brand string) (ids.BrandID, error) {
 	brandID, err := uuid.Parse(brand)
 	if err != nil || brandID == uuid.Nil {
-		return uuid.Nil, status.Error(codes.InvalidArgument, "brand_id: not a UUID")
+		return ids.BrandID{}, status.Error(codes.InvalidArgument, "brand_id: not a UUID")
 	}
-	return brandID, nil
+	return ids.BrandID{UUID: brandID}, nil
 }

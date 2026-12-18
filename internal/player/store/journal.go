@@ -11,7 +11,7 @@ import (
 // its role's.
 func RecordAccess(ctx context.Context, db DB, access profile.Access) error {
 	return queries.InsertAudit(ctx, db, playerdb.InsertAuditParams{
-		PlayerID:  access.PlayerID,
+		PlayerID:  access.PlayerID.UUID,
 		ActorID:   access.ActorID,
 		ActorRole: access.Role,
 		Purpose:   access.Purpose,

@@ -3,11 +3,11 @@ package app
 import (
 	"context"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/MoloF/pocketbook/internal/player/profile"
 	"github.com/MoloF/pocketbook/internal/player/store"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/pii"
 )
 
@@ -15,7 +15,7 @@ import (
 // row in the same transaction: a read whose row is not written gets no
 // answer. The fields are opened after the commit, with the connection given
 // back. A player that is not there, or erased, is profile.ErrNotFound.
-func (p *Players) GetProfile(ctx context.Context, brandID, playerID uuid.UUID) (profile.Player, error) {
+func (p *Players) GetProfile(ctx context.Context, brandID ids.BrandID, playerID ids.PlayerID) (profile.Player, error) {
 	var sealed store.Sealed
 	err := p.inTx(ctx, func(tx pgx.Tx) error {
 		var err error
@@ -34,7 +34,7 @@ func (p *Players) GetProfile(ctx context.Context, brandID, playerID uuid.UUID) (
 
 // readOwn reads a live player of the brand, sealed, and writes the journal
 // row of the player reading its own profile, in tx.
-func (p *Players) readOwn(ctx context.Context, tx pgx.Tx, brandID, playerID uuid.UUID) (store.Sealed, error) {
+func (p *Players) readOwn(ctx context.Context, tx pgx.Tx, brandID ids.BrandID, playerID ids.PlayerID) (store.Sealed, error) {
 	sealed, err := store.ReadSealed(ctx, tx, brandID, playerID)
 	if err != nil {
 		return store.Sealed{}, err
@@ -51,7 +51,7 @@ func (p *Players) readOwn(ctx context.Context, tx pgx.Tx, brandID, playerID uuid
 // or empty for none, and returns the limit in force as the table writes it.
 // A limit that is the one in force changes nothing: no version and no
 // event. Another one is written with the next version and its PlayerUpdated.
-func (p *Players) SetLimits(ctx context.Context, brandID, playerID uuid.UUID, limit string) (inForce string, err error) {
+func (p *Players) SetLimits(ctx context.Context, brandID ids.BrandID, playerID ids.PlayerID, limit string) (inForce string, err error) {
 	err = p.inTx(ctx, func(tx pgx.Tx) error {
 		state, changed, err := store.SetLimit(ctx, tx, brandID, playerID, limit)
 		if err != nil {
@@ -72,7 +72,7 @@ func (p *Players) SetLimits(ctx context.Context, brandID, playerID uuid.UUID, li
 // and kept, and the KYC status becomes submitted. Other services do not
 // know the status, so there is no event. A player that is not there, or
 // erased, is profile.ErrNotFound.
-func (p *Players) SubmitKYC(ctx context.Context, brandID, playerID uuid.UUID, document pii.String) error {
+func (p *Players) SubmitKYC(ctx context.Context, brandID ids.BrandID, playerID ids.PlayerID, document pii.String) error {
 	return p.turns.Run(ctx, func() error {
 		wrapped, err := store.ReadKey(ctx, p.pool, brandID, playerID)
 		if err != nil {

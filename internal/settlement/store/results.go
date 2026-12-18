@@ -7,21 +7,22 @@ import (
 
 	"github.com/MoloF/pocketbook/internal/settlement/settle"
 	"github.com/MoloF/pocketbook/internal/settlement/store/settlementdb"
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // LatestVersion returns the latest version of the market's result that is
 // kept, 0 when there is none.
-func LatestVersion(ctx context.Context, db DB, marketID uuid.UUID) (int64, error) {
-	return queries.LatestResultVersion(ctx, db, marketID)
+func LatestVersion(ctx context.Context, db DB, marketID ids.MarketID) (int64, error) {
+	return queries.LatestResultVersion(ctx, db, marketID.UUID)
 }
 
 // InsertResult keeps the version with its job; a version kept already
 // inserts nothing.
 func InsertResult(ctx context.Context, db DB, res settle.Result) error {
 	_, err := queries.InsertResult(ctx, db, settlementdb.InsertResultParams{
-		MarketID: res.MarketID,
+		MarketID: res.MarketID.UUID,
 		Version:  res.Version,
-		EventID:  res.MatchID,
+		EventID:  res.MatchID.UUID,
 	})
 	return err
 }
@@ -29,10 +30,10 @@ func InsertResult(ctx context.Context, db DB, res settle.Result) error {
 // WriteSelection writes the outcome a version of the market's result gives
 // the selection on its row, only over an older version or over a row a bet
 // made without one.
-func WriteSelection(ctx context.Context, db DB, marketID uuid.UUID, version int64, selectionID uuid.UUID, outcome settle.Outcome) error {
+func WriteSelection(ctx context.Context, db DB, marketID ids.MarketID, version int64, selectionID ids.SelectionID, outcome settle.Outcome) error {
 	return queries.ApplySelectionResult(ctx, db, settlementdb.ApplySelectionResultParams{
-		SelectionID:   selectionID,
-		MarketID:      marketID,
+		SelectionID:   selectionID.UUID,
+		MarketID:      marketID.UUID,
 		ResultVersion: version,
 		Outcome:       string(outcome),
 	})
@@ -40,14 +41,18 @@ func WriteSelection(ctx context.Context, db DB, marketID uuid.UUID, version int6
 
 // SelectionResults returns the results the selections' rows carry now; a
 // selection without one is missing from the answer.
-func SelectionResults(ctx context.Context, db DB, selectionIDs []uuid.UUID) ([]settle.SelectionResult, error) {
-	rows, err := queries.ListSelectionResults(ctx, db, selectionIDs)
+func SelectionResults(ctx context.Context, db DB, selectionIDs []ids.SelectionID) ([]settle.SelectionResult, error) {
+	params := make([]uuid.UUID, len(selectionIDs))
+	for i, id := range selectionIDs {
+		params[i] = id.UUID
+	}
+	rows, err := queries.ListSelectionResults(ctx, db, params)
 	if err != nil {
 		return nil, err
 	}
 	kept := make([]settle.SelectionResult, len(rows))
 	for i, row := range rows {
-		kept[i] = settle.SelectionResult{SelectionID: row.SelectionID, Version: row.ResultVersion, Outcome: settle.Outcome(row.Outcome)}
+		kept[i] = settle.SelectionResult{SelectionID: ids.SelectionID{UUID: row.SelectionID}, Version: row.ResultVersion, Outcome: settle.Outcome(row.Outcome)}
 	}
 	return kept, nil
 }
@@ -55,8 +60,8 @@ func SelectionResults(ctx context.Context, db DB, selectionIDs []uuid.UUID) ([]s
 // Cursor is the last bet a job has settled, in the order (selection, bet).
 // The zero Cursor lies before every bet: no id is the zero UUID.
 type Cursor struct {
-	SelectionID uuid.UUID
-	BetID       uuid.UUID
+	SelectionID ids.SelectionID
+	BetID       ids.BetID
 }
 
 // Job is how far the job of a version has got.
@@ -66,13 +71,13 @@ type Job struct {
 }
 
 // GetJob reads the job of the market's version.
-func GetJob(ctx context.Context, db DB, marketID uuid.UUID, version int64) (Job, error) {
-	row, err := queries.GetJob(ctx, db, settlementdb.GetJobParams{MarketID: marketID, Version: version})
+func GetJob(ctx context.Context, db DB, marketID ids.MarketID, version int64) (Job, error) {
+	row, err := queries.GetJob(ctx, db, settlementdb.GetJobParams{MarketID: marketID.UUID, Version: version})
 	if err != nil {
 		return Job{}, err
 	}
 	return Job{
-		After: Cursor{SelectionID: row.AfterSelectionID.UUID, BetID: row.AfterBetID.UUID},
+		After: Cursor{SelectionID: ids.SelectionID{UUID: row.AfterSelectionID.UUID}, BetID: ids.BetID{UUID: row.AfterBetID.UUID}},
 		Done:  row.DoneAt != nil,
 	}, nil
 }
@@ -81,19 +86,19 @@ func GetJob(ctx context.Context, db DB, marketID uuid.UUID, version int64) (Job,
 // selection's row carries.
 type PageBet struct {
 	Bet         settle.Bet
-	SelectionID uuid.UUID
+	SelectionID ids.SelectionID
 	Outcome     settle.Outcome
 }
 
 // BetsToSettle returns up to size bets of the selections whose rows carry
 // the market's version, after the cursor in the order (selection, bet),
 // voided bets left out.
-func BetsToSettle(ctx context.Context, db DB, marketID uuid.UUID, version int64, after Cursor, size int) ([]PageBet, error) {
+func BetsToSettle(ctx context.Context, db DB, marketID ids.MarketID, version int64, after Cursor, size int) ([]PageBet, error) {
 	rows, err := queries.ListBetsToSettle(ctx, db, settlementdb.ListBetsToSettleParams{
-		MarketID:         marketID,
+		MarketID:         marketID.UUID,
 		Version:          version,
-		AfterSelectionID: after.SelectionID,
-		AfterBetID:       after.BetID,
+		AfterSelectionID: after.SelectionID.UUID,
+		AfterBetID:       after.BetID.UUID,
 		PageSize:         int32(size),
 	})
 	if err != nil {
@@ -102,8 +107,14 @@ func BetsToSettle(ctx context.Context, db DB, marketID uuid.UUID, version int64,
 	bets := make([]PageBet, len(rows))
 	for i, row := range rows {
 		bets[i] = PageBet{
-			Bet:         settle.Bet{ID: row.BetID, BrandID: row.BrandID, PlayerID: row.PlayerID, Stake: row.Stake, Odds: row.Odds},
-			SelectionID: row.SelectionID,
+			Bet: settle.Bet{
+				ID:       ids.BetID{UUID: row.BetID},
+				BrandID:  ids.BrandID{UUID: row.BrandID},
+				PlayerID: ids.PlayerID{UUID: row.PlayerID},
+				Stake:    row.Stake,
+				Odds:     row.Odds,
+			},
+			SelectionID: ids.SelectionID{UUID: row.SelectionID},
 			Outcome:     settle.Outcome(row.Outcome),
 		}
 	}
@@ -111,16 +122,16 @@ func BetsToSettle(ctx context.Context, db DB, marketID uuid.UUID, version int64,
 }
 
 // AdvanceJob moves the job's cursor to the last bet it has settled.
-func AdvanceJob(ctx context.Context, db DB, marketID uuid.UUID, version int64, to Cursor) error {
+func AdvanceJob(ctx context.Context, db DB, marketID ids.MarketID, version int64, to Cursor) error {
 	return queries.AdvanceJob(ctx, db, settlementdb.AdvanceJobParams{
-		MarketID:         marketID,
+		MarketID:         marketID.UUID,
 		Version:          version,
-		AfterSelectionID: uuid.NullUUID{UUID: to.SelectionID, Valid: true},
-		AfterBetID:       uuid.NullUUID{UUID: to.BetID, Valid: true},
+		AfterSelectionID: uuid.NullUUID{UUID: to.SelectionID.UUID, Valid: true},
+		AfterBetID:       uuid.NullUUID{UUID: to.BetID.UUID, Valid: true},
 	})
 }
 
 // FinishJob sets the job's done_at.
-func FinishJob(ctx context.Context, db DB, marketID uuid.UUID, version int64) error {
-	return queries.FinishJob(ctx, db, settlementdb.FinishJobParams{MarketID: marketID, Version: version})
+func FinishJob(ctx context.Context, db DB, marketID ids.MarketID, version int64) error {
+	return queries.FinishJob(ctx, db, settlementdb.FinishJobParams{MarketID: marketID.UUID, Version: version})
 }
