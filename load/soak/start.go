@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MoloF/pocketbook/load/soak/chain"
+	"github.com/MoloF/pocketbook/load/soak/harness"
 	"github.com/MoloF/pocketbook/load/soak/load"
 	"github.com/MoloF/pocketbook/load/soak/measure"
 )
@@ -125,6 +126,48 @@ func (r *runner) startSite(ctx context.Context) error {
 	return nil
 }
 
+// warmUpSite has k6 ask the site's pages at the page rate for the profile's
+// warm-up, before the load starts. Those pages are not the load's: their
+// summary is read only for the pages that failed, and one failed page, like
+// a k6 that failed, leaves no run to judge.
+func (r *runner) warmUpSite(ctx context.Context) error {
+	warmup := time.Duration(r.p.SiteWarmup)
+	if warmup <= 0 {
+		return nil
+	}
+	k6, err := chain.StartChild(r.files.warmupLog, chain.StopGrace, r.cfg.OwnGroups, load.K6Env(os.Environ()), r.cfg.K6Path,
+		load.SiteK6Args(r.cfg, r.p, r.cfg.ProxyURL, r.files.warmupPages, warmup)...)
+	if err != nil {
+		return err
+	}
+	r.later(k6.Halt)
+	r.logger.Printf("k6 warms the site up at %d pages/s for %s, its log is %s", r.p.SiteRate, warmup, r.files.warmupLog)
+	limit := time.NewTimer(warmup + r.slack)
+	defer limit.Stop()
+	select {
+	case <-k6.Exited():
+	case <-r.site.Child.Exited():
+		return fmt.Errorf("the site exited during its warm-up: %s; its log is %s", r.site.Child.Ending(), r.site.Log)
+	case <-limit.C:
+		return fmt.Errorf("k6 was still warming the site up %s after the warm-up should have ended; its log is %s", r.slack, r.files.warmupLog)
+	case <-ctx.Done():
+		return fmt.Errorf("%w while k6 warmed the site up", harness.ErrInterrupted)
+	}
+	if k6.ExitCode() != 0 {
+		return fmt.Errorf("k6 failed to warm the site up: %s; its log is %s", k6.Ending(), r.files.warmupLog)
+	}
+	pages, err := measure.ReadSitePages(r.files.warmupPages)
+	if err != nil {
+		return fmt.Errorf("warm up the site: %w; k6's log is %s", err, r.files.warmupLog)
+	}
+	if pages.ServerErrs > 0 {
+		return fmt.Errorf("the site answered %s of the %s pages of its warm-up with a 5xx or no answer; its log is %s, k6's %s",
+			measure.Format(pages.ServerErrs), measure.Format(pages.Pages), r.site.Log, r.files.warmupLog)
+	}
+	r.logger.Printf("the site is warmed up: %s pages, time to the first byte p99 %s ms", measure.Format(pages.Pages), measure.Format(pages.TTFBMs.P99))
+	return nil
+}
+
 // startLoad starts what loads the run: the bets, k6 on the catalog or
 // /healthz, k6 on the site's pages and the end-to-end tests.
 func (r *runner) startLoad(ctx context.Context) error {
@@ -183,7 +226,7 @@ func (r *runner) startSiteK6() error {
 		return nil
 	}
 	siteK6, err := chain.StartChild(r.files.siteK6Log, chain.StopGrace, r.cfg.OwnGroups, load.K6Env(os.Environ()), r.cfg.K6Path,
-		load.SiteK6Args(r.cfg, r.p, r.cfg.ProxyURL, r.files.sitePages)...)
+		load.SiteK6Args(r.cfg, r.p, r.cfg.ProxyURL, r.files.sitePages, r.length())...)
 	if err != nil {
 		return err
 	}

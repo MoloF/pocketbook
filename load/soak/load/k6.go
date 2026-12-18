@@ -51,15 +51,15 @@ func K6Args(cfg chain.Config, p profile.Profile, baseURL, summaryPath string) []
 	}
 }
 
-// SiteK6Args runs load/site.js at the page rate of the profile for its
-// duration, through web-proxy at proxyURL.
-func SiteK6Args(cfg chain.Config, p profile.Profile, proxyURL, summaryPath string) []string {
+// SiteK6Args runs load/site.js at the page rate of the profile for length,
+// the load's or the site's warm-up, through web-proxy at proxyURL.
+func SiteK6Args(cfg chain.Config, p profile.Profile, proxyURL, summaryPath string, length time.Duration) []string {
 	return []string{
 		"run", "--quiet", "--no-usage-report",
 		"--env", "PROXY_URL=" + proxyURL,
 		"--env", "HOSTS=" + strings.Join(chain.SiteBrandHosts, ","),
 		"--env", "RATE=" + strconv.Itoa(p.SiteRate),
-		"--env", "DURATION=" + time.Duration(p.Duration).String(),
+		"--env", "DURATION=" + length.String(),
 		"--env", "SUMMARY=" + summaryPath,
 		filepath.Join(filepath.Dir(cfg.ScriptPath), "site.js"),
 	}

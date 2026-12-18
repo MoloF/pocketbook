@@ -63,6 +63,8 @@ const (
 	k6SummaryEnv = "SOAK_TEST_K6_SUMMARY"
 	// k6ExitCodeEnv makes k6 exit with the code at once, without a summary.
 	k6ExitCodeEnv = "SOAK_TEST_K6_EXIT_CODE"
+	// k6HangEnv makes k6 run past its DURATION until it is stopped.
+	k6HangEnv = "SOAK_TEST_K6_HANG"
 
 	// k6SawTheConnectionString is the stand-in k6's exit code when it finds
 	// the service's connection string in its environment.
@@ -297,6 +299,9 @@ func standInK6(args []string) int {
 	load, err := time.ParseDuration(env["DURATION"])
 	if err != nil {
 		return 2
+	}
+	if os.Getenv(k6HangEnv) != "" {
+		load = standInLifetime
 	}
 
 	terminated := make(chan os.Signal, 1)

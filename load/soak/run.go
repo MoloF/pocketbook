@@ -46,14 +46,15 @@ func profileOf(cfg chain.Config) (profile.Profile, error) {
 	return p.WithoutSite(), nil
 }
 
-// run does one load run: it prepares the stand, starts the services and
-// the load, samples them while the load lasts, checks how the run ended,
-// then measures and judges it and writes the report. Whatever happens, it
-// stops what it started. A demo profile runs demo instead.
+// run does one load run: it prepares the stand, starts the services, warms
+// the site up, starts the load, samples them while the load lasts, checks
+// how the run ended, then measures and judges it and writes the report.
+// Whatever happens, it stops what it started. A demo profile runs demo
+// instead.
 //
 // passed tells whether the run held its budgets. An error means there was
-// no run to judge: the profile was refused, the stand is down or a service
-// did not start.
+// no run to judge: the profile was refused, the stand is down, a service
+// did not start or the site failed its warm-up.
 func run(ctx context.Context, cfg chain.Config, logger *log.Logger) (passed bool, err error) {
 	p, err := profileOf(cfg)
 	if err != nil {
@@ -72,6 +73,9 @@ func run(ctx context.Context, cfg chain.Config, logger *log.Logger) (passed bool
 		return false, err
 	}
 	if err := r.start(ctx); err != nil {
+		return false, err
+	}
+	if err := r.warmUpSite(ctx); err != nil {
 		return false, err
 	}
 	if err := r.startLoad(ctx); err != nil {

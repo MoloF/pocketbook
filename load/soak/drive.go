@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	// k6Slack is the time k6 may take on top of the load: to start, to let
-	// the last requests end and to write its summary.
+	// k6Slack is the time k6 may take on top of its run, the load's or the
+	// site's warm-up: to start, to let the last requests end and to write its
+	// summary.
 	k6Slack = time.Minute
 	// progressEvery: one sample in this many is printed.
 	progressEvery = 6
@@ -59,7 +60,7 @@ func (r *runner) drive(ctx context.Context) {
 func (r *runner) watch(ctx context.Context) (seen watched) {
 	ticker := time.NewTicker(r.cfg.SampleEvery)
 	defer ticker.Stop()
-	limit := time.NewTimer(r.length() + k6Slack)
+	limit := time.NewTimer(r.length() + r.slack)
 	defer limit.Stop()
 
 	r.take(ctx, &seen)
@@ -73,7 +74,7 @@ func (r *runner) watch(ctx context.Context) (seen watched) {
 			// A crash: noteExits finds the service gone and says so.
 			return seen
 		case <-limit.C:
-			seen.abandoned = fmt.Sprintf("k6 was still running %s after the load should have ended", k6Slack)
+			seen.abandoned = fmt.Sprintf("k6 was still running %s after the load should have ended", r.slack)
 			return seen
 		case <-ctx.Done():
 			seen.abandoned = harness.ErrInterrupted.Error()
