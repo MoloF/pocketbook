@@ -200,4 +200,8 @@ func TestMeasureBFF_lateStep(t *testing.T) {
 	if measured.GoroutinesSlopePerMin > 1 {
 		t.Fatalf("two goroutines of BFF more over the last 90 s have the slope %.2f a minute, want 1 at the most", measured.GoroutinesSlopePerMin)
 	}
+	// The report shows the step in the ends of the floor.
+	if measured.GoroutinesFloorStart != 80 || measured.GoroutinesFloorEnd != 82 {
+		t.Fatalf("the floor of BFF is %v at the start and %v at the end, want 80 and 82", measured.GoroutinesFloorStart, measured.GoroutinesFloorEnd)
+	}
 }

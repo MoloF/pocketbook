@@ -80,7 +80,7 @@ func TestRealtimeOutcome_goroutines(t *testing.T) {
 				}})
 				raw = append(raw, point{at: at, value: goroutines})
 			}
-			if rawSlope, _ := goroutineSlope(raw, run); tt.rawAbove && rawSlope <= 1 {
+			if rawSlope, _, _ := goroutineSlope(raw, run); tt.rawAbove && rawSlope <= 1 {
 				t.Fatalf("the goroutines themselves have the slope %.2f, want above 1 for the test to mean something", rawSlope)
 			}
 			var o RealtimeOutcome

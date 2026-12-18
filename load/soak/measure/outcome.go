@@ -254,7 +254,7 @@ func (o *Outcome) fromSamples(samples []Sample, run time.Duration) error {
 			memory.samplesWith(), run)
 	}
 	var err error
-	if o.GoroutinesSlopePerMin, err = goroutineSlope(goroutines, run); err != nil {
+	if o.GoroutinesSlopePerMin, _, err = goroutineSlope(goroutines, run); err != nil {
 		return fmt.Errorf("the service: %w", err)
 	}
 	return nil
