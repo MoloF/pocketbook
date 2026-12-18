@@ -631,6 +631,17 @@ asks the running server once more.
   descriptions of the matches, carries the same three settings: line-service reads it
   from the start too, and feed-simulator takes a match that is over out of it with a
   tombstone.
+- On the stand only, the broker keeps what the runs write for six hours instead of its
+  default week, and rolls a segment every hour: `KAFKA_LOG_RETENTION_MS` 21600000 and
+  `KAFKA_LOG_ROLL_MS` 3600000 in `compose.yaml`. A segment's age counts from its newest
+  record, so a segment that keeps taking writes expires only once it rolls. Retention
+  applies to the `delete` topics, the dead-letter topics among them. `player.events` and
+  the consumer offsets (`__consumer_offsets`) are compacted and keep the last value of
+  every key whatever its age; with the hourly roll they now compact on the stand, which
+  the default week never let them do. `line.odds` and `feed.events` keep their ten-minute
+  segments. A soak report gives the change of the log over the run by Kafka's own count;
+  `docker ps -s` also counts the index files the broker sizes in advance, 20 MiB a
+  partition, which take almost no disk.
 - The list is in the script. It creates what is missing and then checks every topic of
   the list: a topic that exists with other partitions, another policy or other settings
   fails `make up` with a line that names it. The stand keeps no data, so `make down` and
