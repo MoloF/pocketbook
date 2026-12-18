@@ -1,6 +1,6 @@
 ---
 id: DOM-PLATFORM
-rev: 3
+rev: 4
 class: canon
 tier: 1
 title: "Платформа"
@@ -21,3 +21,4 @@ reviewed: 2026-12-09
 | MEC-INFRA | docker-compose для разработки и Terraform с kind для полного стенда |
 | MEC-INFRA-REDIS | Общий Redis стенда: пределы, пользователи ACL и права, память словаря названий и их проверка |
 | MEC-CONNECTION-LIMITS | Лимиты соединений PostgreSQL каждой роли на каждом слое и их проверка |
+| MEC-GLOSSARY | Словарь: термин спеки, имя в коде, его каталог и документ канона |
