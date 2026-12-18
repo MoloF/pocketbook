@@ -377,8 +377,9 @@ lint: gen-ready web-ready style $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLI
 #   4. Process numbers: tasks, cards, queue records and review rounds tell
 #      how the code was made, and git history keeps that. A grep looks for
 #      them in Go files, strings included.
-#   5. Test names, spec IDs in comments and a leak check in each test
-#      package: tools/codestyle.
+#   5. Test names, spec IDs in comments, a leak check in each test package
+#      and the Go names the spec glossary STYLE_GLOSSARY gives, each declared
+#      in the directory its row names: tools/codestyle.
 #   6. File length: a production file has at most STYLE_MAX_FILE_LINES lines
 #      of code, blank and comment lines aside.
 #
@@ -396,6 +397,7 @@ lint: gen-ready web-ready style $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLI
 # step.
 STYLE_EXCEPTIONS :=
 
+STYLE_GLOSSARY       := docs/spec/platform/glossary.md
 STYLE_MAX_FILE_LINES := 600
 STYLE_CLONE_TOKENS   := 150
 SUPPRESSIONS         := //[[:space:]]*nolint:[^/]*\b(all|gocognit|gocyclo|funlen|nestif|maintidx|lll|godot|revive)\b|//[[:space:]]*revive:disable|//[[:space:]]*(gocognit|gocyclo):ignore
@@ -403,7 +405,8 @@ PROCESS_NUMBERS      := \b[TC]-[0-9]{4,}\b|\bPR-[0-9]{4,}\b|\b[Rr]ound [0-9]+\b|
 
 # What each fixture must give: the linters that reject it and how often,
 # grep's lines for the suppressions and the process numbers, dupl's lines
-# for the clone and the findings of tools/codestyle.
+# for the clone and the findings of tools/codestyle in its Go fixture and
+# its glossary fixture.
 STYLE_FIXTURE_LINTERS        := funlen gocognit gocyclo nestif maintidx lll godot revive
 STYLE_FIXTURE_FINDINGS       := 10
 STYLE_TEST_FIXTURE_LINTERS   := gocognit gocyclo nestif godot
@@ -412,6 +415,7 @@ SUPPRESSION_FIXTURE_LINES    := 13
 CLONE_FIXTURE_LINES          := 2
 PROCESS_NUMBER_FIXTURE_LINES := 5
 CODESTYLE_FIXTURE_FINDINGS   := 10
+GLOSSARY_FIXTURE_FINDINGS    := 1
 
 # The Go code the checks read; the fixtures in testdata/ are read apart.
 STYLE_CODE := '*.go' ':(exclude,glob)**/testdata/**'
@@ -526,16 +530,17 @@ style: gen-ready $(GOLANGCI_LINT_STAMP) $(DUPL_STAMP)
 	fi; \
 	printf '%s\n' "$$found"; \
 	echo "style: no process numbers, and all in the fixture found, as they must be"
-	go run ./tools/codestyle $(call style_files,$(STYLE_CODE))
-	@out=$$(go run ./tools/codestyle $(call style_files,testdata/codestyle) 2>&1); code=$$?; \
-	found=$$(printf '%s\n' "$$out" | grep -c '^testdata/'); \
-	if [ $$code -ne 1 ] || [ "$$found" -ne $(CODESTYLE_FIXTURE_FINDINGS) ]; then \
+	go run ./tools/codestyle -glossary $(STYLE_GLOSSARY) $(call style_files,$(STYLE_CODE))
+	@out=$$(go run ./tools/codestyle -glossary testdata/codestyle/glossary.md $(call style_files,'testdata/codestyle/*.go') 2>&1); code=$$?; \
+	found=$$(printf '%s\n' "$$out" | grep -c '^testdata/[^:]*\.go:'); \
+	glossary=$$(printf '%s\n' "$$out" | grep -c '^testdata/codestyle/glossary\.md:'); \
+	if [ $$code -ne 1 ] || [ "$$found" -ne $(CODESTYLE_FIXTURE_FINDINGS) ] || [ "$$glossary" -ne $(GLOSSARY_FIXTURE_FINDINGS) ]; then \
 		printf '%s\n' "$$out"; \
-		echo "style: tools/codestyle found $$found faults in its fixture, want $(CODESTYLE_FIXTURE_FINDINGS) (exit code $$code)"; \
+		echo "style: tools/codestyle found $$found faults in its Go fixture, want $(CODESTYLE_FIXTURE_FINDINGS), and $$glossary in its glossary fixture, want $(GLOSSARY_FIXTURE_FINDINGS) (exit code $$code)"; \
 		exit 1; \
 	fi; \
 	printf '%s\n' "$$out"; \
-	echo "style: codestyle fixture rejected, as it must be"
+	echo "style: codestyle fixtures rejected, as they must be"
 	@long=$$(awk -v max=$(STYLE_MAX_FILE_LINES) '$(STYLE_LONG_FILES)' /dev/null $(filter-out %_test.go,$(call style_files,$(STYLE_CODE)))); \
 	if [ -n "$$long" ]; then \
 		printf '%s\n' "$$long"; \

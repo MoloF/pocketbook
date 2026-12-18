@@ -5,7 +5,38 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"go.uber.org/goleak"
 )
+
+func TestMain(m *testing.M) { goleak.VerifyTestMain(m) }
+
+// writeFiles writes files, contents by path, below the current directory and
+// returns their paths, sorted.
+func writeFiles(t *testing.T, files map[string]string) []string {
+	t.Helper()
+	var paths []string
+	for path, content := range files {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, path)
+	}
+	slices.Sort(paths)
+	return paths
+}
+
+// findingLines returns findings as the command prints them, one a line.
+func findingLines(findings []finding) []string {
+	var lines []string
+	for _, f := range findings {
+		lines = append(lines, f.String())
+	}
+	return lines
+}
 
 // leakChecked is a TestMain file that meets the leak check, for the cases
 // about the other rules.
@@ -199,27 +230,11 @@ func TestMain(m *testing.M) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
-			var paths []string
-			for path, content := range tt.files {
-				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				paths = append(paths, path)
-			}
-			slices.Sort(paths)
-
-			findings, err := check(paths)
+			findings, err := check(writeFiles(t, tt.files))
 			if err != nil {
 				t.Fatal(err)
 			}
-			var got []string
-			for _, f := range findings {
-				got = append(got, f.String())
-			}
-			if !slices.Equal(got, tt.want) {
+			if got := findingLines(findings); !slices.Equal(got, tt.want) {
 				t.Errorf("findings:\n%q\nwant:\n%q", got, tt.want)
 			}
 		})

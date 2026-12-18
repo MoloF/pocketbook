@@ -4,4 +4,6 @@
 package journal
 
 // Journal keeps the entries.
-type Journal struct{}
+type Journal struct {
+	entries []string
+}
