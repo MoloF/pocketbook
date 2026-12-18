@@ -1,6 +1,6 @@
 ---
 id: RM-0008
-rev: 3
+rev: 4
 class: spec
 status: shipped
 shipped: "2026-12-11"
@@ -95,7 +95,7 @@ ADR этапа (PRA-ENG-DOCS): ADR-100017 — realtime-service: WebSocket вме
 | AC-01 | `TestSubscribe` в `internal/realtime/hub`; `TestServe_lineFromKafka` в `internal/realtime` через Kafka: линия прочитана из `line.odds` с начала, подписка получает `ack`, снимок с исходом и дельту нового состояния с большим `seq` |
 | AC-02 | `TestRead_closes1008` в `internal/realtime/wsapi`: неизвестная команда, бинарный кадр, кадр больше 4 КБ, не JSON, команда сверх предела — 1008; в выдержке — зонд неизвестной команды |
 | AC-03 | `TestApplyState_slowClient` в `internal/realtime/hub`: клиент, который не читает, закрыт кодом 1013, соседний на том же топике получает каждую дельту в срок; `TestApplyState_fullQueue`, `TestApplyState_replacesWaiting` там же; в выдержке — зонд медленного клиента |
-| AC-04 | `TestBetsAreTakenWhileRealtimeIsDown` в `e2e`: сервис убит SIGKILL при подключённом клиенте, ставка через BFF — 201, её `BetAccepted` в `bet.events`; после рестарта клиент берёт новый билет и получает свежий снимок |
+| AC-04 | `TestPlaceBet_realtimeDown` в `e2e`: сервис убит SIGKILL при подключённом клиенте, ставка через BFF — 201, её `BetAccepted` в `bet.events`; после рестарта клиент берёт новый билет и получает свежий снимок |
 | AC-100001 | `TestServe_stopCloses1001`, `TestServe_handshakeInHeaders`, `TestServe_stopCutsSilentClient` в `internal/realtime`; в выдержке — 20 клиентов получают 1001, процесс выходит с кодом 0 |
 
 Сверх критериев:
@@ -106,7 +106,7 @@ ADR этапа (PRA-ENG-DOCS): ADR-100017 — realtime-service: WebSocket вме
 - Логи и трейсы: `TestServe_noTicketInLogs` в `internal/realtime`.
 - Сторож: `TestReadWatched_hubStall`, `TestRun_hangingHubStalls` в `internal/realtime/events`.
 - Конфигурация: `TestConfigFromEnv`, `TestConfigFromEnv_onlyItsArgument`, `TestConfigFromEnv_envExample` в `cmd/realtime`.
-- Выдержка: `TestTheSeqOfATopic`, `TestWhenAPlayerHasToGetAnEvent`, `TestTheClientsComeToTheirNumbers`, `TestParseRealtimeMetrics`, `TestSessionEndOfATicket`, `TestAnErrorLosesItsAddress`.
+- Выдержка: `TestTopicMessage_seq`, `TestExpects_eventGrace`, `TestMeasured_deltasAndEvents`, `TestSessionEnd`, `TestWithoutURL` в `load/soak/load`; `TestParseRealtimeMetrics` в `load/soak/measure`.
 
 ### Числа выдержки
 
