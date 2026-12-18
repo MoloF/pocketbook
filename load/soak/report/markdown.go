@@ -34,6 +34,7 @@ func (r Report) Markdown() string {
 	budgetsSection(&b, r.Checks)
 	serviceOverTime(&b, r.Samples)
 	chainOverTime(&b, r.ChainSamples)
+	siteOverTime(&b, r.ChainSamples)
 	return b.String()
 }
 

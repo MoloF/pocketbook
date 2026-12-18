@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
+
 	"github.com/MoloF/pocketbook/load/soak/harness"
 )
 
@@ -19,6 +21,10 @@ import (
 // which it reads the catalog and the brands from; k6 loads its pages through
 // web-proxy, whose memory is read beside it.
 const SiteProcess = "site"
+
+// NewSpace is the young generation of V8 among the spaces of its heap: the
+// space its minor GCs empty, which V8 grows under load.
+const NewSpace = "new_space"
 
 // SiteScraped is a sample of the site: what its /metrics says, its
 // footprint read apart, and the memory of web-proxy, which serves its pages.
@@ -30,6 +36,13 @@ type SiteScraped struct {
 	// its last major GC, the live heap, 0 before the first.
 	HeapUsedBytes         float64 `json:"heap_used_bytes"`
 	HeapAfterMajorGCBytes float64 `json:"heap_after_major_gc_bytes"`
+	// HeapTotalBytes is the heap V8 allocated, in use or not, and
+	// HeapPhysicalBytes the pages of it the process touched, the part its
+	// footprint and its RSS count. HeapSpaceBytes is the heap allocated by
+	// space, under the names V8 gives the spaces.
+	HeapTotalBytes    float64            `json:"heap_total_bytes"`
+	HeapPhysicalBytes float64            `json:"heap_physical_bytes"`
+	HeapSpaceBytes    map[string]float64 `json:"heap_space_bytes"`
 	// The memory outside the heap of V8: external, the ArrayBuffers in it,
 	// and what V8 took with malloc.
 	ExternalBytes     float64 `json:"external_bytes"`
@@ -72,6 +85,8 @@ func parseSiteMetrics(body io.Reader) (SiteScraped, error) {
 		{"site_resident_memory_bytes", &state.RSSBytes},
 		{"site_heap_used_bytes", &state.HeapUsedBytes},
 		{"site_heap_used_after_major_gc_bytes", &state.HeapAfterMajorGCBytes},
+		{"site_heap_total_bytes", &state.HeapTotalBytes},
+		{"site_heap_physical_bytes", &state.HeapPhysicalBytes},
 		{"site_external_memory_bytes", &state.ExternalBytes},
 		{"site_array_buffers_bytes", &state.ArrayBuffersBytes},
 		{"site_malloced_memory_bytes", &state.MallocedBytes},
@@ -87,6 +102,12 @@ func parseSiteMetrics(body io.Reader) (SiteScraped, error) {
 		return SiteScraped{}, errors.New("/metrics has no counter web_watchdog_stalls_total")
 	}
 	state.WatchdogStalls = stalls.GetMetric()[0].GetCounter().GetValue()
+	spaces := families["site_heap_space_size_bytes"]
+	state.HeapSpaceBytes = byLabel(spaces, "space", gaugeValue)
+	// A young generation V8 renamed would read 0, not be missed.
+	if _, found := state.HeapSpaceBytes[NewSpace]; spaces.GetType() != dto.MetricType_GAUGE || !found {
+		return SiteScraped{}, fmt.Errorf("/metrics has no gauge site_heap_space_size_bytes{space=%q}", NewSpace)
+	}
 	if state.LoopDelay, err = histogramOf(families, "site_event_loop_delay_seconds"); err != nil {
 		return SiteScraped{}, err
 	}
@@ -140,6 +161,7 @@ func ReadSitePages(path string) (SitePages, error) {
 // heap is the live heap, read after the major GCs of V8.
 type SiteOutcome struct {
 	MemoryOutcome
+	V8HeapOutcome
 	// The heap in use at the samples, a sawtooth of the young generation
 	// whose slope swings by a few MiB a minute with the phase the samples
 	// fall in: shown, not judged. LiveHeapReadings counts the samples of
@@ -172,6 +194,49 @@ type SiteOutcome struct {
 	MallocedPeakMiB        float64 `json:"malloced_peak_mib"`
 }
 
+// V8HeapOutcome is the heap V8 allocated for the site over a run and the
+// memory judged outside it, with no budget: a step outside the heap while
+// the heap stays flat is the allocator's, a step of the heap is V8's. The
+// slopes are over the last two thirds of the run, the peaks over all of it.
+type V8HeapOutcome struct {
+	HeapTotalSlopeMiBPerMin float64 `json:"heap_total_slope_mib_per_min"`
+	HeapTotalPeakMiB        float64 `json:"heap_total_peak_mib"`
+	// NewSpacePeakMiB is the young generation at its largest.
+	NewSpacePeakMiB float64 `json:"new_space_peak_mib"`
+	// The memory judged, the footprint on macOS and the RSS on Linux, less
+	// the pages of the heap the site touched.
+	OutsideHeapSlopeMiBPerMin float64 `json:"outside_heap_slope_mib_per_min"`
+	OutsideHeapPeakMiB        float64 `json:"outside_heap_peak_mib"`
+}
+
+// v8HeapTrack gathers the heap V8 allocated for the site and the memory
+// judged outside it over the samples of a run.
+type v8HeapTrack struct {
+	total, outside []point
+	outcome        V8HeapOutcome
+}
+
+func (t *v8HeapTrack) add(at time.Duration, reading memoryReading, site *SiteScraped) {
+	total := site.HeapTotalBytes / MiB
+	t.total = append(t.total, point{at: at, value: total})
+	t.outcome.HeapTotalPeakMiB = max(t.outcome.HeapTotalPeakMiB, total)
+	t.outcome.NewSpacePeakMiB = max(t.outcome.NewSpacePeakMiB, site.HeapSpaceBytes[NewSpace]/MiB)
+	// The memory judged holds the pages of the heap the process touched,
+	// not all V8 allocated, so those pages are what is taken off it.
+	if judged, ok := reading.judged(); ok {
+		outside := judged - site.HeapPhysicalBytes/MiB
+		t.outside = append(t.outside, point{at: at, value: outside})
+		t.outcome.OutsideHeapPeakMiB = max(t.outcome.OutsideHeapPeakMiB, outside)
+	}
+}
+
+func (t *v8HeapTrack) result(run time.Duration) V8HeapOutcome {
+	o := t.outcome
+	o.HeapTotalSlopeMiBPerMin, _ = theilSen(lastTwoThirds(t.total, run))
+	o.OutsideHeapSlopeMiBPerMin, _ = theilSen(lastTwoThirds(t.outside, run))
+	return o
+}
+
 // MinLiveHeapReadings is the fewest live heap readings that judge its slope.
 // A stopped gauge reads flat, and a flat slope would pass.
 const MinLiveHeapReadings = 10
@@ -181,6 +246,7 @@ const MinLiveHeapReadings = 10
 func Site(samples []ChainSample, run time.Duration, pages *SitePages) (*SiteOutcome, error) {
 	var o SiteOutcome
 	var memory memoryTrack
+	var v8Heap v8HeapTrack
 	var proxy, external, malloced, heapUsed []point
 	var first, last *SiteScraped
 	for _, s := range samples {
@@ -194,7 +260,9 @@ func Site(samples []ChainSample, run time.Duration, pages *SitePages) (*SiteOutc
 			first = s.Site
 		}
 		last = s.Site
-		memory.add(s.At, memoryReading{rss: s.Site.RSSBytes, footprint: s.Site.FootprintBytes, heap: s.Site.HeapAfterMajorGCBytes})
+		reading := memoryReading{rss: s.Site.RSSBytes, footprint: s.Site.FootprintBytes, heap: s.Site.HeapAfterMajorGCBytes}
+		memory.add(s.At, reading)
+		v8Heap.add(s.At, reading, s.Site)
 		heapUsed = append(heapUsed, point{at: s.At, value: s.Site.HeapUsedBytes / MiB})
 		o.HeapUsedPeakMiB = max(o.HeapUsedPeakMiB, s.Site.HeapUsedBytes/MiB)
 		external = append(external, point{at: s.At, value: s.Site.ExternalBytes / MiB})
@@ -212,6 +280,7 @@ func Site(samples []ChainSample, run time.Duration, pages *SitePages) (*SiteOutc
 	if o.MemoryOutcome, ok = memory.result(run); !ok {
 		return nil, fmt.Errorf("%d samples of the memory of the site in a run of %s: too few in its last two thirds to tell a slope", memory.samplesWith(), run)
 	}
+	o.V8HeapOutcome = v8Heap.result(run)
 	o.ProxyMemorySlopeMiBPerMin, _ = theilSen(lastTwoThirds(proxy, run))
 	o.ExternalSlopeMiBPerMin, _ = theilSen(lastTwoThirds(external, run))
 	o.MallocedSlopeMiBPerMin, _ = theilSen(lastTwoThirds(malloced, run))

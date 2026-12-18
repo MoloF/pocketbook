@@ -17,9 +17,11 @@ type markdownCase struct {
 	want       []string
 	wantAbsent []string
 	// wantRows is the number of rows in the table of the service over
-	// time, wantChainRows in the table of the chain over time.
+	// time, wantChainRows in the table of the chain over time and
+	// wantSiteRows in the table of the site over time.
 	wantRows      int
 	wantChainRows int
+	wantSiteRows  int
 }
 
 // The Markdown file is the report a person reads and the pull request quotes.
@@ -46,6 +48,9 @@ func TestMarkdown(t *testing.T) {
 			}
 			if rows := tableRows(t, markdown, "## Chain over time"); rows != tt.wantChainRows {
 				t.Errorf("the table of the chain over time has %d rows, want %d", rows, tt.wantChainRows)
+			}
+			if rows := tableRows(t, markdown, "## Site over time"); rows != tt.wantSiteRows {
+				t.Errorf("the table of the site over time has %d rows, want %d", rows, tt.wantSiteRows)
 			}
 		})
 	}
@@ -184,10 +189,16 @@ func markdownCases(t *testing.T) []markdownCase {
 				"| JVM collector pauses over the load: count, s in all, longest s | 30, 0.42, 0.031 |",
 				"| BFF's Keycloak calls over the load; connection wait p99 / worst, ms, at most | 0; 0 / 0 |",
 				"| Token-free requests BFF refused at once over the load, BFF_OPEN_MAX_IN_FLIGHT full | 0 |",
+				"| Heap of V8 allocated, in use or not, no budget | slope 0.02 MiB/min, peak 48 MiB |",
+				"| New space of V8, its young generation, highest in a sample, no budget | 16 MiB |",
+				"| Memory judged outside the heap of V8, less the pages of the heap touched, no budget | slope 0.08 MiB/min, peak 74 MiB |",
+				"| Time, s | Footprint, MiB | RSS, MiB | Heap allocated, MiB | Live heap, MiB | New space, MiB | External, MiB | Malloced, MiB |",
+				"| 300 | 110 | 120 | 48 | 16 | 16 | 8 | 1 |",
 			},
 			wantAbsent:    []string{"EXCEEDED", "## Failures", "First error", "First violation", "First failed reading"},
 			wantRows:      61,
 			wantChainRows: 61,
+			wantSiteRows:  61,
 		},
 		{
 			name:   "a soak whose bets went wrong",
@@ -205,6 +216,7 @@ func markdownCases(t *testing.T) []markdownCase {
 			},
 			wantRows:      61,
 			wantChainRows: 61,
+			wantSiteRows:  61,
 		},
 		{
 			name:   "a soak whose sign-ins and renewals were repeated",
@@ -223,6 +235,7 @@ func markdownCases(t *testing.T) []markdownCase {
 			wantAbsent:    []string{"| CPU, % of one CPU", "JVM collector pauses"},
 			wantRows:      61,
 			wantChainRows: 61,
+			wantSiteRows:  61,
 		},
 		{
 			name:   "a soak whose BFF Redis pool waited",
@@ -236,6 +249,7 @@ func markdownCases(t *testing.T) []markdownCase {
 			wantAbsent:    []string{"pool in use peak bff redis", "Pool of Redis in use"},
 			wantRows:      61,
 			wantChainRows: 61,
+			wantSiteRows:  61,
 		},
 		{
 			name:       "a run without bets",
@@ -251,6 +265,7 @@ func markdownCases(t *testing.T) []markdownCase {
 			wantAbsent:    []string{"PgBouncer"},
 			wantRows:      61,
 			wantChainRows: 61,
+			wantSiteRows:  61,
 		},
 		{
 			name:          "a soak with hangs",
@@ -258,6 +273,7 @@ func markdownCases(t *testing.T) []markdownCase {
 			want:          []string{"# Load report: soak, FAIL", "| hangs, requests | 2 | <= 0 | EXCEEDED |"},
 			wantRows:      61,
 			wantChainRows: 61,
+			wantSiteRows:  61,
 		},
 		{
 			name:   "a soak whose Kafka log was not read",
@@ -270,6 +286,7 @@ func markdownCases(t *testing.T) []markdownCase {
 			wantAbsent:    []string{"| Kafka log on the stand"},
 			wantRows:      61,
 			wantChainRows: 61,
+			wantSiteRows:  61,
 		},
 		{
 			name:   "a run the service did not survive",
@@ -282,6 +299,7 @@ func markdownCases(t *testing.T) []markdownCase {
 			wantAbsent:    []string{"## Measured", "## Budgets", "## Chain\n"},
 			wantRows:      7,
 			wantChainRows: 7,
+			wantSiteRows:  7,
 		},
 	}
 }

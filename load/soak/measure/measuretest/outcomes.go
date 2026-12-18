@@ -117,7 +117,11 @@ func HealthyCanary() *canary.Outcome {
 // the site and web-proxy keep up with them.
 func HealthySite() *measure.SiteOutcome {
 	return &measure.SiteOutcome{
-		MemoryOutcome:             measure.MemoryOutcome{MemorySlopeMiBPerMin: 0.1, MemoryPeakMiB: 120, HeapSlopeMiBPerMin: 0.05, HeapPeakMiB: 40},
+		MemoryOutcome: measure.MemoryOutcome{MemorySlopeMiBPerMin: 0.1, MemoryPeakMiB: 120, HeapSlopeMiBPerMin: 0.05, HeapPeakMiB: 40},
+		V8HeapOutcome: measure.V8HeapOutcome{
+			HeapTotalSlopeMiBPerMin: 0.02, HeapTotalPeakMiB: 48, NewSpacePeakMiB: 16,
+			OutsideHeapSlopeMiBPerMin: 0.08, OutsideHeapPeakMiB: 74,
+		},
 		TTFBMs:                    measure.Latency{P50: 8, P95: 20, P99: 40, Worst: 90},
 		Pages:                     15000,
 		LiveHeapReadings:          38,

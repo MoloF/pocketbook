@@ -208,6 +208,11 @@ func fieldsOfTheRun(t *testing.T, document map[string]any) {
 		{path: "outcome.bff.redis_pool_waits", want: 0.0},
 		{path: "outcome.bff.redis_pool_wait_s", want: 0.0},
 		{path: "outcome.pool_in_use_peak_share.bff redis", want: 0.25},
+		{path: "outcome.site.heap_total_slope_mib_per_min", want: 0.02},
+		{path: "outcome.site.heap_total_peak_mib", want: 48.0},
+		{path: "outcome.site.new_space_peak_mib", want: 16.0},
+		{path: "outcome.site.outside_heap_slope_mib_per_min", want: 0.08},
+		{path: "outcome.site.outside_heap_peak_mib", want: 74.0},
 	}
 	for _, tt := range fields {
 		t.Run(tt.path, func(t *testing.T) {
@@ -307,13 +312,22 @@ func samplesOfTheChain(t *testing.T, document map[string]any) {
 	if lags, _ := field(last, "settlement_consumer_lag.settlement-bets"); lags != 4.0 {
 		t.Errorf("last sample of the chain: the lag of settlement-bets = %v, want 4", lags)
 	}
-	// The lags of the settlement are one field, an object by group.
-	if len(last) != len(want)+1 {
+	// The lags of the settlement are one field, an object by group, and
+	// the site another, its /metrics in bytes.
+	if len(last) != len(want)+2 {
 		t.Errorf("last sample of the chain = %v, want exactly the fields of %v", last, want)
 	}
 	for key, value := range want {
 		if last[key] != value {
 			t.Errorf("last sample of the chain: %s = %v, want %v", key, last[key], value)
+		}
+	}
+	for path, value := range map[string]any{
+		"site.heap_total_bytes": 48.0 * measure.MiB, "site.heap_physical_bytes": 46.0 * measure.MiB,
+		"site.heap_space_bytes.new_space": 16.0 * measure.MiB,
+	} {
+		if got, _ := field(last, path); got != value {
+			t.Errorf("last sample of the chain: %s = %v, want %v", path, got, value)
 		}
 	}
 }

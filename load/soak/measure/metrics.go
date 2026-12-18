@@ -84,15 +84,21 @@ func sum(family *dto.MetricFamily) float64 {
 // byGroup adds up the series of a family by their label group, each series
 // read by value: the partitions of one consumer group together.
 func byGroup(family *dto.MetricFamily, value func(*dto.Metric) float64) map[string]float64 {
-	groups := map[string]float64{}
+	return byLabel(family, "group", value)
+}
+
+// byLabel adds up the series of a family by the value of their label, each
+// series read by value.
+func byLabel(family *dto.MetricFamily, label string, value func(*dto.Metric) float64) map[string]float64 {
+	sums := map[string]float64{}
 	for _, metric := range family.GetMetric() {
 		for _, pair := range metric.GetLabel() {
-			if pair.GetName() == "group" {
-				groups[pair.GetValue()] += value(metric)
+			if pair.GetName() == label {
+				sums[pair.GetValue()] += value(metric)
 			}
 		}
 	}
-	return groups
+	return sums
 }
 
 func gaugeValue(metric *dto.Metric) float64 { return metric.GetGauge().GetValue() }

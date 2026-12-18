@@ -8,7 +8,8 @@ import (
 )
 
 // siteSection writes what the site and web-proxy came to: the pages they
-// answered, the heaps of V8 and the delay of the event loop.
+// answered, the heaps of V8, the memory outside them and the delay of the
+// event loop.
 func siteSection(b *strings.Builder, site *measure.SiteOutcome) {
 	if site == nil {
 		return
@@ -30,10 +31,17 @@ func siteSection(b *strings.Builder, site *measure.SiteOutcome) {
 	fmt.Fprintf(b, "| Memory outside the heap of V8: external, malloc of V8 | slope %s and %s MiB/min, peak %s and %s MiB |\n",
 		measure.Format(site.ExternalSlopeMiBPerMin), measure.Format(site.MallocedSlopeMiBPerMin),
 		measure.Format(site.ExternalPeakMiB), measure.Format(site.MallocedPeakMiB))
+	fmt.Fprintf(b, "| Heap of V8 allocated, in use or not, no budget | slope %s MiB/min, peak %s MiB |\n",
+		measure.Format(site.HeapTotalSlopeMiBPerMin), measure.Format(site.HeapTotalPeakMiB))
+	fmt.Fprintf(b, "| New space of V8, its young generation, highest in a sample, no budget | %s MiB |\n", measure.Format(site.NewSpacePeakMiB))
+	fmt.Fprintf(b, "| Memory judged outside the heap of V8, less the pages of the heap touched, no budget | slope %s MiB/min, peak %s MiB |\n",
+		measure.Format(site.OutsideHeapSlopeMiBPerMin), measure.Format(site.OutsideHeapPeakMiB))
 	fmt.Fprintf(b, "| Watchdog stalls | %s |\n", measure.Format(site.WatchdogStalls))
 	fmt.Fprintf(b, "| Age of the catalog of the site, worst | %s s |\n", measure.Format(site.CatalogAgeWorstS))
 	fmt.Fprintf(b, "| Memory of web-proxy | slope %s MiB/min, peak %s MiB |\n",
 		measure.Format(site.ProxyMemorySlopeMiBPerMin), measure.Format(site.ProxyMemoryPeakMiB))
 	b.WriteString("\nThe live heap of the site is the heap of V8 in use right after its last major\n")
-	b.WriteString("GC, which its budget judges; its limit is --max-old-space-size 256 MiB.\n")
+	b.WriteString("GC, which its budget judges; its limit is --max-old-space-size 256 MiB. A step\n")
+	b.WriteString("of the memory outside the heap while the heap V8 allocated stays flat is the\n")
+	b.WriteString("allocator's, a step of that heap is V8's; the site over time shows each sample.\n")
 }
