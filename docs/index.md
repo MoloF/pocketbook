@@ -291,6 +291,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100206](records/DEC/DEC-100206.md) Fix the sentence to the code · docs · accepted
 - [DEC-100207](records/DEC/DEC-100207.md) Тот же прокси, сайт в пяти дашбордах, шестой сценарий · docs · accepted
 - [DEC-100208](records/DEC/DEC-100208.md) The rule covers the contracts only · docs · accepted
+- [DEC-100209](records/DEC/DEC-100209.md) Канон описывает код · docs · accepted
 
 ## Specs
 
