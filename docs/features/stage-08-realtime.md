@@ -1,6 +1,6 @@
 ---
 id: RM-0008
-rev: 2
+rev: 3
 class: spec
 status: shipped
 shipped: "2026-12-11"
@@ -92,20 +92,20 @@ ADR этапа (PRA-ENG-DOCS): ADR-100017 — realtime-service: WebSocket вме
 
 | Критерий | Тесты |
 | --- | --- |
-| AC-01 | `TestASubscriptionGetsAckThenTheSnapshotThenDeltas` в хабе; `TestASubscriberGetsTheLineOfKafka` через Kafka: линия прочитана из `line.odds` с начала, подписка получает `ack`, снимок с исходом и дельту нового состояния с большим `seq` |
-| AC-02 | `TestWhatIsNoCommandClosesWith1008`: неизвестная команда, бинарный кадр, кадр больше 4 КБ, не JSON, команда сверх предела — 1008; в выдержке — зонд неизвестной команды |
-| AC-03 | `TestASlowClientIsClosedAndHoldsNobodyUp`: клиент, который не читает, закрыт кодом 1013, соседний на том же топике получает каждую дельту в срок; `TestAFullQueueEndsTheSlowClientAndNotTheOthers`, `TestANewDeltaOfASelectionReplacesTheWaitingOne`; в выдержке — зонд медленного клиента |
+| AC-01 | `TestSubscribe` в `internal/realtime/hub`; `TestServe_lineFromKafka` в `internal/realtime` через Kafka: линия прочитана из `line.odds` с начала, подписка получает `ack`, снимок с исходом и дельту нового состояния с большим `seq` |
+| AC-02 | `TestRead_closes1008` в `internal/realtime/wsapi`: неизвестная команда, бинарный кадр, кадр больше 4 КБ, не JSON, команда сверх предела — 1008; в выдержке — зонд неизвестной команды |
+| AC-03 | `TestApplyState_slowClient` в `internal/realtime/hub`: клиент, который не читает, закрыт кодом 1013, соседний на том же топике получает каждую дельту в срок; `TestApplyState_fullQueue`, `TestApplyState_replacesWaiting` там же; в выдержке — зонд медленного клиента |
 | AC-04 | `TestBetsAreTakenWhileRealtimeIsDown` в `e2e`: сервис убит SIGKILL при подключённом клиенте, ставка через BFF — 201, её `BetAccepted` в `bet.events`; после рестарта клиент берёт новый билет и получает свежий снимок |
-| AC-100001 | `TestTheStopClosesEveryClientWith1001`, `TestAHandshakeInItsHeadersDoesNotHoldUpThe1001`, `TestTheStopCutsAClientThatDoesNotAnswerItsClose`; в выдержке — 20 клиентов получают 1001, процесс выходит с кодом 0 |
+| AC-100001 | `TestServe_stopCloses1001`, `TestServe_handshakeInHeaders`, `TestServe_stopCutsSilentClient` в `internal/realtime`; в выдержке — 20 клиентов получают 1001, процесс выходит с кодом 0 |
 
 Сверх критериев:
 
-- Рукопожатие и сессия: `TestTheHandshakeRefusesWhatItMust` (401, 403, 503), `TestTheSessionEndsWith1000`, `TestTheServiceIsNotReadyBeforeTheLine`, `TestARefusedHandshakeWithABodyItNeverSendsEnds`, `TestARefusedHandshakeClosesItsConnection`, `TestAConnectionOutlivesTheTimeOfItsHandshake`.
-- Протокол и пределы: `TestTheLimitsThatKeepTheConnection`, `TestTooManyTopicsChangeNothing`, `TestARefusedSubscriptionTakesNoTopicOfIt`, `TestAnUnknownTopicGetsAnEmptySnapshot`, `TestLiveFollowsTheEvents`, `TestADeltaIsEncodedOnceForEverySubscriber`.
-- Личные события и Kafka: `TestAPersonalEventReachesItsPlayerAndBrandOnly`, `TestPersonalEventsFromTheEndToTheirPlayerOnly`, `TestAnEventWrittenAsTheReaderStartsIsRead` и `TestAReaderThatLostItsGroupGoesOnWhereItStopped` (#16), `TestAMessageThatIsNoEventIsSkippedAndCounted`, `TestEveryInstanceReadsTheWholeLineAndEveryEvent`; копия линии — пять тестов в `line_test.go`.
-- Логи и трейсы: `TestNoTicketAndNoAmountInTheLogsAndTraces`.
-- Сторож: `TestAHangingHubIsAStallOfItsLoop`, `TestHangingReadersAreStallsOfTheirLoops`.
-- Конфигурация: `TestConfigFromEnv`, `TestConfigFromEnvReadsOnlyItsArgument`, `TestDefaultsMatchEnvExample` в `cmd/realtime`.
+- Рукопожатие и сессия: `TestHandshake` (401, 403, 503 сверх предела соединений) и `TestWrite_sessionOver` в `internal/realtime/wsapi`; `TestReady` (503, пока линия или личные события не готовы), `TestServe_notReadyWithoutKafka`, `TestServe_unsentBodyEnds`, `TestServe_refusalClosesConn`, `TestServe_outlivesHandshake` в `internal/realtime`.
+- Протокол и пределы: `TestSubscribe_refusalsKeepConnection`, `TestSubscribe_tooManyTopics`, `TestSubscribe_refusedTakesNone`, `TestSubscribe_unknownTopic`, `TestApplyTombstone_live`, `TestApplyState_encodedOnce` в `internal/realtime/hub`.
+- Личные события и Kafka: `TestDeliver` в `internal/realtime/hub`; `TestRead` в `internal/realtime/personal`; `TestPersonalReader_writtenAsItStarts` и `TestPersonalReader_lostGroupGoesOn` (#16) в `internal/realtime/events`; `TestServe_personalEventsFromEnd`, `TestServe_skipsBadMessages`, `TestServe_everyInstanceReadsAll` в `internal/realtime`; копия линии — `TestApply`, `TestApply_invalid`, `TestRemove`, `TestReady`, `TestLag` и `TestDeltas` в `internal/realtime/line`.
+- Логи и трейсы: `TestServe_noTicketInLogs` в `internal/realtime`.
+- Сторож: `TestReadWatched_hubStall`, `TestRun_hangingHubStalls` в `internal/realtime/events`.
+- Конфигурация: `TestConfigFromEnv`, `TestConfigFromEnv_onlyItsArgument`, `TestConfigFromEnv_envExample` в `cmd/realtime`.
 - Выдержка: `TestTheSeqOfATopic`, `TestWhenAPlayerHasToGetAnEvent`, `TestTheClientsComeToTheirNumbers`, `TestParseRealtimeMetrics`, `TestSessionEndOfATicket`, `TestAnErrorLosesItsAddress`.
 
 ### Числа выдержки
