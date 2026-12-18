@@ -47,7 +47,9 @@ const minGoroutineSpan = 90 * time.Second
 // served and lifts a sample, never the floor. A connection held for a minute
 // or so lifts the floor by its goroutines for that time only: the pairs of
 // points across the step are too few to move the median much. A goroutine
-// left behind lifts the floor from then on, and the slope with it.
+// left behind lifts the floor from then on, and the slope with it. The
+// floor comes back with the slope, for the report to show its ends; a run
+// without a slope has none.
 //
 // A run whose samples stopped fails: a stretch of goroutineGap without a
 // sample in the last two thirds is an error, as the memory's too few
@@ -55,16 +57,16 @@ const minGoroutineSpan = 90 * time.Second
 // last two thirds are shorter than minGoroutineSpan, the 30 s smoke, has no
 // slope and no error: no budget of such a profile judges the goroutines,
 // and over so short a part one step of two goroutines reads as growth.
-func goroutineSlope(points []point, run time.Duration) (float64, error) {
+func goroutineSlope(points []point, run time.Duration) (slope float64, floor []point, err error) {
 	if run-run/3 < minGoroutineSpan {
-		return 0, nil
+		return 0, nil, nil
 	}
-	floor := goroutineFloor(points, run)
+	floor = goroutineFloor(points, run)
 	if from, to, found := sampleGap(floor, run); found {
-		return 0, fmt.Errorf("no sample of the goroutines from %s to %s of a run of %s: the samples stopped, the slope is unknown", from, to, run)
+		return 0, nil, fmt.Errorf("no sample of the goroutines from %s to %s of a run of %s: the samples stopped, the slope is unknown", from, to, run)
 	}
-	slope, _ := theilSen(floor)
-	return slope, nil
+	slope, _ = theilSen(floor)
+	return slope, floor, nil
 }
 
 // goroutineFloor returns the series goroutineSlope takes the slope of: every
@@ -89,11 +91,10 @@ func goroutineFloor(points []point, run time.Duration) []point {
 	return floor
 }
 
-// floorEnds returns the floor of the goroutines at the start and at the end
-// of the run's last two thirds, which the report shows beside the slope: a
-// step that holds the floor to the end shows there.
-func floorEnds(points []point, run time.Duration) (start, end float64) {
-	floor := goroutineFloor(points, run)
+// floorEnds returns the first and the last point of a floor, which the
+// report shows beside its slope: a step that holds the floor to the end of
+// the run shows there. A run without a floor has 0 at both.
+func floorEnds(floor []point) (start, end float64) {
 	if len(floor) == 0 {
 		return 0, 0
 	}

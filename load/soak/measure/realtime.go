@@ -174,9 +174,10 @@ func (o *RealtimeOutcome) fromSamples(samples []ChainSample, run time.Duration) 
 		return fmt.Errorf("%d samples of the memory of realtime-service in a run of %s: too few in its last two thirds to tell a slope", memory.samplesWith(), run)
 	}
 	var err error
-	if o.GoroutinesSlopePerMin, err = goroutineSlope(goroutines, run); err != nil {
+	var floor []point
+	if o.GoroutinesSlopePerMin, floor, err = goroutineSlope(goroutines, run); err != nil {
 		return fmt.Errorf("realtime-service: %w", err)
 	}
-	o.GoroutinesFloorStart, o.GoroutinesFloorEnd = floorEnds(goroutines, run)
+	o.GoroutinesFloorStart, o.GoroutinesFloorEnd = floorEnds(floor)
 	return nil
 }

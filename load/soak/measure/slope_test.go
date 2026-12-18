@@ -312,7 +312,7 @@ func TestGoroutineSlope_requestsInFlight(t *testing.T) {
 	if raw, _ := theilSen(lastTwoThirds(flat, run)); raw <= 1 {
 		t.Fatalf("the samples climb %.2f a minute, want above 1 for the test to mean something", raw)
 	}
-	if got, err := goroutineSlope(flat, run); err != nil || got != 0 {
+	if got, _, err := goroutineSlope(flat, run); err != nil || got != 0 {
 		t.Fatalf("a flat count lifted by requests in flight has the slope %.2f, %v; want 0", got, err)
 	}
 }
@@ -337,7 +337,7 @@ func TestGoroutineSlope_noGrowth(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got, err := goroutineSlope(samplesOf(tt.value), run); err != nil || got > 1 {
+			if got, _, err := goroutineSlope(samplesOf(tt.value), run); err != nil || got > 1 {
 				t.Fatalf("the slope is %.2f, %v; want 1 a minute at the most", got, err)
 			}
 		})
@@ -355,7 +355,7 @@ func TestGoroutineSlope_leak(t *testing.T) {
 			leak := samplesOf(func(at time.Duration, _ int) float64 {
 				return 85 + perMinute*at.Minutes() + noisy()
 			})
-			if got, err := goroutineSlope(leak, run); err != nil || got <= 1 {
+			if got, _, err := goroutineSlope(leak, run); err != nil || got <= 1 {
 				t.Fatalf("a leak of %v goroutines a minute has the slope %.2f, %v; want above the budget of 1", perMinute, got, err)
 			}
 		})
@@ -372,7 +372,7 @@ func TestGoroutineFloor_stopsWithTheRun(t *testing.T) {
 	if len(floor) != 40 || slices.ContainsFunc(floor, func(p point) bool { return p.at >= run }) {
 		t.Fatalf("the floor is %v: want the 40 samples from 100 s to 295 s", floor)
 	}
-	if got, err := goroutineSlope(leak, run); err != nil || got < 1.9 || got > 2.1 {
+	if got, _, err := goroutineSlope(leak, run); err != nil || got < 1.9 || got > 2.1 {
 		t.Fatalf("a leak of 2 a minute has the slope %.2f, %v; want 2", got, err)
 	}
 }
@@ -396,7 +396,7 @@ func TestGoroutineSlope_stoppedSamples(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			samples := slices.DeleteFunc(samplesOf(func(time.Duration, int) float64 { return 85 }), tt.missing)
-			got, err := goroutineSlope(samples, run)
+			got, _, err := goroutineSlope(samples, run)
 			if tt.wantErr {
 				if err == nil || !strings.Contains(err.Error(), "samples stopped") {
 					t.Fatalf("the slope is %.2f, %v; want an error of samples that stopped", got, err)
@@ -411,11 +411,11 @@ func TestGoroutineSlope_stoppedSamples(t *testing.T) {
 }
 
 // The smoke of 30 s is too short to tell a slope of the goroutines: none,
-// and no error, even with samples that climb.
+// no floor for the report and no error, even with samples that climb.
 func TestGoroutineSlope_smoke(t *testing.T) {
 	smoke := 30 * time.Second
 	climbing := samplesOf(func(at time.Duration, _ int) float64 { return 85 + 205*at.Minutes() })
-	if got, err := goroutineSlope(climbing, smoke); err != nil || got != 0 {
-		t.Fatalf("the slope of the smoke is %.2f, %v; want none and no error", got, err)
+	if got, floor, err := goroutineSlope(climbing, smoke); err != nil || got != 0 || floor != nil {
+		t.Fatalf("the smoke has the slope %.2f and the floor %v, %v; want none and no error", got, floor, err)
 	}
 }

@@ -122,10 +122,10 @@ func (c *ChainOutcome) fromSamples(samples []ChainSample, selectionsOfTheService
 			lineMemory.samplesWith(), feedMemory.samplesWith(), run)
 	}
 	var err error
-	if c.LineGoroutinesSlopePerMin, err = goroutineSlope(lineGoroutines, run); err != nil {
+	if c.LineGoroutinesSlopePerMin, _, err = goroutineSlope(lineGoroutines, run); err != nil {
 		return fmt.Errorf("line-service: %w", err)
 	}
-	if c.FeedGoroutinesSlopePerMin, err = goroutineSlope(feedGoroutines, run); err != nil {
+	if c.FeedGoroutinesSlopePerMin, _, err = goroutineSlope(feedGoroutines, run); err != nil {
 		return fmt.Errorf("feed-simulator: %w", err)
 	}
 	return nil

@@ -79,10 +79,11 @@ func measureBFF(samples []ChainSample, run time.Duration) (*BFFOutcome, error) {
 		return nil, fmt.Errorf("%d samples of the memory of BFF in a run of %s: too few in its last two thirds to tell a slope", memory.samplesWith(), run)
 	}
 	var err error
-	if b.GoroutinesSlopePerMin, err = goroutineSlope(goroutines, run); err != nil {
+	var floor []point
+	if b.GoroutinesSlopePerMin, floor, err = goroutineSlope(goroutines, run); err != nil {
 		return nil, fmt.Errorf("BFF: %w", err)
 	}
-	b.GoroutinesFloorStart, b.GoroutinesFloorEnd = floorEnds(goroutines, run)
+	b.GoroutinesFloorStart, b.GoroutinesFloorEnd = floorEnds(floor)
 	return &b, nil
 }
 
