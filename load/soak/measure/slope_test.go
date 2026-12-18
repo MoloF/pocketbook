@@ -1,6 +1,7 @@
 package measure
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -218,10 +219,88 @@ func TestLastTwoThirds(t *testing.T) {
 	}
 }
 
+// stepAt is a count of 80 goroutines that rises by the given number at the
+// given moment of the run and stays there.
+func stepAt(from time.Duration, by float64) func(time.Duration, int) float64 {
+	return func(at time.Duration, _ int) float64 {
+		if at >= from {
+			return 80 + by
+		}
+		return 80
+	}
+}
+
+// noise returns a deterministic noise of up to spread either way: every call
+// takes the next number of a linear congruential sequence.
+func noise(spread int) func() float64 {
+	state := uint64(12345)
+	return func() float64 {
+		state = (1103515245*state + 12345) % (1 << 31)
+		return float64(int(state%uint64(2*spread+1)) - spread)
+	}
+}
+
+// ciRealtimeGoroutines are the goroutines of realtime-service in a soak of CI
+// with no growth, a sample every 5 s from 80 s to 300 s. Their minima of
+// every 30 s of the last two thirds, 269, 267, 269, 269, 270 and 271, had the
+// slope 1.33 a minute: the connections came and went, two goroutines each.
+var ciRealtimeGoroutines = []float64{
+	273, 269, 281, 271, 272, 274, 274, 269, 273, 269, 275, 273, 278, 271, 275,
+	267, 271, 273, 272, 271, 275, 269, 275, 269, 271, 274, 276, 269, 270, 276,
+	273, 272, 271, 273, 273, 273, 271, 272, 276, 271, 275, 271, 276, 275, 273,
+}
+
+// ciBFFGoroutines are the goroutines of BFF less its requests in flight in
+// the soak of CI with the steepest floor of 39, a sample every 5 s from 80 s
+// to 300 s: 79 from 90 to 110 s, 84 and more from 270 s on.
+var ciBFFGoroutines = []float64{
+	83, 83, 79, 79, 79, 80, 79, 84, 82, 82, 82, 83, 82, 81, 85,
+	82, 84, 83, 84, 85, 83, 81, 83, 81, 82, 82, 81, 81, 84, 85,
+	83, 84, 86, 82, 81, 83, 84, 82, 84, 84, 84, 84, 87, 87, 85,
+}
+
+// ciSeries replays samples of a soak of CI taken every 5 s from 80 s on: a
+// moment before the first gets the first, one after the last the last.
+func ciSeries(values []float64) func(time.Duration, int) float64 {
+	return func(at time.Duration, _ int) float64 {
+		i := max(0, int((at-80*time.Second)/(5*time.Second)))
+		return values[min(i, len(values)-1)]
+	}
+}
+
+// A sample is lowered to the lowest of the last three samples, itself and
+// the two before it: those of the first third count, the samples of the
+// first third have no floor of their own, and the sample three steps back
+// stays out even when it was taken a few milliseconds late.
+func TestGoroutineFloor(t *testing.T) {
+	run := 5 * time.Minute
+	want := []float64{70, 86, 86, 86, 92}
+	for _, late := range []time.Duration{0, 3 * time.Millisecond} {
+		t.Run(fmt.Sprint("sample at 105 s late by ", late), func(t *testing.T) {
+			points := []point{
+				{at: 90 * time.Second, value: 70},
+				{at: 95 * time.Second, value: 88},
+				{at: 100 * time.Second, value: 90},
+				{at: 105*time.Second + late, value: 86},
+				{at: 110 * time.Second, value: 92},
+				{at: 115 * time.Second, value: 95},
+				{at: 120 * time.Second, value: 94},
+			}
+			var got []float64
+			for _, p := range goroutineFloor(points, run) {
+				got = append(got, p.value)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("the floor is %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 // The owner's measure of the goroutines: a flat count that requests in
 // flight lift in two samples of three, more of them late in the run, has no
-// slope by the minimum of every 30 s, while the samples themselves climb
-// above the budget of 1 a minute.
+// slope by its floor, while the samples themselves climb above the budget of
+// 1 a minute.
 func TestGoroutineSlope_requestsInFlight(t *testing.T) {
 	run := 5 * time.Minute
 	flat := samplesOf(func(at time.Duration, i int) float64 {
@@ -233,92 +312,110 @@ func TestGoroutineSlope_requestsInFlight(t *testing.T) {
 	if raw, _ := theilSen(lastTwoThirds(flat, run)); raw <= 1 {
 		t.Fatalf("the samples climb %.2f a minute, want above 1 for the test to mean something", raw)
 	}
-	if got, err := goroutineSlope(flat, run); err != nil || got > 1 {
-		t.Fatalf("a flat count lifted by requests in flight has the slope %.2f a minute, want 1 at the most", got)
+	if got, err := goroutineSlope(flat, run); err != nil || got != 0 {
+		t.Fatalf("a flat count lifted by requests in flight has the slope %.2f, %v; want 0", got, err)
 	}
 }
 
-// A real leak still fails: two goroutines a minute under a noise of three
-// either way lift the minimum of every 30 s by two a minute.
+// A count that does not grow stays within the budget of 1 a minute when a
+// connection kept open lifts its floor by two from late in the run to its
+// end, from the last 20 s to its second half, and in two soaks of CI: that
+// of realtime-service whose minima of every 30 s read as growth, and that of
+// BFF with the steepest floor.
+func TestGoroutineSlope_noGrowth(t *testing.T) {
+	run := 5 * time.Minute
+	tests := []struct {
+		name  string
+		value func(time.Duration, int) float64
+	}{
+		{name: "two more over the last 20 s", value: stepAt(280*time.Second, 2)},
+		{name: "two more over the last 60 s", value: stepAt(240*time.Second, 2)},
+		{name: "two more over the last 90 s", value: stepAt(210*time.Second, 2)},
+		{name: "two more over the second half", value: stepAt(200*time.Second, 2)},
+		{name: "realtime-service in a soak of CI", value: ciSeries(ciRealtimeGoroutines)},
+		{name: "BFF in a soak of CI", value: ciSeries(ciBFFGoroutines)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, err := goroutineSlope(samplesOf(tt.value), run); err != nil || got > 1 {
+				t.Fatalf("the slope is %.2f, %v; want 1 a minute at the most", got, err)
+			}
+		})
+	}
+}
+
+// A real leak still fails under a noise of two goroutines either way: a
+// goroutine and a quarter a minute, just above the budget; two a minute; and
+// one goroutine left for every 50 requests of a soak, about 205 a minute.
 func TestGoroutineSlope_leak(t *testing.T) {
 	run := 5 * time.Minute
-	noise := uint64(12345)
-	leak := samplesOf(func(at time.Duration, _ int) float64 {
-		noise = (1103515245*noise + 12345) % (1 << 31)
-		return 85 + 2*at.Minutes() + float64(noise%7) - 3
-	})
-	if got, err := goroutineSlope(leak, run); err != nil || got <= 1 {
-		t.Fatalf("a leak of 2 goroutines a minute has the slope %.2f, want above the budget of 1", got)
+	for _, perMinute := range []float64{1.25, 2, 205} {
+		t.Run(fmt.Sprint(perMinute), func(t *testing.T) {
+			noisy := noise(2)
+			leak := samplesOf(func(at time.Duration, _ int) float64 {
+				return 85 + perMinute*at.Minutes() + noisy()
+			})
+			if got, err := goroutineSlope(leak, run); err != nil || got <= 1 {
+				t.Fatalf("a leak of %v goroutines a minute has the slope %.2f, %v; want above the budget of 1", perMinute, got, err)
+			}
+		})
 	}
 }
 
-// The minima are one for every whole 30 s from the end of the first third to
-// the end of the run: a sample after the load, its clients gone, is no
-// minimum of the run.
-func TestGoroutineMinima_stopWithTheRun(t *testing.T) {
+// The floor ends with the run: a sample after the load, its clients gone,
+// is none of it.
+func TestGoroutineFloor_stopsWithTheRun(t *testing.T) {
 	run := 5 * time.Minute
 	leak := samplesOf(func(at time.Duration, _ int) float64 { return 85 + 2*at.Minutes() })
 	leak = append(leak, point{at: run + 7*time.Second, value: 30})
-	minima := goroutineMinima(leak, run)
-	if len(minima) != 6 {
-		t.Fatalf("%d minima in the last two thirds of a run of five minutes, want 6: %v", len(minima), minima)
-	}
-	for _, m := range minima {
-		if m.value < 85 || m.at >= run {
-			t.Fatalf("the minima are %v: a sample after the run is one of them", minima)
-		}
+	floor := goroutineFloor(leak, run)
+	if len(floor) != 40 || slices.ContainsFunc(floor, func(p point) bool { return p.at >= run }) {
+		t.Fatalf("the floor is %v: want the 40 samples from 100 s to 295 s", floor)
 	}
 	if got, err := goroutineSlope(leak, run); err != nil || got < 1.9 || got > 2.1 {
-		t.Fatalf("a leak of 2 a minute has the slope %.2f, want 2", got)
+		t.Fatalf("a leak of 2 a minute has the slope %.2f, %v; want 2", got, err)
 	}
 }
 
-// The owner's choice after a soak of CI: whole windows of 30 s only. In a run
-// of five minutes the judged part starts at 100 s, and the last 20 s are no
-// window: with fewer samples their minimum is higher, and as a window of its
-// own it lifted a flat count to a slope of 1.043. A flat count whose last
-// 20 s sit higher has no slope.
-func TestGoroutineMinima_shortLastWindow(t *testing.T) {
+// A run whose samples stopped fails, as one with too few samples of the
+// memory does: a stretch of 30 s without a sample in the last two thirds
+// would otherwise leave a slope of 0.
+func TestGoroutineSlope_stoppedSamples(t *testing.T) {
 	run := 5 * time.Minute
-	flat := samplesOf(func(at time.Duration, _ int) float64 {
-		if at >= 280*time.Second {
-			return 90
-		}
-		return 85
-	})
-	for _, m := range goroutineMinima(flat, run) {
-		if m.at > 280*time.Second-goroutineWindow/2 {
-			t.Fatalf("the minima are %v: the last 20 s of the run are a window of their own", goroutineMinima(flat, run))
-		}
+	tests := []struct {
+		name    string
+		missing func(point) bool
+		wantErr bool
+	}{
+		{name: "none after 2m30s", missing: func(p point) bool { return p.at >= 150*time.Second }, wantErr: true},
+		{name: "none from 160 s to 180 s", missing: func(p point) bool { return p.at >= 160*time.Second && p.at <= 180*time.Second }, wantErr: true},
+		{name: "none after 270 s", missing: func(p point) bool { return p.at > 270*time.Second }, wantErr: true},
+		{name: "none from 160 s to 175 s", missing: func(p point) bool { return p.at >= 160*time.Second && p.at <= 175*time.Second }},
+		{name: "none after 275 s", missing: func(p point) bool { return p.at > 275*time.Second }},
 	}
-	if got, err := goroutineSlope(flat, run); err != nil || got != 0 {
-		t.Fatalf("a flat count whose last 20 s sit higher has the slope %.2f, want 0", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			samples := slices.DeleteFunc(samplesOf(func(time.Duration, int) float64 { return 85 }), tt.missing)
+			got, err := goroutineSlope(samples, run)
+			if tt.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "samples stopped") {
+					t.Fatalf("the slope is %.2f, %v; want an error of samples that stopped", got, err)
+				}
+				return
+			}
+			if err != nil || got != 0 {
+				t.Fatalf("the slope is %.2f, %v; want 0 and no error", got, err)
+			}
+		})
 	}
 }
 
-// Fewer than three minima tell no slope, as too few samples of the memory
-// tell none, and the run fails: samples that stop halfway through a soak
-// leave windows without a minimum, which would otherwise pass with a slope
-// of 0. The smoke of 30 s holds no whole window in its last two thirds and
-// has no slope and no error; three minima are enough.
-func TestGoroutineSlope_tooFewMinima(t *testing.T) {
-	run := 5 * time.Minute
-	stopped := samplesOf(func(time.Duration, int) float64 { return 85 })
-	stopped = slices.DeleteFunc(stopped, func(p point) bool { return p.at >= 150*time.Second })
-	if minima := goroutineMinima(stopped, run); len(minima) != 2 {
-		t.Fatalf("%d minima of samples that stop at 2m30s, want 2 for the test to mean something", len(minima))
-	}
-	if _, err := goroutineSlope(stopped, run); err == nil || !strings.Contains(err.Error(), "too few") {
-		t.Fatalf("the slope of two minima: %v, want an error of too few minima", err)
-	}
-
-	three := slices.DeleteFunc(samplesOf(func(time.Duration, int) float64 { return 85 }), func(p point) bool { return p.at >= 190*time.Second })
-	if got, err := goroutineSlope(three, run); err != nil || got != 0 {
-		t.Fatalf("the slope of three flat minima: %.2f, %v; want 0 and no error", got, err)
-	}
-
+// The smoke of 30 s is too short to tell a slope of the goroutines: none,
+// and no error, even with samples that climb.
+func TestGoroutineSlope_smoke(t *testing.T) {
 	smoke := 30 * time.Second
-	if got, err := goroutineSlope(samplesOf(func(time.Duration, int) float64 { return 85 }), smoke); err != nil || got != 0 {
-		t.Fatalf("the slope of the smoke: %.2f, %v; want none and no error", got, err)
+	climbing := samplesOf(func(at time.Duration, _ int) float64 { return 85 + 205*at.Minutes() })
+	if got, err := goroutineSlope(climbing, smoke); err != nil || got != 0 {
+		t.Fatalf("the slope of the smoke is %.2f, %v; want none and no error", got, err)
 	}
 }

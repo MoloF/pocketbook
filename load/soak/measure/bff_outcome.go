@@ -15,12 +15,14 @@ const keycloakWaitBeyondMs = 5000
 type BFFOutcome struct {
 	MemoryOutcome
 	GoroutinesSlopePerMin float64 `json:"goroutines_slope_per_min"`
-	// GoroutineMinima are every 30 s's minimum of the goroutines less
-	// the requests in flight; GoroutinesSlopePerMin is their slope.
-	GoroutineMinima    []float64 `json:"goroutine_minima"`
-	GoroutinesPeak     float64   `json:"goroutines_peak"`
-	WatchdogStalls     float64   `json:"watchdog_stalls"`
-	RedisPoolPeakShare float64   `json:"redis_pool_peak_share"`
+	// GoroutinesFloorStart and GoroutinesFloorEnd are the floor the slope
+	// is taken of, the goroutines less the requests in flight, at the
+	// start and at the end of the last two thirds.
+	GoroutinesFloorStart float64 `json:"goroutines_floor_start"`
+	GoroutinesFloorEnd   float64 `json:"goroutines_floor_end"`
+	GoroutinesPeak       float64 `json:"goroutines_peak"`
+	WatchdogStalls       float64 `json:"watchdog_stalls"`
+	RedisPoolPeakShare   float64 `json:"redis_pool_peak_share"`
 	// RateLimitFailures and RedisPoolTimeouts are the counters of BFF at
 	// their highest: BFF starts with the run, so they count the run. Each
 	// is a request the limit let through uncounted.
@@ -58,7 +60,7 @@ func measureBFF(samples []ChainSample, run time.Duration) (*BFFOutcome, error) {
 		last = s.BFF
 		memory.add(s.At, memoryReading{rss: s.BFF.RSSBytes, footprint: s.BFF.FootprintBytes, heap: s.BFF.HeapInuseBytes})
 		// Every request BFF is serving holds goroutines while it is
-		// served: they are taken off before the minimum, as the owner
+		// served: they are taken off before the floor, as the owner
 		// decided.
 		goroutines = append(goroutines, point{at: s.At, value: s.BFF.Goroutines - s.BFF.RequestsInFlight})
 		b.GoroutinesPeak = max(b.GoroutinesPeak, s.BFF.Goroutines)
@@ -80,9 +82,7 @@ func measureBFF(samples []ChainSample, run time.Duration) (*BFFOutcome, error) {
 	if b.GoroutinesSlopePerMin, err = goroutineSlope(goroutines, run); err != nil {
 		return nil, fmt.Errorf("BFF: %w", err)
 	}
-	for _, minimum := range goroutineMinima(goroutines, run) {
-		b.GoroutineMinima = append(b.GoroutineMinima, minimum.value)
-	}
+	b.GoroutinesFloorStart, b.GoroutinesFloorEnd = floorEnds(goroutines, run)
 	return &b, nil
 }
 

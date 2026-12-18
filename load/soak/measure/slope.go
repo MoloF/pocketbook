@@ -25,64 +25,96 @@ func lastTwoThirds(points []point, run time.Duration) []point {
 	return kept
 }
 
-// goroutineWindow is the window length whose minimum makes a process's
-// goroutine series.
-const goroutineWindow = 30 * time.Second
+// goroutineFloorSpan is how far back the floor of a sample of the goroutines
+// looks: two and a half steps, so that it holds the sample and the two
+// before it. A sample is taken a few milliseconds after its tick, and a
+// span of three whole steps would hold a fourth one, the one three steps
+// back, whenever that one was taken later than the sample: the floor would
+// then follow the scheduler.
+const goroutineFloorSpan = SampleEvery * 5 / 2
 
-// minGoroutineMinima is the fewest minima of the goroutines a slope is told
-// from.
-const minGoroutineMinima = 3
+// goroutineGap is a stretch of the last two thirds of a run without a
+// sample of the goroutines: a stretch this long fails the run.
+const goroutineGap = 30 * time.Second
 
-// goroutineSlope returns the growth of a process's goroutines per minute, as
-// the owner decided: the minimum of every 30 s in the run's last two thirds,
-// then those minima's Theil-Sen slope. A request in flight holds goroutines
-// for the moment it is served and lifts a sample, never a 30 s minimum; a
-// goroutine left behind lifts every minimum after it, and the slope with
-// them. A sample after the load, its clients gone, is no minimum either.
+// minGoroutineSpan is the shortest last two thirds of a run that tell a
+// slope of the goroutines.
+const minGoroutineSpan = 90 * time.Second
+
+// goroutineSlope returns the growth of a process's goroutines per minute:
+// the Theil-Sen slope of their floor (goroutineFloor) over the run's last
+// two thirds. A request in flight holds goroutines for the moment it is
+// served and lifts a sample, never the floor. A connection held for a minute
+// or so lifts the floor by its goroutines for that time only: the pairs of
+// points across the step are too few to move the median much. A goroutine
+// left behind lifts the floor from then on, and the slope with it.
 //
-// Fewer than three minima tell no slope, and the error says so, as the
-// memory does: a window without a sample has no minimum, so a run whose
-// samples stopped would otherwise pass with a slope of 0. A run too short to
-// hold three windows, the 30 s smoke, has no slope and no error: no budget
-// of such a profile judges the goroutines.
+// A run whose samples stopped fails: a stretch of goroutineGap without a
+// sample in the last two thirds is an error, as the memory's too few
+// samples are, for the samples left would tell a slope of 0. A run whose
+// last two thirds are shorter than minGoroutineSpan, the 30 s smoke, has no
+// slope and no error: no budget of such a profile judges the goroutines,
+// and over so short a part one step of two goroutines reads as growth.
 func goroutineSlope(points []point, run time.Duration) (float64, error) {
-	minima := goroutineMinima(points, run)
-	if len(minima) < minGoroutineMinima {
-		if goroutineWindows(run) < minGoroutineMinima {
-			return 0, nil
-		}
-		return 0, fmt.Errorf("%d minima of the goroutines in a run of %s: too few in its last two thirds to tell a slope", len(minima), run)
+	if run-run/3 < minGoroutineSpan {
+		return 0, nil
 	}
-	slope, _ := theilSen(minima)
+	floor := goroutineFloor(points, run)
+	if from, to, found := sampleGap(floor, run); found {
+		return 0, fmt.Errorf("no sample of the goroutines from %s to %s of a run of %s: the samples stopped, the slope is unknown", from, to, run)
+	}
+	slope, _ := theilSen(floor)
 	return slope, nil
 }
 
-// goroutineWindows counts the whole goroutineWindow windows in the last two
-// thirds of a run of the given length.
-func goroutineWindows(run time.Duration) int {
-	return int((run - run/3) / goroutineWindow)
-}
-
-// goroutineMinima are the minima goroutineSlope takes the slope of: one for
-// every whole 30 s from the first third's end to the run's end, at its
-// window's middle. The windows are whole, as the owner chose: a shorter one
-// at the end holds fewer samples, and so a higher minimum, which lifted a CI
-// soak's slope to 1.043 with no growth.
-func goroutineMinima(points []point, run time.Duration) []point {
-	var minima []point
-	for from := run / 3; from+goroutineWindow <= run; from += goroutineWindow {
-		to := from + goroutineWindow
-		lowest, found := 0.0, false
-		for _, p := range points {
-			if p.at >= from && p.at < to && (!found || p.value < lowest) {
-				lowest, found = p.value, true
+// goroutineFloor returns the series goroutineSlope takes the slope of: every
+// sample of the run's last two thirds, the run's end left out, lowered to the
+// lowest of the last three samples, itself and the two before it, those of
+// the first third included. A sample after the load, its clients gone, is
+// not in it.
+func goroutineFloor(points []point, run time.Duration) []point {
+	var floor []point
+	for _, p := range points {
+		if p.at < run/3 || p.at >= run {
+			continue
+		}
+		lowest := p.value
+		for _, q := range points {
+			if q.at > p.at-goroutineFloorSpan && q.at < p.at {
+				lowest = min(lowest, q.value)
 			}
 		}
-		if found {
-			minima = append(minima, point{at: from + (to-from)/2, value: lowest})
-		}
+		floor = append(floor, point{at: p.at, value: lowest})
 	}
-	return minima
+	return floor
+}
+
+// floorEnds returns the floor of the goroutines at the start and at the end
+// of the run's last two thirds, which the report shows beside the slope: a
+// step that holds the floor to the end shows there.
+func floorEnds(points []point, run time.Duration) (start, end float64) {
+	floor := goroutineFloor(points, run)
+	if len(floor) == 0 {
+		return 0, 0
+	}
+	return floor[0].value, floor[len(floor)-1].value
+}
+
+// sampleGap finds the first stretch of goroutineGap or more without a point
+// in the run's last two thirds: from their start or a point to the next
+// point or the run's end. The points are in the order they were taken.
+func sampleGap(points []point, run time.Duration) (from, to time.Duration, found bool) {
+	from = run / 3
+	for _, p := range points {
+		if p.at-from >= goroutineGap {
+			return from, p.at, true
+		}
+		from = p.at
+	}
+	if run-from >= goroutineGap {
+		return from, run, true
+	}
+	return 0, 0, false
 }
 
 // theilSen returns the growth of a series per minute: the median of the
