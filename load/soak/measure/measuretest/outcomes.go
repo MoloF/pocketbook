@@ -65,7 +65,7 @@ func HealthyChain() *measure.ChainOutcome {
 func HealthyRealtime() *measure.RealtimeOutcome {
 	return &measure.RealtimeOutcome{
 		GoroutinesBaseline: 30, GoroutinesEnd: 32, GoroutinesEndExcess: 2,
-		Deltas: 300000, DeltaLatencyMs: measure.Latency{P50: 3, P95: 8, P99: 15, Worst: 80},
+		Deltas: 300000, DeltasBeforeLoad: 110000, DeltaLatencyMs: measure.Latency{P50: 3, P95: 8, P99: 15, Worst: 80},
 		BetEvents: 9000, EventsExpected: 8900, EventsExcused: 100,
 		EventLatencyMs:    measure.Latency{P50: 40, P95: 90, P99: 130, Worst: 400},
 		SlowClientsClosed: 10, UnknownCommandsClosed: 60,

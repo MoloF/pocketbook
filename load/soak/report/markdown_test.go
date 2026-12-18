@@ -151,6 +151,8 @@ func markdownCases(t *testing.T) []markdownCase {
 				"- Chain: feed-simulator at 100 updates of odds/s with the seed 4242, line-service, wallet-service",
 				"- Site: 3m12.5s old when the load started, warmed up by k6 on its pages for 3m0s",
 				"| Requests | 30000, 100 per second, 100% of the target rate |",
+				"| Selections the deltas carried; of no state the harness read; of a state written before the load, not timed | 300000; 0; 110000 |",
+				"| Delta latency from the load's start p50 / p95 / p99 / worst, ms | 3 / 8 / 15 / 80 |",
 				"| Pool requests of wallet-service in use, highest in a sample | 10% |",
 				"| Pool worker of wallet-service in use, highest in a sample, no budget | 25% |",
 				"| Pool bff redis of BFF in use, highest in a sample, no budget | 25% |",

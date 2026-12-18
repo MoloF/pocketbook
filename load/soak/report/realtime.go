@@ -22,8 +22,9 @@ func realtimeSection(b *strings.Builder, r *measure.RealtimeOutcome) {
 		measure.Format(r.GoroutinesBaseline), measure.Format(r.GoroutinesEnd), measure.Format(r.GoroutinesEndExcess))
 	fmt.Fprintf(b, "| Connections, highest in a sample and once the clients had gone | %s, %s |\n",
 		measure.Format(r.ConnectionsPeak), measure.Format(r.ConnectionsEnd))
-	fmt.Fprintf(b, "| Selections the deltas carried, and those of no state the harness read | %d, %d |\n", r.Deltas, r.DeltasUnmatched)
-	fmt.Fprintf(b, "| Delta latency p50 / p95 / p99 / worst, ms | %s / %s / %s / %s |\n",
+	fmt.Fprintf(b, "| Selections the deltas carried; of no state the harness read; of a state written before the load, not timed | %d; %d; %d |\n",
+		r.Deltas, r.DeltasUnmatched, r.DeltasBeforeLoad)
+	fmt.Fprintf(b, "| Delta latency from the load's start p50 / p95 / p99 / worst, ms | %s / %s / %s / %s |\n",
 		measure.Format(r.DeltaLatencyMs.P50), measure.Format(r.DeltaLatencyMs.P95),
 		measure.Format(r.DeltaLatencyMs.P99), measure.Format(r.DeltaLatencyMs.Worst))
 	fmt.Fprintf(b, "| Events of accepted bets: came, expected, missed, excused | %d, %d, %d, %d |\n",
@@ -54,9 +55,10 @@ func realtimeScenario(b *strings.Builder) {
 	b.WriteString("\nEvery player of the run keeps a connection with a ticket of BFF: live, five\n")
 	b.WriteString("events and five markets; it swaps a topic every 20 s and connects again every\n")
 	b.WriteString("minute, closing the old connection once the new one is subscribed. A delta\n")
-	b.WriteString("runs from the timestamp of its LineUpdated in line.odds to the client; an event\n")
-	b.WriteString("of a bet from the answer to POST /bets to a connection of its player, which has\n")
-	b.WriteString("to get it unless it had no connection then. A probe that stops reading must be\n")
+	b.WriteString("runs from the timestamp of its LineUpdated in line.odds to the client, for the\n")
+	b.WriteString("states written from the load's start on; an event of a bet runs from the answer\n")
+	b.WriteString("to POST /bets to a connection of its player, which has to get it unless it had\n")
+	b.WriteString("no connection then. A probe that stops reading must be\n")
 	b.WriteString("closed with 1013, one that sends an unknown command with 1008. At the end the\n")
 	b.WriteString("clients go, and the service must come back to no connection and to the\n")
 	b.WriteString("goroutines it had before them; then twenty clients connect and the service is\n")

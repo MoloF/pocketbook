@@ -82,7 +82,7 @@ func (r *runner) outcome() (measure.Outcome, error) {
 	}
 	var realtime *measure.RealtimeOutcome
 	if r.realtime != nil {
-		realtime = r.realtime.Measured(r.feed.Result().LineRecords)
+		realtime = r.realtime.Measured(r.feed.Result().LineRecords, r.loadStarted)
 		if feedOutcome != nil {
 			feedOutcome.RestoreS[measure.RealtimeProcess] = r.realtime.Restore.Seconds()
 		}

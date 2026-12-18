@@ -136,9 +136,11 @@ type deltaKey struct {
 }
 
 // Measured is what the clients of realtime-service came to, against the
-// states of line.odds the harness read and the bets accepted. The process of
-// the service is measured from the samples, by measure.
-func (rt *Realtime) Measured(lineRecords []measure.LineRecord) *measure.RealtimeOutcome {
+// states of line.odds the harness read and the bets accepted. A delta is
+// timed only when line.odds got its state from loadStarted on: the clients
+// connect before the load and run through the site's warm-up. The process
+// of the service is measured from the samples, by measure.
+func (rt *Realtime) Measured(lineRecords []measure.LineRecord, loadStarted time.Time) *measure.RealtimeOutcome {
 	answered, accepted := rt.bets.acceptedBets(), rt.bets.acceptedByPlayers()
 	written := map[deltaKey]time.Time{}
 	for _, r := range lineRecords {
@@ -172,11 +174,14 @@ func (rt *Realtime) Measured(lineRecords []measure.LineRecord) *measure.Realtime
 	var deltas []time.Duration
 	for _, d := range t.deltas {
 		at, found := written[deltaKey{selection: d.selection, version: d.version}]
-		if !found {
+		switch {
+		case !found:
 			o.DeltasUnmatched++
-			continue
+		case at.Before(loadStarted):
+			o.DeltasBeforeLoad++
+		default:
+			deltas = append(deltas, max(d.at.Sub(at), 0))
 		}
-		deltas = append(deltas, max(d.at.Sub(at), 0))
 	}
 	o.DeltaLatencyMs = measure.Percentiles(deltas)
 	var events []time.Duration

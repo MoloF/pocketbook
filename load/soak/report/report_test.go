@@ -213,6 +213,7 @@ func fieldsOfTheRun(t *testing.T, document map[string]any) {
 		{path: "outcome.bff.redis_pool_waits", want: 0.0},
 		{path: "outcome.bff.redis_pool_wait_s", want: 0.0},
 		{path: "outcome.pool_in_use_peak_share.bff redis", want: 0.25},
+		{path: "outcome.realtime.deltas_before_load", want: 110000.0},
 		{path: "outcome.site.heap_total_slope_mib_per_min", want: 0.02},
 		{path: "outcome.site.heap_total_peak_mib", want: 48.0},
 		{path: "outcome.site.new_space_peak_mib", want: 16.0},
