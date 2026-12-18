@@ -1,6 +1,6 @@
 ---
 id: MEC-REPOSITORY
-rev: 16
+rev: 17
 class: canon
 tier: 2
 title: "Репозиторий"
@@ -21,7 +21,7 @@ pocketbook/
   cmd/realtime/                                             # outer contour: WebSocket push, subscription commands only
   cmd/dlq/                                                  # the DLQ command of make dlq (MEC-KAFKA)
   internal/<service>/service.go               # Config, Validate, wiring of the parts, Run through pkg/svc
-  internal/<service>/<domain>/                # types and rules: stdlib, pkg/money, pkg/latch, uuid; event types where a projection applies an event
+  internal/<service>/<domain>/                # types and rules: stdlib, pkg/money, pkg/latch, uuid; event types where a projection applies an event; pkg/pii for the masked pii.String where it holds personal data
   internal/<service>/app/                     # scenarios, one function per operation, each with its transaction
   internal/<service>/store/                   # sqlc queries and rows to domain types, where the service has a database
   internal/<service>/{grpcapi,httpapi,events}/   # transport, where requests or events come in: to a scenario's command, an error to a code
@@ -30,6 +30,10 @@ pocketbook/
   internal/wallet/betting/                    # the bet domain
   internal/wallet/ledger/                     # the money module: its own SQL in the caller's transaction; imports neither betting nor store
   internal/wallet/{app,store,grpcapi,events}/ # scenarios Wallet, Settler, Players; the bets' queries (sqlc store/betdb); gRPC and Kafka transport
+  internal/player/profile/                    # the player domain: personal fields as pii.String, status, KYC, the journal of reads
+  internal/player/{app,store,grpcapi}/        # scenarios Players, personal fields sealed before a connection is taken; the player schema's queries (sqlc store/playerdb); gRPC transport
+  internal/settlement/settle/                 # the settlement domain: a version of a result, an accepted bet and its payout
+  internal/settlement/{app,store,events}/     # scenarios Results, Bets, Settler; the settlement schema's queries (sqlc store/settlementdb); Kafka transport
   pkg/{money,outbox,inbox,idem,latch,kafkax,obs,pii,standtest,ticket}/
   pkg/{svc,pgpool,grpcx,pgcheck,pagetoken}/   # process plumbing written once (MEC-PACKAGES)
   pkg/<package>/{migrations/,sqlc.yaml}       # a shared package that owns tables: its own goose history and sqlc configuration
@@ -45,7 +49,7 @@ pocketbook/
   docs/{spec,features,adr,records,runbooks}/   # the spec is Russian, ADRs and runbooks English
 ```
 
-Слои сервиса — ADR-100025. Пакет появляется там, где есть что разделять: домен и сценарии — у каждого сервиса, `store/` — где есть база, транспорт — где приходят запросы или события. Зависимости идут в одну сторону, транспорт → `app/` → домен и `store/`; обе границы держит depguard с фикстурами, как только у сервиса появляются эти пакеты (PRA-ENG-BOUNDARIES). Сервисы получают раскладку по частям этапа 12 (RM-100002): wallet-service разложен по слоям в части 12c, а код остальных, пока часть не дошла до сервиса, лежит, как прежде, плоским пакетом. `cmd/` — программы, которые запускают; `tools/` — программы, которые запускает `make`: проверка стиля и счёт тестов.
+Слои сервиса — ADR-100025. Пакет появляется там, где есть что разделять: домен и сценарии — у каждого сервиса, `store/` — где есть база, транспорт — где приходят запросы или события. Зависимости идут в одну сторону, транспорт → `app/` → домен и `store/`; обе границы держит depguard с фикстурами, как только у сервиса появляются эти пакеты (PRA-ENG-BOUNDARIES). Сервисы получают раскладку по частям этапа 12 (RM-100002): wallet-service разложен по слоям в части 12c, player-service и settlement-service — в части 12d, а код остальных, пока часть не дошла до сервиса, лежит, как прежде, плоским пакетом. Домен player-service держит персональные значения типом `pii.String` из `pkg/pii`, который печатает маску; ключей, `Seal` и `Open` в домене нет — поля шифруют и открывают сценарии `app/` (MEC-PII). `cmd/` — программы, которые запускают; `tools/` — программы, которые запускает `make`: проверка стиля и счёт тестов.
 
 Миграции самого сервиса лежат в его каталоге; каталога `migrations/` верхнего уровня нет. У wallet-service две схемы, `wallet` и `bet`: их миграции лежат в одной папке и применяются одной историей. У остальных сервисов с базой по одной схеме. Миграции общего пакета (outbox, inbox) лежат в самом пакете: команда миграций применяет их в схему сервиса отдельной историей, со своей таблицей версий на пакет (MEC-PACKAGES).
 
