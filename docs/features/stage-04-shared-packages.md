@@ -1,6 +1,6 @@
 ---
 id: RM-0004
-rev: 3
+rev: 4
 class: spec
 status: shipped
 shipped: "2026-12-10"
@@ -101,13 +101,13 @@ Relay и потребителя пока не запускает ни один �
 
 | Критерий | Тесты |
 | --- | --- |
-| AC-01 | `TestRelayKilledAfterPublish`, `TestFailedSendLeavesTheEventPending` в `pkg/outbox` |
-| AC-02 | `TestOrderWithinKey`, `TestOrderOfOneKeyNeedsTheLockOfTheCaller` в `pkg/outbox`; `TestSendHeldInTheMiddleWritesNothingAfterTheFailure` в `pkg/kafkax` |
-| AC-03 | `TestInboxDropsDuplicate`, `TestCopyWaitsForTheDeliveryInFlight` в `pkg/inbox` |
-| AC-04 | `TestOrderPerKeyWithWorkers` в `pkg/kafkax` |
-| AC-05 | `TestBackpressure`, `TestStopOfAPausedPartitionLosesNothing`, `TestPausedPartitionThatComesBackIsReadAgain` в `pkg/kafkax` |
-| AC-06 | `TestStopAndRebalanceLoseNothing` в `pkg/kafkax` |
-| AC-07 | `TestImagesAreTheOnesOfTheStand`, `TestKafkaEnvironmentIsTheOneOfTheStand`, `TestPostgresCommandIsTheOneOfTheStand` в `pkg/standtest` |
+| AC-01 | `TestRelay_killedAfterPublish`, `TestRelay_failedSendKeepsPending` в `pkg/outbox` |
+| AC-02 | `TestRelay_orderWithinKey`, `TestAdd_orderNeedsCallerLock` в `pkg/outbox`; `TestSend_heldMidBatch` в `pkg/kafkax` |
+| AC-03 | `TestInbox_contract`, `TestRecord_waitsForDeliveryInFlight` в `pkg/inbox` |
+| AC-04 | `TestConsumer_orderPerKey` в `pkg/kafkax` |
+| AC-05 | `TestConsumer_backpressure`, `TestConsumer_stopWhilePaused`, `TestConsumer_pausedComesBack` в `pkg/kafkax` |
+| AC-06 | `TestConsumer_stopAndRebalance` в `pkg/kafkax` |
+| AC-07 | `TestStand_images`, `TestKafkaEnvironment`, `TestPostgresCommand` в `pkg/standtest` |
 
 - **AC-02.** «Порядок записи» читается как порядок `seq`. Он совпадает с порядком изменений, только если вызывающий пишет события одного ключа под одной блокировкой строки: это его обязанность, и второй тест показывает, что без блокировки порядок не держится (MEC-OUTBOX).
 - **AC-07.** PostgreSQL поднимает модуль testcontainers, Kafka — обычный контейнер testcontainers с образом и окружением стенда: модуль kafka этот образ не запускает (DEC-100102).
