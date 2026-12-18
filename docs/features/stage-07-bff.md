@@ -1,6 +1,6 @@
 ---
 id: RM-0007
-rev: 4
+rev: 5
 class: spec
 status: shipped
 shipped: "2026-12-11"
@@ -92,21 +92,21 @@ ADR этапа (PRA-ENG-DOCS): ADR-100016 — BFF: REST на входе, gRPC в
 
 | Критерий | Тесты |
 | --- | --- |
-| AC-01 | `TestRefusalsOfAccessDiffer` в `internal/bff`: нет токена, чужая подпись, просроченный, чужая аудитория, неизвестный ключ — 401 без обращения к JWKS; роль без права — 403; 21-й запрос игрока за секунду — 429. `TestTheChecksRunInTheirOrder`, `TestEveryRoleGetsTheRightsOfItsRow`, `TestTheBrandIsTheOneOfTheToken`; в выдержке — `TestEveryAnswerOfAccessHasToCome` |
-| AC-02 | `TestABetIsOneTraceFromRESTToTheLedger` в `e2e`: серверный спан BFF, клиентский спан вызова, серверный спан кошелька и спан холда ledger — один `trace_id`, цепочка родителей не рвётся; `TestStartSpan_childOfCaller` в ledger, `TestServe_callerTrace` в кошельке, `TestARequestStartsATraceOfItsOwn` в BFF |
-| AC-03 | `TestATicketIsSignedAndLivesThirtySeconds` в `pkg/ticket`: через 29,999 с билет принят, через 30 с — нет; изменённый payload, чужой ключ, обрезанная подпись — отказ. `TestASignerWantsALongKeyAndAPlayer`; `TestATicketIsForTheBrandOfItsToken` и `TestATicketNamesThePlayerAndTheBrandOfTheToken` в BFF |
+| AC-01 | `TestGuard_refusals` в `internal/bff/httpapi`: нет токена, чужая подпись, просроченный, чужая аудитория, неизвестный ключ — 401 без обращения к JWKS; роль без права — 403; 21-й запрос игрока за секунду — 429. `TestGuard_order`, `TestGuard_rights`, `TestGuard_brandOfToken` там же; `TestIdentify` и `TestMay` в `internal/bff/access` — правила токена и прав в домене; в выдержке — `TestBetsOutcome_accessAnswers` в `load/soak/measure` |
+| AC-02 | `TestPlaceBet_traceToLedger` в `e2e`: серверный спан BFF, клиентский спан вызова, серверный спан кошелька и спан холда ledger — один `trace_id`, цепочка родителей не рвётся; `TestStartSpan_childOfCaller` в ledger, `TestServe_callerTrace` в кошельке, `TestNewTrace` в `internal/bff/httpapi` |
+| AC-03 | `TestVerify` в `pkg/ticket`: через 29,999 с билет принят, через 30 с — нет; изменённый payload, чужой ключ, обрезанная подпись — отказ. `TestSigner_shortKeyOrNoBrand` — короткий ключ и билет без бренда отвергнуты; `TestClaims_guest` — билет без игрока принадлежит гостю бренда (DEC-100172); `TestIssueTicket_brandOfToken` и `TestIssueTicket` в `internal/bff/httpapi` |
 | AC-04 | `make lint`: фикстура `testdata/boundaries/internal/bff/kafka` импортирует franz-go и `pkg/kafkax`, правило `bff-no-kafka` отвергает оба; шаг считает отказы всех фикстур, 12 |
 
 Сверх критериев:
 
-- REST: `TestEveryAnswerOfTheWalletHasItsRESTAnswer`, `TestTheTextOfAStatusStaysInTheLog`, `TestABadRequestIsRefusedBeforeTheService`, `TestARequestAboveTheLimitInFlightGets503`, `TestTheAnswerIsWrittenWithinWriteTimeout`, `TestACallOfTheWalletEndsAtItsDeadline`, `TestTheLogHasNoTokenAndNoBody`.
-- Ключи: `TestBFFIsNotServedBeforeItHasReadTheKeys`, `TestTheKeysAreReadAgainByTheirLoop`, `TestARealmWithoutKeysIsAnError`, `TestOnlyAKeyForSignaturesChecksAToken`, `TestAKeyTheRealmDroppedIsRefusedAfterTheNextRead`.
-- Redis: `TestTheCatalogIsReadFromRedis`, `TestWithoutRedisBetsPassAndTheCatalogIs503`, `TestAStarvedPoolIsCounted`, `TestARequestTheClientLeftIsNoFailureOfRedis`, `TestTheLimitOfOnePlayerLeavesTheOthersAlone`; `TestWrite_insidePool` в `internal/line/catalog`.
-- Конфигурация: `TestConfigFromEnv` и `TestDefaultsMatchEnvExample` в `cmd/bff`.
+- REST: `TestPlaceBet`, `TestWriteCallError_statusText`, `TestReadBody`, `TestLimitInFlight`, `TestGuard_answerWithinWriteTimeout`, `TestGetBalance_walletDeadline`, `TestHandler_noTokenInLogs`, `TestRefusalOf` — одна таблица отказов gRPC для кошелька и player-service — в `internal/bff/httpapi`.
+- Ключи: `TestServe_keysFirst` в `internal/bff`; `TestAuthenticate_keysReadAgain`, `TestAuthenticate_signingKeyOnly`, `TestAuthenticate_rotatedKey` в `internal/bff/httpapi`; `TestKeys_noneRead` в `internal/bff/realm`.
+- Redis: `TestListEvents`, `TestHandler_redisAway`, `TestGuard_limitPerPlayer` в `internal/bff/httpapi`; `TestNew_starvedPoolCounted` в `internal/bff/redisclient`; `TestAllow_clientLeft` в `internal/bff/ratelimit`; `TestWrite_insidePool` в `internal/line/catalog`.
+- Конфигурация: `TestConfigFromEnv` и `TestConfigFromEnv_envExample` в `cmd/bff`.
 - Кошелёк: `TestNewGRPCServer_streamLimit` — предел 2, третий вызов не доходит до обработчика, пока не отпущен один; нулевой предел отвергает `TestValidate`.
 - Фид: `TestPublisher_holdsRate` в `internal/feedsim` судит предел в секунду и итог ±2% (C-0009).
-- Стенд: `TestTheRealmHoldsNoSecret`, `TestRedisLimitsOfTheStand` с порчами для `bff`, `TestRedisOfTheStandGivesEachUserItsRights`.
-- Выдержка: `TestTheBetsGoThroughBFF`, `TestTheProbesOfAccess`, `TestParseBFFMetrics`.
+- Стенд: `TestStand_realmHoldsNoSecret`, `TestRedisConfig_limits` с порчами для `bff`, `TestStartRedis_userRights` в `pkg/standtest`.
+- Выдержка: `TestRestWallet_placeBet`, `TestProbes_tick` в `load/soak/load`; `TestParseBFFMetrics` в `load/soak/measure`.
 
 ### Числа выдержки
 
