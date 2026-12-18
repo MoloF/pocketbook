@@ -1,35 +1,41 @@
 package settle
 
 import (
-	"github.com/google/uuid"
-
 	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // Result is one version of a market's result: the outcome of each selection
 // it names.
 type Result struct {
-	EventID    uuid.UUID
-	MatchID    uuid.UUID
-	MarketID   uuid.UUID
+	EventID    ids.EventID
+	MatchID    ids.MatchID
+	MarketID   ids.MarketID
 	Version    int64
-	Selections map[uuid.UUID]Outcome
+	Selections map[ids.SelectionID]Outcome
 }
 
 // ReadResult reads a ResultReported; what cannot be read is ErrInvalid.
 func ReadResult(event *feedv1.ResultReported) (Result, error) {
-	var res Result
-	var ok bool
-	if res.EventID, ok = parseID(event.GetEnvelope().GetEventId()); !ok {
+	eventID, ok := parseID(event.GetEnvelope().GetEventId())
+	if !ok {
 		return Result{}, invalid("event_id %q of the envelope is not a UUID", event.GetEnvelope().GetEventId())
 	}
-	if res.MatchID, ok = parseID(event.GetEventId()); !ok {
+	matchID, ok := parseID(event.GetEventId())
+	if !ok {
 		return Result{}, invalid("the match %q is not a UUID", event.GetEventId())
 	}
-	if res.MarketID, ok = parseID(event.GetMarketId()); !ok {
+	marketID, ok := parseID(event.GetMarketId())
+	if !ok {
 		return Result{}, invalid("the market %q is not a UUID", event.GetMarketId())
 	}
-	if res.Version = event.GetEnvelope().GetEntityVersion(); res.Version < 1 {
+	res := Result{
+		EventID:  ids.EventID{UUID: eventID},
+		MatchID:  ids.MatchID{UUID: matchID},
+		MarketID: ids.MarketID{UUID: marketID},
+		Version:  event.GetEnvelope().GetEntityVersion(),
+	}
+	if res.Version < 1 {
 		return Result{}, invalid("the result of the market %s has version %d, versions start at 1", res.MarketID, res.Version)
 	}
 	var err error
@@ -39,16 +45,17 @@ func ReadResult(event *feedv1.ResultReported) (Result, error) {
 	return res, nil
 }
 
-func readSelections(marketID uuid.UUID, results []*feedv1.ResultReported_SelectionResult) (map[uuid.UUID]Outcome, error) {
+func readSelections(marketID ids.MarketID, results []*feedv1.ResultReported_SelectionResult) (map[ids.SelectionID]Outcome, error) {
 	if len(results) == 0 {
 		return nil, invalid("the result of the market %s names no selection", marketID)
 	}
-	selections := make(map[uuid.UUID]Outcome, len(results))
+	selections := make(map[ids.SelectionID]Outcome, len(results))
 	for _, s := range results {
-		id, ok := parseID(s.GetSelectionId())
+		parsed, ok := parseID(s.GetSelectionId())
 		if !ok {
 			return nil, invalid("the selection %q of the market %s is not a UUID", s.GetSelectionId(), marketID)
 		}
+		id := ids.SelectionID{UUID: parsed}
 		o, known := outcomeOf(s.GetOutcome())
 		if !known {
 			return nil, invalid("the selection %s of the market %s has the outcome %s", id, marketID, s.GetOutcome())
@@ -64,7 +71,7 @@ func readSelections(marketID uuid.UUID, results []*feedv1.ResultReported_Selecti
 // SelectionResult is the result a selection's row carries: the latest
 // version that names the selection, with its outcome there.
 type SelectionResult struct {
-	SelectionID uuid.UUID
+	SelectionID ids.SelectionID
 	Version     int64
 	Outcome     Outcome
 }

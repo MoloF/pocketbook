@@ -3,15 +3,15 @@ package catalog
 import (
 	"time"
 
-	"github.com/google/uuid"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
 	"github.com/MoloF/pocketbook/internal/line/line"
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // entryOf is the match's entry, nil when the line offers nothing on it.
-func entryOf(id uuid.UUID, offer *line.Offer) *linev1.CatalogEvent {
+func entryOf(id ids.MatchID, offer *line.Offer) *linev1.CatalogEvent {
 	if offer == nil {
 		return nil
 	}
@@ -52,7 +52,7 @@ func marketEntry(market line.MarketOffer) *linev1.CatalogEvent_Market {
 }
 
 // indexOf is the index of the offered matches, in their order.
-func indexOf(offered []uuid.UUID) *linev1.CatalogIndex {
+func indexOf(offered []ids.MatchID) *linev1.CatalogIndex {
 	index := &linev1.CatalogIndex{}
 	for _, id := range offered {
 		index.EventIds = append(index.EventIds, id.String())
@@ -63,8 +63,8 @@ func indexOf(offered []uuid.UUID) *linev1.CatalogIndex {
 // namesOf are the names of the changes.
 func namesOf(c line.Changes) names {
 	n := names{
-		events:     make(map[uuid.UUID]*linev1.CatalogEventName, len(c.MatchNames)),
-		selections: make(map[uuid.UUID]*linev1.CatalogSelectionName, len(c.SelectionNames)),
+		events:     make(map[ids.MatchID]*linev1.CatalogEventName, len(c.MatchNames)),
+		selections: make(map[ids.SelectionID]*linev1.CatalogSelectionName, len(c.SelectionNames)),
 	}
 	for id, m := range c.MatchNames {
 		n.events[id] = &linev1.CatalogEventName{

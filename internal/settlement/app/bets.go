@@ -56,7 +56,7 @@ func (b *Bets) Accepted(ctx context.Context, event *betv1.BetAccepted) error {
 	var late lateSettlement
 	err = pgx.BeginFunc(ctx, b.pool, func(tx pgx.Tx) error {
 		late = lateSettlement{}
-		first, err := b.inbox.Record(ctx, tx, in.EventID)
+		first, err := b.inbox.Record(ctx, tx, in.EventID.UUID)
 		if err != nil || !first {
 			return err
 		}
@@ -122,7 +122,7 @@ func (b *Bets) Voided(ctx context.Context, event *betv1.BetVoided) error {
 		return err
 	}
 	return pgx.BeginFunc(ctx, b.pool, func(tx pgx.Tx) error {
-		first, err := b.inbox.Record(ctx, tx, voided.EventID)
+		first, err := b.inbox.Record(ctx, tx, voided.EventID.UUID)
 		if err != nil || !first {
 			return err
 		}

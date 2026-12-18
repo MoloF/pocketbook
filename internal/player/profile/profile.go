@@ -10,8 +10,7 @@ package profile
 import (
 	"time"
 
-	"github.com/google/uuid"
-
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 	"github.com/MoloF/pocketbook/pkg/pii"
 )
@@ -40,7 +39,7 @@ const (
 // Player is a live player as its owner reads it: the personal fields opened,
 // the rest as the row keeps it.
 type Player struct {
-	ID       uuid.UUID
+	ID       ids.PlayerID
 	FullName pii.String
 	Email    pii.String
 	Status   Status
@@ -52,7 +51,7 @@ type Player struct {
 
 // Summary is a player as the staff lists it: nothing personal.
 type Summary struct {
-	ID         uuid.UUID
+	ID         ids.PlayerID
 	Status     Status
 	Currency   string
 	KYC        KYC

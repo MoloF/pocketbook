@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // MatchState is the state a match is described in.
@@ -47,13 +48,13 @@ type description struct {
 	// and not later than when the line kept it.
 	written, heardAt time.Time
 	match            Match
-	markets          map[uuid.UUID]Kind
-	selections       map[uuid.UUID]selectionKind
+	markets          map[ids.MarketID]Kind
+	selections       map[ids.SelectionID]selectionKind
 }
 
 type selectionKind struct {
 	Kind
-	market uuid.UUID
+	market ids.MarketID
 }
 
 // hearAt sets heardAt: when the feed wrote the description, and not later
@@ -67,7 +68,7 @@ func (d *description) hearAt(now time.Time) {
 
 // selectionIn returns the selection's kind when the description has it in
 // the market; a nil description has none.
-func (d *description) selectionIn(selectionID, marketID uuid.UUID) (Kind, bool) {
+func (d *description) selectionIn(selectionID ids.SelectionID, marketID ids.MarketID) (Kind, bool) {
 	if d == nil {
 		return Kind{}, false
 	}
@@ -122,10 +123,11 @@ func (l *Line) RestoreDescription(update *feedv1.EventDescribed, now time.Time) 
 // its description until it leaves the line with it; any other's is
 // forgotten.
 func (l *Line) RestoreDescriptionRemoval(key string) error {
-	id, err := uuid.Parse(key)
+	parsed, err := uuid.Parse(key)
 	if err != nil {
 		return fmt.Errorf("%w: the tombstone of the description %q, which is no UUID", ErrInvalid, key)
 	}
+	id := ids.MatchID{UUID: parsed}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.events[id] == nil {
@@ -136,7 +138,7 @@ func (l *Line) RestoreDescriptionRemoval(key string) error {
 
 // keepDescription keeps a description newer than the one the line has, and
 // marks the offer of its match changed. The caller holds mu.
-func (l *Line) keepDescription(eventID uuid.UUID, d *description) bool {
+func (l *Line) keepDescription(eventID ids.MatchID, d *description) bool {
 	if current := l.descriptions[eventID]; current != nil && d.version <= current.version {
 		return false
 	}
@@ -150,7 +152,7 @@ func (l *Line) keepDescription(eventID uuid.UUID, d *description) bool {
 // isOrphan tells whether the description is one of a match the line does
 // not have, and the feed has not renewed it for forgetAfter. The caller
 // holds mu.
-func (l *Line) isOrphan(id uuid.UUID, now time.Time) bool {
+func (l *Line) isOrphan(id ids.MatchID, now time.Time) bool {
 	d := l.descriptions[id]
 	return d != nil && l.events[id] == nil && now.Sub(d.heardAt) > l.forgetAfter
 }

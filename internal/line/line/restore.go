@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // RestoreState keeps a state read back from line.odds at the time now: of a
@@ -46,10 +47,11 @@ func (l *Line) RestoreState(update *linev1.LineUpdated, now time.Time) error {
 // RestoreRemoval applies a tombstone read back from line.odds: its key is
 // the selection.
 func (l *Line) RestoreRemoval(key string) error {
-	id, err := uuid.Parse(key)
+	parsed, err := uuid.Parse(key)
 	if err != nil {
 		return fmt.Errorf("%w: the tombstone of %q, which is no UUID", ErrInvalid, key)
 	}
+	id := ids.SelectionID{UUID: parsed}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	current := l.selections[id]

@@ -13,6 +13,7 @@ import (
 	playerv1 "github.com/MoloF/pocketbook/gen/pocketbook/player/v1"
 	"github.com/MoloF/pocketbook/internal/player/grpcapi"
 	"github.com/MoloF/pocketbook/internal/player/profile"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/pii"
 )
 
@@ -50,7 +51,7 @@ func TestErase_dataUnreadable(t *testing.T) {
 	if _, err := f.api.GetProfile(f.ctx, &playerv1.GetProfileRequest{BrandId: f.brand.String(), PlayerId: id.String()}); status.Code(err) != codes.NotFound {
 		t.Fatalf("GetProfile of the erased player = %v, want NOT_FOUND", err)
 	}
-	if _, err := f.players.FindByEmail(f.ctx, f.brand, pii.String(email)); !errors.Is(err, profile.ErrNotFound) {
+	if _, err := f.players.FindByEmail(f.ctx, ids.BrandID{UUID: f.brand}, pii.String(email)); !errors.Is(err, profile.ErrNotFound) {
 		t.Fatalf("FindByEmail of the erased player = %v, want nothing", err)
 	}
 	indexed := f.count(`SELECT count(*) FROM player.player_index WHERE player_id = $1`, id)

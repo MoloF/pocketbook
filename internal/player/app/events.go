@@ -11,13 +11,14 @@ import (
 	commonv1 "github.com/MoloF/pocketbook/gen/pocketbook/common/v1"
 	playerv1 "github.com/MoloF/pocketbook/gen/pocketbook/player/v1"
 	"github.com/MoloF/pocketbook/internal/player/profile"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/outbox"
 )
 
 // publish writes PlayerUpdated, the whole state other services know of the
 // player, into the outbox in tx. Its key is the player: the transactions
 // that write it hold the player's row, so its events leave in order.
-func (p *Players) publish(ctx context.Context, tx pgx.Tx, brandID, playerID uuid.UUID, state profile.State, deleted bool) error {
+func (p *Players) publish(ctx context.Context, tx pgx.Tx, brandID ids.BrandID, playerID ids.PlayerID, state profile.State, deleted bool) error {
 	limit, err := profile.FormatLimit(state.DailyStake)
 	if err != nil {
 		return err

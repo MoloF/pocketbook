@@ -11,13 +11,15 @@ import (
 	commonv1 "github.com/MoloF/pocketbook/gen/pocketbook/common/v1"
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
 	"github.com/MoloF/pocketbook/internal/line/line"
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // Every field of an offer reaches the match's entry; a match the feed has
 // not described has its fields empty, start and state included, and a nil
 // offer is no entry: the sync deletes it.
 func TestEntryOf(t *testing.T) {
-	event, market, home, away := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	event, market := ids.MatchID{UUID: uuid.Must(uuid.NewV7())}, ids.MarketID{UUID: uuid.Must(uuid.NewV7())}
+	home, away := ids.SelectionID{UUID: uuid.Must(uuid.NewV7())}, ids.SelectionID{UUID: uuid.Must(uuid.NewV7())}
 	startsAt := time.Date(2026, 12, 11, 13, 0, 0, 0, time.UTC)
 	marketOffer := line.MarketOffer{
 		ID: market, Status: line.Suspended, Kind: line.Kind{Name: "handicap", Parameter: "-1.5"},
@@ -67,14 +69,14 @@ func TestEntryOf(t *testing.T) {
 // The names of the changes become the history's names: a match by its
 // teams and start, a selection by its match and kinds.
 func TestNamesOf(t *testing.T) {
-	event, selection := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	event, selection := ids.MatchID{UUID: uuid.Must(uuid.NewV7())}, ids.SelectionID{UUID: uuid.Must(uuid.NewV7())}
 	startsAt := time.Date(2026, 12, 11, 13, 0, 0, 0, time.UTC)
 	got := namesOf(line.Changes{
-		MatchNames: map[uuid.UUID]line.Match{event: {
+		MatchNames: map[ids.MatchID]line.Match{event: {
 			Sport: "football", League: "Vellmoor League", HomeTeam: "Brenmarsh Otters", AwayTeam: "Quillford Herons",
 			StartsAt: startsAt, State: line.Live, Period: 1, Minute: 12, HomeScore: 1,
 		}},
-		SelectionNames: map[uuid.UUID]line.SelectionName{selection: {
+		SelectionNames: map[ids.SelectionID]line.SelectionName{selection: {
 			Event: event, Market: line.Kind{Name: "handicap", Parameter: "-1.5"}, Selection: line.Kind{Name: "home", Parameter: "-1.5"},
 		}},
 	})

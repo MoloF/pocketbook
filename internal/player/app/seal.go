@@ -3,10 +3,9 @@ package app
 import (
 	"crypto/sha256"
 
-	"github.com/google/uuid"
-
 	"github.com/MoloF/pocketbook/internal/player/profile"
 	"github.com/MoloF/pocketbook/internal/player/store"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/pii"
 )
 
@@ -59,7 +58,7 @@ func (p *Players) sealRegistration(r Registration) (sealedRegistration, error) {
 
 // openSealed opens a player read with its journal row, after the
 // connection is given back. Its errors are the service's own.
-func (p *Players) openSealed(playerID uuid.UUID, sealed store.Sealed) (profile.Player, error) {
+func (p *Players) openSealed(playerID ids.PlayerID, sealed store.Sealed) (profile.Player, error) {
 	player := playerID.String()
 	dataKey, err := p.keys.Unwrap(player, sealed.Wrapped)
 	if err != nil {
@@ -86,7 +85,7 @@ func (p *Players) openSealed(playerID uuid.UUID, sealed store.Sealed) (profile.P
 
 // sealDocument seals a KYC document by the player's wrapped data key. Its
 // errors are the service's own.
-func (p *Players) sealDocument(playerID uuid.UUID, wrapped []byte, document pii.String) ([]byte, error) {
+func (p *Players) sealDocument(playerID ids.PlayerID, wrapped []byte, document pii.String) ([]byte, error) {
 	player := playerID.String()
 	dataKey, err := p.keys.Unwrap(player, wrapped)
 	if err != nil {

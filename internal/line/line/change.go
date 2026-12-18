@@ -4,14 +4,15 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
-
 	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // State is a selection's state, the content of one LineUpdated.
 type State struct {
-	Selection, Event, Market uuid.UUID
+	Selection ids.SelectionID
+	Event     ids.MatchID
+	Market    ids.MarketID
 	// Odds are the odds with the margin, a decimal string with two places.
 	Odds   string
 	Status Status
@@ -24,7 +25,7 @@ type State struct {
 // Write is one message of line.odds: a selection's state, or its tombstone
 // when State is nil.
 type Write struct {
-	Selection uuid.UUID
+	Selection ids.SelectionID
 	State     *State
 }
 
@@ -37,17 +38,17 @@ type Change struct {
 	// those, refused by its age for a selection the line does not know.
 	Stale, Late bool
 
-	// heard is the match the feed spoke of, uuid.Nil when none.
-	heard uuid.UUID
+	// heard is the match the feed spoke of, zero when none.
+	heard ids.MatchID
 	// closes is the market a result closed; zero when none.
 	closes marketKey
 	// forgets are the first markets of closing, which the pass forgets.
 	forgets []marketKey
 	// drops are the matches the feed has been silent about for forgetAfter.
-	drops []uuid.UUID
+	drops []ids.MatchID
 	// orphans are the descriptions of matches the line does not have that
 	// the feed has not renewed for forgetAfter.
-	orphans []uuid.UUID
+	orphans []ids.MatchID
 }
 
 // OnOdds decides what an update of the feed changes at the time now.
@@ -124,7 +125,7 @@ func (l *Line) Due(now time.Time) Change {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var c Change
-	dropped := map[uuid.UUID]bool{}
+	dropped := map[ids.MatchID]bool{}
 	for _, id := range sortedIDs(l.events) {
 		if now.Sub(l.events[id].heardAt) > l.forgetAfter {
 			dropped[id] = true
@@ -152,7 +153,7 @@ func (l *Line) Due(now time.Time) Change {
 // key whose market is gone, or is no longer the closed one because its
 // match was forgotten and came back, is only taken off; so is the key of a
 // match dropped now, whose tombstones the drop writes. The caller holds mu.
-func (l *Line) closedFor(now time.Time, dropped map[uuid.UUID]bool) (writes []Write, forgets []marketKey) {
+func (l *Line) closedFor(now time.Time, dropped map[ids.MatchID]bool) (writes []Write, forgets []marketKey) {
 	for _, key := range l.closing {
 		m := l.marketAt(key)
 		closedHere := m != nil && !m.closedAt.IsZero() && !dropped[key.event]
@@ -171,7 +172,7 @@ func (l *Line) closedFor(now time.Time, dropped map[uuid.UUID]bool) (writes []Wr
 // matches the feed has been silent about for suspendAfter at the time now,
 // in the markets still open; a dropped match is left to its tombstones. The
 // caller holds mu.
-func (l *Line) silentFor(now time.Time, dropped map[uuid.UUID]bool) []Write {
+func (l *Line) silentFor(now time.Time, dropped map[ids.MatchID]bool) []Write {
 	var writes []Write
 	for _, eventID := range sortedIDs(l.events) {
 		ev := l.events[eventID]
@@ -202,7 +203,7 @@ func (s *selection) restated(status Status) Write {
 }
 
 // tombstones returns a tombstone for each of the selections, in order.
-func tombstones(selections map[uuid.UUID]bool) []Write {
+func tombstones(selections map[ids.SelectionID]bool) []Write {
 	writes := make([]Write, 0, len(selections))
 	for _, id := range sortedIDs(selections) {
 		writes = append(writes, Write{Selection: id})
@@ -232,7 +233,7 @@ func (l *Line) Commit(c Change, confirmed int, now time.Time) {
 	if ev := l.events[c.heard]; ev != nil {
 		ev.heardAt = now
 	}
-	if c.closes.event != uuid.Nil && l.events[c.closes.event] != nil {
+	if c.closes.event != (ids.MatchID{}) && l.events[c.closes.event] != nil {
 		l.close(c.closes, now)
 	}
 	// The markets forgotten are the first ones of closing: one change at a

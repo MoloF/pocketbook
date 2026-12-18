@@ -11,6 +11,7 @@ import (
 
 	commonv1 "github.com/MoloF/pocketbook/gen/pocketbook/common/v1"
 	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // Start is when the tests' clock starts, and Kickoff when their matches
@@ -23,18 +24,18 @@ var (
 // Match is one match of a test: two markets of two selections each, a
 // total and a handicap.
 type Match struct {
-	Event      uuid.UUID
-	Markets    [2]uuid.UUID
-	Selections [2][2]uuid.UUID
+	Event      ids.MatchID
+	Markets    [2]ids.MarketID
+	Selections [2][2]ids.SelectionID
 }
 
 // NewMatch returns a match with ids of its own.
 func NewMatch() Match {
-	m := Match{Event: uuid.Must(uuid.NewV7())}
+	m := Match{Event: ids.MatchID{UUID: uuid.Must(uuid.NewV7())}}
 	for i := range m.Markets {
-		m.Markets[i] = uuid.Must(uuid.NewV7())
+		m.Markets[i] = ids.MarketID{UUID: uuid.Must(uuid.NewV7())}
 		for j := range m.Selections[i] {
-			m.Selections[i][j] = uuid.Must(uuid.NewV7())
+			m.Selections[i][j] = ids.SelectionID{UUID: uuid.Must(uuid.NewV7())}
 		}
 	}
 	return m

@@ -6,13 +6,15 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // Access is a row of the journal: whose personal data was read, by whom,
 // with which role, why, and in which trace. A read whose row is not written
 // gets no answer.
 type Access struct {
-	PlayerID uuid.UUID
+	PlayerID ids.PlayerID
 	ActorID  string
 	Role     string
 	Purpose  string
@@ -40,12 +42,12 @@ type Staff struct {
 }
 
 // SelfView is the journal row of a player reading its own profile.
-func SelfView(playerID uuid.UUID, traceID string) Access {
+func SelfView(playerID ids.PlayerID, traceID string) Access {
 	return Access{PlayerID: playerID, ActorID: playerID.String(), Role: rolePlayer, Purpose: purposeSelfView, TraceID: traceID}
 }
 
 // Searched is the journal row of a staff search that found the player.
-func (s Staff) Searched(playerID uuid.UUID, traceID string) Access {
+func (s Staff) Searched(playerID ids.PlayerID, traceID string) Access {
 	return Access{PlayerID: playerID, ActorID: s.ID, Role: s.Role, Purpose: purposeStaffSearch, TraceID: traceID}
 }
 

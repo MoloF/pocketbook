@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -13,6 +12,7 @@ import (
 	feedv1 "github.com/MoloF/pocketbook/gen/pocketbook/feed/v1"
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
 	"github.com/MoloF/pocketbook/internal/line/linetest"
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // The rules of the line without Kafka: what a message of the feed or a pass
@@ -68,7 +68,7 @@ func stateIn(t *testing.T, w Write) State {
 
 // stateOf returns the state the line keeps for the selection; ok is false
 // when the line does not have it.
-func stateOf(l *Line, id uuid.UUID) (State, bool) {
+func stateOf(l *Line, id ids.SelectionID) (State, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	s := l.selections[id]
@@ -660,7 +660,7 @@ func TestTakeChanges_marketStatus(t *testing.T) {
 	if len(changes.Offered) != 1 || changes.Offered[0] != m.Event {
 		t.Fatalf("the line offers %v, want the one match", changes.Offered)
 	}
-	statuses := map[uuid.UUID]Status{}
+	statuses := map[ids.MarketID]Status{}
 	for _, market := range changes.Offers[m.Event].Markets {
 		statuses[market.ID] = market.Status
 		if len(market.Selections) != 2 {
@@ -713,7 +713,7 @@ func TestTakeChanges_offeredMarketsOnly(t *testing.T) {
 	}
 }
 
-func marketIndex(offer *Offer, market uuid.UUID) int {
+func marketIndex(offer *Offer, market ids.MarketID) int {
 	for i, m := range offer.Markets {
 		if m.ID == market {
 			return i

@@ -7,11 +7,11 @@ import (
 	"slices"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/protobuf/proto"
 
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // The catalog's keys: an entry per match and the index of the matches, and
@@ -27,15 +27,15 @@ const (
 
 // names are the names a sync writes: of the matches, and of the selections.
 type names struct {
-	events     map[uuid.UUID]*linev1.CatalogEventName
-	selections map[uuid.UUID]*linev1.CatalogSelectionName
+	events     map[ids.MatchID]*linev1.CatalogEventName
+	selections map[ids.SelectionID]*linev1.CatalogSelectionName
 }
 
 // write writes the entries, a nil one deleted, the index and the names in
 // one transaction: a reader never sees an index that names a match without
 // its entry. A whole write also deletes the entries an earlier run left
 // that the index no longer names.
-func (c *Catalog) write(ctx context.Context, entries map[uuid.UUID]*linev1.CatalogEvent, index *linev1.CatalogIndex, toName names, whole bool) error {
+func (c *Catalog) write(ctx context.Context, entries map[ids.MatchID]*linev1.CatalogEvent, index *linev1.CatalogIndex, toName names, whole bool) error {
 	if len(entries) == 0 && !whole && len(toName.events) == 0 && len(toName.selections) == 0 {
 		return nil
 	}
@@ -72,7 +72,7 @@ func (c *Catalog) write(ctx context.Context, entries map[uuid.UUID]*linev1.Catal
 }
 
 // setEntries queues the entries' SET, or DEL for a nil one.
-func setEntries(ctx context.Context, pipe redis.Pipeliner, entries map[uuid.UUID]*linev1.CatalogEvent) error {
+func setEntries(ctx context.Context, pipe redis.Pipeliner, entries map[ids.MatchID]*linev1.CatalogEvent) error {
 	for id, entry := range entries {
 		key := eventPrefix + id.String()
 		if entry == nil {
@@ -90,7 +90,10 @@ func setEntries(ctx context.Context, pipe redis.Pipeliner, entries map[uuid.UUID
 
 // setAll queues a SET of every message under its prefixed id, with the time
 // to live ttl.
-func setAll[M proto.Message](ctx context.Context, pipe redis.Pipeliner, prefix string, messages map[uuid.UUID]M, ttl time.Duration) error {
+func setAll[K interface {
+	comparable
+	fmt.Stringer
+}, M proto.Message](ctx context.Context, pipe redis.Pipeliner, prefix string, messages map[K]M, ttl time.Duration) error {
 	for id, message := range messages {
 		value, err := proto.Marshal(message)
 		if err != nil {

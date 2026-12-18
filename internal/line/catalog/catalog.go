@@ -10,13 +10,13 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 	"github.com/redis/go-redis/v9/maintnotifications"
 
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
 	"github.com/MoloF/pocketbook/internal/line/line"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/obs"
 )
 
@@ -152,7 +152,7 @@ func (c *Catalog) failed(err error) {
 // the next one.
 func (c *Catalog) sync(ctx context.Context, whole bool) error {
 	changes := c.line.TakeChanges(whole)
-	entries := make(map[uuid.UUID]*linev1.CatalogEvent, len(changes.Offers))
+	entries := make(map[ids.MatchID]*linev1.CatalogEvent, len(changes.Offers))
 	for id, offer := range changes.Offers {
 		entries[id] = entryOf(id, offer)
 	}
