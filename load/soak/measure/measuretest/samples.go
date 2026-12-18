@@ -25,8 +25,8 @@ func FiveMinutesOfSamples(rssMiB, goroutines func(time.Duration) float64) []meas
 
 // FiveMinutesOfChainSamples is a sample of the chain every 5 s of a
 // five-minute run: line-service and feed-simulator with the memory and the
-// goroutines given, a line of 500 selections, a catalog synced a moment ago
-// and a Redis of 4 MiB.
+// goroutines given, a line of 500 selections, a catalog synced a moment ago,
+// a Redis of 4 MiB and the site with its memory flat.
 func FiveMinutesOfChainSamples(lineRSSMiB, feedRSSMiB func(time.Duration) float64) []measure.ChainSample {
 	samples := make([]measure.ChainSample, 0, 61)
 	for at := time.Duration(0); at <= 5*time.Minute; at += 5 * time.Second {
@@ -45,6 +45,14 @@ func FiveMinutesOfChainSamples(lineRSSMiB, feedRSSMiB func(time.Duration) float6
 				RSSBytes: 30 * measure.MiB, Goroutines: 150, OutboxAge: 0.2, PoolAcquired: 3, PoolMax: 10,
 				ConsumerLag: map[string]float64{measure.SettlementResultsGroup: 1, measure.SettlementBetsGroup: 4},
 				DeadLetters: map[string]float64{},
+			},
+			Site: &measure.SiteScraped{
+				RSSBytes: 120 * measure.MiB, FootprintBytes: 110 * measure.MiB,
+				HeapUsedBytes: 30 * measure.MiB, HeapAfterMajorGCBytes: 16 * measure.MiB,
+				HeapTotalBytes: 48 * measure.MiB, HeapPhysicalBytes: 46 * measure.MiB,
+				HeapSpaceBytes: map[string]float64{measure.NewSpace: 16 * measure.MiB, "old_space": 28 * measure.MiB},
+				ExternalBytes:  8 * measure.MiB, ArrayBuffersBytes: 2 * measure.MiB, MallocedBytes: 1 * measure.MiB,
+				CatalogAgeSeconds: 0.5, ProxyMemoryBytes: 12 * measure.MiB,
 			},
 		})
 	}

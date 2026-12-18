@@ -46,3 +46,29 @@ func chainOverTime(b *strings.Builder, samples []measure.ChainSample) {
 			measure.Format(s.Feed.WatchdogStalls), measure.Format(s.RedisUsedMemoryBytes/measure.MiB))
 	}
 }
+
+// siteOverTime writes a row for every sample of the site, so that a step of
+// its memory is placed in the heap of V8 or outside it without reading the
+// JSON. Linux reads no footprint: a dash, where a 0 would read as measured.
+func siteOverTime(b *strings.Builder, samples []measure.ChainSample) {
+	if !slices.ContainsFunc(samples, func(s measure.ChainSample) bool { return s.Site != nil }) {
+		return
+	}
+	b.WriteString("\n## Site over time\n\n")
+	tableHead(b, "Time, s", "Footprint, MiB", "RSS, MiB", "Heap allocated, MiB", "Live heap, MiB", "New space, MiB", "External, MiB", "Malloced, MiB")
+	for _, s := range samples {
+		site := s.Site
+		if site == nil {
+			continue
+		}
+		footprint := "-"
+		if site.FootprintBytes > 0 {
+			footprint = measure.Format(site.FootprintBytes / measure.MiB)
+		}
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n",
+			measure.Format(math.Round(s.At.Seconds())), footprint, measure.Format(site.RSSBytes/measure.MiB),
+			measure.Format(site.HeapTotalBytes/measure.MiB), measure.Format(site.HeapAfterMajorGCBytes/measure.MiB),
+			measure.Format(site.HeapSpaceBytes[measure.NewSpace]/measure.MiB), measure.Format(site.ExternalBytes/measure.MiB),
+			measure.Format(site.MallocedBytes/measure.MiB))
+	}
+}
