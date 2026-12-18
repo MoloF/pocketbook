@@ -163,6 +163,8 @@ test('a player gets 403 from the back-office', async ({ page, request }) => {
     }
 
     await page.goto(`${backOffice}/`);
+    // The SPA's refresh in flight would clear the cookies of the sign-in.
+    await expect(page.getByRole('link', { name: 'Войти' })).toBeVisible();
     const opened = await signInFromPage(page, player);
     expect(opened.status, opened.body).toBe(200);
     await page.reload();
