@@ -3024,6 +3024,22 @@ major GCs, and its slope was 1.03. Two clean soak runs had a live heap slope of 
 the heap for every page had 1.33 and failed. The sawtooth stays in the report without a
 budget.
 
+**Where a step of the memory lies.** The site's memory can grow in steps while its live
+heap stays flat, and the report tells whether V8 or the allocator took them. `/metrics`
+gives the heap V8 allocated, in use or not, `site_heap_total_bytes`
+(`process.memoryUsage().heapTotal`); the pages of it the process touched,
+`site_heap_physical_bytes` (`total_physical_size` of `v8.getHeapStatistics()`); and the
+heap allocated by space, `site_heap_space_size_bytes{space}` (`space_size` of
+`v8.getHeapSpaceStatistics()`; V8 names the spaces, so a scrape adds no series). The
+report shows, with no budget, the slope and peak of the allocated heap, the peak of its
+young generation, `new_space`, and the slope and peak of the memory outside the heap: the
+memory judged, the footprint on macOS and the RSS on Linux, less the touched pages of the
+heap. A step outside the heap while the allocated heap stays flat is the allocator's; a
+step of the allocated heap is V8's, and `new_space` shows whether its young generation
+grew. The table "Site over time" has a row for every sample: footprint, RSS, allocated
+heap, live heap, `new_space`, external and malloced memory, which before were only in
+the JSON, `chain_samples[].site`.
+
 **The worst delay of the loop.** The histogram of the delay of the event loop bounds a
 delay only within up to three times: its buckets go 0.5 s, 1 s, 2.5 s. The site also gives
 the greatest delay since its start, `site_event_loop_delay_max_seconds`, and the report
