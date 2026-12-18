@@ -60,6 +60,13 @@ func (r Report) head(b *strings.Builder) {
 	if r.Outcome != nil && r.Outcome.Settlement != nil {
 		b.WriteString("- Settlement: settlement-service settles the bets by the results of the feed; some results are corrected, some bets voided\n")
 	}
+	if age := time.Duration(r.SiteAgeAtLoadStart); age > 0 {
+		warmup := "no warm-up"
+		if r.SiteWarmup > 0 {
+			warmup = "warmed up by k6 on its pages for " + time.Duration(r.SiteWarmup).String()
+		}
+		fmt.Fprintf(b, "- Site: %s old when the load started, %s\n", age, warmup)
+	}
 	fmt.Fprintf(b, "- Host: %s/%s, %d CPUs, %s\n", r.Host.OS, r.Host.Arch, r.Host.CPUs, r.Host.CPUModel)
 }
 

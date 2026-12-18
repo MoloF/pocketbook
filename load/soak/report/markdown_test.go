@@ -3,9 +3,11 @@ package report
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MoloF/pocketbook/load/soak/measure"
 	"github.com/MoloF/pocketbook/load/soak/measure/measuretest"
+	"github.com/MoloF/pocketbook/load/soak/profile"
 	"github.com/MoloF/pocketbook/load/soak/verdict"
 )
 
@@ -94,6 +96,7 @@ func markdownCases(t *testing.T) []markdownCase {
 	requestsOnly := soakReport(t)
 	requestsOnly.BetRate, requestsOnly.Outcome.Bets = 0, nil
 	requestsOnly.FeedRate, requestsOnly.Outcome.Chain, requestsOnly.ChainSamples = 0, nil, nil
+	requestsOnly.SiteWarmup, requestsOnly.SiteAgeAtLoadStart, requestsOnly.Outcome.Site = 0, 0, nil
 	requestsOnly.Checks = verdict.Judge(measuretest.SoakOfFiveMinutes().Budgets, *requestsOnly.Outcome)
 
 	// BFF's Redis pool was full and kept requests waiting for 1.5 s.
@@ -126,6 +129,11 @@ func markdownCases(t *testing.T) []markdownCase {
 	kafkaUnread.Outcome.Chain.KafkaLog = nil
 	kafkaUnread.Notes = []string{"The Kafka log was not read at the start of the chain, so the report has no growth for it: connection refused"}
 
+	// A profile that does not warm the site up: the load starts once it
+	// answers.
+	coldSite := soakReport(t)
+	coldSite.SiteWarmup, coldSite.SiteAgeAtLoadStart = 0, profile.Duration(12500*time.Millisecond)
+
 	// A run with nothing measured: the service crashed under load.
 	crashed := soakReport(t)
 	crashed.Passed, crashed.Outcome, crashed.Checks = false, nil, nil
@@ -141,6 +149,7 @@ func markdownCases(t *testing.T) []markdownCase {
 				"- Load: GET /catalog/events of BFF at 100 requests/s for 5m0s",
 				"- Bets: 50 POST /bets/s through BFF against the line of line-service, 100 players of Keycloak in USD, EUR, USDT, registered in player-service through BFF",
 				"- Chain: feed-simulator at 100 updates of odds/s with the seed 4242, line-service, wallet-service",
+				"- Site: 3m12.5s old when the load started, warmed up by k6 on its pages for 3m0s",
 				"| Requests | 30000, 100 per second, 100% of the target rate |",
 				"| Pool requests of wallet-service in use, highest in a sample | 10% |",
 				"| Pool worker of wallet-service in use, highest in a sample, no budget | 25% |",
@@ -255,7 +264,7 @@ func markdownCases(t *testing.T) []markdownCase {
 			name:       "a run without bets",
 			report:     requestsOnly,
 			want:       []string{"# Load report: soak, PASS"},
-			wantAbsent: []string{"- Bets:", "## Bets", "bet p50", "- Chain:", "## Chain", "line updates lost"},
+			wantAbsent: []string{"- Bets:", "## Bets", "bet p50", "- Chain:", "## Chain", "line updates lost", "- Site:", "## The site"},
 			wantRows:   61,
 		},
 		{
@@ -284,6 +293,15 @@ func markdownCases(t *testing.T) []markdownCase {
 				"- The Kafka log was not read at the start of the chain, so the report has no growth for it: connection refused",
 			},
 			wantAbsent:    []string{"| Kafka log on the stand"},
+			wantRows:      61,
+			wantChainRows: 61,
+			wantSiteRows:  61,
+		},
+		{
+			name:          "a soak that does not warm the site up",
+			report:        coldSite,
+			want:          []string{"# Load report: soak, PASS", "- Site: 12.5s old when the load started, no warm-up"},
+			wantAbsent:    []string{"warmed up"},
 			wantRows:      61,
 			wantChainRows: 61,
 			wantSiteRows:  61,
