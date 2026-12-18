@@ -192,9 +192,8 @@ func TestPlaceBet_notReadyStoresNothing(t *testing.T) {
 		BrandID:   ids.BrandID{UUID: f.brand},
 		PlayerID:  ids.PlayerID{UUID: f.player},
 		Key:       uuid.Must(uuid.NewV7()).String(),
-		Selection: betting.Selection{ID: ids.SelectionID{UUID: f.selection}, Odds: mustAmount("1.85"), OddsVersion: 1},
-		Stake:     mustAmount("10"),
-		Currency:  "USD",
+		Selection: betting.Selection{ID: ids.SelectionID{UUID: f.selection}, Odds: mustOdds("1.85"), OddsVersion: 1},
+		Stake:     mustMoney("10", "USD"),
 	})
 	if !errors.Is(err, app.ErrNotReady) {
 		t.Fatalf("PlaceBet before the line is read = %v, want ErrNotReady", err)

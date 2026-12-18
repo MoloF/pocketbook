@@ -24,13 +24,21 @@ func TestPayout(t *testing.T) {
 		{name: "void", outcome: OutcomeVoid, stake: "12.34", odds: "2.5", want: "12.34"},
 		{name: "win too large", outcome: OutcomeWin, stake: "999999999999999999", odds: "2", tooLarge: true},
 	}
+	usd, err := money.ParseCurrency("USD")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			stake, err := money.Parse(tt.stake)
+			amount, err := money.Parse(tt.stake)
 			if err != nil {
 				t.Fatal(err)
 			}
-			odds, err := money.Parse(tt.odds)
+			stake, err := money.New(amount, usd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			odds, err := money.ParseOdds(tt.odds)
 			if err != nil {
 				t.Fatal(err)
 			}

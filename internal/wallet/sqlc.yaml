@@ -37,6 +37,12 @@ sql:
             go_type:
               import: github.com/MoloF/pocketbook/pkg/money
               type: Amount
+          # A currency is read and written as money.Currency, which takes no
+          # code the column could not hold.
+          - column: wallet.accounts.currency
+            go_type:
+              import: github.com/MoloF/pocketbook/pkg/money
+              type: Currency
           - db_type: uuid
             go_type:
               import: github.com/google/uuid
@@ -72,6 +78,25 @@ sql:
             go_type:
               import: github.com/MoloF/pocketbook/pkg/money
               type: Amount
+          # A currency is read and written as money.Currency, which takes no
+          # code the column could not hold, and a bet's odds as money.Odds,
+          # which a stake does not pass for.
+          - column: bet.bets.currency
+            go_type:
+              import: github.com/MoloF/pocketbook/pkg/money
+              type: Currency
+          - column: bet.player_daily_stakes.currency
+            go_type:
+              import: github.com/MoloF/pocketbook/pkg/money
+              type: Currency
+          - column: wallet.brand_currencies.currency
+            go_type:
+              import: github.com/MoloF/pocketbook/pkg/money
+              type: Currency
+          - column: bet.bet_selections.odds
+            go_type:
+              import: github.com/MoloF/pocketbook/pkg/money
+              type: Odds
           - db_type: uuid
             go_type:
               import: github.com/google/uuid

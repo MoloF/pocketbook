@@ -177,7 +177,7 @@ type ledgerCall struct {
 	kind     operationKind
 	brandID  uuid.UUID
 	playerID uuid.UUID
-	currency string
+	currency money.Currency
 	// amount is the amount of a deposit, a hold and a release, and the
 	// stake of a loss and a win.
 	amount money.Amount
@@ -206,19 +206,27 @@ func (c ledgerCall) String() string {
 // make calls the function of the ledger the call stands for.
 func (c ledgerCall) make(ctx context.Context, tx pgx.Tx) (Operation, error) {
 	brandID, playerID, betID := ids.BrandID{UUID: c.brandID}, ids.PlayerID{UUID: c.playerID}, ids.BetID{UUID: c.betID}
+	sum, err := money.New(c.amount, c.currency)
+	if err != nil {
+		return Operation{}, err
+	}
 	switch c.kind {
 	case kindDeposit:
-		return Deposit(ctx, tx, DepositParams{BrandID: brandID, PlayerID: playerID, Currency: c.currency, Amount: c.amount, IdempotencyKey: c.key})
+		return Deposit(ctx, tx, DepositParams{BrandID: brandID, PlayerID: playerID, Money: sum, IdempotencyKey: c.key})
 	case kindHold:
-		return Reserve(ctx, tx, ReserveParams{BrandID: brandID, PlayerID: playerID, Currency: c.currency, Amount: c.amount, BetID: betID})
+		return Reserve(ctx, tx, ReserveParams{BrandID: brandID, PlayerID: playerID, Stake: sum, BetID: betID})
 	case kindRelease:
-		return Release(ctx, tx, ReleaseParams{BrandID: brandID, PlayerID: playerID, Currency: c.currency, Amount: c.amount, BetID: betID})
+		return Release(ctx, tx, ReleaseParams{BrandID: brandID, PlayerID: playerID, Stake: sum, BetID: betID})
 	case kindLoss:
-		return Lose(ctx, tx, LoseParams{BrandID: brandID, PlayerID: playerID, Currency: c.currency, Stake: c.amount, BetID: betID, ResultVersion: c.version})
+		return Lose(ctx, tx, LoseParams{BrandID: brandID, PlayerID: playerID, Stake: sum, BetID: betID, ResultVersion: c.version})
 	case kindWin:
-		return Win(ctx, tx, WinParams{BrandID: brandID, PlayerID: playerID, Currency: c.currency, Stake: c.amount, Payout: c.payout, BetID: betID, ResultVersion: c.version})
+		return Win(ctx, tx, WinParams{BrandID: brandID, PlayerID: playerID, Stake: sum, Payout: c.payout, BetID: betID, ResultVersion: c.version})
 	default:
-		return Resettle(ctx, tx, ResettleParams{BrandID: brandID, PlayerID: playerID, Currency: c.currency, Payout: c.payout, BetID: betID, ResultVersion: c.version})
+		payout, err := money.New(c.payout, c.currency)
+		if err != nil {
+			return Operation{}, err
+		}
+		return Resettle(ctx, tx, ResettleParams{BrandID: brandID, PlayerID: playerID, Payout: payout, BetID: betID, ResultVersion: c.version})
 	}
 }
 
@@ -579,10 +587,14 @@ func (s *randomSequence) operationOnBet() ledgerCall {
 }
 
 func (s *randomSequence) somebody() ledgerCall {
+	currency, err := money.ParseCurrency(sequenceCurrencies[s.random.IntN(len(sequenceCurrencies))])
+	if err != nil {
+		panic(err) // the table above holds a value that is not a currency
+	}
 	return ledgerCall{
 		brandID:  sequenceBrands[s.random.IntN(len(sequenceBrands))],
 		playerID: sequencePlayers[s.random.IntN(len(sequencePlayers))],
-		currency: sequenceCurrencies[s.random.IntN(len(sequenceCurrencies))],
+		currency: currency,
 	}
 }
 

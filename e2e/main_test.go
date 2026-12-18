@@ -232,8 +232,16 @@ func startWallet(ctx context.Context, t *testing.T, provider trace.TracerProvide
 	if err != nil {
 		t.Fatal(err)
 	}
+	usd, err := money.ParseCurrency("USD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eur, err := money.ParseCurrency("EUR")
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg := walletapp.Config{
-		Currencies: []string{"USD", "EUR"}, StakeMin: stakeMin, StakeMax: stakeMax,
+		Currencies: []money.Currency{usd, eur}, StakeMin: stakeMin, StakeMax: stakeMax,
 		Keys: idem.DefaultConfig(), Topics: walletapp.DefaultTopics(),
 	}
 	wallet, err := walletapp.NewWallet(cfg, pool, line)

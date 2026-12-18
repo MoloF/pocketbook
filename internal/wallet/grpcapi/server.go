@@ -141,9 +141,14 @@ func parseID(field, value string) (uuid.UUID, error) {
 }
 
 // parseCurrency reads a currency the service takes.
-func (s *Server) parseCurrency(currency string) (string, error) {
-	if !slices.Contains(s.cfg.Currencies, currency) {
-		return "", invalid("currency %q is not one of %s", currency, strings.Join(s.cfg.Currencies, ", "))
+func (s *Server) parseCurrency(code string) (money.Currency, error) {
+	currency, err := money.ParseCurrency(code)
+	if err != nil || !slices.Contains(s.cfg.Currencies, currency) {
+		taken := make([]string, len(s.cfg.Currencies))
+		for i, c := range s.cfg.Currencies {
+			taken[i] = c.String()
+		}
+		return money.Currency{}, invalid("currency %q is not one of %s", code, strings.Join(taken, ", "))
 	}
 	return currency, nil
 }
@@ -176,13 +181,4 @@ func pageSizeOf(requested int32) (int32, error) {
 	default:
 		return min(requested, maxPageSize), nil
 	}
-}
-
-// mustAmount reads an amount written in the code.
-func mustAmount(s string) money.Amount {
-	amount, err := money.Parse(s)
-	if err != nil {
-		panic(err)
-	}
-	return amount
 }

@@ -20,6 +20,7 @@ import (
 	playerv1 "github.com/MoloF/pocketbook/gen/pocketbook/player/v1"
 	"github.com/MoloF/pocketbook/internal/player/app"
 	"github.com/MoloF/pocketbook/internal/player/grpcapi"
+	"github.com/MoloF/pocketbook/pkg/money"
 	"github.com/MoloF/pocketbook/pkg/pii"
 	"github.com/MoloF/pocketbook/pkg/standtest"
 )
@@ -50,9 +51,17 @@ func TestMain(m *testing.M) {
 
 // testConfig is what the fixture's scenarios run by.
 func testConfig() app.Config {
+	var currencies []money.Currency
+	for _, code := range []string{"USD", "EUR", "USDT"} {
+		currency, err := money.ParseCurrency(code)
+		if err != nil {
+			panic(err)
+		}
+		currencies = append(currencies, currency)
+	}
 	return app.Config{
 		Topic:       "player.events",
-		Currencies:  []string{"USD", "EUR", "USDT"},
+		Currencies:  currencies,
 		MaxInFlight: 2,
 		SignupTTL:   24 * time.Hour,
 	}

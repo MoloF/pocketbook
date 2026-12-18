@@ -32,8 +32,8 @@ func betAccepted(topic string, bet betting.Bet) (outbox.Event, error) {
 			BetId:      bet.ID.String(),
 			PlayerId:   bet.PlayerID.String(),
 			Selections: BetProto(bet).GetSelections(),
-			Stake:      bet.Stake.String(),
-			Currency:   bet.Currency,
+			Stake:      bet.Stake.Amount().String(),
+			Currency:   bet.Stake.Currency().String(),
 		},
 	}, nil
 }
@@ -81,7 +81,7 @@ func betVoided(topic string, bet betting.Bet, version int64) (outbox.Event, erro
 			BetId:         bet.ID.String(),
 			PlayerId:      bet.PlayerID.String(),
 			Outcome:       OutcomeProto(bet.Outcome),
-			Payout:        bet.Stake.String(),
+			Payout:        bet.Stake.Amount().String(),
 			ResultVersion: bet.ResultVersion,
 		},
 	}, nil
@@ -102,7 +102,7 @@ func balanceChanged(
 		Message: &walletv1.BalanceChanged{
 			Envelope:   envelope(eventID, balance.Version, brandID, op.CreatedAt),
 			PlayerId:   playerID.String(),
-			Currency:   balance.Currency,
+			Currency:   balance.Currency.String(),
 			Available:  balance.Available.String(),
 			Held:       balance.Held.String(),
 			LedgerTxId: op.ID.String(),
@@ -120,7 +120,7 @@ func addBalanceChanged(ctx context.Context, tx pgx.Tx, topic string, bet betting
 		return nil
 	}
 	// Read under the locks the operation took on the two accounts.
-	balance, err := ledger.BalanceOf(ctx, tx, bet.BrandID, bet.PlayerID, bet.Currency)
+	balance, err := ledger.BalanceOf(ctx, tx, bet.BrandID, bet.PlayerID, bet.Stake.Currency())
 	if err != nil {
 		return err
 	}

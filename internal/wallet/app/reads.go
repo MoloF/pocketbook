@@ -7,6 +7,7 @@ import (
 	"github.com/MoloF/pocketbook/internal/wallet/ledger"
 	"github.com/MoloF/pocketbook/internal/wallet/store"
 	"github.com/MoloF/pocketbook/pkg/ids"
+	"github.com/MoloF/pocketbook/pkg/money"
 )
 
 // The reads below take no lock and write nothing. An unset player is BFF
@@ -41,6 +42,6 @@ func (w *Wallet) Balances(ctx context.Context, brandID ids.BrandID, playerID ids
 
 // Balance returns the player's balance in the currency: zero before the
 // first operation in it.
-func (w *Wallet) Balance(ctx context.Context, brandID ids.BrandID, playerID ids.PlayerID, currency string) (ledger.Balance, error) {
+func (w *Wallet) Balance(ctx context.Context, brandID ids.BrandID, playerID ids.PlayerID, currency money.Currency) (ledger.Balance, error) {
 	return ledger.BalanceOf(ctx, w.pool, brandID, playerID, currency)
 }

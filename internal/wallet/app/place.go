@@ -41,8 +41,7 @@ type BetRequest struct {
 	PlayerID  ids.PlayerID
 	Key       string
 	Selection betting.Selection
-	Stake     money.Amount
-	Currency  string
+	Stake     money.Money
 	// RefuseHigher refuses the bet when the line's odds rose above the
 	// requested ones too.
 	RefuseHigher bool
@@ -57,8 +56,8 @@ func (r BetRequest) hash() idem.Hash {
 		r.Selection.ID.String(),
 		r.Selection.Odds.String(),
 		strconv.FormatInt(r.Selection.OddsVersion, 10),
-		r.Stake.String(),
-		r.Currency,
+		r.Stake.Amount().String(),
+		r.Stake.Currency().String(),
 	}
 	if r.RefuseHigher {
 		fields = append(fields, "refuse_higher_odds")
@@ -142,10 +141,7 @@ func (w *Wallet) place(ctx context.Context, tx pgx.Tx, r BetRequest) (*walletv1.
 	if err != nil {
 		return nil, fmt.Errorf("make the id of the bet: %w", err)
 	}
-	bet := betting.Bet{
-		ID: ids.BetID{UUID: betID}, BrandID: r.BrandID, PlayerID: r.PlayerID,
-		Currency: r.Currency, Stake: r.Stake, Selection: r.Selection,
-	}
+	bet := betting.Bet{ID: ids.BetID{UUID: betID}, BrandID: r.BrandID, PlayerID: r.PlayerID, Stake: r.Stake, Selection: r.Selection}
 	hold, refused, err := w.hold(ctx, tx, bet)
 	if refused != nil || err != nil {
 		return refused, err
@@ -173,7 +169,7 @@ func (w *Wallet) place(ctx context.Context, tx pgx.Tx, r BetRequest) (*walletv1.
 // copy, the stake's bounds and the line, in that order, each read without a
 // lock. A currency the brand has not enabled is an error, not a refusal.
 func (w *Wallet) checkRules(ctx context.Context, tx pgx.Tx, r BetRequest) (betting.Player, *walletv1.PlaceBetResponse, error) {
-	bounds, err := w.stakeBounds(ctx, tx, r.BrandID, r.Currency, r.Stake)
+	bounds, err := w.stakeBounds(ctx, tx, r.BrandID, r.Stake)
 	if err != nil {
 		return betting.Player{}, nil, err
 	}
@@ -182,10 +178,10 @@ func (w *Wallet) checkRules(ctx context.Context, tx pgx.Tx, r BetRequest) (betti
 		return betting.Player{}, nil, fmt.Errorf("read the player: %w", err)
 	}
 	if !found || !player.MayBet(r.BrandID) {
-		return betting.Player{}, rejected(betting.PlayerBlocked, money.Amount{}), nil
+		return betting.Player{}, rejected(betting.PlayerBlocked, money.Odds{}), nil
 	}
-	if !bounds.Allow(r.Stake) {
-		return betting.Player{}, rejected(betting.LimitExceeded, money.Amount{}), nil
+	if !bounds.Allow(r.Stake.Amount()) {
+		return betting.Player{}, rejected(betting.LimitExceeded, money.Odds{}), nil
 	}
 	if refusal, oddsNow := w.line.Check(r.Selection.ID, r.Selection.Odds, r.RefuseHigher); refusal != betting.NotRefused {
 		return betting.Player{}, rejected(refusal, oddsNow), nil
@@ -196,7 +192,7 @@ func (w *Wallet) checkRules(ctx context.Context, tx pgx.Tx, r BetRequest) (betti
 // lockDay takes the bet's first lock, the player's day in the currency, and
 // checks the daily limit against what the day holds under it.
 func (w *Wallet) lockDay(ctx context.Context, tx pgx.Tx, r BetRequest, player betting.Player) (*walletv1.PlaceBetResponse, error) {
-	day := store.Day{BrandID: r.BrandID, PlayerID: r.PlayerID, Currency: r.Currency}
+	day := store.Day{BrandID: r.BrandID, PlayerID: r.PlayerID, Currency: r.Stake.Currency()}
 	if err := store.OpenDay(ctx, tx, day); err != nil {
 		return nil, fmt.Errorf("open the day of the player: %w", err)
 	}
@@ -207,8 +203,8 @@ func (w *Wallet) lockDay(ctx context.Context, tx pgx.Tx, r BetRequest, player be
 	if err != nil {
 		return nil, fmt.Errorf("lock the day of the player: %w", err)
 	}
-	if player.OverDailyLimit(staked, r.Stake) {
-		return rejected(betting.LimitExceeded, money.Amount{}), nil
+	if player.OverDailyLimit(staked, r.Stake.Amount()) {
+		return rejected(betting.LimitExceeded, money.Odds{}), nil
 	}
 	return nil, nil
 }
@@ -219,12 +215,11 @@ func (w *Wallet) hold(ctx context.Context, tx pgx.Tx, bet betting.Bet) (ledger.O
 	hold, err := ledger.Reserve(ctx, tx, ledger.ReserveParams{
 		BrandID:  bet.BrandID,
 		PlayerID: bet.PlayerID,
-		Currency: bet.Currency,
-		Amount:   bet.Stake,
+		Stake:    bet.Stake,
 		BetID:    bet.ID,
 	})
 	if errors.Is(err, ledger.ErrInsufficientFunds) {
-		return ledger.Operation{}, rejected(betting.InsufficientFunds, money.Amount{}), nil
+		return ledger.Operation{}, rejected(betting.InsufficientFunds, money.Odds{}), nil
 	}
 	if err != nil {
 		return ledger.Operation{}, nil, fmt.Errorf("hold the stake: %w", err)
@@ -236,8 +231,8 @@ func (w *Wallet) hold(ctx context.Context, tx pgx.Tx, bet betting.Bet) (ledger.O
 // repeats the limit check made under the lock, as a second line: no row
 // changed is an error, not a refusal.
 func (w *Wallet) addToDay(ctx context.Context, tx pgx.Tx, player betting.Player, bet betting.Bet) error {
-	day := store.Day{BrandID: bet.BrandID, PlayerID: bet.PlayerID, Currency: bet.Currency}
-	added, err := store.AddToDay(ctx, tx, day, bet.Stake, player)
+	day := store.Day{BrandID: bet.BrandID, PlayerID: bet.PlayerID, Currency: bet.Stake.Currency()}
+	added, err := store.AddToDay(ctx, tx, day, bet.Stake.Amount(), player)
 	if err != nil {
 		return fmt.Errorf("add the stake to the day: %w", err)
 	}
@@ -269,7 +264,7 @@ func (w *Wallet) insertBet(ctx context.Context, tx pgx.Tx, key string, bet betti
 // addEvents writes BetAccepted and BalanceChanged and returns the balance
 // the hold left.
 func (w *Wallet) addEvents(ctx context.Context, tx pgx.Tx, bet betting.Bet, hold ledger.Operation) (ledger.Balance, error) {
-	balance, err := ledger.BalanceOf(ctx, tx, bet.BrandID, bet.PlayerID, bet.Currency)
+	balance, err := ledger.BalanceOf(ctx, tx, bet.BrandID, bet.PlayerID, bet.Stake.Currency())
 	if err != nil {
 		return ledger.Balance{}, err
 	}
@@ -295,7 +290,7 @@ func (w *Wallet) addEvents(ctx context.Context, tx pgx.Tx, bet betting.Bet, hold
 
 // rejected is the answer to a bet refused by a rule; OddsChanged carries the
 // line's odds now.
-func rejected(refusal betting.Refusal, oddsNow money.Amount) *walletv1.PlaceBetResponse {
+func rejected(refusal betting.Refusal, oddsNow money.Odds) *walletv1.PlaceBetResponse {
 	answer := &walletv1.PlaceBetRejected{Code: refusalCodes[refusal]}
 	if refusal == betting.OddsChanged {
 		answer.CurrentOdds = oddsNow.String()

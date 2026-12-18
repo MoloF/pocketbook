@@ -15,7 +15,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/MoloF/pocketbook/internal/player/profile"
+	"github.com/MoloF/pocketbook/internal/player/app"
+	"github.com/MoloF/pocketbook/pkg/money"
 	"github.com/MoloF/pocketbook/pkg/obs"
 	"github.com/MoloF/pocketbook/pkg/pii"
 	"github.com/MoloF/pocketbook/pkg/svc"
@@ -178,10 +179,24 @@ func (c Config) validatePlayers() error {
 		return errors.New("PLAYER_SIGNUP_TTL: must be positive")
 	case len(c.Currencies) == 0 || slices.Contains(c.Currencies, ""):
 		return errors.New("PLAYER_CURRENCIES: at least one currency is needed, and none may be empty")
-	case slices.ContainsFunc(c.Currencies, func(currency string) bool { return len(currency) > profile.MaxCurrencyLength }):
-		return fmt.Errorf("PLAYER_CURRENCIES: a currency has at most %d characters", profile.MaxCurrencyLength)
 	}
-	return nil
+	_, err := c.players()
+	return err
+}
+
+// players returns the scenarios' configuration, with PLAYER_CURRENCIES read
+// into currencies. Validate checks the codes through it, as the value it
+// checks cannot keep them; open uses what it returns.
+func (c Config) players() (app.Config, error) {
+	currencies := make([]money.Currency, len(c.Currencies))
+	for i, code := range c.Currencies {
+		currency, err := money.ParseCurrency(code)
+		if err != nil {
+			return app.Config{}, fmt.Errorf("PLAYER_CURRENCIES: a currency has at most %d characters", money.MaxCurrencyBytes)
+		}
+		currencies[i] = currency
+	}
+	return app.Config{Topic: c.topicOrStand(), Currencies: currencies, MaxInFlight: c.MaxInFlight, SignupTTL: c.SignupTTL}, nil
 }
 
 // Run serves until ctx is cancelled, then stops within cfg.ShutdownTimeout;

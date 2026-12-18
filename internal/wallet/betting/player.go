@@ -28,8 +28,9 @@ type Player struct {
 	ID      ids.PlayerID
 	BrandID ids.BrandID
 	Status  PlayerStatus
-	// Currency is the player's active currency, empty when the event has none.
-	Currency string
+	// Currency is the player's active currency, none when the event has
+	// none.
+	Currency money.Currency
 	Version  int64
 	Deleted  bool
 	// Limited tells whether DailyStake bounds what the player stakes in a
@@ -69,17 +70,18 @@ func ReadPlayer(event *playerv1.PlayerUpdated) (Player, error) {
 	if version < 1 {
 		return Player{}, fmt.Errorf("%w: the player %s has version %d, versions start at 1", ErrInvalidPlayer, playerID, version)
 	}
-	currency := event.GetCurrency()
-	if len(currency) > MaxCurrencyLength || !Storable(currency) {
-		return Player{}, fmt.Errorf("%w: the player %s has the currency %q", ErrInvalidPlayer, playerID, currency)
-	}
 	player := Player{
-		ID:       ids.PlayerID{UUID: playerID},
-		BrandID:  ids.BrandID{UUID: brandID},
-		Status:   playerStatusOf(event.GetStatus()),
-		Currency: currency,
-		Version:  version,
-		Deleted:  event.GetDeleted(),
+		ID:      ids.PlayerID{UUID: playerID},
+		BrandID: ids.BrandID{UUID: brandID},
+		Status:  playerStatusOf(event.GetStatus()),
+		Version: version,
+		Deleted: event.GetDeleted(),
+	}
+	// A player erased before it registered has no currency.
+	if code := event.GetCurrency(); code != "" {
+		if player.Currency, err = money.ParseCurrency(code); err != nil {
+			return Player{}, fmt.Errorf("%w: the player %s has the currency %q", ErrInvalidPlayer, playerID, code)
+		}
 	}
 	if limit := event.GetLimits().GetDailyStake(); limit != "" {
 		dailyStake, err := money.Parse(limit)

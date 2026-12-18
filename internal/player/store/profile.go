@@ -10,6 +10,7 @@ import (
 	"github.com/MoloF/pocketbook/internal/player/profile"
 	"github.com/MoloF/pocketbook/internal/player/store/playerdb"
 	"github.com/MoloF/pocketbook/pkg/ids"
+	"github.com/MoloF/pocketbook/pkg/money"
 )
 
 // Sealed is a live player as the table keeps it: the name and the email
@@ -17,7 +18,7 @@ import (
 type Sealed struct {
 	Status     profile.Status
 	KYC        profile.KYC
-	Currency   string
+	Currency   money.Currency
 	DailyStake string
 	FullName   []byte
 	Email      []byte
@@ -31,10 +32,14 @@ func ReadSealed(ctx context.Context, db DB, brandID ids.BrandID, playerID ids.Pl
 	if err != nil {
 		return Sealed{}, notFound(err)
 	}
+	currency, err := money.ParseCurrency(row.Currency)
+	if err != nil {
+		return Sealed{}, err
+	}
 	return Sealed{
 		Status:     profile.Status(row.Status),
 		KYC:        profile.KYC(row.KycStatus),
-		Currency:   row.Currency,
+		Currency:   currency,
 		DailyStake: row.DailyStake,
 		FullName:   row.FullName,
 		Email:      row.Email,
@@ -73,7 +78,11 @@ func SetLimit(ctx context.Context, db DB, brandID ids.BrandID, playerID ids.Play
 	if err != nil {
 		return profile.State{}, false, err
 	}
-	return profile.State{Status: profile.Status(row.Status), Currency: row.Currency, DailyStake: row.DailyStake, Version: row.Version}, true, nil
+	currency, err := money.ParseCurrency(row.Currency)
+	if err != nil {
+		return profile.State{}, false, err
+	}
+	return profile.State{Status: profile.Status(row.Status), Currency: currency, DailyStake: row.DailyStake, Version: row.Version}, true, nil
 }
 
 // ReadLimit reads a live player's daily limit, empty for none; one that is

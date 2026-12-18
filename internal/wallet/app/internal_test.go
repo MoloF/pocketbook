@@ -21,18 +21,10 @@ import (
 // without it hashes as before the flag came, so a key stored then still
 // answers its repeat. TestPlaceBet_flagChangesHash proves the other half.
 func TestHash_refuseHigherOnlyWhenSet(t *testing.T) {
-	odds, err := money.Parse("1.85")
-	if err != nil {
-		t.Fatal(err)
-	}
-	stake, err := money.Parse("10")
-	if err != nil {
-		t.Fatal(err)
-	}
 	selection := ids.SelectionID{UUID: uuid.Must(uuid.NewV7())}
 	r := BetRequest{
-		Selection: betting.Selection{ID: selection, Odds: odds, OddsVersion: 3},
-		Stake:     stake, Currency: "USD",
+		Selection: betting.Selection{ID: selection, Odds: parseOdds(t, "1.85"), OddsVersion: 3},
+		Stake:     inUSD(t, "10"),
 	}
 	before := idem.HashOf(selection.String(), "1.85", strconv.FormatInt(3, 10), "10", "USD")
 	if r.hash() != before {
@@ -61,11 +53,10 @@ func TestBetRequest_hash(t *testing.T) {
 			r := BetRequest{
 				Selection: betting.Selection{
 					ID:          ids.SelectionID{UUID: uuid.MustParse("0190f5c3-6a7e-7cc1-8d4b-3f2a1e0b9c8d")},
-					Odds:        parseAmount(t, "1.85"),
+					Odds:        parseOdds(t, "1.85"),
 					OddsVersion: 3,
 				},
-				Stake:        parseAmount(t, "10.50"),
-				Currency:     "USD",
+				Stake:        inUSD(t, "10.50"),
 				RefuseHigher: tt.refuseHigher,
 			}
 			if got := r.hash(); hex.EncodeToString(got[:]) != tt.want {
@@ -76,20 +67,37 @@ func TestBetRequest_hash(t *testing.T) {
 }
 
 func TestDepositRequest_hash(t *testing.T) {
-	d := DepositRequest{Currency: "USD", Amount: parseAmount(t, "100.50")}
+	d := DepositRequest{Money: inUSD(t, "100.50")}
 	const want = "1b84c9e3aa61c5e1c2fc4c8cd252557eab2678b5a4c675a1e7271fa3fc7a4fe3"
 	if got := d.hash(); hex.EncodeToString(got[:]) != want {
 		t.Errorf("hash = %x, want %s", got, want)
 	}
 }
 
-func parseAmount(t *testing.T, s string) money.Amount {
+func parseOdds(t *testing.T, s string) money.Odds {
+	t.Helper()
+	odds, err := money.ParseOdds(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return odds
+}
+
+func inUSD(t *testing.T, s string) money.Money {
 	t.Helper()
 	amount, err := money.Parse(s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return amount
+	usd, err := money.ParseCurrency("USD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := money.New(amount, usd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
 }
 
 // ledgerError keeps a ledger's refusal apart from a failure that may pass.

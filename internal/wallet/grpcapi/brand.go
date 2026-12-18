@@ -184,21 +184,21 @@ func (s *Server) readBrandCurrencies(given []*walletv1.BrandCurrency) ([]betting
 		defaults int
 	)
 	for _, c := range given {
-		code := c.GetCurrency()
-		if !slices.Contains(s.cfg.Currencies, code) {
-			return nil, invalid("currency %q is not one of %s", code, strings.Join(s.cfg.Currencies, ", "))
-		}
-		if slices.ContainsFunc(read, func(r betting.BrandCurrency) bool { return r.Currency == code }) {
-			return nil, invalid("currency %q is named twice", code)
-		}
-		currency, err := s.readBrandCurrency(c)
+		currency, err := s.parseCurrency(c.GetCurrency())
 		if err != nil {
 			return nil, err
 		}
-		if currency.IsDefault {
+		if slices.ContainsFunc(read, func(r betting.BrandCurrency) bool { return r.Currency == currency }) {
+			return nil, invalid("currency %q is named twice", currency)
+		}
+		settings, err := s.readBrandCurrency(currency, c)
+		if err != nil {
+			return nil, err
+		}
+		if settings.IsDefault {
 			defaults++
 		}
-		read = append(read, currency)
+		read = append(read, settings)
 	}
 	if defaults != 1 {
 		return nil, invalid("exactly one currency is the default, %d are", defaults)
@@ -214,29 +214,28 @@ func (s *Server) readBrandCurrencies(given []*walletv1.BrandCurrency) ([]betting
 // WALLET_STAKE_MAX times FEED_RAW_ODDS_MAX, which numeric(36,18) holds. A
 // brand that took larger stakes could win a payout no column fits, and its
 // bet would stay in the hold.
-func (s *Server) readBrandCurrency(c *walletv1.BrandCurrency) (betting.BrandCurrency, error) {
-	code := c.GetCurrency()
+func (s *Server) readBrandCurrency(currency money.Currency, c *walletv1.BrandCurrency) (betting.BrandCurrency, error) {
 	if c.GetDecimals() < 0 || c.GetDecimals() > maxBrandDecimals {
-		return betting.BrandCurrency{}, invalid("the decimals of %s must be 0 to %d", code, maxBrandDecimals)
+		return betting.BrandCurrency{}, invalid("the decimals of %s must be 0 to %d", currency, maxBrandDecimals)
 	}
 	stakeMin, errMin := money.Parse(c.GetStakeMin())
 	stakeMax, errMax := money.Parse(c.GetStakeMax())
 	switch {
 	case errMin != nil || errMax != nil:
-		return betting.BrandCurrency{}, invalid("the bounds of %s are not decimal numbers", code)
+		return betting.BrandCurrency{}, invalid("the bounds of %s are not decimal numbers", currency)
 	case stakeMin.Sign() <= 0:
-		return betting.BrandCurrency{}, invalid("the least stake of %s must be above zero", code)
+		return betting.BrandCurrency{}, invalid("the least stake of %s must be above zero", currency)
 	case stakeMin.Cmp(stakeMax) > 0:
-		return betting.BrandCurrency{}, invalid("the least stake of %s is above the most", code)
+		return betting.BrandCurrency{}, invalid("the least stake of %s is above the most", currency)
 	case stakeMax.Cmp(s.cfg.StakeMax) > 0:
-		return betting.BrandCurrency{}, invalid("the most stake of %s is above %s, the most of the service", code, s.cfg.StakeMax)
+		return betting.BrandCurrency{}, invalid("the most stake of %s is above %s, the most of the service", currency, s.cfg.StakeMax)
 	case stakeMin.Places() > int(c.GetDecimals()) || stakeMax.Places() > int(c.GetDecimals()):
-		return betting.BrandCurrency{}, invalid("the bounds of %s have more digits after the point than its %d decimals", code, c.GetDecimals())
+		return betting.BrandCurrency{}, invalid("the bounds of %s have more digits after the point than its %d decimals", currency, c.GetDecimals())
 	case c.GetIsDefault() && !c.GetEnabled():
-		return betting.BrandCurrency{}, invalid("the default currency %s is not enabled", code)
+		return betting.BrandCurrency{}, invalid("the default currency %s is not enabled", currency)
 	}
 	return betting.BrandCurrency{
-		Currency: code, Decimals: c.GetDecimals(), StakeMin: stakeMin, StakeMax: stakeMax,
+		Currency: currency, Decimals: c.GetDecimals(), StakeMin: stakeMin, StakeMax: stakeMax,
 		Enabled: c.GetEnabled(), IsDefault: c.GetIsDefault(),
 	}, nil
 }
@@ -256,7 +255,7 @@ func brandProto(b betting.Brand) *walletv1.Brand {
 	}
 	for _, c := range b.Currencies {
 		brand.Currencies = append(brand.Currencies, &walletv1.BrandCurrency{
-			Currency:  c.Currency,
+			Currency:  c.Currency.String(),
 			Decimals:  c.Decimals,
 			StakeMin:  c.StakeMin.String(),
 			StakeMax:  c.StakeMax.String(),

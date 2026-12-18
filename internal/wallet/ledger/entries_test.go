@@ -33,7 +33,7 @@ func deposit(ctx context.Context, t *testing.T, pool *pgxpool.Pool, brand ids.Br
 	t.Helper()
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		_, err := Deposit(ctx, tx, DepositParams{
-			BrandID: brand, PlayerID: player, Currency: "USD", Amount: mustParse(t, amount),
+			BrandID: brand, PlayerID: player, Money: usd(t, amount),
 			IdempotencyKey: uuid.Must(uuid.NewV7()).String(),
 		})
 		return err
@@ -52,6 +52,25 @@ func mustParse(t *testing.T, s string) money.Amount {
 	return amount
 }
 
+func mustCurrency(t *testing.T, code string) money.Currency {
+	t.Helper()
+	currency, err := money.ParseCurrency(code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return currency
+}
+
+// usd is the amount in USD, the currency of these tests.
+func usd(t *testing.T, amount string) money.Money {
+	t.Helper()
+	m, err := money.New(mustParse(t, amount), mustCurrency(t, "USD"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
 // The owner of the house is no player: its accounts carry every operation
 // of the brand, and Operations refuses it, as it refuses the zero UUID. The
 // operations of a player carry its entries alone, none on an account of the
@@ -63,10 +82,10 @@ func TestOperations_playerEntriesOnly(t *testing.T) {
 	deposit(ctx, t, pool, brand, player, "100")
 	bet := ids.BetID{UUID: uuid.Must(uuid.NewV7())}
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if _, err := Reserve(ctx, tx, ReserveParams{BrandID: brand, PlayerID: player, Currency: "USD", Amount: mustParse(t, "10"), BetID: bet}); err != nil {
+		if _, err := Reserve(ctx, tx, ReserveParams{BrandID: brand, PlayerID: player, Stake: usd(t, "10"), BetID: bet}); err != nil {
 			return err
 		}
-		_, err := Win(ctx, tx, WinParams{BrandID: brand, PlayerID: player, Currency: "USD", Stake: mustParse(t, "10"), Payout: mustParse(t, "25"), BetID: bet, ResultVersion: 1})
+		_, err := Win(ctx, tx, WinParams{BrandID: brand, PlayerID: player, Stake: usd(t, "10"), Payout: mustParse(t, "25"), BetID: bet, ResultVersion: 1})
 		return err
 	})
 	if err != nil {
@@ -375,22 +394,18 @@ func TestOperations_oneEntryPerAccount(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	who := func(bet uuid.UUID) (ids.BrandID, ids.PlayerID, string, ids.BetID) {
-		return brand, player, "USD", ids.BetID{UUID: bet}
-	}
+	inUSD := func(s string) money.Money { return usd(t, s) }
 	hold := func(bet uuid.UUID, stake string) {
 		t.Helper()
 		run("hold", func(tx pgx.Tx) error {
-			b, p, c, id := who(bet)
-			_, err := Reserve(ctx, tx, ReserveParams{BrandID: b, PlayerID: p, Currency: c, Amount: amount(stake), BetID: id})
+			_, err := Reserve(ctx, tx, ReserveParams{BrandID: brand, PlayerID: player, Stake: inUSD(stake), BetID: ids.BetID{UUID: bet}})
 			return err
 		})
 	}
 	resettle := func(bet uuid.UUID, version int64, payout string) {
 		t.Helper()
 		run("resettlement", func(tx pgx.Tx) error {
-			b, p, c, id := who(bet)
-			_, err := Resettle(ctx, tx, ResettleParams{BrandID: b, PlayerID: p, Currency: c, Payout: amount(payout), BetID: id, ResultVersion: version})
+			_, err := Resettle(ctx, tx, ResettleParams{BrandID: brand, PlayerID: player, Payout: inUSD(payout), BetID: ids.BetID{UUID: bet}, ResultVersion: version})
 			return err
 		})
 	}
@@ -399,44 +414,44 @@ func TestOperations_oneEntryPerAccount(t *testing.T) {
 	lost, won, released, byHand, byHandAgain, inDebt := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	hold(lost, "10")
 	run("loss", func(tx pgx.Tx) error {
-		_, err := Lose(ctx, tx, LoseParams{BrandID: brand, PlayerID: player, Currency: "USD", Stake: amount("10"), BetID: ids.BetID{UUID: lost}, ResultVersion: 1})
+		_, err := Lose(ctx, tx, LoseParams{BrandID: brand, PlayerID: player, Stake: inUSD("10"), BetID: ids.BetID{UUID: lost}, ResultVersion: 1})
 		return err
 	})
 	resettle(lost, 2, "25")
 	resettle(lost, 3, "0")
 	hold(won, "10")
 	run("win", func(tx pgx.Tx) error {
-		_, err := Win(ctx, tx, WinParams{BrandID: brand, PlayerID: player, Currency: "USD", Stake: amount("10"), Payout: amount("25"), BetID: ids.BetID{UUID: won}, ResultVersion: 1})
+		_, err := Win(ctx, tx, WinParams{BrandID: brand, PlayerID: player, Stake: inUSD("10"), Payout: amount("25"), BetID: ids.BetID{UUID: won}, ResultVersion: 1})
 		return err
 	})
 	run("void", func(tx pgx.Tx) error {
-		_, err := Void(ctx, tx, VoidParams{BrandID: brand, PlayerID: player, Currency: "USD", BetID: ids.BetID{UUID: won}})
+		_, err := Void(ctx, tx, VoidParams{BrandID: brand, PlayerID: player, Currency: mustCurrency(t, "USD"), BetID: ids.BetID{UUID: won}})
 		return err
 	})
 	hold(released, "5")
 	run("release", func(tx pgx.Tx) error {
-		_, err := Release(ctx, tx, ReleaseParams{BrandID: brand, PlayerID: player, Currency: "USD", Amount: amount("5"), BetID: ids.BetID{UUID: released}})
+		_, err := Release(ctx, tx, ReleaseParams{BrandID: brand, PlayerID: player, Stake: inUSD("5"), BetID: ids.BetID{UUID: released}})
 		return err
 	})
 	hold(byHand, "10")
 	run("settlement by hand", func(tx pgx.Tx) error {
-		_, err := SettleManually(ctx, tx, ManualParams{BrandID: brand, PlayerID: player, Currency: "USD", Stake: amount("10"), Payout: amount("20"), BetID: ids.BetID{UUID: byHand}})
+		_, err := SettleManually(ctx, tx, ManualParams{BrandID: brand, PlayerID: player, Stake: inUSD("10"), Payout: amount("20"), BetID: ids.BetID{UUID: byHand}})
 		return err
 	})
 	hold(byHandAgain, "10")
 	run("loss before the hand", func(tx pgx.Tx) error {
-		_, err := Lose(ctx, tx, LoseParams{BrandID: brand, PlayerID: player, Currency: "USD", Stake: amount("10"), BetID: ids.BetID{UUID: byHandAgain}, ResultVersion: 1})
+		_, err := Lose(ctx, tx, LoseParams{BrandID: brand, PlayerID: player, Stake: inUSD("10"), BetID: ids.BetID{UUID: byHandAgain}, ResultVersion: 1})
 		return err
 	})
 	run("settlement by hand of a settled bet", func(tx pgx.Tx) error {
-		_, err := SettleManually(ctx, tx, ManualParams{BrandID: brand, PlayerID: player, Currency: "USD", Stake: amount("10"), Payout: amount("30"), BetID: ids.BetID{UUID: byHandAgain}, Settled: true})
+		_, err := SettleManually(ctx, tx, ManualParams{BrandID: brand, PlayerID: player, Stake: inUSD("10"), Payout: amount("30"), BetID: ids.BetID{UUID: byHandAgain}, Settled: true})
 		return err
 	})
 	// A win of 200, then holds that leave 20 on the cash, then the win taken
 	// back: 20 from the cash and 180 into the debt, in one operation.
 	hold(inDebt, "10")
 	run("win into the debt", func(tx pgx.Tx) error {
-		_, err := Win(ctx, tx, WinParams{BrandID: brand, PlayerID: player, Currency: "USD", Stake: amount("10"), Payout: amount("200"), BetID: ids.BetID{UUID: inDebt}, ResultVersion: 1})
+		_, err := Win(ctx, tx, WinParams{BrandID: brand, PlayerID: player, Stake: inUSD("10"), Payout: amount("200"), BetID: ids.BetID{UUID: inDebt}, ResultVersion: 1})
 		return err
 	})
 	var cash money.Amount

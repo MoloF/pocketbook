@@ -300,7 +300,7 @@ func payoutOf(outcome commonv1.Outcome, stake, odds string) (money.Amount, error
 	}
 	switch outcome {
 	case commonv1.Outcome_OUTCOME_WIN:
-		o, err := money.Parse(odds)
+		o, err := money.ParseOdds(odds)
 		if err != nil {
 			return money.Amount{}, err
 		}

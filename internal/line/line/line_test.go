@@ -13,6 +13,7 @@ import (
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
 	"github.com/MoloF/pocketbook/internal/line/linetest"
 	"github.com/MoloF/pocketbook/pkg/ids"
+	"github.com/MoloF/pocketbook/pkg/money"
 )
 
 // The rules of the line without Kafka: what a message of the feed or a pass
@@ -124,6 +125,28 @@ func TestWithMargin(t *testing.T) {
 				t.Errorf("withMargin(%s, %s) = %s, want %s", tt.raw, tt.margin, got, tt.want)
 			}
 		})
+	}
+}
+
+// wallet-service reads line.odds with money.ParseOdds, which takes odds
+// above 1 only: odds the line wrote at or below 1 would go to its
+// dead-letter topic instead of refusing a bet with ODDS_CHANGED. The lowest
+// the line writes, the floor, is above 1.
+func TestMinOdds_walletTakesThem(t *testing.T) {
+	raw, err := parseRawOdds("1.0000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	margin, err := ParseMargin("0.99")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lowest := withMargin(raw, margin)
+	if lowest != minOdds.StringFixed(2) {
+		t.Fatalf("the lowest odds the line writes = %s, want the floor %s", lowest, minOdds.StringFixed(2))
+	}
+	if _, err := money.ParseOdds(lowest); err != nil {
+		t.Errorf("wallet-service refuses the line's floor %s: %v", lowest, err)
 	}
 }
 

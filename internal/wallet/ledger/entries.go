@@ -52,7 +52,7 @@ type OperationView struct {
 	ResultVersion int64
 	// Manual is true for a settlement by hand.
 	Manual   bool
-	Currency string
+	Currency money.Currency
 	Entries  []Entry
 }
 

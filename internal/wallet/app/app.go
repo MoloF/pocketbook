@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/MoloF/pocketbook/internal/wallet/betting"
 	"github.com/MoloF/pocketbook/pkg/idem"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
@@ -22,7 +21,7 @@ import (
 type Config struct {
 	// Currencies are the currencies the service takes; a request in another
 	// one is refused before anything is read.
-	Currencies []string
+	Currencies []money.Currency
 	// StakeMin and StakeMax bound a stake for a brand without settings: the
 	// same numbers in every currency.
 	StakeMin money.Amount
@@ -44,15 +43,29 @@ func DefaultTopics() Topics {
 	return Topics{Bets: "bet.events", Wallet: "wallet.events"}
 }
 
+// errCurrencies is the rule a currency of the configuration breaks.
+var errCurrencies = fmt.Errorf("currencies: each is 1 to %d bytes of text", money.MaxCurrencyBytes)
+
+// ParseCurrencies reads the codes of the currencies the service takes.
+func ParseCurrencies(codes []string) ([]money.Currency, error) {
+	currencies := make([]money.Currency, len(codes))
+	for i, code := range codes {
+		currency, err := money.ParseCurrency(code)
+		if err != nil {
+			return nil, errCurrencies
+		}
+		currencies[i] = currency
+	}
+	return currencies, nil
+}
+
 // Validate checks what the types of the fields do not.
 func (c Config) Validate() error {
 	switch {
 	case len(c.Currencies) == 0:
 		return errors.New("currencies: at least one is needed")
-	case slices.ContainsFunc(c.Currencies, func(currency string) bool {
-		return currency == "" || len(currency) > betting.MaxCurrencyLength || !betting.Storable(currency)
-	}):
-		return fmt.Errorf("currencies: each is 1 to %d bytes of text", betting.MaxCurrencyLength)
+	case slices.ContainsFunc(c.Currencies, money.Currency.IsZero):
+		return errCurrencies
 	case c.StakeMin.Sign() <= 0:
 		return errors.New("stake min: must be positive")
 	case c.StakeMax.Cmp(c.StakeMin) < 0:

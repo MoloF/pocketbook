@@ -2,33 +2,21 @@ package settle
 
 import (
 	"fmt"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	betv1 "github.com/MoloF/pocketbook/gen/pocketbook/bet/v1"
 	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
-// maxCurrencyLength is the width of settlement.bets.currency, varchar(8).
-const maxCurrencyLength = 8
-
-// oddsOfOne pay back the stake and no more: a bet is taken only above them.
-var oddsOfOne = func() money.Amount {
-	one, err := money.Parse("1")
-	if err != nil {
-		panic(err)
-	}
-	return one
-}()
-
 // Bet is an accepted bet as a result settles it.
 type Bet struct {
-	ID          ids.BetID
-	BrandID     ids.BrandID
-	PlayerID    ids.PlayerID
-	Stake, Odds money.Amount
+	ID       ids.BetID
+	BrandID  ids.BrandID
+	PlayerID ids.PlayerID
+	// Stake is in the bet's currency, which its payout is in too.
+	Stake money.Money
+	Odds  money.Odds
 }
 
 // Payout is what the bet pays in all under the outcome: for a win the stake
@@ -40,7 +28,7 @@ func (b Bet) Payout(o Outcome) (money.Amount, error) {
 	case OutcomeWin:
 		// Today no bet comes near it: WALLET_STAKE_MAX × FEED_RAW_ODDS_MAX
 		// is 8000.
-		payout, err := b.Stake.MulTrunc(b.Odds)
+		payout, err := b.Stake.Amount().MulTrunc(b.Odds)
 		if err != nil {
 			return money.Amount{}, fmt.Errorf("%w: %w", ErrPayoutTooLarge, err)
 		}
@@ -48,7 +36,7 @@ func (b Bet) Payout(o Outcome) (money.Amount, error) {
 	case OutcomeLose:
 		return money.Amount{}, nil
 	case OutcomeVoid:
-		return b.Stake, nil
+		return b.Stake.Amount(), nil
 	default:
 		return money.Amount{}, fmt.Errorf("%w: the outcome %q", ErrInvalid, o)
 	}
@@ -60,7 +48,6 @@ type Accepted struct {
 	EventID     ids.EventID
 	Bet         Bet
 	SelectionID ids.SelectionID
-	Currency    string
 	AcceptedAt  time.Time
 }
 
@@ -111,24 +98,23 @@ func (in *Accepted) readTerms(event *betv1.BetAccepted) error {
 	}
 	in.SelectionID = ids.SelectionID{UUID: selectionID}
 	var err error
-	if in.Bet.Odds, err = money.Parse(selection.GetOdds()); err != nil || in.Bet.Odds.Cmp(oddsOfOne) <= 0 {
+	if in.Bet.Odds, err = money.ParseOdds(selection.GetOdds()); err != nil {
 		return invalid("the bet %s has the odds %q", in.Bet.ID, selection.GetOdds())
 	}
-	if in.Bet.Stake, err = money.Parse(event.GetStake()); err != nil || in.Bet.Stake.Sign() <= 0 {
+	stake, err := money.Parse(event.GetStake())
+	if err != nil || stake.Sign() <= 0 {
 		return invalid("the bet %s has the stake %q", in.Bet.ID, event.GetStake())
 	}
 	// A text the database cannot store would fail the insert again and
 	// again instead of going to the dead-letter topic.
-	if in.Currency = event.GetCurrency(); !storableCurrency(in.Currency) {
-		return invalid("the bet %s has the currency %q", in.Bet.ID, in.Currency)
+	currency, err := money.ParseCurrency(event.GetCurrency())
+	if err != nil {
+		return invalid("the bet %s has the currency %q", in.Bet.ID, event.GetCurrency())
+	}
+	if in.Bet.Stake, err = money.New(stake, currency); err != nil {
+		return invalid("the bet %s: %v", in.Bet.ID, err)
 	}
 	return nil
-}
-
-// storableCurrency reports whether the currency column takes c: 1 to 8
-// bytes of valid UTF-8 without a zero byte.
-func storableCurrency(c string) bool {
-	return c != "" && len(c) <= maxCurrencyLength && utf8.ValidString(c) && !strings.Contains(c, "\x00")
 }
 
 // Voided is a voided bet: no result settles it from then on.

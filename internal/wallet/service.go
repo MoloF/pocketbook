@@ -188,18 +188,26 @@ func (c Config) app() (app.Config, error) {
 	if err != nil {
 		return app.Config{}, fmt.Errorf("WALLET_STAKE_MAX: %w", err)
 	}
+	currencies, err := app.ParseCurrencies(c.Currencies)
+	if err != nil {
+		return app.Config{}, fmt.Errorf("%s: %w", appVariables, err)
+	}
 	cfg := app.Config{
-		Currencies: c.Currencies,
+		Currencies: currencies,
 		StakeMin:   stakeMin,
 		StakeMax:   stakeMax,
 		Topics:     app.Topics{Bets: c.topicsOrStand().bets, Wallet: c.topicsOrStand().wallet},
 	}
 	cfg.Keys.TTL, cfg.Keys.Wait = c.IdempotencyTTL, c.IdempotencyWait
 	if err := cfg.Validate(); err != nil {
-		return app.Config{}, fmt.Errorf("WALLET_CURRENCIES, WALLET_STAKE_MIN, WALLET_STAKE_MAX, WALLET_IDEMPOTENCY_TTL or WALLET_IDEMPOTENCY_WAIT: %w", err)
+		return app.Config{}, fmt.Errorf("%s: %w", appVariables, err)
 	}
 	return cfg, nil
 }
+
+// appVariables are the variables app.Config is made of, which its rules are
+// reported under.
+const appVariables = "WALLET_CURRENCIES, WALLET_STAKE_MIN, WALLET_STAKE_MAX, WALLET_IDEMPOTENCY_TTL or WALLET_IDEMPOTENCY_WAIT"
 
 // Run serves until ctx is cancelled, then stops within cfg.ShutdownTimeout;
 // a database that hangs can add pgpool.CloseTimeout to that.

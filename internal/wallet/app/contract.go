@@ -27,8 +27,8 @@ func BetProto(b betting.Bet) *betv1.Bet {
 			Odds:        b.Selection.Odds.String(),
 			OddsVersion: b.Selection.OddsVersion,
 		}},
-		Stake:      b.Stake.String(),
-		Currency:   b.Currency,
+		Stake:      b.Stake.Amount().String(),
+		Currency:   b.Stake.Currency().String(),
 		Status:     statusProto(b.Status()),
 		AcceptedAt: timestamppb.New(b.AcceptedAt),
 	}
@@ -92,7 +92,7 @@ func ReadOutcome(o commonv1.Outcome) (outcome betting.Outcome, ok bool) {
 
 // BalanceProto returns the balance as the contracts carry it.
 func BalanceProto(b ledger.Balance) *walletv1.Balance {
-	return &walletv1.Balance{Currency: b.Currency, Available: b.Available.String(), Held: b.Held.String()}
+	return &walletv1.Balance{Currency: b.Currency.String(), Available: b.Available.String(), Held: b.Held.String()}
 }
 
 // refusalCodes are the codes the answers carry for the refusals.

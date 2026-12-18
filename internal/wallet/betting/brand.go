@@ -26,7 +26,7 @@ type Brand struct {
 
 // BrandCurrency is a currency of a brand's settings.
 type BrandCurrency struct {
-	Currency string
+	Currency money.Currency
 	// Decimals is how many digits after the point an amount may have.
 	Decimals  int32
 	StakeMin  money.Amount

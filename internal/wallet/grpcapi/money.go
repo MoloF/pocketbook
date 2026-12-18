@@ -35,7 +35,11 @@ func (s *Server) Deposit(ctx context.Context, req *walletv1.DepositRequest) (*wa
 	if err != nil || amount.Sign() <= 0 {
 		return nil, invalid("amount %q is not a positive decimal number", req.GetAmount())
 	}
-	response, err := s.wallet.Deposit(ctx, app.DepositRequest{BrandID: brandID, PlayerID: playerID, Key: key, Currency: currency, Amount: amount})
+	deposit, err := money.New(amount, currency)
+	if err != nil {
+		return nil, invalid("%v", err)
+	}
+	response, err := s.wallet.Deposit(ctx, app.DepositRequest{BrandID: brandID, PlayerID: playerID, Key: key, Money: deposit})
 	if err != nil {
 		return nil, s.failure(ctx, "Deposit", err)
 	}
@@ -137,7 +141,7 @@ func operationProto(op ledger.OperationView) *walletv1.LedgerOperation {
 		CreatedAt:     timestamppb.New(op.CreatedAt),
 		ResultVersion: op.ResultVersion,
 		Manual:        op.Manual,
-		Currency:      op.Currency,
+		Currency:      op.Currency.String(),
 	}
 	if op.BetID != nil {
 		view.BetId = op.BetID.String()

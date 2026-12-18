@@ -1,7 +1,9 @@
 // Package money holds Amount, the type every sum of money in the project
-// goes through. An Amount is an exact decimal: it is never built from a
-// binary float nor turned into one, and nothing in the package rounds. The
-// one function that drops digits says so in its name: MulTrunc.
+// goes through, and the values that travel with it: a Currency, an amount
+// in its currency as Money, and a bet's Odds. An Amount is an exact
+// decimal: it is never built from a binary float nor turned into one, and
+// nothing in the package rounds. The one function that drops digits says so
+// in its name: MulTrunc.
 //
 // Shared package (MEC-PACKAGES).
 package money
@@ -114,17 +116,17 @@ func (a Amount) Sub(b Amount) Amount {
 	return Amount{d: a.d.Sub(b.d)}
 }
 
-// MulTrunc returns a × b with every digit past the 18th decimal place
-// dropped toward zero: a product of two 18-place amounts has up to 36
+// MulTrunc returns a × odds with every digit past the 18th decimal place
+// dropped toward zero: a product of two 18-place numbers has up to 36
 // places, and money columns hold 18. Nothing rounds up, so a stake × odds
 // payout never gives the player a fraction the product did not reach.
 //
 // A product with more than 18 digits before the point is an error: no money
 // column could hold it.
-func (a Amount) MulTrunc(b Amount) (Amount, error) {
-	product := a.d.Mul(b.d).Truncate(maxFractionDigits)
+func (a Amount) MulTrunc(odds Odds) (Amount, error) {
+	product := a.d.Mul(odds.a.d).Truncate(maxFractionDigits)
 	if product.Abs().Cmp(integerLimit) >= 0 {
-		return Amount{}, fmt.Errorf("money: %s × %s has more than %d digits before the point", a, b, maxIntegerDigits)
+		return Amount{}, fmt.Errorf("money: %s × %s has more than %d digits before the point", a, odds, maxIntegerDigits)
 	}
 	return Amount{d: product}, nil
 }
@@ -182,4 +184,34 @@ func (a *Amount) Scan(src any) error {
 // exactly.
 func (a Amount) Value() (driver.Value, error) {
 	return a.String(), nil
+}
+
+// Money is an amount in its currency: one sum of a bet or a deposit. Where
+// several amounts share a currency, as the two of a balance or a stake and
+// its payout do, one Currency goes beside plain Amounts instead.
+//
+// The zero value is the amount zero in no currency, which New never
+// returns.
+type Money struct {
+	amount   Amount
+	currency Currency
+}
+
+// New returns the amount in the currency. No currency is an error: an
+// amount of no currency is no one's money.
+func New(amount Amount, currency Currency) (Money, error) {
+	if currency.IsZero() {
+		return Money{}, errors.New("money: an amount needs a currency")
+	}
+	return Money{amount: amount, currency: currency}, nil
+}
+
+// Amount returns the amount.
+func (m Money) Amount() Amount {
+	return m.amount
+}
+
+// Currency returns the currency, no currency for the zero Money.
+func (m Money) Currency() Currency {
+	return m.currency
 }

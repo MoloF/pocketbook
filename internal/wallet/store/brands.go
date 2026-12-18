@@ -10,6 +10,7 @@ import (
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
 	"github.com/MoloF/pocketbook/internal/wallet/store/betdb"
 	"github.com/MoloF/pocketbook/pkg/ids"
+	"github.com/MoloF/pocketbook/pkg/money"
 )
 
 // brandsDomainIndex is the unique index that lets a domain belong to one
@@ -19,7 +20,7 @@ const brandsDomainIndex = "brands_domain_unique"
 // BrandCurrency reads how the brand's settings take the currency, by the
 // tables' keys and without a lock. found is false for a brand without
 // settings; a currency the settings do not list comes back not enabled.
-func BrandCurrency(ctx context.Context, db DB, brandID ids.BrandID, currency string) (c betting.BrandCurrency, found bool, err error) {
+func BrandCurrency(ctx context.Context, db DB, brandID ids.BrandID, currency money.Currency) (c betting.BrandCurrency, found bool, err error) {
 	row, err := queries.FindBrandCurrency(ctx, db, betdb.FindBrandCurrencyParams{BrandID: brandID.UUID, Currency: currency})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return betting.BrandCurrency{}, false, nil

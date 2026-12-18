@@ -43,7 +43,7 @@ type Player struct {
 	FullName pii.String
 	Email    pii.String
 	Status   Status
-	Currency string
+	Currency money.Currency
 	// DailyStake is the daily limit as decimal text, empty for none.
 	DailyStake string
 	KYC        KYC
@@ -53,7 +53,7 @@ type Player struct {
 type Summary struct {
 	ID         ids.PlayerID
 	Status     Status
-	Currency   string
+	Currency   money.Currency
 	KYC        KYC
 	DailyStake string
 	CreatedAt  time.Time
@@ -64,7 +64,7 @@ type Summary struct {
 // has no currency.
 type State struct {
 	Status     Status
-	Currency   string
+	Currency   money.Currency
 	DailyStake string
 	Version    int64
 }

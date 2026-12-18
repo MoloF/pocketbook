@@ -43,11 +43,11 @@ func (w *Wallet) void(ctx context.Context, tx pgx.Tx, brandID ids.BrandID, playe
 	var op ledger.Operation
 	if bet.SettledAt == nil {
 		op, err = ledger.Release(ctx, tx, ledger.ReleaseParams{
-			BrandID: bet.BrandID, PlayerID: bet.PlayerID, Currency: bet.Currency, Amount: bet.Stake, BetID: bet.ID,
+			BrandID: bet.BrandID, PlayerID: bet.PlayerID, Stake: bet.Stake, BetID: bet.ID,
 		})
 	} else {
 		op, err = ledger.Void(ctx, tx, ledger.VoidParams{
-			BrandID: bet.BrandID, PlayerID: bet.PlayerID, Currency: bet.Currency, BetID: bet.ID,
+			BrandID: bet.BrandID, PlayerID: bet.PlayerID, Currency: bet.Stake.Currency(), BetID: bet.ID,
 		})
 	}
 	if err != nil {

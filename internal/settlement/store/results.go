@@ -2,12 +2,14 @@ package store
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/google/uuid"
 
 	"github.com/MoloF/pocketbook/internal/settlement/settle"
 	"github.com/MoloF/pocketbook/internal/settlement/store/settlementdb"
 	"github.com/MoloF/pocketbook/pkg/ids"
+	"github.com/MoloF/pocketbook/pkg/money"
 )
 
 // LatestVersion returns the latest version of the market's result that is
@@ -106,12 +108,16 @@ func BetsToSettle(ctx context.Context, db DB, marketID ids.MarketID, version int
 	}
 	bets := make([]PageBet, len(rows))
 	for i, row := range rows {
+		stake, err := money.New(row.Stake, row.Currency)
+		if err != nil {
+			return nil, fmt.Errorf("the bet %s: %w", row.BetID, err)
+		}
 		bets[i] = PageBet{
 			Bet: settle.Bet{
 				ID:       ids.BetID{UUID: row.BetID},
 				BrandID:  ids.BrandID{UUID: row.BrandID},
 				PlayerID: ids.PlayerID{UUID: row.PlayerID},
-				Stake:    row.Stake,
+				Stake:    stake,
 				Odds:     row.Odds,
 			},
 			SelectionID: ids.SelectionID{UUID: row.SelectionID},
