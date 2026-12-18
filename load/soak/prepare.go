@@ -138,6 +138,7 @@ func (r *runner) nameFiles() error {
 	r.files = runFiles{
 		base: base, serviceLog: base + "-wallet.log", k6Log: base + "-k6.log", summary: summary,
 		settlementLog: base + "-settlement.log", siteK6Log: base + "-site-k6.log", sitePages: base + "-site-k6.json",
+		warmupLog: base + "-site-warmup-k6.log", warmupPages: base + "-site-warmup-k6.json",
 		e2eLog: base + "-e2e.log",
 	}
 	return nil

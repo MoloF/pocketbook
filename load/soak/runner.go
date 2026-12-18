@@ -32,6 +32,9 @@ type runner struct {
 	pools   []measure.PoolKey
 	started time.Time
 	files   runFiles
+	// slack is how long k6 may run past its length: k6Slack, which a test
+	// shortens so as not to wait a minute for a k6 that hangs.
+	slack time.Duration
 
 	pool   *pgxpool.Pool
 	redis  *measure.Redis
@@ -69,6 +72,8 @@ type runFiles struct {
 	settlementLog string
 	siteK6Log     string
 	sitePages     string
+	warmupLog     string
+	warmupPages   string
 	e2eLog        string
 }
 
@@ -104,7 +109,7 @@ func newRunner(cfg chain.Config, p profile.Profile, logger *log.Logger) (*runner
 		return nil, err
 	}
 	return &runner{
-		cfg: cfg, p: p, logger: logger, serviceURL: serviceURL,
+		cfg: cfg, p: p, logger: logger, serviceURL: serviceURL, slack: k6Slack,
 		placesBets: p.BetRate > 0,
 		// The rates of a profile are all set or all zero, so a run that
 		// places bets has a feed.
