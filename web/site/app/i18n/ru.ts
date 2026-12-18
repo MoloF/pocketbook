@@ -125,10 +125,13 @@ export const ru = {
     failed: 'Сервер не ответил. Попробуйте ещё раз.',
   },
   profile: {
+    loading: 'Загружаем профиль…',
+    loadFailed: 'Профиль не загрузился. Попробуйте обновить страницу.',
     name: 'Имя',
     email: 'Почта',
     limits: 'Дневной лимит ставок',
     limitLabel: (currency: string) => `Лимит на день, ${currency}`,
+    enterLimit: 'Введите сумму лимита',
     saveLimit: 'Сохранить лимит',
     limitSaved: 'Лимит сохранён.',
     kyc: 'Проверка личности',
