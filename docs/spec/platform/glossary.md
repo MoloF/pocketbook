@@ -1,5 +1,6 @@
 ---
 id: MEC-GLOSSARY
+rev: 2
 class: canon
 tier: 2
 title: "Словарь: термины спеки и имена в коде"
@@ -18,7 +19,7 @@ links:
 
 Строка таблицы — одно имя Go. «Имя в коде» — объявление верхнего уровня пакета из столбца «Каталог» (тип, функция, константа или переменная) или `Тип.Член` — поле или метод типа, объявленного там. «Каталог» — один каталог от корня репозитория. «Канон» — ID документа или правила канона, где термин определён. У таблиц ровно эти четыре столбца в этом порядке.
 
-Словарь называет только то, что уже есть в коде `main`. `tools/codestyle` в `make style` читает таблицы и роняет шаг, если имени нет в Go-файлах каталога, тесты не в счёт (PRA-STYLE-CHECKS). Поэтому имя, которое код убирает или переименовывает, сначала уходит из словаря, а новое попадает в словарь после того, как код с ним влит. Так войдут и типы `pkg/ids`, и `Money`, `Currency`, `Odds` из `pkg/money` (DEC-100210, DEC-100211).
+Словарь называет только то, что уже есть в коде `main`. `tools/codestyle` в `make style` читает таблицы и роняет шаг, если имени нет в Go-файлах каталога, тесты не в счёт (PRA-STYLE-CHECKS). Поэтому имя, которое код убирает или переименовывает, сначала уходит из словаря, а новое попадает в словарь после того, как код с ним влит.
 
 Неэкспортированное имя стоит в словаре, когда другого имени у термина в коде нет: счёт и виды счетов, матч в линии.
 
@@ -26,7 +27,20 @@ links:
 
 В спеке матч — то, на что принимают ставки, а событие — сообщение Kafka. Контракты называют матч событием: в proto это поле `event_id` у `OddsReceived`, `ResultReported`, `EventDescribed` и `LineUpdated` и ключ каталога `catalog:event:<event_id>` (MEC-CONTRACTS). Так же матч зовут line-service (`State.Event`, тип `event`), BFF (`Reader.Events`), realtime-service (`EventSnapshot.EventID`) и feed-simulator (`Params.Events` — число матчей сценария); колонка `event_id` таблицы `settlement.results` — тоже матч.
 
-А `event_id` конверта — идентификатор самого сообщения, UUID v7: по нему inbox отбрасывает повтор (MEC-OUTBOX). В settlement-service поле `EventID` у `Accepted`, `Voided` и `Result` — именно он, а матч результата — `Result.MatchID`. Встретив в коде `Event` или `EventID`, проверьте, о чём речь: о матче или о сообщении. `pkg/ids` даёт им разные типы, `MatchID` и `EventID` (DEC-100210), и подмена одного другим перестаёт компилироваться.
+А `event_id` конверта — идентификатор самого сообщения, UUID v7: по нему inbox отбрасывает повтор (MEC-OUTBOX). В settlement-service поле `EventID` у `Accepted`, `Voided` и `Result` — именно он, а матч результата — `Result.MatchID`. Встретив в коде `Event` или `EventID`, проверьте, о чём речь: о матче или о сообщении. `pkg/ids` даёт им разные типы, `MatchID` и `EventID` (DEC-100210), и подмена одного другим не компилируется.
+
+## ID сущностей
+
+| Термин | Имя в коде | Каталог | Канон |
+| --- | --- | --- | --- |
+| ID бренда | `BrandID` | `pkg/ids` | MEC-PACKAGES |
+| ID игрока | `PlayerID` | `pkg/ids` | MEC-PACKAGES |
+| ID ставки | `BetID` | `pkg/ids` | MEC-PACKAGES |
+| ID исхода | `SelectionID` | `pkg/ids` | MEC-PACKAGES |
+| ID рынка | `MarketID` | `pkg/ids` | MEC-PACKAGES |
+| ID матча, в proto `event_id` | `MatchID` | `pkg/ids` | MEC-PACKAGES |
+| ID операции ledger | `OperationID` | `pkg/ids` | MEC-PACKAGES |
+| ID конверта события Kafka | `EventID` | `pkg/ids` | MEC-PACKAGES |
 
 ## Деньги
 
@@ -36,6 +50,17 @@ links:
 | Разбор суммы из строки | `Parse` | `pkg/money` | MEC-LEDGER |
 | Умножение со знаками после 18-го в сторону нуля | `Amount.MulTrunc` | `pkg/money` | MEC-LEDGER |
 | Знаки суммы после запятой | `Amount.Places` | `pkg/money` | MEC-BET-PLACEMENT |
+| Валюта | `Currency` | `pkg/money` | MEC-LEDGER |
+| Разбор валюты: от 1 до 8 байт текста | `ParseCurrency` | `pkg/money` | MEC-LEDGER |
+| Предел длины валюты в байтах | `MaxCurrencyBytes` | `pkg/money` | MEC-PACKAGES |
+| Нет валюты | `Currency.IsZero` | `pkg/money` | MEC-PACKAGES |
+| Сумма в своей валюте | `Money` | `pkg/money` | MEC-LEDGER |
+| Сумма в валюте, без пустой валюты | `New` | `pkg/money` | MEC-PACKAGES |
+| Сумма в `Money` | `Money.Amount` | `pkg/money` | MEC-PACKAGES |
+| Валюта в `Money` | `Money.Currency` | `pkg/money` | MEC-PACKAGES |
+| Коэффициент | `Odds` | `pkg/money` | MEC-LEDGER |
+| Разбор коэффициента больше 1 | `ParseOdds` | `pkg/money` | MEC-PACKAGES |
+| Коэффициент не больше 1 | `ErrOddsNotAboveOne` | `pkg/money` | MEC-PACKAGES |
 | Пополнение | `Deposit` | `internal/wallet/ledger` | MEC-LEDGER |
 | Холд | `Reserve` | `internal/wallet/ledger` | MEC-LEDGER |
 | Снятие холда | `Release` | `internal/wallet/ledger` | MEC-LEDGER |
