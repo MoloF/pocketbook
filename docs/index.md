@@ -285,6 +285,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100200](records/DEC/DEC-100200.md) 1) Пакеты: internal/wallet (service.go, parts.go: Config, Validate, сборка, Run через pkg/svc; фоновы… · docs · accepted
 - [DEC-100201](records/DEC/DEC-100201.md) Править в той же части · docs · accepted
 - [DEC-100202](records/DEC/DEC-100202.md) (1) The domain imports pkg/pii for the masked type pii.String only, never keys, Seal or Open: personal values stay masked fro… · docs · accepted
+- [DEC-100203](records/DEC/DEC-100203.md) 1) Домен `internal/line/line`: свои типы (Status, MatchState, State, Change, Offer, Match, Kind), ни одно… · docs · accepted
 
 ## Specs
 
