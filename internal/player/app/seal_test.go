@@ -9,6 +9,7 @@ import (
 
 	"github.com/MoloF/pocketbook/internal/player/store"
 	"github.com/MoloF/pocketbook/pkg/ids"
+	"github.com/MoloF/pocketbook/pkg/money"
 	"github.com/MoloF/pocketbook/pkg/pii"
 )
 
@@ -22,12 +23,16 @@ func TestSealRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := &Players{keys: keys, open: pii.Open}
+	usd, err := money.ParseCurrency("USD")
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := Registration{
 		BrandID:  ids.BrandID{UUID: uuid.MustParse("0190f5c3-6a7e-7cc1-8d4b-3f2a1e0b9c02")},
 		PlayerID: ids.PlayerID{UUID: uuid.MustParse(player)},
 		FullName: "Ada Brennan",
 		Email:    "Ada@Example.test",
-		Currency: "USD",
+		Currency: usd,
 		Key:      "sign-up",
 	}
 

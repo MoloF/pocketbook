@@ -43,8 +43,8 @@ type Bet struct {
 	ID       ids.BetID
 	BrandID  ids.BrandID
 	PlayerID ids.PlayerID
-	Currency string
-	Stake    money.Amount
+	// Stake is in the bet's currency, which its payout is in too.
+	Stake money.Money
 	// Selection is the bet's one selection: only single bets are taken.
 	Selection Selection
 
@@ -66,7 +66,7 @@ type Bet struct {
 // version, as the client saw them.
 type Selection struct {
 	ID          ids.SelectionID
-	Odds        money.Amount
+	Odds        money.Odds
 	OddsVersion int64
 }
 
@@ -79,7 +79,7 @@ func (b Bet) Status() Status {
 // Payout is what a bet pays in all by an outcome: the stake times the odds
 // for a win, nothing for a loss, the stake for a void. Digits past the 18th
 // of a win are dropped in the house's favour.
-func Payout(outcome Outcome, stake, odds money.Amount) (money.Amount, error) {
+func Payout(outcome Outcome, stake money.Amount, odds money.Odds) (money.Amount, error) {
 	switch outcome {
 	case OutcomeWin:
 		return stake.MulTrunc(odds)

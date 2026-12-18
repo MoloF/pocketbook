@@ -54,12 +54,12 @@ func (w *Wallet) settleManually(
 		return betting.Bet{}, betting.ErrSettledByHandElse
 	}
 
-	payout, err := betting.Payout(outcome, bet.Stake, bet.Selection.Odds)
+	payout, err := betting.Payout(outcome, bet.Stake.Amount(), bet.Selection.Odds)
 	if err != nil {
 		return betting.Bet{}, fmt.Errorf("the payout of the bet: %w", err)
 	}
 	op, err := ledger.SettleManually(ctx, tx, ledger.ManualParams{
-		BrandID: bet.BrandID, PlayerID: bet.PlayerID, Currency: bet.Currency,
+		BrandID: bet.BrandID, PlayerID: bet.PlayerID,
 		Stake: bet.Stake, Payout: payout, BetID: bet.ID, Settled: bet.SettledAt != nil,
 	})
 	if err != nil {

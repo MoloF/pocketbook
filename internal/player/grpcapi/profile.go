@@ -99,7 +99,7 @@ func profileProto(player profile.Player) (*playerv1.Profile, error) {
 		FullName:  player.FullName.Reveal(),
 		Email:     player.Email.Reveal(),
 		Status:    app.StatusProto(player.Status),
-		Currency:  player.Currency,
+		Currency:  player.Currency.String(),
 		Limits:    &playerv1.Limits{DailyStake: dailyStake},
 		KycStatus: kycProto(player.KYC),
 	}, nil

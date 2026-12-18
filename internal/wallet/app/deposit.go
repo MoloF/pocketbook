@@ -21,14 +21,13 @@ type DepositRequest struct {
 	BrandID  ids.BrandID
 	PlayerID ids.PlayerID
 	Key      string
-	Currency string
-	// Amount is positive.
-	Amount money.Amount
+	// Money is positive.
+	Money money.Money
 }
 
 // hash tells this deposit from another one under the same key.
 func (d DepositRequest) hash() idem.Hash {
-	return idem.HashOf(d.Amount.String(), d.Currency)
+	return idem.HashOf(d.Money.Amount().String(), d.Money.Currency().String())
 }
 
 // Deposit tops up the player's cash in a currency: a test top-up of the dev
@@ -62,14 +61,13 @@ func (w *Wallet) deposit(ctx context.Context, tx pgx.Tx, d DepositRequest) ([]by
 	// The brand's currency is checked as for a bet: enabled, and the amount
 	// within its decimals. Its bounds are a stake's and do not bound a
 	// deposit.
-	if _, err := w.stakeBounds(ctx, tx, d.BrandID, d.Currency, d.Amount); err != nil {
+	if _, err := w.stakeBounds(ctx, tx, d.BrandID, d.Money); err != nil {
 		return nil, err
 	}
 	op, err := ledger.Deposit(ctx, tx, ledger.DepositParams{
 		BrandID:  d.BrandID,
 		PlayerID: d.PlayerID,
-		Currency: d.Currency,
-		Amount:   d.Amount,
+		Money:    d.Money,
 		// The ledger's key names the brand and the player: the same key of
 		// two players is two deposits.
 		IdempotencyKey: d.BrandID.String() + ":" + d.PlayerID.String() + ":" + d.Key,
@@ -88,7 +86,7 @@ func (w *Wallet) deposit(ctx context.Context, tx pgx.Tx, d DepositRequest) ([]by
 
 	// The cash account is locked by the credit, so the event is written
 	// under the lock that keeps a player's events in order.
-	balance, err := ledger.BalanceOf(ctx, tx, d.BrandID, d.PlayerID, d.Currency)
+	balance, err := ledger.BalanceOf(ctx, tx, d.BrandID, d.PlayerID, d.Money.Currency())
 	if err != nil {
 		return nil, err
 	}

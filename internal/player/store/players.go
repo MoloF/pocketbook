@@ -17,6 +17,7 @@ import (
 	"github.com/MoloF/pocketbook/internal/player/profile"
 	"github.com/MoloF/pocketbook/internal/player/store/playerdb"
 	"github.com/MoloF/pocketbook/pkg/ids"
+	"github.com/MoloF/pocketbook/pkg/money"
 )
 
 // DB is what the functions run on: a pool, a connection or a transaction.
@@ -62,7 +63,7 @@ func LockEmailHolder(ctx context.Context, db DB, brandID ids.BrandID, index []by
 type NewPlayer struct {
 	PlayerID ids.PlayerID
 	BrandID  ids.BrandID
-	Currency string
+	Currency money.Currency
 	FullName []byte
 	Email    []byte
 	KeyHash  []byte
@@ -75,7 +76,7 @@ func InsertPlayer(ctx context.Context, db DB, player NewPlayer) (inserted bool, 
 	rows, err := queries.InsertPlayer(ctx, db, playerdb.InsertPlayerParams{
 		PlayerID:      player.PlayerID.UUID,
 		BrandID:       player.BrandID.UUID,
-		Currency:      player.Currency,
+		Currency:      player.Currency.String(),
 		FullName:      player.FullName,
 		Email:         player.Email,
 		SignupKeyHash: player.KeyHash,
@@ -144,7 +145,11 @@ func Erase(ctx context.Context, db DB, brandID ids.BrandID, playerID ids.PlayerI
 	if err != nil {
 		return profile.State{}, false, err
 	}
-	return profile.State{Status: profile.Status(row.Status), Currency: row.Currency, DailyStake: row.DailyStake, Version: row.Version}, true, nil
+	currency, err := money.ParseCurrency(row.Currency)
+	if err != nil {
+		return profile.State{}, false, err
+	}
+	return profile.State{Status: profile.Status(row.Status), Currency: currency, DailyStake: row.DailyStake, Version: row.Version}, true, nil
 }
 
 // DeleteKey destroys the player's data key, and with it every field it

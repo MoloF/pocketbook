@@ -40,6 +40,20 @@ func sum(t *testing.T, s string) money.Amount {
 	return a
 }
 
+// sumIn is a sum the test wrote down, in a currency it wrote down.
+func sumIn(t *testing.T, currency, s string) money.Money {
+	t.Helper()
+	c, err := money.ParseCurrency(currency)
+	if err != nil {
+		t.Fatalf("money.ParseCurrency(%q): %v", currency, err)
+	}
+	m, err := money.New(sum(t, s), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
 // bettor makes the calls of one player in one brand.
 type bettor struct {
 	t        *testing.T
@@ -49,42 +63,42 @@ type bettor struct {
 
 func (b bettor) deposit(currency, amount, key string) ledgerCall {
 	return func(ctx context.Context, tx pgx.Tx) error {
-		_, err := ledger.Deposit(ctx, tx, ledger.DepositParams{BrandID: b.brandID, PlayerID: b.playerID, Currency: currency, Amount: sum(b.t, amount), IdempotencyKey: key})
+		_, err := ledger.Deposit(ctx, tx, ledger.DepositParams{BrandID: b.brandID, PlayerID: b.playerID, Money: sumIn(b.t, currency, amount), IdempotencyKey: key})
 		return err
 	}
 }
 
 func (b bettor) hold(currency string, betID uuid.UUID, amount string) ledgerCall {
 	return func(ctx context.Context, tx pgx.Tx) error {
-		_, err := ledger.Reserve(ctx, tx, ledger.ReserveParams{BrandID: b.brandID, PlayerID: b.playerID, Currency: currency, Amount: sum(b.t, amount), BetID: ids.BetID{UUID: betID}})
+		_, err := ledger.Reserve(ctx, tx, ledger.ReserveParams{BrandID: b.brandID, PlayerID: b.playerID, Stake: sumIn(b.t, currency, amount), BetID: ids.BetID{UUID: betID}})
 		return err
 	}
 }
 
 func (b bettor) release(currency string, betID uuid.UUID, amount string) ledgerCall {
 	return func(ctx context.Context, tx pgx.Tx) error {
-		_, err := ledger.Release(ctx, tx, ledger.ReleaseParams{BrandID: b.brandID, PlayerID: b.playerID, Currency: currency, Amount: sum(b.t, amount), BetID: ids.BetID{UUID: betID}})
+		_, err := ledger.Release(ctx, tx, ledger.ReleaseParams{BrandID: b.brandID, PlayerID: b.playerID, Stake: sumIn(b.t, currency, amount), BetID: ids.BetID{UUID: betID}})
 		return err
 	}
 }
 
 func (b bettor) lose(currency string, betID uuid.UUID, stake string) ledgerCall {
 	return func(ctx context.Context, tx pgx.Tx) error {
-		_, err := ledger.Lose(ctx, tx, ledger.LoseParams{BrandID: b.brandID, PlayerID: b.playerID, Currency: currency, Stake: sum(b.t, stake), BetID: ids.BetID{UUID: betID}, ResultVersion: 1})
+		_, err := ledger.Lose(ctx, tx, ledger.LoseParams{BrandID: b.brandID, PlayerID: b.playerID, Stake: sumIn(b.t, currency, stake), BetID: ids.BetID{UUID: betID}, ResultVersion: 1})
 		return err
 	}
 }
 
 func (b bettor) win(currency string, betID uuid.UUID, stake, payout string) ledgerCall {
 	return func(ctx context.Context, tx pgx.Tx) error {
-		_, err := ledger.Win(ctx, tx, ledger.WinParams{BrandID: b.brandID, PlayerID: b.playerID, Currency: currency, Stake: sum(b.t, stake), Payout: sum(b.t, payout), BetID: ids.BetID{UUID: betID}, ResultVersion: 1})
+		_, err := ledger.Win(ctx, tx, ledger.WinParams{BrandID: b.brandID, PlayerID: b.playerID, Stake: sumIn(b.t, currency, stake), Payout: sum(b.t, payout), BetID: ids.BetID{UUID: betID}, ResultVersion: 1})
 		return err
 	}
 }
 
 func (b bettor) resettle(currency string, betID uuid.UUID, version int64, payout string) ledgerCall {
 	return func(ctx context.Context, tx pgx.Tx) error {
-		_, err := ledger.Resettle(ctx, tx, ledger.ResettleParams{BrandID: b.brandID, PlayerID: b.playerID, Currency: currency, Payout: sum(b.t, payout), BetID: ids.BetID{UUID: betID}, ResultVersion: version})
+		_, err := ledger.Resettle(ctx, tx, ledger.ResettleParams{BrandID: b.brandID, PlayerID: b.playerID, Payout: sumIn(b.t, currency, payout), BetID: ids.BetID{UUID: betID}, ResultVersion: version})
 		return err
 	}
 }

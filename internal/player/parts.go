@@ -70,12 +70,11 @@ func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry, grpcListene
 	if p.relay, err = outbox.NewRelay(outbox.DefaultRelayConfig(), p.pool, p.producer, logger, watchdog); err != nil {
 		return p, err
 	}
-	players := app.NewPlayers(app.Config{
-		Topic:       cfg.topicOrStand(),
-		Currencies:  cfg.Currencies,
-		MaxInFlight: cfg.MaxInFlight,
-		SignupTTL:   cfg.SignupTTL,
-	}, p.pool, keys)
+	playersConfig, err := cfg.players()
+	if err != nil {
+		return p, err
+	}
+	players := app.NewPlayers(playersConfig, p.pool, keys)
 	p.grpc, err = grpcapi.NewGRPCServer(grpcListener, grpcapi.NewServer(players), logger, telemetry.Tracer(),
 		cfg.GRPCDefaultTimeout, cfg.GRPCMaxConcurrentStreams, cfg.GRPCMaxMessageBytes)
 	if err != nil {

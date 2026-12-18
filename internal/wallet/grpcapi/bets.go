@@ -2,6 +2,7 @@ package grpcapi
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -35,10 +36,6 @@ func (s *Server) PlaceBet(ctx context.Context, req *walletv1.PlaceBetRequest) (*
 	return response, nil
 }
 
-// oddsOfOne pay back the stake and no more: real odds are above them, and
-// bet.bet_selections takes no others.
-var oddsOfOne = mustAmount("1")
-
 // readBet reads a PlaceBet. A stake outside the bounds is a refusal by a
 // rule, stored with the key: only one that is no number is refused here.
 func (s *Server) readBet(req *walletv1.PlaceBetRequest) (app.BetRequest, error) {
@@ -50,7 +47,8 @@ func (s *Server) readBet(req *walletv1.PlaceBetRequest) (app.BetRequest, error) 
 	if r.Key, err = parseKey(req.GetIdempotencyKey()); err != nil {
 		return app.BetRequest{}, err
 	}
-	if r.Currency, err = s.parseCurrency(req.GetCurrency()); err != nil {
+	currency, err := s.parseCurrency(req.GetCurrency())
+	if err != nil {
 		return app.BetRequest{}, err
 	}
 	if len(req.GetSelections()) != 1 {
@@ -59,8 +57,12 @@ func (s *Server) readBet(req *walletv1.PlaceBetRequest) (app.BetRequest, error) 
 	if r.Selection, err = readSelection(req.GetSelections()[0]); err != nil {
 		return app.BetRequest{}, err
 	}
-	if r.Stake, err = money.Parse(req.GetStake()); err != nil {
+	stake, err := money.Parse(req.GetStake())
+	if err != nil {
 		return app.BetRequest{}, invalid("stake %q is not a decimal number", req.GetStake())
+	}
+	if r.Stake, err = money.New(stake, currency); err != nil {
+		return app.BetRequest{}, invalid("%v", err)
 	}
 	r.RefuseHigher = req.GetRefuseHigherOdds()
 	return r, nil
@@ -72,11 +74,12 @@ func readSelection(selection *betv1.BetSelection) (betting.Selection, error) {
 		return betting.Selection{}, err
 	}
 	s := betting.Selection{ID: ids.SelectionID{UUID: id}}
-	if s.Odds, err = money.Parse(selection.GetOdds()); err != nil {
-		return betting.Selection{}, invalid("odds %q are not a decimal number", selection.GetOdds())
-	}
-	if s.Odds.Cmp(oddsOfOne) <= 0 {
+	s.Odds, err = money.ParseOdds(selection.GetOdds())
+	switch {
+	case errors.Is(err, money.ErrOddsNotAboveOne):
 		return betting.Selection{}, invalid("odds %q are not above 1", selection.GetOdds())
+	case err != nil:
+		return betting.Selection{}, invalid("odds %q are not a decimal number", selection.GetOdds())
 	}
 	if s.OddsVersion = selection.GetOddsVersion(); s.OddsVersion < 1 {
 		return betting.Selection{}, invalid("odds_version %d is below 1", s.OddsVersion)

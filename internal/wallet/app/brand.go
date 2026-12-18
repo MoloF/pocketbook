@@ -20,19 +20,20 @@ import (
 // 18 digits after the point.
 const maxDecimals = 18
 
-// stakeBounds reads the brand's currency in tx without a lock and checks
-// the amount against it: a betting.ArgumentError rolls the transaction back
-// and stores nothing. A brand without settings takes the configuration's
-// bounds, and its amounts any digits the ledger keeps.
-func (w *Wallet) stakeBounds(ctx context.Context, tx pgx.Tx, brandID ids.BrandID, currency string, amount money.Amount) (betting.StakeBounds, error) {
-	c, found, err := store.BrandCurrency(ctx, tx, brandID, currency)
+// stakeBounds reads in tx, without a lock, how the brand takes the sum's
+// currency, and checks the sum against it: a betting.ArgumentError rolls the
+// transaction back and stores nothing. The sum is a stake or a deposit. A
+// brand without settings takes the configuration's bounds, and its amounts
+// any digits the ledger keeps.
+func (w *Wallet) stakeBounds(ctx context.Context, tx pgx.Tx, brandID ids.BrandID, sum money.Money) (betting.StakeBounds, error) {
+	c, found, err := store.BrandCurrency(ctx, tx, brandID, sum.Currency())
 	if err != nil {
 		return betting.StakeBounds{}, fmt.Errorf("read the currency of the brand: %w", err)
 	}
 	if !found {
 		return betting.StakeBounds{Min: w.cfg.StakeMin, Max: w.cfg.StakeMax}, nil
 	}
-	if err := c.Take(amount); err != nil {
+	if err := c.Take(sum.Amount()); err != nil {
 		return betting.StakeBounds{}, err
 	}
 	return betting.StakeBounds{Min: c.StakeMin, Max: c.StakeMax}, nil

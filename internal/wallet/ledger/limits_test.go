@@ -117,8 +117,7 @@ func TestApply_beyondColumn(t *testing.T) {
 // A currency is its code as the caller wrote it: 1 to 8 bytes, compared
 // byte by byte. Two codes that differ, be it only in the case of a letter,
 // are two currencies with balances of their own: the money of one does not
-// cover a hold in the other. A code that is too long is refused before the
-// first query, and the transaction of the caller goes on.
+// cover a hold in the other.
 func TestCheckPlayer_currencyAsWritten(t *testing.T) {
 	p := newPlayer(t, 2)
 	p.do(p.deposit("100", "top-up in EUR"))
@@ -141,36 +140,6 @@ func TestCheckPlayer_currencyAsWritten(t *testing.T) {
 			in.do(in.hold(uuid.Must(uuid.NewV7()), "2"))
 			in.wantBalances("5", "2", "0")
 			in.wantHouse(accountHouseDeposits, "-7")
-		})
-	}
-
-	refused := []struct {
-		name     string
-		currency string
-	}{
-		{name: "nine bytes", currency: "USDTTRON1"},
-		// The column would take them: varchar(8) counts characters. The
-		// ledger counts bytes, and refuses what it may.
-		{name: "three characters that are nine bytes", currency: "€€€"},
-	}
-	for _, tt := range refused {
-		t.Run(tt.name, func(t *testing.T) {
-			in := p.in(tt.currency).with(t)
-			before := takeSnapshot(t, p)
-			err := pgx.BeginFunc(p.ctx, p.pool, func(tx pgx.Tx) error {
-				if _, err := in.deposit("7", "top-up in "+tt.currency)(tx); err == nil || isRefusal(err) {
-					t.Errorf("deposit in %q: error = %v, want the currency refused as an argument", tt.currency, err)
-				}
-				// The refusal came before any query: the transaction goes on.
-				_, err := tx.Exec(p.ctx, `SELECT 1`)
-				return err
-			})
-			if err != nil {
-				t.Errorf("the transaction after the refused currency: %v", err)
-			}
-			if after := takeSnapshot(t, p); after != before {
-				t.Errorf("the refused call left %+v, want %+v as before it", after, before)
-			}
 		})
 	}
 

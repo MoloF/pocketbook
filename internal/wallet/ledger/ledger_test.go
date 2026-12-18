@@ -42,7 +42,8 @@ func commit(ctx context.Context, pool *pgxpool.Pool, c call) (Operation, error) 
 }
 
 // player is one player of a test, in one brand and one currency, and the
-// database the test works in.
+// database the test works in. The currency is its code as the test wrote
+// it, which may be no currency the ledger can be handed.
 type player struct {
 	t        *testing.T
 	ctx      context.Context
@@ -88,47 +89,94 @@ func (p *player) in(currency string) *player {
 	return &other
 }
 
+// currencyOf is the player's currency as a call hands it to the ledger: the
+// empty code is the zero Currency, which only the ledger refuses.
+func (p *player) currencyOf() (money.Currency, error) {
+	if p.currency == "" {
+		return money.Currency{}, nil
+	}
+	return money.ParseCurrency(p.currency)
+}
+
+// moneyOf is the sum in the player's currency: the zero Money for no
+// currency, which money.New does not make.
+func (p *player) moneyOf(sum string) (money.Money, error) {
+	currency, err := p.currencyOf()
+	if err != nil || currency.IsZero() {
+		return money.Money{}, err
+	}
+	return money.New(amount(p.t, sum), currency)
+}
+
 // The calls of the six operations for the player.
 
 func (p *player) deposit(sum, key string) call {
 	return func(tx pgx.Tx) (Operation, error) {
-		return Deposit(p.ctx, tx, DepositParams{BrandID: p.brandID, PlayerID: p.playerID, Currency: p.currency, Amount: amount(p.t, sum), IdempotencyKey: key})
+		deposit, err := p.moneyOf(sum)
+		if err != nil {
+			return Operation{}, err
+		}
+		return Deposit(p.ctx, tx, DepositParams{BrandID: p.brandID, PlayerID: p.playerID, Money: deposit, IdempotencyKey: key})
 	}
 }
 
 func (p *player) hold(betID uuid.UUID, sum string) call {
 	return func(tx pgx.Tx) (Operation, error) {
-		return Reserve(p.ctx, tx, ReserveParams{BrandID: p.brandID, PlayerID: p.playerID, Currency: p.currency, Amount: amount(p.t, sum), BetID: ids.BetID{UUID: betID}})
+		stake, err := p.moneyOf(sum)
+		if err != nil {
+			return Operation{}, err
+		}
+		return Reserve(p.ctx, tx, ReserveParams{BrandID: p.brandID, PlayerID: p.playerID, Stake: stake, BetID: ids.BetID{UUID: betID}})
 	}
 }
 
 func (p *player) release(betID uuid.UUID, sum string) call {
 	return func(tx pgx.Tx) (Operation, error) {
-		return Release(p.ctx, tx, ReleaseParams{BrandID: p.brandID, PlayerID: p.playerID, Currency: p.currency, Amount: amount(p.t, sum), BetID: ids.BetID{UUID: betID}})
+		stake, err := p.moneyOf(sum)
+		if err != nil {
+			return Operation{}, err
+		}
+		return Release(p.ctx, tx, ReleaseParams{BrandID: p.brandID, PlayerID: p.playerID, Stake: stake, BetID: ids.BetID{UUID: betID}})
 	}
 }
 
-func (p *player) lose(betID uuid.UUID, version int64, stake string) call {
+func (p *player) lose(betID uuid.UUID, version int64, sum string) call {
 	return func(tx pgx.Tx) (Operation, error) {
-		return Lose(p.ctx, tx, LoseParams{BrandID: p.brandID, PlayerID: p.playerID, Currency: p.currency, Stake: amount(p.t, stake), BetID: ids.BetID{UUID: betID}, ResultVersion: version})
+		stake, err := p.moneyOf(sum)
+		if err != nil {
+			return Operation{}, err
+		}
+		return Lose(p.ctx, tx, LoseParams{BrandID: p.brandID, PlayerID: p.playerID, Stake: stake, BetID: ids.BetID{UUID: betID}, ResultVersion: version})
 	}
 }
 
-func (p *player) win(betID uuid.UUID, version int64, stake, payout string) call {
+func (p *player) win(betID uuid.UUID, version int64, sum, payout string) call {
 	return func(tx pgx.Tx) (Operation, error) {
-		return Win(p.ctx, tx, WinParams{BrandID: p.brandID, PlayerID: p.playerID, Currency: p.currency, Stake: amount(p.t, stake), Payout: amount(p.t, payout), BetID: ids.BetID{UUID: betID}, ResultVersion: version})
+		stake, err := p.moneyOf(sum)
+		if err != nil {
+			return Operation{}, err
+		}
+		return Win(p.ctx, tx, WinParams{BrandID: p.brandID, PlayerID: p.playerID, Stake: stake, Payout: amount(p.t, payout), BetID: ids.BetID{UUID: betID}, ResultVersion: version})
 	}
 }
 
-func (p *player) resettle(betID uuid.UUID, version int64, payout string) call {
+func (p *player) resettle(betID uuid.UUID, version int64, sum string) call {
 	return func(tx pgx.Tx) (Operation, error) {
-		return Resettle(p.ctx, tx, ResettleParams{BrandID: p.brandID, PlayerID: p.playerID, Currency: p.currency, Payout: amount(p.t, payout), BetID: ids.BetID{UUID: betID}, ResultVersion: version})
+		payout, err := p.moneyOf(sum)
+		if err != nil {
+			return Operation{}, err
+		}
+		return Resettle(p.ctx, tx, ResettleParams{BrandID: p.brandID, PlayerID: p.playerID, Payout: payout, BetID: ids.BetID{UUID: betID}, ResultVersion: version})
 	}
 }
 
 func (p *player) void(betID uuid.UUID) call {
 	return func(tx pgx.Tx) (Operation, error) {
-		return Void(p.ctx, tx, VoidParams{BrandID: p.brandID, PlayerID: p.playerID, Currency: p.currency, BetID: ids.BetID{UUID: betID}})
+		currency, err := p.currencyOf()
+		if err != nil {
+			return Operation{}, err
+		}
+		return Void(p.ctx, tx, VoidParams{BrandID: p.brandID, PlayerID: p.playerID, Currency: currency, BetID: ids.BetID{UUID: betID}})
 	}
 }
 
@@ -179,14 +227,24 @@ func (p *player) repeated(c call, first Operation) {
 	}
 }
 
-// The accounts of the player, and the house accounts of its brand.
+// The accounts of the player, and the house accounts of its brand, in a
+// currency the ledger took.
 
 func (p *player) account(kind accountKind) account {
-	return account{brandID: p.brandID.UUID, ownerID: p.playerID.UUID, kind: kind, currency: p.currency}
+	return account{brandID: p.brandID.UUID, ownerID: p.playerID.UUID, kind: kind, currency: p.takenCurrency()}
 }
 
 func (p *player) houseAccount(kind accountKind) account {
-	return account{brandID: p.brandID.UUID, ownerID: houseOwnerID, kind: kind, currency: p.currency}
+	return account{brandID: p.brandID.UUID, ownerID: houseOwnerID, kind: kind, currency: p.takenCurrency()}
+}
+
+func (p *player) takenCurrency() money.Currency {
+	p.t.Helper()
+	currency, err := money.ParseCurrency(p.currency)
+	if err != nil {
+		p.t.Fatalf("the accounts of the player in %q: %v", p.currency, err)
+	}
+	return currency
 }
 
 // balance reads the balance column of an account; an account that does not
@@ -306,13 +364,8 @@ func TestOperation_badArguments(t *testing.T) {
 		{name: "no brand", player: &noBrand},
 		{name: "no player", player: &noPlayer},
 		{name: "the player is the house", player: &house},
+		// The zero Currency, which money.ParseCurrency never gives.
 		{name: "no currency", player: good.in("")},
-		{name: "currency wider than the column", player: good.in("123456789")},
-		// The database refuses both with an error; the ledger must refuse
-		// them first.
-		{name: "currency that is not UTF-8", player: good.in("US\xff")},
-		{name: "currency cut in the middle of a character", player: good.in("\xe2\x82")},
-		{name: "currency with a zero byte", player: good.in("US\x00")},
 	}
 	for _, tt := range players {
 		t.Run(tt.name, func(t *testing.T) {
@@ -467,11 +520,11 @@ func TestIsRefusal_leavesTxUsable(t *testing.T) {
 	p.wantInvariants()
 }
 
-// A currency or a key that PostgreSQL cannot store is refused before the
-// first query. Sent to the database it fails a command, and a failed command
-// aborts the transaction of the caller. The test shows both halves: the
-// database does refuse the text, and after the ledger refused it the
-// transaction goes on and commits.
+// A key that PostgreSQL cannot store is refused before the first query.
+// Sent to the database it fails a command, and a failed command aborts the
+// transaction of the caller. The test shows both halves: the database does
+// refuse the text, and after the ledger refused it the transaction goes on
+// and commits. A currency is money.ParseCurrency's to check.
 func TestStorable_refusedFirst(t *testing.T) {
 	p := newPlayer(t, 2)
 
@@ -490,9 +543,6 @@ func TestStorable_refusedFirst(t *testing.T) {
 			}
 
 			err = pgx.BeginFunc(p.ctx, p.pool, func(tx pgx.Tx) error {
-				if _, err := p.in(tt.text).deposit("1", "a key")(tx); err == nil {
-					t.Error("the ledger accepted the currency")
-				}
 				if _, err := p.deposit("1", "a key"+tt.text)(tx); err == nil {
 					t.Error("the ledger accepted the idempotency key")
 				}

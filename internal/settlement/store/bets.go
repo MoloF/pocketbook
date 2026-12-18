@@ -20,8 +20,8 @@ func InsertBet(ctx context.Context, db DB, in settle.Accepted) error {
 		BrandID:     in.Bet.BrandID.UUID,
 		PlayerID:    in.Bet.PlayerID.UUID,
 		SelectionID: in.SelectionID.UUID,
-		Currency:    in.Currency,
-		Stake:       in.Bet.Stake,
+		Currency:    in.Bet.Stake.Currency(),
+		Stake:       in.Bet.Stake.Amount(),
 		Odds:        in.Bet.Odds,
 		AcceptedAt:  in.AcceptedAt,
 	})

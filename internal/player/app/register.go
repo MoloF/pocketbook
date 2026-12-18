@@ -9,6 +9,7 @@ import (
 	"github.com/MoloF/pocketbook/internal/player/profile"
 	"github.com/MoloF/pocketbook/internal/player/store"
 	"github.com/MoloF/pocketbook/pkg/ids"
+	"github.com/MoloF/pocketbook/pkg/money"
 	"github.com/MoloF/pocketbook/pkg/pii"
 )
 
@@ -19,7 +20,7 @@ type Registration struct {
 	FullName pii.String
 	// Email is trimmed of the spaces around it; its case is kept.
 	Email    pii.String
-	Currency string
+	Currency money.Currency
 	// Key is the sign-up's Idempotency-Key; only its hash is kept.
 	Key string
 }

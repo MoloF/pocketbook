@@ -20,7 +20,7 @@ import (
 type party struct {
 	brandID  ids.BrandID
 	playerID ids.PlayerID
-	currency string
+	currency money.Currency
 }
 
 // account returns the player's account of the kind.
@@ -39,7 +39,7 @@ type account struct {
 	brandID  uuid.UUID
 	ownerID  uuid.UUID
 	kind     accountKind
-	currency string
+	currency money.Currency
 }
 
 // isHouse reports whether the house owns the account. A house account has

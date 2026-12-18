@@ -35,7 +35,7 @@ func (p *Players) publish(ctx context.Context, tx pgx.Tx, brandID ids.BrandID, p
 			},
 			PlayerId: playerID.String(),
 			Status:   StatusProto(state.Status),
-			Currency: state.Currency,
+			Currency: state.Currency.String(),
 			Limits:   &playerv1.Limits{DailyStake: limit},
 			Deleted:  deleted,
 		},

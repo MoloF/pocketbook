@@ -100,7 +100,7 @@ var discard = slog.New(slog.NewTextHandler(io.Discard, nil))
 // testConfig is the configuration the fixture's API runs by.
 func testConfig() app.Config {
 	return app.Config{
-		Currencies: []string{"USD", "EUR", "USDT"},
+		Currencies: []money.Currency{mustCurrency("USD"), mustCurrency("EUR"), mustCurrency("USDT")},
 		StakeMin:   mustAmount("1"),
 		StakeMax:   mustAmount("1000"),
 		Keys:       idem.DefaultConfig(),
@@ -310,4 +310,31 @@ func mustAmount(s string) money.Amount {
 		panic(err)
 	}
 	return amount
+}
+
+// mustCurrency reads a currency written in a test.
+func mustCurrency(code string) money.Currency {
+	currency, err := money.ParseCurrency(code)
+	if err != nil {
+		panic(err)
+	}
+	return currency
+}
+
+// mustOdds reads odds written in a test.
+func mustOdds(s string) money.Odds {
+	odds, err := money.ParseOdds(s)
+	if err != nil {
+		panic(err)
+	}
+	return odds
+}
+
+// mustMoney reads an amount in a currency written in a test.
+func mustMoney(amount, currency string) money.Money {
+	m, err := money.New(mustAmount(amount), mustCurrency(currency))
+	if err != nil {
+		panic(err)
+	}
+	return m
 }

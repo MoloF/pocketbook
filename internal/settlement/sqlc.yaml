@@ -33,6 +33,17 @@ sql:
             go_type:
               import: github.com/MoloF/pocketbook/pkg/money
               type: Amount
+          # A bet's currency is read and written as money.Currency, which
+          # takes no code the column could not hold, and its odds as
+          # money.Odds, which a stake does not pass for.
+          - column: settlement.bets.currency
+            go_type:
+              import: github.com/MoloF/pocketbook/pkg/money
+              type: Currency
+          - column: settlement.bets.odds
+            go_type:
+              import: github.com/MoloF/pocketbook/pkg/money
+              type: Odds
           - db_type: uuid
             go_type:
               import: github.com/google/uuid

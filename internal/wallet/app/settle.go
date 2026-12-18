@@ -202,12 +202,12 @@ func settle(ctx context.Context, tx pgx.Tx, bet betting.Bet, in settled) (ledger
 	)
 	if in.payout.IsZero() {
 		op, err = ledger.Lose(ctx, tx, ledger.LoseParams{
-			BrandID: bet.BrandID, PlayerID: bet.PlayerID, Currency: bet.Currency,
+			BrandID: bet.BrandID, PlayerID: bet.PlayerID,
 			Stake: bet.Stake, BetID: bet.ID, ResultVersion: in.resultVersion,
 		})
 	} else {
 		op, err = ledger.Win(ctx, tx, ledger.WinParams{
-			BrandID: bet.BrandID, PlayerID: bet.PlayerID, Currency: bet.Currency,
+			BrandID: bet.BrandID, PlayerID: bet.PlayerID,
 			Stake: bet.Stake, Payout: in.payout, BetID: bet.ID, ResultVersion: in.resultVersion,
 		})
 	}
@@ -223,9 +223,13 @@ func settle(ctx context.Context, tx pgx.Tx, bet betting.Bet, in settled) (ledger
 
 // resettle moves the difference to a newer result's payout; the latch stays.
 func resettle(ctx context.Context, tx pgx.Tx, bet betting.Bet, in settled) (ledger.Operation, int64, error) {
+	payout, err := money.New(in.payout, bet.Stake.Currency())
+	if err != nil {
+		return ledger.Operation{}, 0, fmt.Errorf("%w: the payout of the bet %s: %w", ErrInvalidSettlement, bet.ID, err)
+	}
 	op, err := ledger.Resettle(ctx, tx, ledger.ResettleParams{
-		BrandID: bet.BrandID, PlayerID: bet.PlayerID, Currency: bet.Currency,
-		Payout: in.payout, BetID: bet.ID, ResultVersion: in.resultVersion,
+		BrandID: bet.BrandID, PlayerID: bet.PlayerID,
+		Payout: payout, BetID: bet.ID, ResultVersion: in.resultVersion,
 	})
 	if err != nil {
 		return ledger.Operation{}, 0, ledgerError(in, err)

@@ -38,7 +38,7 @@ func TestLine_anyOrder(t *testing.T) {
 		stateOf(selection.UUID, "1.7", linev1.MarketStatus_MARKET_STATUS_SUSPENDED, 2),
 		stateOf(selection.UUID, "1.9", open, 3),
 	}
-	two, err := money.Parse("2")
+	two, err := money.ParseOdds("2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestLine_anyOrder(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if refusal, _ := line.Check(selection, money.Amount{}, false); refusal != NotRefused {
+		if refusal, _ := line.Check(selection, money.Odds{}, false); refusal != NotRefused {
 			t.Fatalf("round %d: a bet on the selection is refused with %s, want it open at version 3", round, refusal)
 		}
 		if refusal, current := line.Check(selection, two, false); current.String() != "1.9" {
@@ -80,6 +80,9 @@ func TestLine_invalidStates(t *testing.T) {
 		}()},
 		{"version zero", stateOf(uuid.Must(uuid.NewV7()), "2", open, 0)},
 		{"odds that are no number", stateOf(uuid.Must(uuid.NewV7()), "evens", open, 1)},
+		// Below line-service's floor of 1.01: no change of the line, a
+		// broken state.
+		{"odds of 1", stateOf(uuid.Must(uuid.NewV7()), "1", open, 1)},
 	}
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

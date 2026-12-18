@@ -259,6 +259,8 @@ func TestAmount_arithmetic(t *testing.T) {
 
 // A bet's payout is stake × odds with the digits past the 18th place
 // dropped toward zero, never rounded up.
+// The multipliers below are odds of any value, 1 and less included:
+// ParseOdds refuses those, the arithmetic is the same for all.
 func TestMulTrunc(t *testing.T) {
 	tests := []struct {
 		name string
@@ -277,7 +279,7 @@ func TestMulTrunc(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			a, b := mustParse(t, tt.a), mustParse(t, tt.b)
+			a, b := mustParse(t, tt.a), Odds{a: mustParse(t, tt.b)}
 			got, err := a.MulTrunc(b)
 			if err != nil {
 				t.Fatalf("%s × %s: %v", tt.a, tt.b, err)
@@ -298,7 +300,7 @@ func TestMulTrunc(t *testing.T) {
 		{a: "500000000000000000", b: "2"},
 		{a: "-999999999999999999", b: "1.1"},
 	} {
-		if got, err := mustParse(t, tt.a).MulTrunc(mustParse(t, tt.b)); err == nil {
+		if got, err := mustParse(t, tt.a).MulTrunc(Odds{a: mustParse(t, tt.b)}); err == nil {
 			t.Errorf("%s × %s = %s, want an error: more than 18 digits before the point", tt.a, tt.b, got)
 		}
 	}

@@ -45,7 +45,7 @@ WHERE settlement.selections.result_version IS NULL
 -- the result, after the last bet of the page before. A selection whose row
 -- has moved on to a later version is left to the job of that version.
 -- name: ListBetsToSettle :many
-SELECT b.bet_id, b.brand_id, b.player_id, b.selection_id, b.stake, b.odds, s.outcome::text AS outcome
+SELECT b.bet_id, b.brand_id, b.player_id, b.selection_id, b.currency, b.stake, b.odds, s.outcome::text AS outcome
 FROM settlement.selections AS s
 JOIN settlement.bets AS b ON b.selection_id = s.selection_id
 WHERE s.market_id = sqlc.arg(market_id)::uuid

@@ -40,7 +40,7 @@ type Line struct {
 }
 
 type lineState struct {
-	odds      money.Amount
+	odds      money.Odds
 	status    linev1.MarketStatus
 	version   int64
 	partition int32
@@ -218,19 +218,19 @@ func (l *Line) lagOf(progress *partitionProgress) time.Duration {
 // selection's odds now. A bet passes when the line's odds are not below the
 // requested ones, and is fixed at those; with refuseHigher, only when they
 // are equal.
-func (l *Line) Check(selectionID ids.SelectionID, odds money.Amount, refuseHigher bool) (Refusal, money.Amount) {
+func (l *Line) Check(selectionID ids.SelectionID, odds money.Odds, refuseHigher bool) (Refusal, money.Odds) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	state, found := l.selections[selectionID]
 	switch {
 	case !found, state.status != linev1.MarketStatus_MARKET_STATUS_OPEN:
-		return MarketSuspended, money.Amount{}
+		return MarketSuspended, money.Odds{}
 	case l.lagOf(l.partitions[state.partition]) > l.staleAfter:
-		return LineStale, money.Amount{}
+		return LineStale, money.Odds{}
 	case state.odds.Cmp(odds) < 0, refuseHigher && state.odds.Cmp(odds) > 0:
 		return OddsChanged, state.odds
 	}
-	return NotRefused, money.Amount{}
+	return NotRefused, money.Odds{}
 }
 
 func readLineState(update *linev1.LineUpdated, partition int32) (lineState, ids.SelectionID, error) {
@@ -242,7 +242,9 @@ func readLineState(update *linev1.LineUpdated, partition int32) (lineState, ids.
 	if version < 1 {
 		return lineState{}, ids.SelectionID{}, fmt.Errorf("%w: the selection %s has version %d, versions start at 1", ErrInvalidState, id, version)
 	}
-	odds, err := money.Parse(update.GetOdds())
+	// line-service writes no odds below its floor of 1.01: odds of 1 or
+	// less are a broken state, not a change of the line.
+	odds, err := money.ParseOdds(update.GetOdds())
 	if err != nil {
 		return lineState{}, ids.SelectionID{}, fmt.Errorf("%w: the odds of the selection %s: %w", ErrInvalidState, id, err)
 	}

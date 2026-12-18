@@ -8,6 +8,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -60,7 +61,7 @@ func ApplyPlayer(ctx context.Context, db DB, player betting.Player) (applied boo
 		PlayerID:   player.ID.UUID,
 		BrandID:    player.BrandID.UUID,
 		Status:     string(player.Status),
-		Currency:   player.Currency,
+		Currency:   player.Currency.String(),
 		Version:    player.Version,
 		Deleted:    player.Deleted,
 		Limited:    player.Limited,
@@ -73,7 +74,7 @@ func ApplyPlayer(ctx context.Context, db DB, player betting.Player) (applied boo
 type Day struct {
 	BrandID  ids.BrandID
 	PlayerID ids.PlayerID
-	Currency string
+	Currency money.Currency
 }
 
 // OpenDay creates today's row when it is missing.
@@ -86,8 +87,8 @@ func LockDay(ctx context.Context, db DB, day Day) (staked money.Amount, err erro
 	return queries.LockDay(ctx, db, betdb.LockDayParams{BrandID: day.BrandID.UUID, PlayerID: day.PlayerID.UUID, Currency: day.Currency})
 }
 
-// AddToDay adds the stake to today's row, within the player's limit only,
-// and returns how many rows changed.
+// AddToDay adds the stake, in the day's currency, to today's row, within
+// the player's limit only, and returns how many rows changed.
 func AddToDay(ctx context.Context, db DB, day Day, stake money.Amount, player betting.Player) (int64, error) {
 	return queries.AddToDay(ctx, db, betdb.AddToDayParams{
 		Stake:      stake,
@@ -108,8 +109,8 @@ func InsertBet(ctx context.Context, db DB, key string, bet betting.Bet) (accepte
 		BrandID:        bet.BrandID.UUID,
 		PlayerID:       bet.PlayerID.UUID,
 		IdempotencyKey: key,
-		Currency:       bet.Currency,
-		Stake:          bet.Stake,
+		Currency:       bet.Stake.Currency(),
+		Stake:          bet.Stake.Amount(),
 		Status:         string(betting.StatusAccepted),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -145,7 +146,8 @@ func GetBet(ctx context.Context, db DB, brandID ids.BrandID, player *ids.PlayerI
 	if err != nil {
 		return betting.Bet{}, false, err
 	}
-	return betOf(brandID, betdb.ListBrandBetsRow(row)), true, nil
+	bet, err = betOf(brandID, betdb.ListBrandBetsRow(row))
+	return bet, err == nil, err
 }
 
 // LockBet locks the bet's row for the rest of the transaction and reads it;
@@ -159,12 +161,13 @@ func LockBet(ctx context.Context, db DB, betID ids.BetID) (bet betting.Bet, foun
 	if err != nil {
 		return betting.Bet{}, false, err
 	}
-	return betOf(ids.BrandID{UUID: row.BrandID}, betdb.ListBrandBetsRow{
+	bet, err = betOf(ids.BrandID{UUID: row.BrandID}, betdb.ListBrandBetsRow{
 		ID: row.ID, PlayerID: row.PlayerID, Currency: row.Currency, Stake: row.Stake,
 		AcceptedAt: row.AcceptedAt, SettledAt: row.SettledAt, VoidedAt: row.VoidedAt,
 		Outcome: row.Outcome, ResultVersion: row.ResultVersion, Payout: row.Payout, ManualSettlementAt: row.ManualSettlementAt,
 		SelectionID: row.SelectionID, Odds: row.Odds, OddsVersion: row.OddsVersion,
-	}), true, nil
+	})
+	return bet, err == nil, err
 }
 
 // BetPage names a page of bets, the newest first: the brand's, or the
@@ -219,20 +222,27 @@ func ListBets(ctx context.Context, db DB, page BetPage) ([]betting.Bet, error) {
 	}
 	bets := make([]betting.Bet, len(rows))
 	for i, row := range rows {
-		bets[i] = betOf(page.BrandID, row)
+		bet, err := betOf(page.BrandID, row)
+		if err != nil {
+			return nil, err
+		}
+		bets[i] = bet
 	}
 	return bets, nil
 }
 
 // betOf turns a row into a bet. The queries that read a bet select the same
 // columns, so one row type stands for all of them.
-func betOf(brandID ids.BrandID, row betdb.ListBrandBetsRow) betting.Bet {
+func betOf(brandID ids.BrandID, row betdb.ListBrandBetsRow) (betting.Bet, error) {
+	stake, err := money.New(row.Stake, row.Currency)
+	if err != nil {
+		return betting.Bet{}, fmt.Errorf("the bet %s: %w", row.ID, err)
+	}
 	return betting.Bet{
 		ID:            ids.BetID{UUID: row.ID},
 		BrandID:       brandID,
 		PlayerID:      ids.PlayerID{UUID: row.PlayerID},
-		Currency:      row.Currency,
-		Stake:         row.Stake,
+		Stake:         stake,
 		Selection:     betting.Selection{ID: ids.SelectionID{UUID: row.SelectionID}, Odds: row.Odds, OddsVersion: row.OddsVersion},
 		AcceptedAt:    row.AcceptedAt,
 		SettledAt:     row.SettledAt,
@@ -241,5 +251,5 @@ func betOf(brandID ids.BrandID, row betdb.ListBrandBetsRow) betting.Bet {
 		Outcome:       betting.Outcome(row.Outcome),
 		Payout:        row.Payout,
 		ResultVersion: row.ResultVersion,
-	}
+	}, nil
 }

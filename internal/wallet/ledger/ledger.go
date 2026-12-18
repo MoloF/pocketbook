@@ -64,9 +64,6 @@ const (
 // turn into the house.
 var houseOwnerID = uuid.MustParse("00000000-0000-0000-0000-000000000001")
 
-// maxCurrencyLength is the width of wallet.accounts.currency, varchar(8).
-const maxCurrencyLength = 8
-
 // maxDepositKeyLength bounds Deposit's key, in bytes. The key goes into a
 // B-tree index whose row holds about 2700 bytes, and a longer key would fail
 // the insert and the caller's transaction with it. The bound is far above
@@ -92,9 +89,8 @@ type Operation struct {
 type DepositParams struct {
 	BrandID  ids.BrandID
 	PlayerID ids.PlayerID
-	Currency string
-	// Amount must be positive.
-	Amount money.Amount
+	// Money is the deposit in its currency. It must be positive.
+	Money money.Money
 	// IdempotencyKey tells this deposit from any other player's. The ledger
 	// stores it after "deposit:" and adds nothing, so a client's key comes
 	// already joined with brand and player:
@@ -107,10 +103,12 @@ type DepositParams struct {
 // player's cash.
 func Deposit(ctx context.Context, tx pgx.Tx, p DepositParams) (Operation, error) {
 	op := operation{kind: kindDeposit, key: string(kindDeposit) + ":" + p.IdempotencyKey}
-	if err := checkPlayer(p.BrandID, p.PlayerID, p.Currency); err != nil {
+	who := party{brandID: p.BrandID, playerID: p.PlayerID, currency: p.Money.Currency()}
+	amount := p.Money.Amount()
+	if err := checkPlayer(who); err != nil {
 		return Operation{}, fmt.Errorf("ledger: %s: %w", op.kind, err)
 	}
-	if p.Amount.Sign() <= 0 {
+	if amount.Sign() <= 0 {
 		return Operation{}, fmt.Errorf("ledger: %s: the amount must be positive", op.kind)
 	}
 	if p.IdempotencyKey == "" {
@@ -124,7 +122,6 @@ func Deposit(ctx context.Context, tx pgx.Tx, p DepositParams) (Operation, error)
 	}
 
 	queries := ledgerdb.New()
-	who := party{brandID: p.BrandID, playerID: p.PlayerID, currency: p.Currency}
 	house, err := openAccount(ctx, tx, queries, op.kind, who.house(accountHouseDeposits))
 	if err != nil {
 		return Operation{}, err
@@ -144,29 +141,30 @@ func Deposit(ctx context.Context, tx pgx.Tx, p DepositParams) (Operation, error)
 	if err != nil {
 		return Operation{}, err
 	}
-	return post(ctx, tx, queries, op, []transfer{{debit: house, credit: cash, amount: p.Amount}}, balances)
+	return post(ctx, tx, queries, op, []transfer{{debit: house, credit: cash, amount: amount}}, balances)
 }
 
 // ReserveParams are the arguments of Reserve.
 type ReserveParams struct {
 	BrandID  ids.BrandID
 	PlayerID ids.PlayerID
-	Currency string
-	// Amount must be positive.
-	Amount money.Amount
+	// Stake is the amount to hold, in its currency. It must be positive.
+	Stake money.Money
 	// BetID is the bet the money is held for, and the hold's idempotency
 	// key: a bet holds money once.
 	BetID ids.BetID
 }
 
-// Reserve holds the amount for a bet, moving it from the player's cash to
+// Reserve holds the stake for a bet, moving it from the player's cash to
 // the hold. It returns ErrInsufficientFunds when the cash falls short.
 func Reserve(ctx context.Context, tx pgx.Tx, p ReserveParams) (Operation, error) {
 	op := operation{kind: kindHold, key: string(kindHold) + ":" + p.BetID.String(), betID: uuid.NullUUID{UUID: p.BetID.UUID, Valid: true}}
-	if err := checkPlayer(p.BrandID, p.PlayerID, p.Currency); err != nil {
+	who := party{brandID: p.BrandID, playerID: p.PlayerID, currency: p.Stake.Currency()}
+	stake := p.Stake.Amount()
+	if err := checkPlayer(who); err != nil {
 		return Operation{}, fmt.Errorf("ledger: %s: %w", op.kind, err)
 	}
-	if p.Amount.Sign() <= 0 {
+	if stake.Sign() <= 0 {
 		return Operation{}, fmt.Errorf("ledger: %s: the amount must be positive", op.kind)
 	}
 	if p.BetID.UUID == uuid.Nil {
@@ -174,7 +172,6 @@ func Reserve(ctx context.Context, tx pgx.Tx, p ReserveParams) (Operation, error)
 	}
 
 	queries := ledgerdb.New()
-	who := party{brandID: p.BrandID, playerID: p.PlayerID, currency: p.Currency}
 	cash, found, err := findAccount(ctx, tx, queries, op.kind, who.account(accountCash))
 	if err != nil {
 		return Operation{}, err
@@ -191,30 +188,32 @@ func Reserve(ctx context.Context, tx pgx.Tx, p ReserveParams) (Operation, error)
 	if err != nil {
 		return Operation{}, err
 	}
-	return post(ctx, tx, queries, op, []transfer{{debit: cash, credit: hold, amount: p.Amount}}, balances)
+	return post(ctx, tx, queries, op, []transfer{{debit: cash, credit: hold, amount: stake}}, balances)
 }
 
 // ReleaseParams are the arguments of Release.
 type ReleaseParams struct {
 	BrandID  ids.BrandID
 	PlayerID ids.PlayerID
-	Currency string
-	// Amount must be positive.
-	Amount money.Amount
+	// Stake is the amount held for the bet, in its currency. It must be
+	// positive.
+	Stake money.Money
 	// BetID is the bet whose hold is released, and the release's
 	// idempotency key: a bet's hold is released once.
 	BetID ids.BetID
 }
 
-// Release returns a bet's held amount to the player's cash when the bet is
-// voided before its settlement. Amount, player and currency must be the
+// Release returns a bet's held stake to the player's cash when the bet is
+// voided before its settlement. Stake, player and currency must be the
 // hold's: ErrNotHeld otherwise, and ErrHoldClosed for a settled bet.
 func Release(ctx context.Context, tx pgx.Tx, p ReleaseParams) (Operation, error) {
 	op := operation{kind: kindRelease, key: string(kindRelease) + ":" + p.BetID.String(), betID: uuid.NullUUID{UUID: p.BetID.UUID, Valid: true}}
-	if err := checkPlayer(p.BrandID, p.PlayerID, p.Currency); err != nil {
+	who := party{brandID: p.BrandID, playerID: p.PlayerID, currency: p.Stake.Currency()}
+	stake := p.Stake.Amount()
+	if err := checkPlayer(who); err != nil {
 		return Operation{}, fmt.Errorf("ledger: %s: %w", op.kind, err)
 	}
-	if p.Amount.Sign() <= 0 {
+	if stake.Sign() <= 0 {
 		return Operation{}, fmt.Errorf("ledger: %s: the amount must be positive", op.kind)
 	}
 	if p.BetID.UUID == uuid.Nil {
@@ -222,7 +221,6 @@ func Release(ctx context.Context, tx pgx.Tx, p ReleaseParams) (Operation, error)
 	}
 
 	queries := ledgerdb.New()
-	who := party{brandID: p.BrandID, playerID: p.PlayerID, currency: p.Currency}
 	hold, found, err := findAccount(ctx, tx, queries, op.kind, who.account(accountHold))
 	if err != nil {
 		return Operation{}, err
@@ -230,7 +228,7 @@ func Release(ctx context.Context, tx pgx.Tx, p ReleaseParams) (Operation, error)
 	if !found {
 		return Operation{}, ErrNotHeld
 	}
-	if err := checkHeld(ctx, tx, queries, op, hold, p.Amount); err != nil {
+	if err := checkHeld(ctx, tx, queries, op, hold, stake); err != nil {
 		return Operation{}, err
 	}
 	cash, err := openAccount(ctx, tx, queries, op.kind, who.account(accountCash))
@@ -242,7 +240,7 @@ func Release(ctx context.Context, tx pgx.Tx, p ReleaseParams) (Operation, error)
 	if err != nil {
 		return Operation{}, err
 	}
-	return post(ctx, tx, queries, op, []transfer{{debit: hold, credit: cash, amount: p.Amount}}, balances)
+	return post(ctx, tx, queries, op, []transfer{{debit: hold, credit: cash, amount: stake}}, balances)
 }
 
 // settlementKey is the key Lose, Win and Resettle store for a bet and a
@@ -251,22 +249,23 @@ func settlementKey(betID ids.BetID, resultVersion int64) string {
 	return settlementKeyPrefix + ":" + betID.String() + ":" + strconv.FormatInt(resultVersion, 10)
 }
 
-// checkPlayer checks what every operation is given, before any query. A
+// checkPlayer checks whom every operation is about, before any query. A
 // value the database rejects would abort the caller's transaction, and one
 // it accepts, such as a player never set, would put money on an account
 // nobody owns.
-func checkPlayer(brandID ids.BrandID, playerID ids.PlayerID, currency string) error {
+//
+// A currency is money.ParseCurrency's, and the database takes its code; the
+// zero Currency is the one left to refuse.
+func checkPlayer(who party) error {
 	switch {
-	case brandID.UUID == uuid.Nil:
+	case who.brandID.UUID == uuid.Nil:
 		return errors.New("the brand is not set")
-	case playerID.UUID == uuid.Nil:
+	case who.playerID.UUID == uuid.Nil:
 		return errors.New("the player is not set")
-	case playerID.UUID == houseOwnerID:
+	case who.playerID.UUID == houseOwnerID:
 		return errors.New("the player has the id of the house accounts")
-	case currency == "" || len(currency) > maxCurrencyLength:
-		return fmt.Errorf("the currency must be 1 to %d bytes long", maxCurrencyLength)
-	case !storable(currency):
-		return errors.New("the currency is not text the database can store")
+	case who.currency.IsZero():
+		return fmt.Errorf("the currency must be 1 to %d bytes long", money.MaxCurrencyBytes)
 	}
 	return nil
 }
@@ -274,7 +273,7 @@ func checkPlayer(brandID ids.BrandID, playerID ids.PlayerID, currency string) er
 // storable reports whether PostgreSQL takes s as text: valid UTF-8 without a
 // zero byte. The database refuses anything else with an error that would
 // abort the caller's transaction, where a refused argument must leave it
-// usable.
+// usable. Deposit's key is the one text argument it is needed for.
 func storable(s string) bool {
 	return utf8.ValidString(s) && !strings.Contains(s, "\x00")
 }

@@ -133,7 +133,7 @@ func summaryProto(summary profile.Summary) (*playerv1.PlayerSummary, error) {
 		PlayerId:  id,
 		MaskedId:  maskedID(id),
 		Status:    app.StatusProto(summary.Status),
-		Currency:  summary.Currency,
+		Currency:  summary.Currency.String(),
 		KycStatus: kycProto(summary.KYC),
 		Limits:    &playerv1.Limits{DailyStake: dailyStake},
 		CreatedAt: timestamppb.New(summary.CreatedAt),

@@ -17,8 +17,6 @@ const (
 
 // The limits of the other values a request brings.
 const (
-	// MaxCurrencyLength is the width of the currency column.
-	MaxCurrencyLength = 8
 	// MaxKeyBytes bounds a sign-up's Idempotency-Key; only its SHA-256 is
 	// kept.
 	MaxKeyBytes = 128

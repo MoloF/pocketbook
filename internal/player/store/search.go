@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -10,6 +11,7 @@ import (
 	"github.com/MoloF/pocketbook/internal/player/profile"
 	"github.com/MoloF/pocketbook/internal/player/store/playerdb"
 	"github.com/MoloF/pocketbook/pkg/ids"
+	"github.com/MoloF/pocketbook/pkg/money"
 )
 
 // FindByEmail finds the player whose registration is finished by its email's
@@ -32,7 +34,7 @@ func ReadSummary(ctx context.Context, db DB, brandID ids.BrandID, playerID ids.P
 	if err != nil {
 		return profile.Summary{}, notFound(err)
 	}
-	return summaryOf(playerdb.ListPlayersRow(row)), nil
+	return summaryOf(playerdb.ListPlayersRow(row))
 }
 
 // PlayerPage names a page of a brand's players, the newest first: those
@@ -55,18 +57,24 @@ func ListPlayers(ctx context.Context, db DB, page PlayerPage) ([]profile.Summary
 	}
 	summaries := make([]profile.Summary, len(rows))
 	for i, row := range rows {
-		summaries[i] = summaryOf(row)
+		if summaries[i], err = summaryOf(row); err != nil {
+			return nil, err
+		}
 	}
 	return summaries, nil
 }
 
-func summaryOf(row playerdb.ListPlayersRow) profile.Summary {
+func summaryOf(row playerdb.ListPlayersRow) (profile.Summary, error) {
+	currency, err := money.ParseCurrency(row.Currency)
+	if err != nil {
+		return profile.Summary{}, fmt.Errorf("the player %s: %w", row.PlayerID, err)
+	}
 	return profile.Summary{
 		ID:         ids.PlayerID{UUID: row.PlayerID},
 		Status:     profile.Status(row.Status),
-		Currency:   row.Currency,
+		Currency:   currency,
 		KYC:        profile.KYC(row.KycStatus),
 		DailyStake: row.DailyStake,
 		CreatedAt:  row.CreatedAt,
-	}
+	}, nil
 }

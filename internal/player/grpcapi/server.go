@@ -19,6 +19,7 @@ import (
 	"github.com/MoloF/pocketbook/internal/player/profile"
 	"github.com/MoloF/pocketbook/pkg/grpcx"
 	"github.com/MoloF/pocketbook/pkg/ids"
+	"github.com/MoloF/pocketbook/pkg/money"
 )
 
 // Server is PlayerService over the scenarios of app.
@@ -27,7 +28,7 @@ type Server struct {
 
 	players *app.Players
 	// currencies are those a registration is read against.
-	currencies []string
+	currencies []money.Currency
 }
 
 // NewServer returns the API over the scenarios.

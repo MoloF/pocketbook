@@ -33,12 +33,10 @@ func (b StakeBounds) Allow(stake money.Amount) bool {
 	return stake.Cmp(b.Min) >= 0 && stake.Cmp(b.Max) <= 0
 }
 
-// MaxCurrencyLength is the width of the currency columns, varchar(8).
-const MaxCurrencyLength = 8
-
 // Storable reports whether PostgreSQL takes s as text: valid UTF-8 without
 // a zero byte. Any other string fails the statement and aborts the
-// transaction, where a bad argument must be refused before it.
+// transaction, where a bad argument must be refused before it. A currency
+// is money.ParseCurrency's to check.
 func Storable(s string) bool {
 	return utf8.ValidString(s) && !strings.Contains(s, "\x00")
 }

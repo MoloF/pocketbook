@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/MoloF/pocketbook/pkg/kafkax"
+	"github.com/MoloF/pocketbook/pkg/money"
 	"github.com/MoloF/pocketbook/pkg/pii"
 )
 
@@ -25,7 +26,7 @@ type Config struct {
 	// Topic is where PlayerUpdated goes.
 	Topic string
 	// Currencies are those a player may register in.
-	Currencies []string
+	Currencies []money.Currency
 	// MaxInFlight is how many operations work on the database at once.
 	MaxInFlight int
 	// SignupTTL is how long an unfinished registration holds its email.

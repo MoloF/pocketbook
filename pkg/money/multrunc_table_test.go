@@ -8,7 +8,7 @@ import (
 
 // The web layer's money tests (web/ui/app/money.test.ts) read the same
 // testdata/multrunc.json, so the bet slip's payout and the ledger's drop
-// the same digits.
+// the same digits. The table's b is odds of any value, as in TestMulTrunc.
 func TestMulTrunc_sharedTable(t *testing.T) {
 	data, err := os.ReadFile("testdata/multrunc.json")
 	if err != nil {
@@ -25,7 +25,7 @@ func TestMulTrunc_sharedTable(t *testing.T) {
 	}
 	for _, tt := range table.Cases {
 		t.Run(tt.A+"×"+tt.B, func(t *testing.T) {
-			got, err := mustParse(t, tt.A).MulTrunc(mustParse(t, tt.B))
+			got, err := mustParse(t, tt.A).MulTrunc(Odds{a: mustParse(t, tt.B)})
 			if err != nil {
 				t.Fatalf("MulTrunc: %v", err)
 			}

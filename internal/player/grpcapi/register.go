@@ -11,6 +11,7 @@ import (
 	playerv1 "github.com/MoloF/pocketbook/gen/pocketbook/player/v1"
 	"github.com/MoloF/pocketbook/internal/player/app"
 	"github.com/MoloF/pocketbook/internal/player/profile"
+	"github.com/MoloF/pocketbook/pkg/money"
 	"github.com/MoloF/pocketbook/pkg/pii"
 )
 
@@ -39,12 +40,13 @@ func (s *Server) readRegistration(req *playerv1.RegisterRequest) (app.Registrati
 	if err != nil {
 		return app.Registration{}, err
 	}
+	currency, currencyErr := money.ParseCurrency(req.GetCurrency())
 	r := app.Registration{
 		BrandID:  brandID,
 		PlayerID: playerID,
 		FullName: pii.String(req.GetFullName()),
 		Email:    readEmail(req.GetEmail()),
-		Currency: req.GetCurrency(),
+		Currency: currency,
 		Key:      req.GetIdempotencyKey(),
 	}
 	switch {
@@ -52,7 +54,7 @@ func (s *Server) readRegistration(req *playerv1.RegisterRequest) (app.Registrati
 		return app.Registration{}, status.Errorf(codes.InvalidArgument, "full_name: must be 1 to %d bytes of UTF-8", profile.MaxNameBytes)
 	case !profile.ValidEmail(r.Email):
 		return app.Registration{}, status.Errorf(codes.InvalidArgument, "email: must be an address of at most %d bytes", profile.MaxEmailBytes)
-	case !slices.Contains(s.currencies, r.Currency):
+	case currencyErr != nil || !slices.Contains(s.currencies, currency):
 		return app.Registration{}, status.Error(codes.InvalidArgument, "currency: not a currency the service takes")
 	case !profile.ValidKey(r.Key):
 		return app.Registration{}, status.Errorf(codes.InvalidArgument, "idempotency_key: must be 1 to %d bytes", profile.MaxKeyBytes)

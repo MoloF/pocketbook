@@ -14,7 +14,7 @@ import (
 // Balance is a player's money in one currency: the cash it can stake and
 // what its accepted bets hold.
 type Balance struct {
-	Currency  string
+	Currency  money.Currency
 	Available money.Amount
 	Held      money.Amount
 	// Version is the sum of the cash and hold versions. Every operation on
@@ -33,8 +33,8 @@ func Balances(ctx context.Context, db ledgerdb.DBTX, brandID ids.BrandID, player
 
 // BalanceOf returns a player's balance in one currency: zero at version
 // zero when the player never had money in it.
-func BalanceOf(ctx context.Context, db ledgerdb.DBTX, brandID ids.BrandID, playerID ids.PlayerID, currency string) (Balance, error) {
-	balances, err := readBalances(ctx, db, brandID, playerID, pgtype.Text{String: currency, Valid: true})
+func BalanceOf(ctx context.Context, db ledgerdb.DBTX, brandID ids.BrandID, playerID ids.PlayerID, currency money.Currency) (Balance, error) {
+	balances, err := readBalances(ctx, db, brandID, playerID, pgtype.Text{String: currency.String(), Valid: true})
 	if err != nil {
 		return Balance{}, err
 	}
