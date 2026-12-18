@@ -124,6 +124,16 @@ services:
       # partitions and its cleanup policy. A mistyped name in a client is
       # then an error, not a new topic with the defaults of the broker.
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      # The stand keeps what the runs write for six hours, not the broker's
+      # week: the log lives in the container's own layer, and a day of soaks,
+      # demos and e2e runs would pile up there. A segment's age counts from
+      # its newest record, so a segment that keeps taking writes never expires
+      # until it rolls, which the broker does after seven days by default:
+      # here a segment rolls an hour after it opens. A compacted topic keeps
+      # the last message of every key whatever its age, and line.odds and
+      # feed.events roll their segments sooner (kafka/topics.sh).
+      KAFKA_LOG_RETENTION_MS: 21600000
+      KAFKA_LOG_ROLL_MS: 3600000
     volumes:
       # The topics of the stand. `make up` runs the script in this container
       # once the broker is ready: the tools it calls come with the image.

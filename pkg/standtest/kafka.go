@@ -54,6 +54,8 @@ func kafkaEnvironment(port string) map[string]string {
 		"KAFKA_TRANSACTION_STATE_LOG_MIN_ISR":            "1",
 		"KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS":         "0",
 		"KAFKA_AUTO_CREATE_TOPICS_ENABLE":                "false",
+		"KAFKA_LOG_RETENTION_MS":                         "21600000",
+		"KAFKA_LOG_ROLL_MS":                              "3600000",
 	}
 }
 

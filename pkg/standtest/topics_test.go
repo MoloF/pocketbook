@@ -1,6 +1,7 @@
 package standtest
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -202,6 +203,7 @@ func TestStand_topicsOnBroker(t *testing.T) {
 	defer client.Close()
 	admin := kadm.NewClient(client)
 	checkTopicsOnBroker(ctx, t, admin, declared)
+	checkRetention(ctx, t, admin, declared)
 
 	// Run again, the script creates nothing and the check passes: that is
 	// what a `make up` on a stand that is already up does.
@@ -230,6 +232,42 @@ func TestStand_topicsOnBroker(t *testing.T) {
 	}
 	if want := fmt.Sprintf("topics: %s is declared with %s=%s, not with %s=%s", topic, setting, other, setting, declared.topics[topic][setting]); !strings.Contains(output, want) {
 		t.Errorf("the script said %q, want it to say %q", output, want)
+	}
+}
+
+// checkRetention wants every declared topic to keep what the runs write for
+// hours, not for the broker's week. A topic with the delete policy takes its
+// retention from the broker, and a topic without a segment clock of its own
+// takes the broker's: player.events among them, which is compacted.
+// line.odds and feed.events keep their faster clock, which the backwards
+// read of the line relies on; checkTopicsOnBroker checks the rest of what
+// they declare.
+func checkRetention(ctx context.Context, t *testing.T, admin *kadm.Client, declared declaration) {
+	t.Helper()
+	// KAFKA_LOG_RETENTION_MS and KAFKA_LOG_ROLL_MS of compose.yaml: six
+	// hours and one.
+	const (
+		brokerRetention = "21600000"
+		brokerRoll      = "3600000"
+	)
+	topics := slices.Sorted(maps.Keys(declared.topics))
+	configs, err := admin.DescribeTopicConfigs(ctx, topics...)
+	if err != nil {
+		t.Fatalf("ask the broker for the settings of its topics: %v", err)
+	}
+	for _, topic := range topics {
+		t.Run("retention of "+topic, func(t *testing.T) {
+			settings := declared.topics[topic]
+			want := map[string]string{"segment.ms": cmp.Or(settings["segment.ms"], brokerRoll)}
+			if settings["cleanup.policy"] == "delete" {
+				want["retention.ms"] = brokerRetention
+			}
+			for _, setting := range slices.Sorted(maps.Keys(want)) {
+				if have := topicSetting(t, configs, topic, setting); have != want[setting] {
+					t.Errorf("the topic %s has %s=%s, want %s", topic, setting, have, want[setting])
+				}
+			}
+		})
 	}
 }
 
