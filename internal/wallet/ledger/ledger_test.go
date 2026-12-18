@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
@@ -46,8 +47,8 @@ type player struct {
 	t        *testing.T
 	ctx      context.Context
 	pool     *pgxpool.Pool
-	brandID  uuid.UUID
-	playerID uuid.UUID
+	brandID  ids.BrandID
+	playerID ids.PlayerID
 	currency string
 }
 
@@ -59,8 +60,8 @@ func newPlayer(t *testing.T, conns int32) *player {
 		t:        t,
 		ctx:      ctx,
 		pool:     newDatabase(ctx, t, conns),
-		brandID:  uuid.Must(uuid.NewV7()),
-		playerID: uuid.Must(uuid.NewV7()),
+		brandID:  ids.BrandID{UUID: uuid.Must(uuid.NewV7())},
+		playerID: ids.PlayerID{UUID: uuid.Must(uuid.NewV7())},
 		currency: "EUR",
 	}
 }
@@ -68,7 +69,7 @@ func newPlayer(t *testing.T, conns int32) *player {
 // another returns a second player of the same brand, in the same database.
 func (p *player) another() *player {
 	other := *p
-	other.playerID = uuid.Must(uuid.NewV7())
+	other.playerID = ids.PlayerID{UUID: uuid.Must(uuid.NewV7())}
 	return &other
 }
 
@@ -97,37 +98,37 @@ func (p *player) deposit(sum, key string) call {
 
 func (p *player) hold(betID uuid.UUID, sum string) call {
 	return func(tx pgx.Tx) (Operation, error) {
-		return Reserve(p.ctx, tx, ReserveParams{BrandID: p.brandID, PlayerID: p.playerID, Currency: p.currency, Amount: amount(p.t, sum), BetID: betID})
+		return Reserve(p.ctx, tx, ReserveParams{BrandID: p.brandID, PlayerID: p.playerID, Currency: p.currency, Amount: amount(p.t, sum), BetID: ids.BetID{UUID: betID}})
 	}
 }
 
 func (p *player) release(betID uuid.UUID, sum string) call {
 	return func(tx pgx.Tx) (Operation, error) {
-		return Release(p.ctx, tx, ReleaseParams{BrandID: p.brandID, PlayerID: p.playerID, Currency: p.currency, Amount: amount(p.t, sum), BetID: betID})
+		return Release(p.ctx, tx, ReleaseParams{BrandID: p.brandID, PlayerID: p.playerID, Currency: p.currency, Amount: amount(p.t, sum), BetID: ids.BetID{UUID: betID}})
 	}
 }
 
 func (p *player) lose(betID uuid.UUID, version int64, stake string) call {
 	return func(tx pgx.Tx) (Operation, error) {
-		return Lose(p.ctx, tx, LoseParams{BrandID: p.brandID, PlayerID: p.playerID, Currency: p.currency, Stake: amount(p.t, stake), BetID: betID, ResultVersion: version})
+		return Lose(p.ctx, tx, LoseParams{BrandID: p.brandID, PlayerID: p.playerID, Currency: p.currency, Stake: amount(p.t, stake), BetID: ids.BetID{UUID: betID}, ResultVersion: version})
 	}
 }
 
 func (p *player) win(betID uuid.UUID, version int64, stake, payout string) call {
 	return func(tx pgx.Tx) (Operation, error) {
-		return Win(p.ctx, tx, WinParams{BrandID: p.brandID, PlayerID: p.playerID, Currency: p.currency, Stake: amount(p.t, stake), Payout: amount(p.t, payout), BetID: betID, ResultVersion: version})
+		return Win(p.ctx, tx, WinParams{BrandID: p.brandID, PlayerID: p.playerID, Currency: p.currency, Stake: amount(p.t, stake), Payout: amount(p.t, payout), BetID: ids.BetID{UUID: betID}, ResultVersion: version})
 	}
 }
 
 func (p *player) resettle(betID uuid.UUID, version int64, payout string) call {
 	return func(tx pgx.Tx) (Operation, error) {
-		return Resettle(p.ctx, tx, ResettleParams{BrandID: p.brandID, PlayerID: p.playerID, Currency: p.currency, Payout: amount(p.t, payout), BetID: betID, ResultVersion: version})
+		return Resettle(p.ctx, tx, ResettleParams{BrandID: p.brandID, PlayerID: p.playerID, Currency: p.currency, Payout: amount(p.t, payout), BetID: ids.BetID{UUID: betID}, ResultVersion: version})
 	}
 }
 
 func (p *player) void(betID uuid.UUID) call {
 	return func(tx pgx.Tx) (Operation, error) {
-		return Void(p.ctx, tx, VoidParams{BrandID: p.brandID, PlayerID: p.playerID, Currency: p.currency, BetID: betID})
+		return Void(p.ctx, tx, VoidParams{BrandID: p.brandID, PlayerID: p.playerID, Currency: p.currency, BetID: ids.BetID{UUID: betID}})
 	}
 }
 
@@ -138,7 +139,7 @@ func (p *player) do(c call) Operation {
 	if err != nil {
 		p.t.Fatalf("the ledger did not accept the call: %v", err)
 	}
-	if op.Repeated || op.ID == uuid.Nil || op.CreatedAt.IsZero() {
+	if op.Repeated || op.ID.UUID == uuid.Nil || op.CreatedAt.IsZero() {
 		p.t.Fatalf("the ledger returned %+v, want a new operation with an id and a time", op)
 	}
 	return op
@@ -181,11 +182,11 @@ func (p *player) repeated(c call, first Operation) {
 // The accounts of the player, and the house accounts of its brand.
 
 func (p *player) account(kind accountKind) account {
-	return account{brandID: p.brandID, ownerID: p.playerID, kind: kind, currency: p.currency}
+	return account{brandID: p.brandID.UUID, ownerID: p.playerID.UUID, kind: kind, currency: p.currency}
 }
 
 func (p *player) houseAccount(kind accountKind) account {
-	return account{brandID: p.brandID, ownerID: houseOwnerID, kind: kind, currency: p.currency}
+	return account{brandID: p.brandID.UUID, ownerID: houseOwnerID, kind: kind, currency: p.currency}
 }
 
 // balance reads the balance column of an account; an account that does not
@@ -289,13 +290,13 @@ func (p *player) wantInvariants() {
 // The arguments are checked before the first query, so these calls need no
 // transaction at all.
 func TestOperation_badArguments(t *testing.T) {
-	good := &player{t: t, ctx: context.Background(), brandID: uuid.Must(uuid.NewV7()), playerID: uuid.Must(uuid.NewV7()), currency: "EUR"}
+	good := &player{t: t, ctx: context.Background(), brandID: ids.BrandID{UUID: uuid.Must(uuid.NewV7())}, playerID: ids.PlayerID{UUID: uuid.Must(uuid.NewV7())}, currency: "EUR"}
 	betID := uuid.Must(uuid.NewV7())
 
 	noBrand, noPlayer, house := *good, *good, *good
-	noBrand.brandID = uuid.Nil
-	noPlayer.playerID = uuid.Nil
-	house.playerID = houseOwnerID
+	noBrand.brandID = ids.BrandID{}
+	noPlayer.playerID = ids.PlayerID{}
+	house.playerID = ids.PlayerID{UUID: houseOwnerID}
 
 	// What is wrong with the player is wrong for all six operations.
 	players := []struct {
@@ -391,7 +392,7 @@ func TestDeposit_holdAndRelease(t *testing.T) {
 	// What an operation records about itself.
 	var kind, key string
 	var storedBet uuid.NullUUID
-	err := p.pool.QueryRow(p.ctx, `SELECT kind, idempotency_key, bet_id FROM wallet.ledger_tx WHERE id = $1`, deposit.ID).Scan(&kind, &key, &storedBet)
+	err := p.pool.QueryRow(p.ctx, `SELECT kind, idempotency_key, bet_id FROM wallet.ledger_tx WHERE id = $1`, deposit.ID.UUID).Scan(&kind, &key, &storedBet)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -793,7 +794,7 @@ func TestBalances_newCurrency(t *testing.T) {
 
 	accountsIn := func(currency string) []string {
 		t.Helper()
-		rows, err := eur.pool.Query(eur.ctx, `SELECT kind FROM wallet.accounts WHERE brand_id = $1 AND currency = $2 ORDER BY kind`, eur.brandID, currency)
+		rows, err := eur.pool.Query(eur.ctx, `SELECT kind FROM wallet.accounts WHERE brand_id = $1 AND currency = $2 ORDER BY kind`, eur.brandID.UUID, currency)
 		if err != nil {
 			t.Fatal(err)
 		}

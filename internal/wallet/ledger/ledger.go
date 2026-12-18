@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/MoloF/pocketbook/internal/wallet/ledger/ledgerdb"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
@@ -75,7 +76,7 @@ const maxDepositKeyLength = 512
 
 // Operation is a wallet.ledger_tx row as the ledger functions return it.
 type Operation struct {
-	ID        uuid.UUID
+	ID        ids.OperationID
 	CreatedAt time.Time
 	// Repeated is true when an earlier call with the same key made the
 	// operation and this call wrote nothing.
@@ -89,8 +90,8 @@ type Operation struct {
 
 // DepositParams are the arguments of Deposit.
 type DepositParams struct {
-	BrandID  uuid.UUID
-	PlayerID uuid.UUID
+	BrandID  ids.BrandID
+	PlayerID ids.PlayerID
 	Currency string
 	// Amount must be positive.
 	Amount money.Amount
@@ -148,27 +149,27 @@ func Deposit(ctx context.Context, tx pgx.Tx, p DepositParams) (Operation, error)
 
 // ReserveParams are the arguments of Reserve.
 type ReserveParams struct {
-	BrandID  uuid.UUID
-	PlayerID uuid.UUID
+	BrandID  ids.BrandID
+	PlayerID ids.PlayerID
 	Currency string
 	// Amount must be positive.
 	Amount money.Amount
 	// BetID is the bet the money is held for, and the hold's idempotency
 	// key: a bet holds money once.
-	BetID uuid.UUID
+	BetID ids.BetID
 }
 
 // Reserve holds the amount for a bet, moving it from the player's cash to
 // the hold. It returns ErrInsufficientFunds when the cash falls short.
 func Reserve(ctx context.Context, tx pgx.Tx, p ReserveParams) (Operation, error) {
-	op := operation{kind: kindHold, key: string(kindHold) + ":" + p.BetID.String(), betID: uuid.NullUUID{UUID: p.BetID, Valid: true}}
+	op := operation{kind: kindHold, key: string(kindHold) + ":" + p.BetID.String(), betID: uuid.NullUUID{UUID: p.BetID.UUID, Valid: true}}
 	if err := checkPlayer(p.BrandID, p.PlayerID, p.Currency); err != nil {
 		return Operation{}, fmt.Errorf("ledger: %s: %w", op.kind, err)
 	}
 	if p.Amount.Sign() <= 0 {
 		return Operation{}, fmt.Errorf("ledger: %s: the amount must be positive", op.kind)
 	}
-	if p.BetID == uuid.Nil {
+	if p.BetID.UUID == uuid.Nil {
 		return Operation{}, fmt.Errorf("ledger: %s: the bet is not set", op.kind)
 	}
 
@@ -195,28 +196,28 @@ func Reserve(ctx context.Context, tx pgx.Tx, p ReserveParams) (Operation, error)
 
 // ReleaseParams are the arguments of Release.
 type ReleaseParams struct {
-	BrandID  uuid.UUID
-	PlayerID uuid.UUID
+	BrandID  ids.BrandID
+	PlayerID ids.PlayerID
 	Currency string
 	// Amount must be positive.
 	Amount money.Amount
 	// BetID is the bet whose hold is released, and the release's
 	// idempotency key: a bet's hold is released once.
-	BetID uuid.UUID
+	BetID ids.BetID
 }
 
 // Release returns a bet's held amount to the player's cash when the bet is
 // voided before its settlement. Amount, player and currency must be the
 // hold's: ErrNotHeld otherwise, and ErrHoldClosed for a settled bet.
 func Release(ctx context.Context, tx pgx.Tx, p ReleaseParams) (Operation, error) {
-	op := operation{kind: kindRelease, key: string(kindRelease) + ":" + p.BetID.String(), betID: uuid.NullUUID{UUID: p.BetID, Valid: true}}
+	op := operation{kind: kindRelease, key: string(kindRelease) + ":" + p.BetID.String(), betID: uuid.NullUUID{UUID: p.BetID.UUID, Valid: true}}
 	if err := checkPlayer(p.BrandID, p.PlayerID, p.Currency); err != nil {
 		return Operation{}, fmt.Errorf("ledger: %s: %w", op.kind, err)
 	}
 	if p.Amount.Sign() <= 0 {
 		return Operation{}, fmt.Errorf("ledger: %s: the amount must be positive", op.kind)
 	}
-	if p.BetID == uuid.Nil {
+	if p.BetID.UUID == uuid.Nil {
 		return Operation{}, fmt.Errorf("ledger: %s: the bet is not set", op.kind)
 	}
 
@@ -246,7 +247,7 @@ func Release(ctx context.Context, tx pgx.Tx, p ReleaseParams) (Operation, error)
 
 // settlementKey is the key Lose, Win and Resettle store for a bet and a
 // result version.
-func settlementKey(betID uuid.UUID, resultVersion int64) string {
+func settlementKey(betID ids.BetID, resultVersion int64) string {
 	return settlementKeyPrefix + ":" + betID.String() + ":" + strconv.FormatInt(resultVersion, 10)
 }
 
@@ -254,13 +255,13 @@ func settlementKey(betID uuid.UUID, resultVersion int64) string {
 // value the database rejects would abort the caller's transaction, and one
 // it accepts, such as a player never set, would put money on an account
 // nobody owns.
-func checkPlayer(brandID, playerID uuid.UUID, currency string) error {
+func checkPlayer(brandID ids.BrandID, playerID ids.PlayerID, currency string) error {
 	switch {
-	case brandID == uuid.Nil:
+	case brandID.UUID == uuid.Nil:
 		return errors.New("the brand is not set")
-	case playerID == uuid.Nil:
+	case playerID.UUID == uuid.Nil:
 		return errors.New("the player is not set")
-	case playerID == houseOwnerID:
+	case playerID.UUID == houseOwnerID:
 		return errors.New("the player has the id of the house accounts")
 	case currency == "" || len(currency) > maxCurrencyLength:
 		return fmt.Errorf("the currency must be 1 to %d bytes long", maxCurrencyLength)
@@ -280,9 +281,9 @@ func storable(s string) bool {
 
 // checkSettlement checks what Lose, Win and Resettle take beyond the player.
 // Result versions start at 1.
-func checkSettlement(betID uuid.UUID, resultVersion int64) error {
+func checkSettlement(betID ids.BetID, resultVersion int64) error {
 	switch {
-	case betID == uuid.Nil:
+	case betID.UUID == uuid.Nil:
 		return errors.New("the bet is not set")
 	case resultVersion < 1:
 		return errors.New("the version of the result must be 1 or more")

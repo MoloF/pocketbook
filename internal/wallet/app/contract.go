@@ -11,6 +11,7 @@ import (
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
 	"github.com/MoloF/pocketbook/internal/wallet/ledger"
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // The forms the contracts carry: the scenarios write them into events and
@@ -104,7 +105,7 @@ var refusalCodes = map[betting.Refusal]walletv1.PlaceBetRejectionCode{
 	betting.InsufficientFunds: walletv1.PlaceBetRejectionCode_PLACE_BET_REJECTION_CODE_INSUFFICIENT_FUNDS,
 }
 
-func envelope(eventID uuid.UUID, version int64, brandID uuid.UUID, at time.Time) *commonv1.Envelope {
+func envelope(eventID uuid.UUID, version int64, brandID ids.BrandID, at time.Time) *commonv1.Envelope {
 	return &commonv1.Envelope{
 		EventId:       eventID.String(),
 		EntityVersion: version,

@@ -5,21 +5,20 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/google/uuid"
-
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
 	"github.com/MoloF/pocketbook/internal/wallet/ledger"
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // EntriesQuery names a page of the ledger's operations: a bet's, or the
 // player's when no bet is named.
 type EntriesQuery struct {
-	BrandID uuid.UUID
-	Player  uuid.NullUUID
-	BetID   uuid.NullUUID
+	BrandID ids.BrandID
+	Player  *ids.PlayerID
+	BetID   *ids.BetID
 	// After is the last operation of the page before; uuid.Max for the
 	// first page.
-	After uuid.UUID
+	After ids.OperationID
 	Limit int32
 }
 
@@ -29,9 +28,12 @@ type EntriesQuery struct {
 // a member of staff any bet's of the brand. Without a bet the operations
 // are the player's, which only staff asks for: BFF decides who may.
 func (w *Wallet) ListEntries(ctx context.Context, q EntriesQuery) ([]ledger.OperationView, error) {
-	params := ledger.OperationsParams{BrandID: q.BrandID, PlayerID: q.Player.UUID, After: q.After, Limit: q.Limit}
-	if q.BetID.Valid {
-		bet, err := w.GetBet(ctx, q.BrandID, q.Player, q.BetID.UUID)
+	params := ledger.OperationsParams{BrandID: q.BrandID, After: q.After, Limit: q.Limit}
+	if q.Player != nil {
+		params.PlayerID = *q.Player
+	}
+	if q.BetID != nil {
+		bet, err := w.GetBet(ctx, q.BrandID, q.Player, *q.BetID)
 		if err != nil {
 			return nil, err
 		}

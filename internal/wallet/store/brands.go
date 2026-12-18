@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
 	"github.com/MoloF/pocketbook/internal/wallet/store/betdb"
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // brandsDomainIndex is the unique index that lets a domain belong to one
@@ -19,8 +19,8 @@ const brandsDomainIndex = "brands_domain_unique"
 // BrandCurrency reads how the brand's settings take the currency, by the
 // tables' keys and without a lock. found is false for a brand without
 // settings; a currency the settings do not list comes back not enabled.
-func BrandCurrency(ctx context.Context, db DB, brandID uuid.UUID, currency string) (c betting.BrandCurrency, found bool, err error) {
-	row, err := queries.FindBrandCurrency(ctx, db, betdb.FindBrandCurrencyParams{BrandID: brandID, Currency: currency})
+func BrandCurrency(ctx context.Context, db DB, brandID ids.BrandID, currency string) (c betting.BrandCurrency, found bool, err error) {
+	row, err := queries.FindBrandCurrency(ctx, db, betdb.FindBrandCurrencyParams{BrandID: brandID.UUID, Currency: currency})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return betting.BrandCurrency{}, false, nil
 	}
@@ -38,8 +38,8 @@ func BrandCurrency(ctx context.Context, db DB, brandID uuid.UUID, currency strin
 
 // GetBrand reads the brand's settings; found is false for a brand without
 // them.
-func GetBrand(ctx context.Context, db DB, brandID uuid.UUID) (brand betting.Brand, found bool, err error) {
-	row, err := queries.GetBrand(ctx, db, brandID)
+func GetBrand(ctx context.Context, db DB, brandID ids.BrandID) (brand betting.Brand, found bool, err error) {
+	row, err := queries.GetBrand(ctx, db, brandID.UUID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return betting.Brand{}, false, nil
 	}
@@ -74,7 +74,7 @@ func withCurrencies(ctx context.Context, db DB, row betdb.GetBrandRow) (betting.
 		return betting.Brand{}, err
 	}
 	brand := betting.Brand{
-		ID:               row.ID,
+		ID:               ids.BrandID{UUID: row.ID},
 		Name:             row.Name,
 		Domain:           row.Domain,
 		Region:           row.Region,
@@ -100,14 +100,14 @@ func withCurrencies(ctx context.Context, db DB, row betdb.GetBrandRow) (betting.
 
 // ListBrands reads a page of the brands with settings by id, after the one
 // named: their ids, names and domains.
-func ListBrands(ctx context.Context, db DB, after uuid.UUID, limit int32) ([]betting.Brand, error) {
-	rows, err := queries.ListBrands(ctx, db, betdb.ListBrandsParams{AfterID: after, PageSize: limit})
+func ListBrands(ctx context.Context, db DB, after ids.BrandID, limit int32) ([]betting.Brand, error) {
+	rows, err := queries.ListBrands(ctx, db, betdb.ListBrandsParams{AfterID: after.UUID, PageSize: limit})
 	if err != nil {
 		return nil, err
 	}
 	brands := make([]betting.Brand, len(rows))
 	for i, row := range rows {
-		brands[i] = betting.Brand{ID: row.ID, Name: row.Name, Domain: row.Domain}
+		brands[i] = betting.Brand{ID: ids.BrandID{UUID: row.ID}, Name: row.Name, Domain: row.Domain}
 	}
 	return brands, nil
 }
@@ -130,12 +130,12 @@ func WriteBrand(ctx context.Context, tx pgx.Tx, brand betting.Brand, fromVersion
 	}
 	// The brand's row is locked by its insert or update, so two changes of
 	// one brand write their currencies one after the other.
-	if err := queries.DeleteBrandCurrencies(ctx, tx, brand.ID); err != nil {
+	if err := queries.DeleteBrandCurrencies(ctx, tx, brand.ID.UUID); err != nil {
 		return err
 	}
 	for _, c := range brand.Currencies {
 		err := queries.InsertBrandCurrency(ctx, tx, betdb.InsertBrandCurrencyParams{
-			BrandID: brand.ID, Currency: c.Currency, Decimals: int16(c.Decimals),
+			BrandID: brand.ID.UUID, Currency: c.Currency, Decimals: int16(c.Decimals),
 			StakeMin: c.StakeMin, StakeMax: c.StakeMax, Enabled: c.Enabled, IsDefault: c.IsDefault,
 		})
 		if err != nil {
@@ -148,12 +148,12 @@ func WriteBrand(ctx context.Context, tx pgx.Tx, brand betting.Brand, fromVersion
 func writeBrandRow(ctx context.Context, tx pgx.Tx, b betting.Brand, fromVersion int64) (changed int64, err error) {
 	if fromVersion == 0 {
 		return queries.InsertBrand(ctx, tx, betdb.InsertBrandParams{
-			ID: b.ID, Name: b.Name, Domain: b.Domain, Region: b.Region, Locale: b.Locale, Theme: b.Theme,
+			ID: b.ID.UUID, Name: b.Name, Domain: b.Domain, Region: b.Region, Locale: b.Locale, Theme: b.Theme,
 			Operator: b.Operator, License: b.License, AcceptHigherOdds: b.AcceptHigherOdds,
 		})
 	}
 	return queries.UpdateBrand(ctx, tx, betdb.UpdateBrandParams{
-		ID: b.ID, Version: fromVersion, Name: b.Name, Domain: b.Domain, Region: b.Region, Locale: b.Locale,
+		ID: b.ID.UUID, Version: fromVersion, Name: b.Name, Domain: b.Domain, Region: b.Region, Locale: b.Locale,
 		Theme: b.Theme, Operator: b.Operator, License: b.License, AcceptHigherOdds: b.AcceptHigherOdds,
 	})
 }

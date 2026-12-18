@@ -6,12 +6,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 	"github.com/MoloF/pocketbook/pkg/pagetoken"
 )
@@ -45,7 +45,7 @@ func (s *Server) GetBrand(ctx context.Context, req *walletv1.GetBrandRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	brand, err := s.wallet.GetBrand(ctx, brandID)
+	brand, err := s.wallet.GetBrand(ctx, ids.BrandID{UUID: brandID})
 	if err != nil {
 		return nil, s.failure(ctx, "GetBrand", err)
 	}
@@ -77,11 +77,13 @@ func (s *Server) ListBrands(ctx context.Context, req *walletv1.ListBrandsRequest
 	if err != nil {
 		return nil, err
 	}
-	after := uuid.Nil
+	var after ids.BrandID
 	if token := req.GetPageToken(); token != "" {
-		if after, err = pagetoken.DecodeID(token); err != nil {
+		id, err := pagetoken.DecodeID(token)
+		if err != nil {
 			return nil, invalid("page_token %q is not one ListBrands gave", token)
 		}
+		after = ids.BrandID{UUID: id}
 	}
 	// One more than the page tells whether another follows.
 	brands, err := s.wallet.ListBrands(ctx, after, size+1)
@@ -91,7 +93,7 @@ func (s *Server) ListBrands(ctx context.Context, req *walletv1.ListBrandsRequest
 	response := &walletv1.ListBrandsResponse{}
 	if len(brands) > int(size) {
 		brands = brands[:size]
-		response.NextPageToken = pagetoken.EncodeID(brands[len(brands)-1].ID)
+		response.NextPageToken = pagetoken.EncodeID(brands[len(brands)-1].ID.UUID)
 	}
 	for _, brand := range brands {
 		response.Brands = append(response.Brands, &walletv1.BrandSummary{BrandId: brand.ID.String(), Name: brand.Name, Domain: brand.Domain})
@@ -111,7 +113,7 @@ func (s *Server) UpdateBrand(ctx context.Context, req *walletv1.UpdateBrandReque
 	if req.GetVersion() < 0 {
 		return nil, invalid("version %d is negative", req.GetVersion())
 	}
-	brand, err := s.readBrand(brandID, req.GetBrand())
+	brand, err := s.readBrand(ids.BrandID{UUID: brandID}, req.GetBrand())
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +129,7 @@ func (s *Server) UpdateBrand(ctx context.Context, req *walletv1.UpdateBrandReque
 
 // readBrand reads the settings an UpdateBrand carries: the fields first,
 // then the currencies.
-func (s *Server) readBrand(brandID uuid.UUID, b *walletv1.Brand) (betting.Brand, error) {
+func (s *Server) readBrand(brandID ids.BrandID, b *walletv1.Brand) (betting.Brand, error) {
 	if err := checkBrandFields(b); err != nil {
 		return betting.Brand{}, err
 	}

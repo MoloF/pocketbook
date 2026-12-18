@@ -25,6 +25,7 @@ import (
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
 	"github.com/MoloF/pocketbook/internal/wallet/grpcapi"
 	"github.com/MoloF/pocketbook/internal/wallet/store"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
@@ -338,7 +339,7 @@ func TestSettleBetManually_statementOnce(t *testing.T) {
 			if err := f.pool.QueryRow(f.ctx, `SELECT manual_settlement_at FROM bet.bets WHERE id = $1`, tt.bet).Scan(&latchBefore); err != nil {
 				t.Fatal(err)
 			}
-			_, err := store.SettleBetManually(f.ctx, f.pool, tt.bet, betting.OutcomeLose, mustAmount("0"))
+			_, err := store.SettleBetManually(f.ctx, f.pool, ids.BetID{UUID: tt.bet}, betting.OutcomeLose, mustAmount("0"))
 			if !errors.Is(err, pgx.ErrNoRows) {
 				t.Errorf("the statement on a bet %s got %v, want no row", tt.name, err)
 			}

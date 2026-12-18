@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
@@ -28,7 +29,7 @@ import (
 
 // deposit puts the amount on the cash of the player in USD, a deposit of
 // its own.
-func deposit(ctx context.Context, t *testing.T, pool *pgxpool.Pool, brand, player uuid.UUID, amount string) {
+func deposit(ctx context.Context, t *testing.T, pool *pgxpool.Pool, brand ids.BrandID, player ids.PlayerID, amount string) {
 	t.Helper()
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		_, err := Deposit(ctx, tx, DepositParams{
@@ -58,9 +59,9 @@ func mustParse(t *testing.T, s string) money.Amount {
 func TestOperations_playerEntriesOnly(t *testing.T) {
 	ctx := testContext(t)
 	pool := newDatabase(ctx, t, 2)
-	brand, player := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	brand, player := ids.BrandID{UUID: uuid.Must(uuid.NewV7())}, ids.PlayerID{UUID: uuid.Must(uuid.NewV7())}
 	deposit(ctx, t, pool, brand, player, "100")
-	bet := uuid.Must(uuid.NewV7())
+	bet := ids.BetID{UUID: uuid.Must(uuid.NewV7())}
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := Reserve(ctx, tx, ReserveParams{BrandID: brand, PlayerID: player, Currency: "USD", Amount: mustParse(t, "10"), BetID: bet}); err != nil {
 			return err
@@ -72,21 +73,22 @@ func TestOperations_playerEntriesOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, owner := range []uuid.UUID{houseOwnerID, uuid.Nil} {
-		if _, err := Operations(ctx, pool, OperationsParams{BrandID: brand, PlayerID: owner, After: uuid.Max, Limit: 20}); !errors.Is(err, ErrNotAPlayer) {
+	first := ids.OperationID{UUID: uuid.Max}
+	for _, owner := range []ids.PlayerID{{UUID: houseOwnerID}, {}} {
+		if _, err := Operations(ctx, pool, OperationsParams{BrandID: brand, PlayerID: owner, After: first, Limit: 20}); !errors.Is(err, ErrNotAPlayer) {
 			t.Errorf("the operations of %s: %v, want ErrNotAPlayer", owner, err)
 		}
 	}
 	for _, p := range []OperationsParams{
-		{BrandID: brand, PlayerID: player, After: uuid.Max, Limit: 20},
-		{BrandID: brand, PlayerID: player, BetID: uuid.NullUUID{UUID: bet, Valid: true}, After: uuid.Max, Limit: 20},
+		{BrandID: brand, PlayerID: player, After: first, Limit: 20},
+		{BrandID: brand, PlayerID: player, BetID: &bet, After: first, Limit: 20},
 	} {
 		views, err := Operations(ctx, pool, p)
 		if err != nil {
 			t.Fatal(err)
 		}
 		want := 3
-		if p.BetID.Valid {
+		if p.BetID != nil {
 			want = 2
 		}
 		if len(views) != want {
@@ -189,7 +191,7 @@ func TestListOperations_readsOnlyThePage(t *testing.T) {
 	ctx := testContext(t)
 	pool := newDatabase(ctx, t, 2)
 	brand, player := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
-	deposit(ctx, t, pool, brand, player, "1")
+	deposit(ctx, t, pool, ids.BrandID{UUID: brand}, ids.PlayerID{UUID: player}, "1")
 	var cash, hold, house int64
 	err := pool.QueryRow(ctx, `
 		SELECT (SELECT id FROM wallet.accounts WHERE brand_id = $1 AND owner_id = $2 AND kind = 'cash'),
@@ -218,7 +220,7 @@ func TestListOperations_readsOnlyThePage(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := uuid.Must(uuid.NewV7())
-	deposit(ctx, t, pool, brand, other, "1")
+	deposit(ctx, t, pool, ids.BrandID{UUID: brand}, ids.PlayerID{UUID: other}, "1")
 	_, err = pool.Exec(ctx, `
 		WITH made AS (
 		  INSERT INTO wallet.ledger_tx (id, idempotency_key, kind)
@@ -256,14 +258,16 @@ func TestListOperations_readsOnlyThePage(t *testing.T) {
 			t.Errorf("page %d read %v rows of the entries and the operations, want %d at most: the page reads the history instead of the index", round+1, read, 3*page)
 		}
 		t.Logf("page %d read %v rows of the entries and the operations", round+1, read)
-		views, err := Operations(ctx, pool, OperationsParams{BrandID: brand, PlayerID: player, After: after, Limit: page})
+		views, err := Operations(ctx, pool, OperationsParams{
+			BrandID: ids.BrandID{UUID: brand}, PlayerID: ids.PlayerID{UUID: player}, After: ids.OperationID{UUID: after}, Limit: page,
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, view := range views {
-			listed = append(listed, view.ID)
+			listed = append(listed, view.ID.UUID)
 		}
-		after = views[len(views)-1].ID
+		after = views[len(views)-1].ID.UUID
 	}
 
 	// The plan itself, for whoever reads the log of the test with -v.
@@ -363,7 +367,7 @@ func operationKinds(t *testing.T) []string {
 func TestOperations_oneEntryPerAccount(t *testing.T) {
 	ctx := testContext(t)
 	pool := newDatabase(ctx, t, 2)
-	brand, player := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	brand, player := ids.BrandID{UUID: uuid.Must(uuid.NewV7())}, ids.PlayerID{UUID: uuid.Must(uuid.NewV7())}
 	amount := func(s string) money.Amount { return mustParse(t, s) }
 	run := func(what string, do func(tx pgx.Tx) error) {
 		t.Helper()
@@ -371,7 +375,9 @@ func TestOperations_oneEntryPerAccount(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	who := func(bet uuid.UUID) (uuid.UUID, uuid.UUID, string, uuid.UUID) { return brand, player, "USD", bet }
+	who := func(bet uuid.UUID) (ids.BrandID, ids.PlayerID, string, ids.BetID) {
+		return brand, player, "USD", ids.BetID{UUID: bet}
+	}
 	hold := func(bet uuid.UUID, stake string) {
 		t.Helper()
 		run("hold", func(tx pgx.Tx) error {
@@ -393,54 +399,54 @@ func TestOperations_oneEntryPerAccount(t *testing.T) {
 	lost, won, released, byHand, byHandAgain, inDebt := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	hold(lost, "10")
 	run("loss", func(tx pgx.Tx) error {
-		_, err := Lose(ctx, tx, LoseParams{BrandID: brand, PlayerID: player, Currency: "USD", Stake: amount("10"), BetID: lost, ResultVersion: 1})
+		_, err := Lose(ctx, tx, LoseParams{BrandID: brand, PlayerID: player, Currency: "USD", Stake: amount("10"), BetID: ids.BetID{UUID: lost}, ResultVersion: 1})
 		return err
 	})
 	resettle(lost, 2, "25")
 	resettle(lost, 3, "0")
 	hold(won, "10")
 	run("win", func(tx pgx.Tx) error {
-		_, err := Win(ctx, tx, WinParams{BrandID: brand, PlayerID: player, Currency: "USD", Stake: amount("10"), Payout: amount("25"), BetID: won, ResultVersion: 1})
+		_, err := Win(ctx, tx, WinParams{BrandID: brand, PlayerID: player, Currency: "USD", Stake: amount("10"), Payout: amount("25"), BetID: ids.BetID{UUID: won}, ResultVersion: 1})
 		return err
 	})
 	run("void", func(tx pgx.Tx) error {
-		_, err := Void(ctx, tx, VoidParams{BrandID: brand, PlayerID: player, Currency: "USD", BetID: won})
+		_, err := Void(ctx, tx, VoidParams{BrandID: brand, PlayerID: player, Currency: "USD", BetID: ids.BetID{UUID: won}})
 		return err
 	})
 	hold(released, "5")
 	run("release", func(tx pgx.Tx) error {
-		_, err := Release(ctx, tx, ReleaseParams{BrandID: brand, PlayerID: player, Currency: "USD", Amount: amount("5"), BetID: released})
+		_, err := Release(ctx, tx, ReleaseParams{BrandID: brand, PlayerID: player, Currency: "USD", Amount: amount("5"), BetID: ids.BetID{UUID: released}})
 		return err
 	})
 	hold(byHand, "10")
 	run("settlement by hand", func(tx pgx.Tx) error {
-		_, err := SettleManually(ctx, tx, ManualParams{BrandID: brand, PlayerID: player, Currency: "USD", Stake: amount("10"), Payout: amount("20"), BetID: byHand})
+		_, err := SettleManually(ctx, tx, ManualParams{BrandID: brand, PlayerID: player, Currency: "USD", Stake: amount("10"), Payout: amount("20"), BetID: ids.BetID{UUID: byHand}})
 		return err
 	})
 	hold(byHandAgain, "10")
 	run("loss before the hand", func(tx pgx.Tx) error {
-		_, err := Lose(ctx, tx, LoseParams{BrandID: brand, PlayerID: player, Currency: "USD", Stake: amount("10"), BetID: byHandAgain, ResultVersion: 1})
+		_, err := Lose(ctx, tx, LoseParams{BrandID: brand, PlayerID: player, Currency: "USD", Stake: amount("10"), BetID: ids.BetID{UUID: byHandAgain}, ResultVersion: 1})
 		return err
 	})
 	run("settlement by hand of a settled bet", func(tx pgx.Tx) error {
-		_, err := SettleManually(ctx, tx, ManualParams{BrandID: brand, PlayerID: player, Currency: "USD", Stake: amount("10"), Payout: amount("30"), BetID: byHandAgain, Settled: true})
+		_, err := SettleManually(ctx, tx, ManualParams{BrandID: brand, PlayerID: player, Currency: "USD", Stake: amount("10"), Payout: amount("30"), BetID: ids.BetID{UUID: byHandAgain}, Settled: true})
 		return err
 	})
 	// A win of 200, then holds that leave 20 on the cash, then the win taken
 	// back: 20 from the cash and 180 into the debt, in one operation.
 	hold(inDebt, "10")
 	run("win into the debt", func(tx pgx.Tx) error {
-		_, err := Win(ctx, tx, WinParams{BrandID: brand, PlayerID: player, Currency: "USD", Stake: amount("10"), Payout: amount("200"), BetID: inDebt, ResultVersion: 1})
+		_, err := Win(ctx, tx, WinParams{BrandID: brand, PlayerID: player, Currency: "USD", Stake: amount("10"), Payout: amount("200"), BetID: ids.BetID{UUID: inDebt}, ResultVersion: 1})
 		return err
 	})
 	var cash money.Amount
-	if err := pool.QueryRow(ctx, `SELECT balance FROM wallet.accounts WHERE brand_id = $1 AND owner_id = $2 AND kind = 'cash'`, brand, player).Scan(&cash); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT balance FROM wallet.accounts WHERE brand_id = $1 AND owner_id = $2 AND kind = 'cash'`, brand.UUID, player.UUID).Scan(&cash); err != nil {
 		t.Fatal(err)
 	}
 	hold(uuid.Must(uuid.NewV7()), cash.Sub(amount("20")).String())
 	resettle(inDebt, 2, "0")
 	var debt money.Amount
-	if err := pool.QueryRow(ctx, `SELECT balance FROM wallet.accounts WHERE brand_id = $1 AND owner_id = $2 AND kind = 'debt'`, brand, player).Scan(&debt); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT balance FROM wallet.accounts WHERE brand_id = $1 AND owner_id = $2 AND kind = 'debt'`, brand.UUID, player.UUID).Scan(&debt); err != nil {
 		t.Fatalf("the player has no debt after the win was taken back: %v", err)
 	}
 	if debt.Cmp(amount("-180")) != 0 {
@@ -454,7 +460,7 @@ func TestOperations_oneEntryPerAccount(t *testing.T) {
 		JOIN wallet.accounts AS a ON a.id = e.account_id
 		WHERE a.owner_id = $1
 		GROUP BY t.id, t.kind, a.kind
-		HAVING count(*) > 1`, player)
+		HAVING count(*) > 1`, player.UUID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/MoloF/pocketbook/internal/wallet/ledger"
 	"github.com/MoloF/pocketbook/internal/wallet/store"
 	"github.com/MoloF/pocketbook/pkg/idem"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 	"github.com/MoloF/pocketbook/pkg/outbox"
 )
@@ -36,8 +37,8 @@ const (
 
 // BetRequest is a PlaceBet the transport could read.
 type BetRequest struct {
-	BrandID   uuid.UUID
-	PlayerID  uuid.UUID
+	BrandID   ids.BrandID
+	PlayerID  ids.PlayerID
 	Key       string
 	Selection betting.Selection
 	Stake     money.Amount
@@ -142,7 +143,7 @@ func (w *Wallet) place(ctx context.Context, tx pgx.Tx, r BetRequest) (*walletv1.
 		return nil, fmt.Errorf("make the id of the bet: %w", err)
 	}
 	bet := betting.Bet{
-		ID: betID, BrandID: r.BrandID, PlayerID: r.PlayerID,
+		ID: ids.BetID{UUID: betID}, BrandID: r.BrandID, PlayerID: r.PlayerID,
 		Currency: r.Currency, Stake: r.Stake, Selection: r.Selection,
 	}
 	hold, refused, err := w.hold(ctx, tx, bet)

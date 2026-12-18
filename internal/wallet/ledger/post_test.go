@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/MoloF/pocketbook/internal/wallet/ledger/ledgerdb"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
@@ -28,7 +29,7 @@ func TestApply_crossingTransfer(t *testing.T) {
 	eur := newPlayer(t, 2)
 	usd := eur.in("USD")
 	otherBrand := eur.another()
-	otherBrand.brandID = uuid.Must(uuid.NewV7())
+	otherBrand.brandID = ids.BrandID{UUID: uuid.Must(uuid.NewV7())}
 	for _, p := range []*player{eur, usd, otherBrand} {
 		p.do(p.deposit("100", "top-up of "+p.playerID.String()+" in "+p.currency))
 	}
@@ -88,7 +89,7 @@ func applyCrossing(t *testing.T, p *player, tx pgx.Tx, name string, debit, credi
 	if err == nil || sqlState(err) != "" || !strings.Contains(err.Error(), "crosses a currency or a brand") {
 		t.Errorf("apply = %v, want it to refuse the transfer before any query", err)
 	}
-	wantUntouched(t, p, tx, op.ID, crossing)
+	wantUntouched(t, p, tx, op.ID.UUID, crossing)
 }
 
 // wantUntouched checks, inside tx where whatever apply wrote is visible,

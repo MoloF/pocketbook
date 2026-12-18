@@ -10,6 +10,7 @@ import (
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
 	"github.com/MoloF/pocketbook/internal/wallet/app"
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 	"github.com/MoloF/pocketbook/pkg/pagetoken"
 )
@@ -66,11 +67,11 @@ func (s *Server) readBet(req *walletv1.PlaceBetRequest) (app.BetRequest, error) 
 }
 
 func readSelection(selection *betv1.BetSelection) (betting.Selection, error) {
-	var s betting.Selection
-	var err error
-	if s.ID, err = parseID("selection_id", selection.GetSelectionId()); err != nil {
+	id, err := parseID("selection_id", selection.GetSelectionId())
+	if err != nil {
 		return betting.Selection{}, err
 	}
+	s := betting.Selection{ID: ids.SelectionID{UUID: id}}
 	if s.Odds, err = money.Parse(selection.GetOdds()); err != nil {
 		return betting.Selection{}, invalid("odds %q are not a decimal number", selection.GetOdds())
 	}
@@ -131,23 +132,26 @@ func (s *Server) SettleBetManually(ctx context.Context, req *walletv1.SettleBetM
 
 // readBetOf reads the brand, the player that may be unset, and the bet a
 // request names, in that order.
-func readBetOf(brand, player, bet string) (brandID uuid.UUID, playerID uuid.NullUUID, betID uuid.UUID, err error) {
-	if brandID, err = parseID("brand_id", brand); err != nil {
-		return uuid.Nil, uuid.NullUUID{}, uuid.Nil, err
+func readBetOf(brand, player, bet string) (ids.BrandID, *ids.PlayerID, ids.BetID, error) {
+	brandID, err := parseID("brand_id", brand)
+	if err != nil {
+		return ids.BrandID{}, nil, ids.BetID{}, err
 	}
-	if playerID, err = parseOptionalPlayer(player); err != nil {
-		return uuid.Nil, uuid.NullUUID{}, uuid.Nil, err
+	playerID, err := parseOptionalPlayer(player)
+	if err != nil {
+		return ids.BrandID{}, nil, ids.BetID{}, err
 	}
-	if betID, err = parseID("bet_id", bet); err != nil {
-		return uuid.Nil, uuid.NullUUID{}, uuid.Nil, err
+	betID, err := parseID("bet_id", bet)
+	if err != nil {
+		return ids.BrandID{}, nil, ids.BetID{}, err
 	}
-	return brandID, playerID, betID, nil
+	return ids.BrandID{UUID: brandID}, playerID, ids.BetID{UUID: betID}, nil
 }
 
 // The place the first page starts after: later than any bet.
 var (
 	firstPageAt = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
-	firstPageID = uuid.Max
+	firstPageID = ids.BetID{UUID: uuid.Max}
 )
 
 // earliest is the start of a period that names none: before any bet.
@@ -169,7 +173,7 @@ func (s *Server) ListBets(ctx context.Context, req *walletv1.ListBetsRequest) (*
 	if len(bets) > int(size) {
 		bets = bets[:size]
 		last := bets[len(bets)-1]
-		response.NextPageToken = pagetoken.Encode(last.AcceptedAt, last.ID)
+		response.NextPageToken = pagetoken.Encode(last.AcceptedAt, last.ID.UUID)
 	}
 	response.Bets = make([]*betv1.Bet, len(bets))
 	for i, bet := range bets {
@@ -193,19 +197,21 @@ func readBetPage(req *walletv1.ListBetsRequest) (app.BetPage, int32, error) {
 	if err != nil {
 		return app.BetPage{}, 0, err
 	}
-	page := app.BetPage{BrandID: brandID, Player: player, From: earliest, AfterAt: firstPageAt, AfterID: firstPageID, Limit: size + 1}
+	page := app.BetPage{BrandID: ids.BrandID{UUID: brandID}, Player: player, From: earliest, AfterAt: firstPageAt, AfterID: firstPageID, Limit: size + 1}
 	var to *time.Time
 	if page.Status, page.From, to, err = readBetFilter(req); err != nil {
 		return app.BetPage{}, 0, err
 	}
 	if token := req.GetPageToken(); token != "" {
-		if page.AfterAt, page.AfterID, err = pagetoken.Decode(token); err != nil {
+		at, id, err := pagetoken.Decode(token)
+		if err != nil {
 			return app.BetPage{}, 0, invalid("page_token %q is not one ListBets gave", token)
 		}
+		page.AfterAt, page.AfterID = at, ids.BetID{UUID: id}
 	} else if to != nil {
 		// The period's end is where the first page starts: a bet accepted
 		// at it or later comes before the first one listed.
-		page.AfterAt, page.AfterID = *to, uuid.Nil
+		page.AfterAt, page.AfterID = *to, ids.BetID{}
 	}
 	return page, size, nil
 }

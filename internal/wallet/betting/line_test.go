@@ -10,6 +10,7 @@ import (
 
 	commonv1 "github.com/MoloF/pocketbook/gen/pocketbook/common/v1"
 	linev1 "github.com/MoloF/pocketbook/gen/pocketbook/line/v1"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
@@ -31,11 +32,11 @@ func stateOf(selection uuid.UUID, odds string, status linev1.MarketStatus, versi
 // come in and however often.
 func TestLine_anyOrder(t *testing.T) {
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
-	selection := uuid.Must(uuid.NewV7())
+	selection := ids.SelectionID{UUID: uuid.Must(uuid.NewV7())}
 	states := []*linev1.LineUpdated{
-		stateOf(selection, "1.5", open, 1),
-		stateOf(selection, "1.7", linev1.MarketStatus_MARKET_STATUS_SUSPENDED, 2),
-		stateOf(selection, "1.9", open, 3),
+		stateOf(selection.UUID, "1.5", open, 1),
+		stateOf(selection.UUID, "1.7", linev1.MarketStatus_MARKET_STATUS_SUSPENDED, 2),
+		stateOf(selection.UUID, "1.9", open, 3),
 	}
 	two, err := money.Parse("2")
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
@@ -85,8 +86,8 @@ func TestNotInserted_manyOutcomesAtOnce(t *testing.T) {
 		// What the cash may have gained. A released bet gets its stake
 		// back and cannot be resettled. A settled bet has paid the payout
 		// of its first settlement, or of the resettlement that came last.
-		byVersion3 := resettled[settlementKey(bet, 3)]
-		byVersion4 := resettled[settlementKey(bet, 4)]
+		byVersion3 := resettled[settlementKey(ids.BetID{UUID: bet}, 3)]
+		byVersion4 := resettled[settlementKey(ids.BetID{UUID: bet}, 4)]
 		var allowed []string
 		switch {
 		case closing[0] == string(kindRelease):
@@ -580,7 +581,7 @@ func TestTakeBack_depositsAtOnce(t *testing.T) {
 		 FROM wallet.ledger_entries AS e
 		 JOIN wallet.accounts AS a ON a.id = e.account_id
 		 WHERE a.brand_id = $1 AND a.owner_id = $2 AND a.currency = $3 AND a.kind IN ('cash', 'debt')
-		 ORDER BY e.id`, p.brandID, p.playerID, p.currency)
+		 ORDER BY e.id`, p.brandID.UUID, p.playerID.UUID, p.currency)
 	if err != nil {
 		t.Fatal(err)
 	}

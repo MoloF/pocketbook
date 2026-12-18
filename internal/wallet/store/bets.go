@@ -16,6 +16,7 @@ import (
 
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
 	"github.com/MoloF/pocketbook/internal/wallet/store/betdb"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
@@ -28,14 +29,14 @@ var queries = betdb.New()
 // BetKeyTaken reports whether the player has a bet under the client's key.
 // It can, though the key of the API is new: that key ran out and was
 // deleted, while the bet stays.
-func BetKeyTaken(ctx context.Context, db DB, brandID, playerID uuid.UUID, key string) (bool, error) {
-	return queries.BetExistsForKey(ctx, db, betdb.BetExistsForKeyParams{BrandID: brandID, PlayerID: playerID, IdempotencyKey: key})
+func BetKeyTaken(ctx context.Context, db DB, brandID ids.BrandID, playerID ids.PlayerID, key string) (bool, error) {
+	return queries.BetExistsForKey(ctx, db, betdb.BetExistsForKeyParams{BrandID: brandID.UUID, PlayerID: playerID.UUID, IdempotencyKey: key})
 }
 
 // FindPlayer reads the player's copy without a lock; found is false when
 // there is none.
-func FindPlayer(ctx context.Context, db DB, playerID uuid.UUID) (player betting.Player, found bool, err error) {
-	row, err := queries.FindPlayer(ctx, db, playerID)
+func FindPlayer(ctx context.Context, db DB, playerID ids.PlayerID) (player betting.Player, found bool, err error) {
+	row, err := queries.FindPlayer(ctx, db, playerID.UUID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return betting.Player{}, false, nil
 	}
@@ -44,7 +45,7 @@ func FindPlayer(ctx context.Context, db DB, playerID uuid.UUID) (player betting.
 	}
 	return betting.Player{
 		ID:         playerID,
-		BrandID:    row.BrandID,
+		BrandID:    ids.BrandID{UUID: row.BrandID},
 		Status:     betting.PlayerStatus(row.Status),
 		Limited:    row.Limited,
 		DailyStake: row.DailyStake,
@@ -56,8 +57,8 @@ func FindPlayer(ctx context.Context, db DB, playerID uuid.UUID) (player betting.
 // is false when the copy has this version or a newer one.
 func ApplyPlayer(ctx context.Context, db DB, player betting.Player) (applied bool, err error) {
 	changed, err := queries.ApplyPlayer(ctx, db, betdb.ApplyPlayerParams{
-		PlayerID:   player.ID,
-		BrandID:    player.BrandID,
+		PlayerID:   player.ID.UUID,
+		BrandID:    player.BrandID.UUID,
 		Status:     string(player.Status),
 		Currency:   player.Currency,
 		Version:    player.Version,
@@ -70,19 +71,19 @@ func ApplyPlayer(ctx context.Context, db DB, player betting.Player) (applied boo
 
 // Day is a player's staking day in one currency, a UTC day.
 type Day struct {
-	BrandID  uuid.UUID
-	PlayerID uuid.UUID
+	BrandID  ids.BrandID
+	PlayerID ids.PlayerID
 	Currency string
 }
 
 // OpenDay creates today's row when it is missing.
 func OpenDay(ctx context.Context, db DB, day Day) error {
-	return queries.OpenDay(ctx, db, betdb.OpenDayParams{BrandID: day.BrandID, PlayerID: day.PlayerID, Currency: day.Currency})
+	return queries.OpenDay(ctx, db, betdb.OpenDayParams{BrandID: day.BrandID.UUID, PlayerID: day.PlayerID.UUID, Currency: day.Currency})
 }
 
 // LockDay locks today's row and returns what the player has staked.
 func LockDay(ctx context.Context, db DB, day Day) (staked money.Amount, err error) {
-	return queries.LockDay(ctx, db, betdb.LockDayParams{BrandID: day.BrandID, PlayerID: day.PlayerID, Currency: day.Currency})
+	return queries.LockDay(ctx, db, betdb.LockDayParams{BrandID: day.BrandID.UUID, PlayerID: day.PlayerID.UUID, Currency: day.Currency})
 }
 
 // AddToDay adds the stake to today's row, within the player's limit only,
@@ -90,8 +91,8 @@ func LockDay(ctx context.Context, db DB, day Day) (staked money.Amount, err erro
 func AddToDay(ctx context.Context, db DB, day Day, stake money.Amount, player betting.Player) (int64, error) {
 	return queries.AddToDay(ctx, db, betdb.AddToDayParams{
 		Stake:      stake,
-		BrandID:    day.BrandID,
-		PlayerID:   day.PlayerID,
+		BrandID:    day.BrandID.UUID,
+		PlayerID:   day.PlayerID.UUID,
 		Currency:   day.Currency,
 		Limited:    player.Limited,
 		DailyStake: player.DailyStake,
@@ -103,9 +104,9 @@ func AddToDay(ctx context.Context, db DB, day Day, stake money.Amount, player be
 // key: the unique index decides, whatever BetKeyTaken said before.
 func InsertBet(ctx context.Context, db DB, key string, bet betting.Bet) (acceptedAt time.Time, inserted bool, err error) {
 	acceptedAt, err = queries.InsertBet(ctx, db, betdb.InsertBetParams{
-		ID:             bet.ID,
-		BrandID:        bet.BrandID,
-		PlayerID:       bet.PlayerID,
+		ID:             bet.ID.UUID,
+		BrandID:        bet.BrandID.UUID,
+		PlayerID:       bet.PlayerID.UUID,
 		IdempotencyKey: key,
 		Currency:       bet.Currency,
 		Stake:          bet.Stake,
@@ -123,8 +124,8 @@ func InsertBet(ctx context.Context, db DB, key string, bet betting.Bet) (accepte
 // InsertSelection inserts the bet's selection.
 func InsertSelection(ctx context.Context, db DB, bet betting.Bet) error {
 	return queries.InsertSelection(ctx, db, betdb.InsertSelectionParams{
-		BetID:       bet.ID,
-		SelectionID: bet.Selection.ID,
+		BetID:       bet.ID.UUID,
+		SelectionID: bet.Selection.ID.UUID,
 		Odds:        bet.Selection.Odds,
 		OddsVersion: bet.Selection.OddsVersion,
 	})
@@ -132,8 +133,12 @@ func InsertSelection(ctx context.Context, db DB, bet betting.Bet) error {
 
 // GetBet reads a bet of the brand, of the player when one is named; found is
 // false when there is none.
-func GetBet(ctx context.Context, db DB, brandID uuid.UUID, player uuid.NullUUID, betID uuid.UUID) (bet betting.Bet, found bool, err error) {
-	row, err := queries.GetBet(ctx, db, betdb.GetBetParams{ID: betID, BrandID: brandID, PlayerID: player})
+func GetBet(ctx context.Context, db DB, brandID ids.BrandID, player *ids.PlayerID, betID ids.BetID) (bet betting.Bet, found bool, err error) {
+	params := betdb.GetBetParams{ID: betID.UUID, BrandID: brandID.UUID}
+	if player != nil {
+		params.PlayerID = uuid.NullUUID{UUID: player.UUID, Valid: true}
+	}
+	row, err := queries.GetBet(ctx, db, params)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return betting.Bet{}, false, nil
 	}
@@ -146,15 +151,15 @@ func GetBet(ctx context.Context, db DB, brandID uuid.UUID, player uuid.NullUUID,
 // LockBet locks the bet's row for the rest of the transaction and reads it;
 // found is false when there is no such bet. The settlements and the void of
 // one bet take this lock, so each reads what the one before it left.
-func LockBet(ctx context.Context, db DB, betID uuid.UUID) (bet betting.Bet, found bool, err error) {
-	row, err := queries.LockBet(ctx, db, betID)
+func LockBet(ctx context.Context, db DB, betID ids.BetID) (bet betting.Bet, found bool, err error) {
+	row, err := queries.LockBet(ctx, db, betID.UUID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return betting.Bet{}, false, nil
 	}
 	if err != nil {
 		return betting.Bet{}, false, err
 	}
-	return betOf(row.BrandID, betdb.ListBrandBetsRow{
+	return betOf(ids.BrandID{UUID: row.BrandID}, betdb.ListBrandBetsRow{
 		ID: row.ID, PlayerID: row.PlayerID, Currency: row.Currency, Stake: row.Stake,
 		AcceptedAt: row.AcceptedAt, SettledAt: row.SettledAt, VoidedAt: row.VoidedAt,
 		Outcome: row.Outcome, ResultVersion: row.ResultVersion, Payout: row.Payout, ManualSettlementAt: row.ManualSettlementAt,
@@ -166,12 +171,12 @@ func LockBet(ctx context.Context, db DB, betID uuid.UUID) (bet betting.Bet, foun
 // player's when one is named, of one status when one is named, accepted at
 // From or later, after the bet at AfterAt and AfterID.
 type BetPage struct {
-	BrandID uuid.UUID
-	Player  uuid.NullUUID
+	BrandID ids.BrandID
+	Player  *ids.PlayerID
 	Status  betting.Status
 	From    time.Time
 	AfterAt time.Time
-	AfterID uuid.UUID
+	AfterID ids.BetID
 	Limit   int32
 }
 
@@ -180,11 +185,11 @@ type BetPage struct {
 func ListBets(ctx context.Context, db DB, page BetPage) ([]betting.Bet, error) {
 	var rows []betdb.ListBrandBetsRow
 	switch {
-	case page.Player.Valid:
+	case page.Player != nil:
 		status := pgtype.Text{String: string(page.Status), Valid: page.Status != ""}
 		found, err := queries.ListPlayerBets(ctx, db, betdb.ListPlayerBetsParams{
-			BrandID: page.BrandID, PlayerID: page.Player.UUID, Status: status, AcceptedFrom: page.From,
-			AfterAcceptedAt: page.AfterAt, AfterID: page.AfterID, PageSize: page.Limit,
+			BrandID: page.BrandID.UUID, PlayerID: page.Player.UUID, Status: status, AcceptedFrom: page.From,
+			AfterAcceptedAt: page.AfterAt, AfterID: page.AfterID.UUID, PageSize: page.Limit,
 		})
 		if err != nil {
 			return nil, err
@@ -194,8 +199,8 @@ func ListBets(ctx context.Context, db DB, page BetPage) ([]betting.Bet, error) {
 		}
 	case page.Status != "":
 		found, err := queries.ListBrandBetsOfStatus(ctx, db, betdb.ListBrandBetsOfStatusParams{
-			BrandID: page.BrandID, Status: string(page.Status), AcceptedFrom: page.From,
-			AfterAcceptedAt: page.AfterAt, AfterID: page.AfterID, PageSize: page.Limit,
+			BrandID: page.BrandID.UUID, Status: string(page.Status), AcceptedFrom: page.From,
+			AfterAcceptedAt: page.AfterAt, AfterID: page.AfterID.UUID, PageSize: page.Limit,
 		})
 		if err != nil {
 			return nil, err
@@ -206,7 +211,7 @@ func ListBets(ctx context.Context, db DB, page BetPage) ([]betting.Bet, error) {
 	default:
 		var err error
 		rows, err = queries.ListBrandBets(ctx, db, betdb.ListBrandBetsParams{
-			BrandID: page.BrandID, AcceptedFrom: page.From, AfterAcceptedAt: page.AfterAt, AfterID: page.AfterID, PageSize: page.Limit,
+			BrandID: page.BrandID.UUID, AcceptedFrom: page.From, AfterAcceptedAt: page.AfterAt, AfterID: page.AfterID.UUID, PageSize: page.Limit,
 		})
 		if err != nil {
 			return nil, err
@@ -221,14 +226,14 @@ func ListBets(ctx context.Context, db DB, page BetPage) ([]betting.Bet, error) {
 
 // betOf turns a row into a bet. The queries that read a bet select the same
 // columns, so one row type stands for all of them.
-func betOf(brandID uuid.UUID, row betdb.ListBrandBetsRow) betting.Bet {
+func betOf(brandID ids.BrandID, row betdb.ListBrandBetsRow) betting.Bet {
 	return betting.Bet{
-		ID:            row.ID,
+		ID:            ids.BetID{UUID: row.ID},
 		BrandID:       brandID,
-		PlayerID:      row.PlayerID,
+		PlayerID:      ids.PlayerID{UUID: row.PlayerID},
 		Currency:      row.Currency,
 		Stake:         row.Stake,
-		Selection:     betting.Selection{ID: row.SelectionID, Odds: row.Odds, OddsVersion: row.OddsVersion},
+		Selection:     betting.Selection{ID: ids.SelectionID{UUID: row.SelectionID}, Odds: row.Odds, OddsVersion: row.OddsVersion},
 		AcceptedAt:    row.AcceptedAt,
 		SettledAt:     row.SettledAt,
 		VoidedAt:      row.VoidedAt,

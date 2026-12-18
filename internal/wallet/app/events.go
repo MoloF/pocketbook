@@ -11,6 +11,7 @@ import (
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
 	"github.com/MoloF/pocketbook/internal/wallet/ledger"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/outbox"
 )
 
@@ -89,7 +90,7 @@ func betVoided(topic string, bet betting.Bet, version int64) (outbox.Event, erro
 // balanceChanged is the event of the balance a ledger operation left,
 // carrying the balance's version.
 func balanceChanged(
-	topic string, brandID, playerID uuid.UUID, balance ledger.Balance, op ledger.Operation, reason walletv1.BalanceChangeReason,
+	topic string, brandID ids.BrandID, playerID ids.PlayerID, balance ledger.Balance, op ledger.Operation, reason walletv1.BalanceChangeReason,
 ) (outbox.Event, error) {
 	eventID, err := uuid.NewV7()
 	if err != nil {

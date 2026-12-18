@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
 	"github.com/MoloF/pocketbook/internal/wallet/ledger"
 	"github.com/MoloF/pocketbook/internal/wallet/store"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/outbox"
 )
 
@@ -21,7 +21,7 @@ import (
 // money. A voided bet is answered as it is, so a repeat moves nothing.
 //
 // An unset player is BFF acting for a member of the brand's staff.
-func (w *Wallet) VoidBet(ctx context.Context, brandID uuid.UUID, player uuid.NullUUID, betID uuid.UUID) (betting.Bet, error) {
+func (w *Wallet) VoidBet(ctx context.Context, brandID ids.BrandID, player *ids.PlayerID, betID ids.BetID) (betting.Bet, error) {
 	var bet betting.Bet
 	err := pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
 		var err error
@@ -31,7 +31,7 @@ func (w *Wallet) VoidBet(ctx context.Context, brandID uuid.UUID, player uuid.Nul
 	return bet, err
 }
 
-func (w *Wallet) void(ctx context.Context, tx pgx.Tx, brandID uuid.UUID, player uuid.NullUUID, betID uuid.UUID) (betting.Bet, error) {
+func (w *Wallet) void(ctx context.Context, tx pgx.Tx, brandID ids.BrandID, player *ids.PlayerID, betID ids.BetID) (betting.Bet, error) {
 	bet, err := lockBet(ctx, tx, brandID, player, betID)
 	if err != nil {
 		return betting.Bet{}, err
@@ -73,12 +73,12 @@ func (w *Wallet) void(ctx context.Context, tx pgx.Tx, brandID uuid.UUID, player 
 // and the feed's settlements of one bet go one after the other, each
 // reading what the one before it left. A bet of another brand, or of
 // another player when one is named, is no such bet.
-func lockBet(ctx context.Context, tx pgx.Tx, brandID uuid.UUID, player uuid.NullUUID, betID uuid.UUID) (betting.Bet, error) {
+func lockBet(ctx context.Context, tx pgx.Tx, brandID ids.BrandID, player *ids.PlayerID, betID ids.BetID) (betting.Bet, error) {
 	bet, found, err := store.LockBet(ctx, tx, betID)
 	if err != nil {
 		return betting.Bet{}, fmt.Errorf("lock the bet: %w", err)
 	}
-	if !found || bet.BrandID != brandID || (player.Valid && bet.PlayerID != player.UUID) {
+	if !found || bet.BrandID != brandID || (player != nil && bet.PlayerID != *player) {
 		return betting.Bet{}, betting.ErrNoSuchBet
 	}
 	return bet, nil

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/MoloF/pocketbook/internal/wallet/ledger/ledgerdb"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
@@ -17,20 +18,20 @@ import (
 // currency. Every account of the operation, the player's and the house's,
 // is made from this one value, so money never passes between currencies.
 type party struct {
-	brandID  uuid.UUID
-	playerID uuid.UUID
+	brandID  ids.BrandID
+	playerID ids.PlayerID
 	currency string
 }
 
 // account returns the player's account of the kind.
 func (p party) account(kind accountKind) account {
-	return account{brandID: p.brandID, ownerID: p.playerID, kind: kind, currency: p.currency}
+	return account{brandID: p.brandID.UUID, ownerID: p.playerID.UUID, kind: kind, currency: p.currency}
 }
 
 // house returns the house account of the kind, in the party's brand and
 // currency.
 func (p party) house(kind accountKind) account {
-	return account{brandID: p.brandID, ownerID: houseOwnerID, kind: kind, currency: p.currency}
+	return account{brandID: p.brandID.UUID, ownerID: houseOwnerID, kind: kind, currency: p.currency}
 }
 
 // account names a wallet.accounts row by its unique key.
@@ -208,7 +209,7 @@ func insertOperation(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, 
 	if err != nil {
 		return Operation{}, false, fmt.Errorf("ledger: %s: insert the operation: %w", op.kind, err)
 	}
-	return Operation{ID: id, CreatedAt: createdAt}, true, nil
+	return Operation{ID: ids.OperationID{UUID: id}, CreatedAt: createdAt}, true, nil
 }
 
 // earlier looks for the operation stored under op's key and writes nothing.
@@ -243,11 +244,11 @@ func earlier(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, op opera
 			return Operation{}, true, ErrKeyReused
 		}
 	}
-	return Operation{ID: stored.ID, CreatedAt: stored.CreatedAt, Repeated: true}, true, nil
+	return Operation{ID: ids.OperationID{UUID: stored.ID}, CreatedAt: stored.CreatedAt, Repeated: true}, true, nil
 }
 
 // applyAll applies the transfers in order under the operation id.
-func applyAll(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, kind operationKind, id uuid.UUID, transfers []transfer) error {
+func applyAll(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, kind operationKind, id ids.OperationID, transfers []transfer) error {
 	for _, t := range transfers {
 		if err := apply(ctx, tx, queries, kind, id, t); err != nil {
 			return err
@@ -259,7 +260,7 @@ func applyAll(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, kind op
 // apply moves one transfer's amount and writes its two entries. The
 // accounts with a balance are locked by now; a deposit's only one is locked
 // by its update here.
-func apply(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, kind operationKind, id uuid.UUID, t transfer) error {
+func apply(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, kind operationKind, id ids.OperationID, t transfer) error {
 	// One party makes every account of an operation, so this does not
 	// happen; the database would not stop it, as an entry does not know its
 	// account's currency.
@@ -287,7 +288,7 @@ func apply(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, kind opera
 		}
 	}
 	err := queries.InsertEntries(ctx, tx, ledgerdb.InsertEntriesParams{
-		TxID:            id,
+		TxID:            id.UUID,
 		DebitAccountID:  t.debit.id,
 		CreditAccountID: t.credit.id,
 		Amount:          t.amount,
@@ -325,16 +326,16 @@ func checkHeld(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, op ope
 // account a release credits, and two transactions locking one pair in
 // opposite orders wait for each other until PostgreSQL aborts one.
 func lockAccounts(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, kind operationKind, accounts ...accountRow) (map[int64]money.Amount, error) {
-	ids := make([]int64, len(accounts))
+	accountIDs := make([]int64, len(accounts))
 	for i, a := range accounts {
-		ids[i] = a.id
+		accountIDs[i] = a.id
 	}
-	rows, err := queries.LockAccounts(ctx, tx, ids)
+	rows, err := queries.LockAccounts(ctx, tx, accountIDs)
 	if err != nil {
 		return nil, fmt.Errorf("ledger: %s: lock the accounts: %w", kind, err)
 	}
-	if len(rows) != len(ids) {
-		return nil, fmt.Errorf("ledger: %s: locked %d accounts instead of %d", kind, len(rows), len(ids))
+	if len(rows) != len(accountIDs) {
+		return nil, fmt.Errorf("ledger: %s: locked %d accounts instead of %d", kind, len(rows), len(accountIDs))
 	}
 	balances := make(map[int64]money.Amount, len(rows))
 	for _, row := range rows {

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/MoloF/pocketbook/internal/wallet/ledger/ledgerdb"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 )
 
@@ -21,12 +22,12 @@ import (
 
 // LoseParams are the arguments of Lose.
 type LoseParams struct {
-	BrandID  uuid.UUID
-	PlayerID uuid.UUID
+	BrandID  ids.BrandID
+	PlayerID ids.PlayerID
 	Currency string
 	// Stake is the amount held for the bet. It must be positive.
 	Stake money.Amount
-	BetID uuid.UUID
+	BetID ids.BetID
 	// ResultVersion is the result version the bet is settled by, 1 or more.
 	// With the bet it is the settlement's idempotency key.
 	ResultVersion int64
@@ -36,7 +37,7 @@ type LoseParams struct {
 // brand's bets account. Stake, player and currency must be the hold's:
 // ErrNotHeld otherwise, and ErrHoldClosed for a bet released or settled.
 func Lose(ctx context.Context, tx pgx.Tx, p LoseParams) (Operation, error) {
-	op := operation{kind: kindLoss, key: settlementKey(p.BetID, p.ResultVersion), betID: uuid.NullUUID{UUID: p.BetID, Valid: true}}
+	op := operation{kind: kindLoss, key: settlementKey(p.BetID, p.ResultVersion), betID: uuid.NullUUID{UUID: p.BetID.UUID, Valid: true}}
 	if err := errors.Join(checkPlayer(p.BrandID, p.PlayerID, p.Currency), checkSettlement(p.BetID, p.ResultVersion)); err != nil {
 		return Operation{}, fmt.Errorf("ledger: %s: %w", op.kind, err)
 	}
@@ -79,15 +80,15 @@ func lose(ctx context.Context, tx pgx.Tx, op operation, who party, stake money.A
 
 // WinParams are the arguments of Win.
 type WinParams struct {
-	BrandID  uuid.UUID
-	PlayerID uuid.UUID
+	BrandID  ids.BrandID
+	PlayerID ids.PlayerID
 	Currency string
 	// Stake is the amount held for the bet. It must be positive.
 	Stake money.Amount
 	// Payout is what the player gets, the stake included. It must be
 	// positive: a bet that pays nothing is a loss.
 	Payout money.Amount
-	BetID  uuid.UUID
+	BetID  ids.BetID
 	// ResultVersion is the result version the bet is settled by, 1 or more.
 	// With the bet it is the settlement's idempotency key.
 	ResultVersion int64
@@ -97,7 +98,7 @@ type WinParams struct {
 // the player's hold to the brand's bets account, then the payout from there
 // to the player's cash. It refuses like Lose.
 func Win(ctx context.Context, tx pgx.Tx, p WinParams) (Operation, error) {
-	op := operation{kind: kindWin, key: settlementKey(p.BetID, p.ResultVersion), betID: uuid.NullUUID{UUID: p.BetID, Valid: true}}
+	op := operation{kind: kindWin, key: settlementKey(p.BetID, p.ResultVersion), betID: uuid.NullUUID{UUID: p.BetID.UUID, Valid: true}}
 	if err := errors.Join(checkPlayer(p.BrandID, p.PlayerID, p.Currency), checkSettlement(p.BetID, p.ResultVersion)); err != nil {
 		return Operation{}, fmt.Errorf("ledger: %s: %w", op.kind, err)
 	}
@@ -144,14 +145,14 @@ func win(ctx context.Context, tx pgx.Tx, op operation, who party, stake, payout 
 
 // ResettleParams are the arguments of Resettle.
 type ResettleParams struct {
-	BrandID  uuid.UUID
-	PlayerID uuid.UUID
+	BrandID  ids.BrandID
+	PlayerID ids.PlayerID
 	Currency string
 	// Payout is the bet's whole payout by the new result version, not an
 	// addition to what was paid: zero when the bet lost after all. It must
 	// not be negative.
 	Payout money.Amount
-	BetID  uuid.UUID
+	BetID  ids.BetID
 	// ResultVersion is the new result version, 1 or more. With the bet it
 	// is the resettlement's idempotency key.
 	ResultVersion int64
@@ -173,7 +174,7 @@ type ResettleParams struct {
 // first call, whose payout the moved difference cannot give back: another
 // payout for the same version gets the first operation and moves nothing.
 func Resettle(ctx context.Context, tx pgx.Tx, p ResettleParams) (_ Operation, err error) {
-	op := operation{kind: kindResettlement, key: settlementKey(p.BetID, p.ResultVersion), betID: uuid.NullUUID{UUID: p.BetID, Valid: true}}
+	op := operation{kind: kindResettlement, key: settlementKey(p.BetID, p.ResultVersion), betID: uuid.NullUUID{UUID: p.BetID.UUID, Valid: true}}
 	// correct does not go through post, so the span starts here.
 	ctx, span := startSpan(ctx, op.kind)
 	defer func() { endSpan(span, err) }()
@@ -189,8 +190,8 @@ func Resettle(ctx context.Context, tx pgx.Tx, p ResettleParams) (_ Operation, er
 
 // ManualParams are the arguments of SettleManually.
 type ManualParams struct {
-	BrandID  uuid.UUID
-	PlayerID uuid.UUID
+	BrandID  ids.BrandID
+	PlayerID ids.PlayerID
 	Currency string
 	// Stake is the amount held for the bet. It must be positive.
 	Stake money.Amount
@@ -199,7 +200,7 @@ type ManualParams struct {
 	Payout money.Amount
 	// BetID is the bet, and the idempotency key of the settlement by hand:
 	// a bet is settled by hand once.
-	BetID uuid.UUID
+	BetID ids.BetID
 	// Settled tells whether the bet has its first settlement by a feed
 	// result; the caller keeps the bet and knows.
 	Settled bool
@@ -216,12 +217,12 @@ type ManualParams struct {
 // second outcome before it comes here.
 func SettleManually(ctx context.Context, tx pgx.Tx, p ManualParams) (_ Operation, err error) {
 	key := manualKeyPrefix + ":" + p.BetID.String()
-	betID := uuid.NullUUID{UUID: p.BetID, Valid: true}
+	betID := uuid.NullUUID{UUID: p.BetID.UUID, Valid: true}
 	if err := checkPlayer(p.BrandID, p.PlayerID, p.Currency); err != nil {
 		return Operation{}, fmt.Errorf("ledger: settlement by hand: %w", err)
 	}
 	switch {
-	case p.BetID == uuid.Nil:
+	case p.BetID.UUID == uuid.Nil:
 		return Operation{}, errors.New("ledger: settlement by hand: the bet is not set")
 	case p.Stake.Sign() <= 0:
 		return Operation{}, errors.New("ledger: settlement by hand: the stake must be positive")
@@ -245,12 +246,12 @@ func SettleManually(ctx context.Context, tx pgx.Tx, p ManualParams) (_ Operation
 
 // VoidParams are the arguments of Void.
 type VoidParams struct {
-	BrandID  uuid.UUID
-	PlayerID uuid.UUID
+	BrandID  ids.BrandID
+	PlayerID ids.PlayerID
 	Currency string
 	// BetID is the bet voided after its settlement, and the void's
 	// idempotency key: a bet is voided once.
-	BetID uuid.UUID
+	BetID ids.BetID
 }
 
 // Void returns the stake of a bet voided after its settlement. Like
@@ -263,13 +264,13 @@ type VoidParams struct {
 // when the bet paid exactly its stake and nothing moves; a repeat gets the
 // first operation and moves nothing.
 func Void(ctx context.Context, tx pgx.Tx, p VoidParams) (_ Operation, err error) {
-	op := operation{kind: kindVoid, key: string(kindVoid) + ":" + p.BetID.String(), betID: uuid.NullUUID{UUID: p.BetID, Valid: true}}
+	op := operation{kind: kindVoid, key: string(kindVoid) + ":" + p.BetID.String(), betID: uuid.NullUUID{UUID: p.BetID.UUID, Valid: true}}
 	ctx, span := startSpan(ctx, op.kind)
 	defer func() { endSpan(span, err) }()
 	if err := checkPlayer(p.BrandID, p.PlayerID, p.Currency); err != nil {
 		return Operation{}, fmt.Errorf("ledger: %s: %w", op.kind, err)
 	}
-	if p.BetID == uuid.Nil {
+	if p.BetID.UUID == uuid.Nil {
 		return Operation{}, fmt.Errorf("ledger: %s: the bet is not set", op.kind)
 	}
 	return correct(ctx, tx, op, party{brandID: p.BrandID, playerID: p.PlayerID, currency: p.Currency}, nil)
@@ -394,7 +395,7 @@ func storedCorrection(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries,
 	if stored.Kind != string(op.kind) {
 		return Operation{}, ErrKeyReused
 	}
-	return Operation{ID: stored.ID, CreatedAt: stored.CreatedAt, Repeated: true}, nil
+	return Operation{ID: ids.OperationID{UUID: stored.ID}, CreatedAt: stored.CreatedAt, Repeated: true}, nil
 }
 
 // paid sums what the bet has paid: its win and corrections on the player's

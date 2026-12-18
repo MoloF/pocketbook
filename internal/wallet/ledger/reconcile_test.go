@@ -8,6 +8,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // reconcileFindsNothing fails the test unless a pass of Reconcile over the
@@ -162,11 +164,11 @@ func TestReconcile_writtenPastLedger(t *testing.T) {
 			// A second brand with a player of its own: every operation of
 			// the ledger stays inside one brand, its house accounts included.
 			other := eur.another()
-			other.brandID = uuid.Must(uuid.NewV7())
+			other.brandID = ids.BrandID{UUID: uuid.Must(uuid.NewV7())}
 			other.do(other.deposit("100", "top-up in another brand"))
 			eur.wantInvariants()
 
-			args := pgx.NamedArgs{"forged": uuid.Must(uuid.NewV7()), "player": eur.playerID, "other": other.playerID}
+			args := pgx.NamedArgs{"forged": uuid.Must(uuid.NewV7()), "player": eur.playerID.UUID, "other": other.playerID.UUID}
 			for _, statement := range tt.statements {
 				if _, err := eur.pool.Exec(eur.ctx, statement, args); err != nil {
 					t.Fatalf("the database refused %s: %v", statement, err)

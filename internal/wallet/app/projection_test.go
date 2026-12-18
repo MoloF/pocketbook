@@ -13,6 +13,7 @@ import (
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
 	"github.com/MoloF/pocketbook/internal/wallet/app"
 	"github.com/MoloF/pocketbook/internal/wallet/betting"
+	"github.com/MoloF/pocketbook/pkg/ids"
 )
 
 // A player's states in any order and with repeats give one copy, the
@@ -188,10 +189,10 @@ func TestPlaceBet_notReadyStoresNothing(t *testing.T) {
 	before := f.written()
 
 	_, err := f.wallet.PlaceBet(f.ctx, app.BetRequest{
-		BrandID:   f.brand,
-		PlayerID:  f.player,
+		BrandID:   ids.BrandID{UUID: f.brand},
+		PlayerID:  ids.PlayerID{UUID: f.player},
 		Key:       uuid.Must(uuid.NewV7()).String(),
-		Selection: betting.Selection{ID: f.selection, Odds: mustAmount("1.85"), OddsVersion: 1},
+		Selection: betting.Selection{ID: ids.SelectionID{UUID: f.selection}, Odds: mustAmount("1.85"), OddsVersion: 1},
 		Stake:     mustAmount("10"),
 		Currency:  "USD",
 	})

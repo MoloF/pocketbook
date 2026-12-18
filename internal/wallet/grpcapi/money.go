@@ -9,6 +9,7 @@ import (
 	walletv1 "github.com/MoloF/pocketbook/gen/pocketbook/wallet/v1"
 	"github.com/MoloF/pocketbook/internal/wallet/app"
 	"github.com/MoloF/pocketbook/internal/wallet/ledger"
+	"github.com/MoloF/pocketbook/pkg/ids"
 	"github.com/MoloF/pocketbook/pkg/money"
 	"github.com/MoloF/pocketbook/pkg/pagetoken"
 )
@@ -84,7 +85,7 @@ func (s *Server) ListEntries(ctx context.Context, req *walletv1.ListEntriesReque
 	response := &walletv1.ListEntriesResponse{}
 	if len(operations) > int(size) {
 		operations = operations[:size]
-		response.NextPageToken = pagetoken.EncodeID(operations[len(operations)-1].ID)
+		response.NextPageToken = pagetoken.EncodeID(operations[len(operations)-1].ID.UUID)
 	}
 	for _, op := range operations {
 		response.Operations = append(response.Operations, operationProto(op))
@@ -108,11 +109,13 @@ func readEntriesQuery(req *walletv1.ListEntriesRequest) (app.EntriesQuery, int32
 	if err != nil {
 		return app.EntriesQuery{}, 0, err
 	}
-	query := app.EntriesQuery{BrandID: brandID, Player: player, After: uuid.Max, Limit: size + 1}
+	query := app.EntriesQuery{BrandID: ids.BrandID{UUID: brandID}, Player: player, After: ids.OperationID{UUID: uuid.Max}, Limit: size + 1}
 	if token := req.GetPageToken(); token != "" {
-		if query.After, err = pagetoken.DecodeID(token); err != nil {
+		id, err := pagetoken.DecodeID(token)
+		if err != nil {
 			return app.EntriesQuery{}, 0, invalid("page_token %q is not one ListEntries gave", token)
 		}
+		query.After = ids.OperationID{UUID: id}
 	}
 	switch {
 	case req.GetBetId() != "":
@@ -120,8 +123,8 @@ func readEntriesQuery(req *walletv1.ListEntriesRequest) (app.EntriesQuery, int32
 		if err != nil {
 			return app.EntriesQuery{}, 0, err
 		}
-		query.BetID = uuid.NullUUID{UUID: betID, Valid: true}
-	case !player.Valid:
+		query.BetID = &ids.BetID{UUID: betID}
+	case player == nil:
 		return app.EntriesQuery{}, 0, invalid("bet_id or player_id is needed")
 	}
 	return query, size, nil
@@ -136,8 +139,8 @@ func operationProto(op ledger.OperationView) *walletv1.LedgerOperation {
 		Manual:        op.Manual,
 		Currency:      op.Currency,
 	}
-	if op.BetID.Valid {
-		view.BetId = op.BetID.UUID.String()
+	if op.BetID != nil {
+		view.BetId = op.BetID.String()
 	}
 	for _, entry := range op.Entries {
 		view.Entries = append(view.Entries, &walletv1.LedgerEntry{Account: entry.Account, Amount: entry.Amount.String()})
