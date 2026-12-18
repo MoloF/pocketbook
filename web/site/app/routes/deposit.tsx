@@ -36,7 +36,7 @@ export default function Deposit() {
   const submit = async () => {
     const value = readAmount(amount);
     if (value === null || compare(value, '0') <= 0) {
-      setMessage({ kind: 'warning', text: ru.slip.enterStake });
+      setMessage({ kind: 'warning', text: ru.deposit.enterAmount });
       return;
     }
     setBusy(true);

@@ -146,6 +146,7 @@ export const ru = {
   deposit: {
     note: 'Тестовое пополнение стенда: деньги не настоящие.',
     amount: (currency: string) => `Сумма пополнения, ${currency}`,
+    enterAmount: 'Введите сумму пополнения',
     submit: 'Пополнить счёт',
     done: (amount: string) => `Счёт пополнен. Доступно: ${amount}`,
     off: 'Пополнение на этом сайте недоступно.',
