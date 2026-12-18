@@ -290,6 +290,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100205](records/DEC/DEC-100205.md) Пять пакетов по шагам — load/soak/{chain,load,measure,verdict,report} — и ещё три. load/soak/pro… · docs · accepted
 - [DEC-100206](records/DEC/DEC-100206.md) Fix the sentence to the code · docs · accepted
 - [DEC-100207](records/DEC/DEC-100207.md) Тот же прокси, сайт в пяти дашбордах, шестой сценарий · docs · accepted
+- [DEC-100208](records/DEC/DEC-100208.md) The rule covers the contracts only · docs · accepted
 
 ## Specs
 
