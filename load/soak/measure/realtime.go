@@ -16,6 +16,15 @@ import (
 // process.
 const RealtimeProcess = "realtime-service"
 
+// goroutinesPerConnection is what a client's connection holds of
+// realtime-service: the goroutine that reads it and the one that writes to
+// it and pings. Reconnections and probes move the connections by a few
+// either way, each by two goroutines, so the slope is taken of the
+// goroutines less those of the connections: a goroutine left behind stays
+// in it. A connection whose goroutines never end stays counted, and the
+// budget realtime_connections_end judges it.
+const goroutinesPerConnection = 2
+
 // RealtimeScraped is what one reading of the /metrics of realtime-service
 // says.
 type RealtimeScraped struct {
@@ -91,7 +100,12 @@ func parseRealtimeMetrics(body io.Reader) (RealtimeScraped, error) {
 type RealtimeOutcome struct {
 	MemoryOutcome
 	GoroutinesSlopePerMin float64 `json:"goroutines_slope_per_min"`
-	GoroutinesPeak        float64 `json:"goroutines_peak"`
+	// GoroutinesFloorStart and GoroutinesFloorEnd are the floor the slope
+	// is taken of, the goroutines less two for every connection, at the
+	// start and at the end of the last two thirds.
+	GoroutinesFloorStart float64 `json:"goroutines_floor_start"`
+	GoroutinesFloorEnd   float64 `json:"goroutines_floor_end"`
+	GoroutinesPeak       float64 `json:"goroutines_peak"`
 	// The goroutines before the first client and once the last one had
 	// gone, and how many more there were then.
 	GoroutinesBaseline  float64 `json:"goroutines_baseline"`
@@ -147,7 +161,7 @@ func (o *RealtimeOutcome) fromSamples(samples []ChainSample, run time.Duration) 
 			continue
 		}
 		memory.add(s.At, memoryReading{rss: r.RSSBytes, footprint: r.FootprintBytes, heap: r.HeapInuseBytes})
-		goroutines = append(goroutines, point{at: s.At, value: r.Goroutines})
+		goroutines = append(goroutines, point{at: s.At, value: r.Goroutines - goroutinesPerConnection*r.Connections})
 		o.GoroutinesPeak = max(o.GoroutinesPeak, r.Goroutines)
 		o.ConnectionsPeak = max(o.ConnectionsPeak, r.Connections)
 		o.ProjectionLagWorstS = max(o.ProjectionLagWorstS, r.ProjectionLag)
@@ -163,5 +177,6 @@ func (o *RealtimeOutcome) fromSamples(samples []ChainSample, run time.Duration) 
 	if o.GoroutinesSlopePerMin, err = goroutineSlope(goroutines, run); err != nil {
 		return fmt.Errorf("realtime-service: %w", err)
 	}
+	o.GoroutinesFloorStart, o.GoroutinesFloorEnd = floorEnds(goroutines, run)
 	return nil
 }

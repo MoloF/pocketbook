@@ -38,7 +38,10 @@ func measuredSection(b *strings.Builder, o *measure.Outcome) {
 	fmt.Fprintf(b, "| Lag of the copy of the line, highest in a sample | %s s |\n", measure.Format(o.ProjectionLagWorstS))
 	fmt.Fprintf(b, "| Selections of the copy of the line of wallet-service, highest in a sample | %s |\n", measure.Format(o.LineSelectionsPeak))
 	b.WriteString("\nA slope is the median of the slopes between all pairs of samples (Theil-Sen)\n")
-	b.WriteString("over the last two thirds of the run; a peak is taken over the whole run.\n")
+	b.WriteString("over the last two thirds of the run; a peak is taken over the whole run. The\n")
+	b.WriteString("slope of the goroutines is that of their floor, every sample lowered to the\n")
+	b.WriteString("lowest of the last three; BFF's are less its requests in flight, those of\n")
+	b.WriteString("realtime-service less two for every connection.\n")
 }
 
 // poolRows writes a row for every pool a sample saw, by name in order: the
