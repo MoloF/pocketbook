@@ -306,6 +306,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100216](records/DEC/DEC-100216.md) /metrics сайта добавляет три ряда: site_heap_total_bytes — выделенная куча V8 (process.m… · docs · accepted
 - [DEC-100217](records/DEC/DEC-100217.md) Вычитать запас рантайма Go · docs · accepted
 - [DEC-100218](records/DEC/DEC-100218.md) Смешанно · docs · accepted
+- [DEC-100219](records/DEC/DEC-100219.md) Ряд горутин для наклона — огибающая из трёх последних проб; заменяе… · docs · accepted
 
 ## Specs
 
