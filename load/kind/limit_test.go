@@ -10,7 +10,7 @@ func ptr(v float64) *float64 { return &v }
 // stepBudgetsOf are the rule of a step of the file: p99 of 200 ms, no
 // failed bet, 0.95 of the rate.
 func stepBudgetsOf() Budgets {
-	return Budgets{BetP99Ms: ptr(200), BetErrors: ptr(0), RateShare: ptr(0.95)}
+	return Budgets{BetP99Ms: ptr(200), BetErrors: ptr(0), RateShare: ptr(0.95), RefusedShare: ptr(0.05)}
 }
 
 // held is a step that holds the rule at rate.
@@ -25,6 +25,8 @@ func TestFindLimit(t *testing.T) {
 	failing.Errors = 1
 	short := held(300)
 	short.RateShare = 0.9
+	refused := held(300)
+	refused.Refused = refused.Sent / 10
 	notReached := step{Rate: 400}
 
 	tests := []struct {
@@ -59,7 +61,14 @@ func TestFindLimit(t *testing.T) {
 			steps:    []step{held(100), held(200), short},
 			want:     limit{Rate: 200, BrokenAt: 300},
 			wantHeld: []bool{true, true, false},
-			wantWhy:  "0.900 of the rate",
+			wantWhy:  "0.9 of the rate",
+		},
+		{
+			name:     "too many bets refused for their market",
+			steps:    []step{held(100), held(200), refused},
+			want:     limit{Rate: 200, BrokenAt: 300},
+			wantHeld: []bool{true, true, false},
+			wantWhy:  "0.1 of the bets refused",
 		},
 		{
 			name:     "the first step broken",

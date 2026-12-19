@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -17,7 +15,8 @@ import (
 const (
 	appNamespace    = "pocketbook"
 	stackNamespaces = "operators|data|observability"
-	judged          = `namespace=~"` + appNamespace + "|" + stackNamespaces + `", container!="", container!="POD", container!="` + k6Container + `"`
+	judgedPods      = `namespace=~"` + appNamespace + "|" + stackNamespaces + `", pod!~"` + jobPrefix + `.*"`
+	judged          = judgedPods + `, container!="", container!="POD"`
 )
 
 const mib = 1 << 20
@@ -55,11 +54,13 @@ type processGoroutines struct {
 	FloorEnd    float64 `json:"floor_end"`
 }
 
-// restart is a container that restarted during the run.
+// restart is a container that restarted during the run, or a pod made anew
+// in it: an evicted pod comes back as another, with its counters at 0.
 type restart struct {
 	Container string `json:"container"`
 	Restarts  int    `json:"restarts"`
 	OOMKilled bool   `json:"oom_killed"`
+	Created   bool   `json:"created,omitempty"`
 }
 
 // standOutcome is what a run read of the stand in Prometheus.
@@ -68,7 +69,11 @@ type standOutcome struct {
 	Goroutines          []processGoroutines `json:"goroutines"`
 	Restarts            []restart           `json:"restarts"`
 	InvariantViolations float64             `json:"ledger_invariant_violations"`
-	DeadLetters         float64             `json:"dlq_messages"`
+	// ReconcileAgeWorstS is how old the last full check of the ledger got
+	// during the run, nil when Prometheus has none: invariants of 0 from a
+	// check that does not run prove nothing.
+	ReconcileAgeWorstS *float64 `json:"reconcile_age_worst_s"`
+	DeadLetters        float64  `json:"dlq_messages"`
 }
 
 // readStand reads the stand's containers, processes and money over w.
@@ -91,13 +96,34 @@ func readStand(ctx context.Context, p prometheus, w window) (standOutcome, error
 		return o, err
 	}
 	o.InvariantViolations = highest(invariants)
-	run := int(math.Ceil(w.loadEnd.Sub(w.runStart).Seconds()))
-	letters, err := p.query(ctx, fmt.Sprintf(`sum(increase(dlq_messages_total{namespace="%s"}[%ds]))`, appNamespace, run), w.loadEnd)
+	ages, err := p.queryRange(ctx, `time() - max(ledger_reconcile_last_success_timestamp_seconds{namespace="`+appNamespace+`"})`,
+		w.runStart, w.loadEnd, w.loadStart)
 	if err != nil {
 		return o, err
 	}
-	o.DeadLetters = math.Round(highest(letters))
-	return o, nil
+	if len(ages) > 0 && len(ages[0].points) > 0 {
+		worst := highest(ages)
+		o.ReconcileAgeWorstS = &worst
+	}
+	o.DeadLetters, err = readDeadLetters(ctx, p, w)
+	return o, err
+}
+
+// readDeadLetters counts the messages sent to a dead-letter topic during the
+// run: the sum of the counters at its end less that at its start. The
+// series of a consumer is born at 1 with its first message, and a rate of
+// it, as increase(), sees nothing until a second.
+func readDeadLetters(ctx context.Context, p prometheus, w window) (float64, error) {
+	const query = `sum(dlq_messages_total{namespace="` + appNamespace + `"}) or vector(0)`
+	before, err := p.query(ctx, query, w.runStart)
+	if err != nil {
+		return 0, err
+	}
+	after, err := p.query(ctx, query, w.loadEnd)
+	if err != nil {
+		return 0, err
+	}
+	return max(0, highest(after)-highest(before)), nil
 }
 
 func readMemory(ctx context.Context, p prometheus, w window) ([]containerMemory, error) {
@@ -211,6 +237,15 @@ func readRestarts(ctx context.Context, p prometheus, w window) ([]restart, error
 		if n := int(s.points[len(s.points)-1].Value - s.points[0].Value); n > 0 {
 			name := containerName(s.labels)
 			restarts = append(restarts, restart{Container: name, Restarts: n, OOMKilled: oom[name]})
+		}
+	}
+	created, err := p.query(ctx, `max by (namespace, pod) (kube_pod_created{`+judgedPods+`})`, w.loadEnd)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range created {
+		if c.points[0].Value >= float64(w.runStart.Unix()) {
+			restarts = append(restarts, restart{Container: c.labels["namespace"] + "/" + c.labels["pod"], Restarts: 1, Created: true})
 		}
 	}
 	slices.SortFunc(restarts, func(a, b restart) int { return strings.Compare(a.Container, b.Container) })

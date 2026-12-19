@@ -73,8 +73,9 @@ type Profile struct {
 // and each step of limit and scale, where they find the limit instead of
 // failing the run.
 type Budgets struct {
-	// Restarts and OOMKills count the containers of the stand that restarted,
-	// and that the kernel killed for memory, during the run.
+	// Restarts counts the containers of the stand that restarted during the
+	// run and the pods made anew in it, an evicted one among them; OOMKills
+	// those the kernel killed for memory.
 	Restarts *float64 `json:"restarts,omitempty"`
 	OOMKills *float64 `json:"oom_kills,omitempty"`
 	// Alerts counts the alerts with a severity that reached Alertmanager.
@@ -93,20 +94,26 @@ type Budgets struct {
 	// set may reach.
 	WorkingSetShare *float64 `json:"working_set_share,omitempty"`
 
-	// BetP99Ms is the 99th percentile of the time of POST /bets through
-	// web-proxy; BetErrors the bets that may fail; RateShare the share of
-	// the target rate the bets must reach at least.
-	BetP99Ms  *float64 `json:"bet_p99_ms,omitempty"`
-	BetErrors *float64 `json:"bet_errors,omitempty"`
-	RateShare *float64 `json:"rate_share,omitempty"`
+	// BetP99Ms is the 99th percentile of the time of an accepted POST /bets
+	// through web-proxy; BetErrors the bets that may fail; RateShare the
+	// share of the target rate the bets must reach at least; RefusedShare
+	// the share of the bets that may be refused for a market closed since
+	// the catalog was read.
+	BetP99Ms     *float64 `json:"bet_p99_ms,omitempty"`
+	BetErrors    *float64 `json:"bet_errors,omitempty"`
+	RateShare    *float64 `json:"rate_share,omitempty"`
+	RefusedShare *float64 `json:"refused_share,omitempty"`
 
-	// The money: the highest ledger_invariant_violations of the run, the
-	// operations whose entries do not sum to zero, the bets k6 saw accepted
-	// that the database does not have, and the messages sent to a
-	// dead-letter topic.
+	// The money: the highest ledger_invariant_violations of the run, and
+	// how old the last check behind it may get, ReconcileAgeWorstS; the
+	// operations whose entries do not sum to zero; the bets k6 saw accepted
+	// that the database does not have; the bets of the run without exactly
+	// one hold; and the messages sent to a dead-letter topic.
 	LedgerInvariantViolations *float64 `json:"ledger_invariant_violations,omitempty"`
+	ReconcileAgeWorstS        *float64 `json:"reconcile_age_worst_s,omitempty"`
 	UnbalancedOperations      *float64 `json:"unbalanced_operations,omitempty"`
 	BetsLost                  *float64 `json:"bets_lost,omitempty"`
+	BetsNotHeldOnce           *float64 `json:"bets_not_held_once,omitempty"`
 	DeadLetters               *float64 `json:"dlq_messages,omitempty"`
 
 	// DiskGrowthGiB is how much the disk of the Docker VM may fill during
@@ -115,16 +122,18 @@ type Budgets struct {
 }
 
 // moneyBudgets are those every profile sets: no run may lose money or a bet.
-var moneyBudgets = []string{"ledger_invariant_violations", "unbalanced_operations", "bets_lost", "dlq_messages"}
+var moneyBudgets = []string{
+	"ledger_invariant_violations", "reconcile_age_worst_s", "unbalanced_operations", "bets_lost", "bets_not_held_once", "dlq_messages",
+}
 
 // requiredBudgets are the budgets each profile must set.
 var requiredBudgets = map[string][]string{
 	profileSteady: append([]string{
 		"restarts", "oom_kills", "alerts", "memory_slope_mib_per_min", "stack_memory_slope_mib_per_min",
-		"goroutines_slope_per_min", "working_set_share", "bet_p99_ms", "bet_errors", "rate_share", "disk_growth_gib",
+		"goroutines_slope_per_min", "working_set_share", "bet_p99_ms", "bet_errors", "rate_share", "refused_share", "disk_growth_gib",
 	}, moneyBudgets...),
-	profileLimit:    append([]string{"restarts", "oom_kills", "bet_p99_ms", "bet_errors", "rate_share"}, moneyBudgets...),
-	profileScale:    append([]string{"restarts", "oom_kills", "bet_p99_ms", "bet_errors", "rate_share"}, moneyBudgets...),
+	profileLimit:    append([]string{"restarts", "oom_kills", "bet_p99_ms", "bet_errors", "rate_share", "refused_share"}, moneyBudgets...),
+	profileScale:    append([]string{"restarts", "oom_kills", "bet_p99_ms", "bet_errors", "rate_share", "refused_share"}, moneyBudgets...),
 	profileScenario: moneyBudgets,
 }
 
@@ -196,8 +205,8 @@ func (p Profile) validateRate() []error {
 // validateLoad checks the players, the VUs and the pages beside the bets.
 func (p Profile) validateLoad() []error {
 	var problems []error
-	if p.Players <= 0 || p.MaxVUs <= 0 {
-		problems = append(problems, errors.New("players and max_vus must be positive"))
+	if p.Players <= 0 || p.MaxVUs < p.Players {
+		problems = append(problems, errors.New("players must be positive, and max_vus as many at least: a VU plays one player"))
 	} else if top := p.topRate(); top > p.Players*perPlayerRate {
 		need := (top + perPlayerRate - 1) / perPlayerRate
 		problems = append(problems, fmt.Errorf("%d bets a second need %d players at least: BFF lets a player place 20 a second", top, need))
@@ -281,9 +290,12 @@ func (b Budgets) byName() map[string]*float64 {
 		"bet_p99_ms":                     b.BetP99Ms,
 		"bet_errors":                     b.BetErrors,
 		"rate_share":                     b.RateShare,
+		"refused_share":                  b.RefusedShare,
 		"ledger_invariant_violations":    b.LedgerInvariantViolations,
+		"reconcile_age_worst_s":          b.ReconcileAgeWorstS,
 		"unbalanced_operations":          b.UnbalancedOperations,
 		"bets_lost":                      b.BetsLost,
+		"bets_not_held_once":             b.BetsNotHeldOnce,
 		"dlq_messages":                   b.DeadLetters,
 		"disk_growth_gib":                b.DiskGrowthGiB,
 	}

@@ -13,16 +13,31 @@ func durationOf(d time.Duration) profile.Duration {
 	return profile.Duration(d)
 }
 
+// A step's mean takes the samples whose window lies inside it: not the
+// warm-up, not the first window of the step, which holds the step before,
+// and not what is past the last step.
 func TestStepMeans(t *testing.T) {
 	s := series{points: []measure.Point{
 		{At: -5 * time.Second, Value: 100},
-		{At: 0, Value: 1}, {At: 30 * time.Second, Value: 3},
-		{At: 60 * time.Second, Value: 10},
+		{At: 0, Value: 50}, {At: 30 * time.Second, Value: 1}, {At: 45 * time.Second, Value: 3},
+		{At: 60 * time.Second, Value: 70}, {At: 90 * time.Second, Value: 10},
 		{At: 3 * time.Minute, Value: 100},
 	}}
-	got := stepMeans(s, 3, time.Minute)
+	got := stepMeans(s, 3, time.Minute, 30*time.Second)
 	if got[0] == nil || *got[0] != 2 || got[1] == nil || *got[1] != 10 || got[2] != nil {
-		t.Errorf("stepMeans = %v, want 2, 10 and none: the warm-up and what is past the last step are out", got)
+		t.Errorf("stepMeans = %v, want 2, 10 and none", got)
+	}
+}
+
+func TestSignalWindow(t *testing.T) {
+	for _, tt := range []struct{ step, want time.Duration }{
+		{step: time.Minute, want: 30 * time.Second},
+		{step: 30 * time.Second, want: 15 * time.Second},
+		{step: 15 * time.Second, want: 10 * time.Second},
+	} {
+		if got := signalWindow(tt.step); got != tt.want {
+			t.Errorf("signalWindow(%s) = %s, want %s", tt.step, got, tt.want)
+		}
 	}
 }
 

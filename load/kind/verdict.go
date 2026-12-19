@@ -42,7 +42,7 @@ var atLeast = map[string]bool{"rate_share": true}
 
 // stepBudgets judge each step of limit and scale, where breaking them finds
 // the limit: they do not fail the run.
-var stepBudgets = []string{"bet_p99_ms", "bet_errors", "rate_share"}
+var stepBudgets = []string{"bet_p99_ms", "bet_errors", "rate_share", "refused_share"}
 
 // judge compares what the run measured with every budget set, but those
 // skipped, and returns the breaches in the order of their names.
@@ -72,6 +72,7 @@ func outcomeOf(stand standOutcome, steps []step, alerts []firedAlert, money mone
 		"dlq_messages":                {Value: stand.DeadLetters},
 		"unbalanced_operations":       {Value: float64(money.UnbalancedOperations)},
 		"bets_lost":                   {Value: float64(money.BetsLost)},
+		"bets_not_held_once":          {Value: float64(money.BetsNotHeldOnce)},
 		"disk_growth_gib":             {Value: diskGrowthGiB},
 	}
 	fired := measured{Value: float64(len(alerts))}
@@ -79,6 +80,9 @@ func outcomeOf(stand standOutcome, steps []step, alerts []firedAlert, money mone
 		fired.Where = alerts[0].Name
 	}
 	outcome["alerts"] = fired
+	if age := stand.ReconcileAgeWorstS; age != nil {
+		outcome["reconcile_age_worst_s"] = measured{Value: *age}
+	}
 
 	var restarts, killed measured
 	for _, r := range stand.Restarts {
@@ -91,22 +95,7 @@ func outcomeOf(stand standOutcome, steps []step, alerts []firedAlert, money mone
 	}
 	outcome["restarts"], outcome["oom_kills"] = restarts, killed
 
-	app, stack, share := measured{}, measured{}, measured{}
-	for _, c := range stand.Memory {
-		where := c.Namespace + "/" + c.Pod + "/" + c.Container
-		worst := &stack
-		if c.Namespace == appNamespace {
-			worst = &app
-		}
-		if c.SlopeMiBPerMin > worst.Value || worst.Where == "" {
-			*worst = measured{Value: c.SlopeMiBPerMin, Where: where}
-		}
-		if c.LimitMiB > 0 && c.PeakMiB/c.LimitMiB > share.Value {
-			share = measured{Value: c.PeakMiB / c.LimitMiB, Where: where}
-		}
-	}
-	outcome["memory_slope_mib_per_min"], outcome["stack_memory_slope_mib_per_min"] = app, stack
-	outcome["working_set_share"] = share
+	outcome["memory_slope_mib_per_min"], outcome["stack_memory_slope_mib_per_min"], outcome["working_set_share"] = worstMemory(stand.Memory)
 
 	if len(stand.Goroutines) > 0 {
 		goroutines := measured{Value: stand.Goroutines[0].SlopePerMin, Where: stand.Goroutines[0].Pod}
@@ -123,6 +112,27 @@ func outcomeOf(stand standOutcome, steps []step, alerts []firedAlert, money mone
 		outcome["bet_p99_ms"] = measured{Value: steps[0].P99Ms}
 		outcome["bet_errors"] = measured{Value: steps[0].Errors}
 		outcome["rate_share"] = measured{Value: steps[0].RateShare}
+		outcome["refused_share"] = measured{Value: steps[0].refusedShare()}
 	}
 	return outcome
+}
+
+// worstMemory is the steepest slope of the memory of a container of
+// Pocketbook and of one of the stack, and the highest share of its limit a
+// container's working set reached.
+func worstMemory(memory []containerMemory) (app, stack, share measured) {
+	for _, c := range memory {
+		where := c.Namespace + "/" + c.Pod + "/" + c.Container
+		worst := &stack
+		if c.Namespace == appNamespace {
+			worst = &app
+		}
+		if c.SlopeMiBPerMin > worst.Value || worst.Where == "" {
+			*worst = measured{Value: c.SlopeMiBPerMin, Where: where}
+		}
+		if c.LimitMiB > 0 && c.PeakMiB/c.LimitMiB > share.Value {
+			share = measured{Value: c.PeakMiB / c.LimitMiB, Where: where}
+		}
+	}
+	return app, stack, share
 }

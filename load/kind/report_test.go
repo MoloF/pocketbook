@@ -11,12 +11,16 @@ import (
 func limitReport() report {
 	p := Profile{Name: profileLimit, StartRate: 100, RateStep: 100, MaxRate: 300, StepDuration: durationOf(time.Minute), Players: 30, MaxVUs: 60}
 	steps := []step{
-		{Rate: 100, Sent: 6000, Accepted: 6000, P99Ms: 40, RateShare: 1, Held: true, Signals: map[string]float64{
+		{Rate: 100, Sent: 6000, Accepted: 5990, Refused: 10, P99Ms: 40, RateShare: 1, Held: true, Signals: map[string]float64{
 			"cpu_cores pocketbook/wallet": 0.4, "cpu_throttled_share pocketbook/wallet": 0.05, "bets_accepted_per_s": 100,
+			"wallet_bets_per_s wallet-1": 60, "wallet_bets_per_s wallet-2": 40, "pgbouncer_wait_s_per_s wallet": 0.2, "wal_mib_per_s": 1.5,
 		}},
-		{Rate: 200, Sent: 12000, Accepted: 11990, Errors: 0, P99Ms: 260, RateShare: 1, Broken: "p99 260 ms, at most 200", Signals: map[string]float64{
-			"cpu_cores pocketbook/wallet": 1, "cpu_throttled_share pocketbook/wallet": 0.6, "bets_accepted_per_s": 199,
-		}},
+		{
+			Rate: 200, Sent: 12000, Accepted: 11980, Errors: 20, Failures: map[string]float64{"status_5xx": 5, "LINE_STALE": 15},
+			P99Ms: 260, RateShare: 1, Broken: "20 bets failed, at most 0", Signals: map[string]float64{
+				"cpu_cores pocketbook/wallet": 1, "cpu_throttled_share pocketbook/wallet": 0.6, "bets_accepted_per_s": 199,
+			},
+		},
 		{Rate: 300},
 	}
 	return report{
@@ -44,10 +48,11 @@ func TestReport_markdown(t *testing.T) {
 		"# Load of the kind stand: limit, failed",
 		"from 100 to 300 a second by 100, 1m0s a step",
 		"**Limit: 100 bets a second**; 200 broke it: p99 260 ms, at most 200",
-		"| 100 | 6000 | 1 | 6000 | 0 | 0 | 0 | 0 | 40 | 0 | yes |",
-		"| 200 | 12000 | 1 | 11990 | 0 | 0 | 0 | 0 | 260 | 0 | no: p99 260 ms, at most 200 |",
-		"| 300 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | not reached |",
-		"| 200 | 199 | 0 | pocketbook/wallet 1 | pocketbook/wallet 0.6 |",
+		"| 100 | 6000 | 1 | 5990 | 10 | 0 | - | 0 | 0 | 40 | 0 | yes |",
+		"| 200 | 12000 | 1 | 11980 | 0 | 20 | LINE_STALE 15, status_5xx 5 | 0 | 0 | 260 | 0 | no: 20 bets failed, at most 0 |",
+		"| 300 | 0 | 0 | 0 | 0 | 0 | - | 0 | 0 | 0 | 0 | not reached |",
+		"| 100 | 100 | wallet-1 60, wallet-2 40 | - | 0 | pocketbook/wallet 0.4 | - | - | wallet 0.2 | 0 | 0 | 0 | 1.5 | 0 |",
+		"| 200 | 199 | - | - | 0 | pocketbook/wallet 1 | pocketbook/wallet 0.6 |",
 		"| pocketbook/wallet-1/wallet | 150 | 320 | 0.469 | 0.2 |",
 		"| wallet-1 | 60 | 61 | 0.1 |",
 		"data/redis-1/redis restarted 1 times, killed for memory",

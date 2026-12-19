@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -9,7 +10,8 @@ import (
 
 // standSignal is a number of the stand the report follows step by step, where
 // a bottleneck shows: a query whose series are each averaged over a step.
-// by names the labels a series is told apart by, none for one series.
+// $w in the query is the window of a rate; by names the labels a series is
+// told apart by, none for one series.
 type standSignal struct {
 	name  string
 	query string
@@ -17,35 +19,58 @@ type standSignal struct {
 }
 
 // signals are what the report shows of each step: what the stand answered
-// on its side, where the CPU went and where it was throttled, the pools,
-// the outbox, the consumers, PostgreSQL and the rate of the feed.
+// on its side, and each replica of wallet-service apart, where the CPU went
+// and where it was throttled, the pools, the outbox, the consumers,
+// PostgreSQL and its WAL, and the rate of the feed. PgBouncer's waits come
+// from its console (pgbouncerWatch).
 var signals = []standSignal{
-	{name: "bets_accepted_per_s", query: `sum(rate(bets_total{namespace="pocketbook", result="accepted"}[30s]))`},
+	{name: "bets_accepted_per_s", query: `sum(rate(bets_total{namespace="pocketbook", result="accepted"}[$w]))`},
+	{
+		name:  "wallet_bets_per_s",
+		query: `sum by (pod) (rate(bets_total{namespace="pocketbook", result="accepted"}[$w]))`,
+		by:    []string{"pod"},
+	},
+	{
+		name:  "wallet_cpu_cores",
+		query: `sum by (pod) (rate(container_cpu_usage_seconds_total{namespace="pocketbook", container="wallet"}[$w]))`,
+		by:    []string{"pod"},
+	},
 	{
 		name: "bff_bet_p99_ms",
 		query: `1000 * histogram_quantile(0.99, sum by (le) ` +
-			`(rate(http_request_duration_seconds_bucket{namespace="pocketbook", route="POST /bets"}[30s])))`,
+			`(rate(http_request_duration_seconds_bucket{namespace="pocketbook", route="POST /bets"}[$w])))`,
 	},
 	{
 		name:  "cpu_cores",
-		query: `sum by (namespace, container) (rate(container_cpu_usage_seconds_total{` + judged + `}[30s]))`,
+		query: `sum by (namespace, container) (rate(container_cpu_usage_seconds_total{` + judged + `}[$w]))`,
 		by:    []string{"namespace", "container"},
 	},
 	{
 		name: "cpu_throttled_share",
-		query: `sum by (namespace, container) (rate(container_cpu_cfs_throttled_periods_total{` + judged + `}[30s]))` +
-			` / sum by (namespace, container) (rate(container_cpu_cfs_periods_total{` + judged + `}[30s]))`,
+		query: `sum by (namespace, container) (rate(container_cpu_cfs_throttled_periods_total{` + judged + `}[$w]))` +
+			` / sum by (namespace, container) (rate(container_cpu_cfs_periods_total{` + judged + `}[$w]))`,
 		by: []string{"namespace", "container"},
 	},
 	{
 		name:  "pool_wait_s_per_s",
-		query: `sum by (container, pool) (rate(db_pool_acquire_wait_seconds_total{namespace="pocketbook"}[30s]))`,
+		query: `sum by (container, pool) (rate(db_pool_acquire_wait_seconds_total{namespace="pocketbook"}[$w]))`,
 		by:    []string{"container", "pool"},
 	},
 	{name: "outbox_age_s", query: `max(outbox_oldest_age_seconds{namespace="pocketbook"})`},
 	{name: "consumer_lag", query: `max(kafka_consumer_lag{namespace="pocketbook"})`},
-	{name: "postgres_commits_per_s", query: `sum(rate(cnpg_pg_stat_database_xact_commit{namespace="data"}[30s]))`},
-	{name: "feed_odds_per_s", query: `sum(rate(feed_published_total{namespace="pocketbook", topic="feed.odds"}[30s]))`},
+	{name: "postgres_commits_per_s", query: `sum(rate(cnpg_pg_stat_database_xact_commit{namespace="data"}[$w]))`},
+	// CloudNativePG names the total of WAL written a gauge; it only grows.
+	{name: "wal_mib_per_s", query: `sum(rate(cnpg_collector_wal_bytes{namespace="data"}[$w])) / 1048576`},
+	{name: "feed_odds_per_s", query: `sum(rate(feed_published_total{namespace="pocketbook", topic="feed.odds"}[$w]))`},
+}
+
+// signalWindow is the window of the rates of a run whose steps last d:
+// 30 s, or half a step when that is shorter, but two scrapes at least. A
+// step's mean takes only the samples whose window lies wholly inside it,
+// so no part of it is the step before.
+func signalWindow(d time.Duration) time.Duration {
+	window := min(30*time.Second, d/2).Truncate(scrapeStep)
+	return max(window, 2*scrapeStep)
 }
 
 // stepSignals reads every signal over the load and averages it over each
@@ -56,14 +81,16 @@ func stepSignals(ctx context.Context, p prometheus, w window, steps int, d time.
 	for i := range values {
 		values[i] = map[string]float64{}
 	}
+	window := signalWindow(d)
 	for _, s := range signals {
-		found, err := p.queryRange(ctx, s.query, w.loadStart, w.loadEnd, w.loadStart)
+		query := strings.ReplaceAll(s.query, "$w", fmt.Sprintf("%ds", int(window.Seconds())))
+		found, err := p.queryRange(ctx, query, w.loadStart, w.loadEnd, w.loadStart)
 		if err != nil {
 			return nil, err
 		}
 		for _, series := range found {
 			name := signalName(s, series.labels)
-			for i, mean := range stepMeans(series, steps, d) {
+			for i, mean := range stepMeans(series, steps, d, window) {
 				if mean != nil {
 					values[i][name] = *mean
 				}
@@ -86,13 +113,13 @@ func signalName(s standSignal, labels map[string]string) string {
 	return s.name + " " + strings.Join(parts, "/")
 }
 
-// stepMeans averages the samples of each step; a step without a sample has
-// none.
-func stepMeans(s series, steps int, d time.Duration) []*float64 {
+// stepMeans averages the samples of each step taken a window or more after
+// its start; a step without such a sample has none.
+func stepMeans(s series, steps int, d, window time.Duration) []*float64 {
 	sums, counts := make([]float64, steps), make([]int, steps)
 	for _, p := range s.points {
 		i := int(p.At / d)
-		if p.At < 0 || i >= steps {
+		if p.At < 0 || i >= steps || p.At-time.Duration(i)*d < window {
 			continue
 		}
 		sums[i] += p.Value

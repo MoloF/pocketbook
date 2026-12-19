@@ -23,10 +23,15 @@ func newCluster(name, namespace string) cluster {
 	return cluster{node: name + "-control-plane", namespace: namespace}
 }
 
-// kubectl runs kubectl with the arguments and stdin, and returns what it
-// printed.
+// kubectl runs kubectl in the namespace of the stand's processes with the
+// arguments and stdin, and returns what it printed.
 func (c cluster) kubectl(ctx context.Context, stdin []byte, args ...string) (string, error) {
-	command := append([]string{"exec", "--interactive", c.node, "kubectl", "--kubeconfig=/etc/kubernetes/admin.conf", "--namespace", c.namespace}, args...)
+	return c.kubectlIn(ctx, c.namespace, stdin, args...)
+}
+
+// kubectlIn runs kubectl in the namespace.
+func (c cluster) kubectlIn(ctx context.Context, namespace string, stdin []byte, args ...string) (string, error) {
+	command := append([]string{"exec", "--interactive", c.node, "kubectl", "--kubeconfig=/etc/kubernetes/admin.conf", "--namespace", namespace}, args...)
 	cmd := exec.CommandContext(ctx, "docker", command...)
 	cmd.Stdin = bytes.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
@@ -50,9 +55,9 @@ func (c cluster) ready(ctx context.Context) error {
 	return nil
 }
 
-// jobStatus waits for the Job to end, until its deadline and a minute
-// more, and tells whether it succeeded: k6 fails it when a threshold that
-// ends the run broke.
+// waitJob waits for the Job to end, until its deadline and a minute more,
+// and tells whether it succeeded: k6 fails it when a threshold that ends
+// the run broke.
 func (c cluster) waitJob(ctx context.Context, name string, deadline time.Duration) (succeeded bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, deadline+time.Minute)
 	defer cancel()
@@ -123,6 +128,11 @@ func diskUsedGiB(ctx context.Context, image string) (float64, error) {
 // replicas of wallet-service and the image tag the stand runs, then waits
 // for the rollout. The variables of the layer come from the environment
 // make kind-load exports, as for infra-up.
+//
+// BFF is restarted then: it resolves the replicas of wallet-service when it
+// connects, and a replica added while every connection holds would take no
+// call. web-proxy after it: the connections it keeps to the BFF that is
+// gone lead nowhere, and a request sent on one waits a minute for nothing.
 func applyWalletReplicas(ctx context.Context, c cluster, terraform, layer string, replicas int) error {
 	image, err := c.walletImage(ctx)
 	if err != nil {
@@ -135,9 +145,23 @@ func applyWalletReplicas(ctx context.Context, c cluster, terraform, layer string
 	cmd := exec.CommandContext(ctx, terraform, "-chdir="+layer, "apply", "-input=false", "-auto-approve", "-var", "wallet_replicas="+strconv.Itoa(replicas))
 	cmd.Env = append(os.Environ(), "TF_VAR_image_tag="+tag)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	// An interrupt lets Terraform finish what it applies and write its
+	// state; killed, it would leave the state locked and half written.
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = 5 * time.Minute
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("apply %s with %d replicas of wallet-service: %w", layer, replicas, err)
 	}
-	_, err = c.kubectl(ctx, nil, "rollout", "status", "deployment/wallet", "--timeout=10m")
-	return err
+	for _, steps := range [][]string{
+		{"rollout", "status", "deployment/wallet", "--timeout=10m"},
+		{"rollout", "restart", "deployment/bff"},
+		{"rollout", "status", "deployment/bff", "--timeout=10m"},
+		{"rollout", "restart", "deployment/web-proxy"},
+		{"rollout", "status", "deployment/web-proxy", "--timeout=10m"},
+	} {
+		if _, err := c.kubectl(ctx, nil, steps...); err != nil {
+			return err
+		}
+	}
+	return nil
 }

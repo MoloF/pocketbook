@@ -1,10 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -165,17 +168,21 @@ func runSection(b *strings.Builder, run runResult, titled bool) {
 	bottleneckTable(b, run.Steps)
 	memoryTable(b, run.Stand.Memory)
 	goroutinesTable(b, run.Stand.Goroutines)
-	fmt.Fprintf(b, "\n### Money\n\n- Bets accepted in the database: %d; lost: %d\n- Operations of the ledger that do not sum to zero: %d\n",
-		run.Money.BetsInDatabase, run.Money.BetsLost, run.Money.UnbalancedOperations)
-	fmt.Fprintf(b, "- Highest ledger_invariant_violations: %s; messages to a dead-letter topic: %s\n",
-		measure.Format(run.Stand.InvariantViolations), measure.Format(run.Stand.DeadLetters))
+	moneySection(b, run)
 	fmt.Fprintf(b, "- Disk of the Docker VM filled by %s GiB\n", measure.Format(run.DiskGrowthGiB))
 	b.WriteString("\n### Restarts and alerts\n\n")
 	if len(run.Stand.Restarts) == 0 && len(run.Alerts) == 0 {
 		b.WriteString("No container restarted, no alert fired.\n")
 	}
 	for _, r := range run.Stand.Restarts {
-		fmt.Fprintf(b, "- %s restarted %d times%s\n", r.Container, r.Restarts, map[bool]string{true: ", killed for memory", false: ""}[r.OOMKilled])
+		switch {
+		case r.Created:
+			fmt.Fprintf(b, "- %s was made anew during the run\n", r.Container)
+		case r.OOMKilled:
+			fmt.Fprintf(b, "- %s restarted %d times, killed for memory\n", r.Container, r.Restarts)
+		default:
+			fmt.Fprintf(b, "- %s restarted %d times\n", r.Container, r.Restarts)
+		}
 	}
 	for _, a := range run.Alerts {
 		fmt.Fprintf(b, "- Alert %s (%s) from %s: %s\n", a.Name, a.Severity, a.StartsAt.Format(time.RFC3339), a.Labels)
@@ -189,9 +196,27 @@ func runSection(b *strings.Builder, run runResult, titled bool) {
 	}
 }
 
+// moneySection is the money of the run: the bets in the database against
+// those k6 saw, their holds, the operations, the invariants and how fresh
+// their check was, and the dead letters.
+func moneySection(b *strings.Builder, run runResult) {
+	m := run.Money
+	fmt.Fprintf(b, "\n### Money\n\n- Bets of the run in the database: %d, of them %d whose request failed; lost: %d; beyond those k6 saw: %d\n",
+		m.BetsInDatabase, m.PlacedUnanswered, m.BetsLost, m.BetsUnexpected)
+	fmt.Fprintf(b, "- Bets without exactly one hold: %d; operations of the ledger that do not sum to zero: %d\n", m.BetsNotHeldOnce, m.UnbalancedOperations)
+	age := "never"
+	if a := run.Stand.ReconcileAgeWorstS; a != nil {
+		age = measure.Format(*a) + " s"
+	}
+	fmt.Fprintf(b, "- Highest ledger_invariant_violations: %s, the oldest check behind it %s; messages to a dead-letter topic: %s\n",
+		measure.Format(run.Stand.InvariantViolations), age, measure.Format(run.Stand.DeadLetters))
+}
+
 func stepsTable(b *strings.Builder, steps []step) {
-	b.WriteString("\n### Steps\n\n| Rate | Sent | Share | Accepted | Refused | Failed | p50, ms | p95, ms | p99, ms | Max, ms | Held |\n")
-	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("\n### Steps\n\nThe time is of the accepted bets. A bet refused for a market closed since the catalog was read is refused; " +
+		"any other refusal, status or a missing answer is a failure.\n\n")
+	b.WriteString("| Rate | Sent | Share | Accepted | Refused | Failed | Failed by answer | p50, ms | p95, ms | p99, ms | Max, ms | Held |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, s := range steps {
 		held := "not reached"
 		switch {
@@ -200,29 +225,53 @@ func stepsTable(b *strings.Builder, steps []step) {
 		case s.Broken != "":
 			held = "no: " + s.Broken
 		}
-		fmt.Fprintf(b, "| %d | %.0f | %s | %.0f | %.0f | %.0f | %s | %s | %s | %s | %s |\n", s.Rate, s.Sent, measure.Format(s.RateShare),
-			s.Accepted, s.Refused, s.Errors, measure.Format(s.P50Ms), measure.Format(s.P95Ms), measure.Format(s.P99Ms), measure.Format(s.MaxMs), held)
+		fmt.Fprintf(b, "| %d | %.0f | %s | %.0f | %.0f | %.0f | %s | %s | %s | %s | %s | %s |\n", s.Rate, s.Sent, measure.Format(s.RateShare),
+			s.Accepted, s.Refused, s.Errors, byAnswer(s.Failures),
+			measure.Format(s.P50Ms), measure.Format(s.P95Ms), measure.Format(s.P99Ms), measure.Format(s.MaxMs), held)
 	}
 }
 
+// byAnswer lists the failures by answer, the most first.
+func byAnswer(failures map[string]float64) string {
+	answers := slices.Collect(maps.Keys(failures))
+	slices.SortFunc(answers, func(a, b string) int {
+		if c := cmp.Compare(failures[b], failures[a]); c != 0 {
+			return c
+		}
+		return strings.Compare(a, b)
+	})
+	parts := make([]string, len(answers))
+	for i, answer := range answers {
+		parts[i] = fmt.Sprintf("%s %.0f", answer, failures[answer])
+	}
+	if len(parts) == 0 {
+		return "-"
+	}
+	return strings.Join(parts, ", ")
+}
+
 // bottleneckTable shows, step by step, where the stand spent its time:
-// the bets it accepted and their time in BFF, the three busiest
-// containers, the throttled ones, the waits of the pools, the outbox, the
-// consumers, PostgreSQL and the feed.
+// the bets it accepted, each replica of wallet-service's share and CPU,
+// their time in BFF, the three busiest containers, the throttled ones, the
+// waits of the pools and of PgBouncer, the outbox, the consumers,
+// PostgreSQL with its WAL, and the feed.
 func bottleneckTable(b *strings.Builder, steps []step) {
-	b.WriteString("\n### The stand by step\n\n")
-	b.WriteString("| Rate | Accepted/s | BFF p99, ms | Busiest CPU, cores | Throttled share | Pool waits, s/s | Outbox age, s | Lag | Commits/s | Feed/s |\n")
-	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("\n### The stand by step\n\nThe means of each step, without its first window of a rate.\n\n")
+	b.WriteString("| Rate | Accepted/s | Wallet pods, bets/s | Wallet pods, cores | BFF p99, ms | Busiest CPU, cores | Throttled share " +
+		"| Pool waits, s/s | PgBouncer waits, s/s | Outbox age, s | Lag | Commits/s | WAL, MiB/s | Feed/s |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, s := range steps {
 		if !s.ran() {
 			continue
 		}
 		v := s.Signals
-		fmt.Fprintf(b, "| %d | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", s.Rate,
-			measure.Format(v["bets_accepted_per_s"]), measure.Format(v["bff_bet_p99_ms"]),
+		fmt.Fprintf(b, "| %d | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", s.Rate,
+			measure.Format(v["bets_accepted_per_s"]), listed(v, topSignals(v, "wallet_bets_per_s", 4), 0),
+			listed(v, topSignals(v, "wallet_cpu_cores", 4), 0), measure.Format(v["bff_bet_p99_ms"]),
 			listed(v, topSignals(v, "cpu_cores", 3), 0), listed(v, topSignals(v, "cpu_throttled_share", 3), 0.1),
-			listed(v, topSignals(v, "pool_wait_s_per_s", 2), 0.01), measure.Format(v["outbox_age_s"]), measure.Format(v["consumer_lag"]),
-			measure.Format(v["postgres_commits_per_s"]), measure.Format(v["feed_odds_per_s"]))
+			listed(v, topSignals(v, "pool_wait_s_per_s", 2), 0.01), listed(v, topSignals(v, "pgbouncer_wait_s_per_s", 2), 0.01),
+			measure.Format(v["outbox_age_s"]), measure.Format(v["consumer_lag"]),
+			measure.Format(v["postgres_commits_per_s"]), measure.Format(v["wal_mib_per_s"]), measure.Format(v["feed_odds_per_s"]))
 	}
 }
 
@@ -243,7 +292,8 @@ func listed(values map[string]float64, names []string, from float64) string {
 
 func memoryTable(b *strings.Builder, memory []containerMemory) {
 	b.WriteString("\n### Memory\n\nThe working set of each container: its peak over the load, its limit and the Theil-Sen slope " +
-		"of its samples over the last two thirds of the load.\n\n")
+		"of its raw samples over the last two thirds of the load. The reserve of a Go runtime, its free heap and its stacks, " +
+		"is not taken off, as the soak takes it off.\n\n")
 	b.WriteString("| Container | Peak, MiB | Limit, MiB | Share | Slope, MiB/min |\n| --- | --- | --- | --- | --- |\n")
 	for _, c := range memory {
 		share := "-"
