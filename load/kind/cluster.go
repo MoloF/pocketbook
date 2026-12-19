@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -142,14 +143,7 @@ func applyWalletReplicas(ctx context.Context, c cluster, terraform, layer string
 	if !found {
 		return fmt.Errorf("the image of wallet-service %q has no tag", image)
 	}
-	cmd := exec.CommandContext(ctx, terraform, "-chdir="+layer, "apply", "-input=false", "-auto-approve", "-var", "wallet_replicas="+strconv.Itoa(replicas))
-	cmd.Env = append(os.Environ(), "TF_VAR_image_tag="+tag)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	// An interrupt lets Terraform finish what it applies and write its
-	// state; killed, it would leave the state locked and half written.
-	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
-	cmd.WaitDelay = 5 * time.Minute
-	if err := cmd.Run(); err != nil {
+	if err := terraformApply(ctx, terraform, layer, tag, replicas).Run(); err != nil {
 		return fmt.Errorf("apply %s with %d replicas of wallet-service: %w", layer, replicas, err)
 	}
 	for _, steps := range [][]string{
@@ -164,4 +158,25 @@ func applyWalletReplicas(ctx context.Context, c cluster, terraform, layer string
 		}
 	}
 	return nil
+}
+
+// terraformWait is how long Terraform has, once interrupted, to finish what
+// it applies and write its state.
+const terraformWait = 5 * time.Minute
+
+// terraformApply is the command that applies the layer with the replicas of
+// wallet-service and the image tag. When ctx ends it interrupts Terraform
+// once, and kills it only terraformWait later: killed at once, Terraform
+// would leave its state locked and half written. Terraform runs in a
+// process group of its own, so a Ctrl+C at the terminal reaches only this
+// program, which interrupts Terraform itself; reaching both, it would
+// interrupt Terraform twice, and a second interrupt makes it stop at once.
+func terraformApply(ctx context.Context, terraform, layer, tag string, replicas int) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, terraform, "-chdir="+layer, "apply", "-input=false", "-auto-approve", "-var", "wallet_replicas="+strconv.Itoa(replicas))
+	cmd.Env = append(os.Environ(), "TF_VAR_image_tag="+tag)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = terraformWait
+	return cmd
 }
