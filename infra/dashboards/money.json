@@ -1,7 +1,7 @@
 {
   "uid": "pocketbook-money",
   "title": "2. Money",
-  "description": "The ledger of wallet-service: its reconciliation, the holds of the accepted bets and the settlements applied. Entries by kind and the time of a hold have no metric yet.",
+  "description": "The ledger of wallet-service: its reconciliation, its operations by kind, how long a stake stays held and the settlements applied.",
   "tags": [
     "pocketbook"
   ],
@@ -152,7 +152,7 @@
     {
       "id": 4,
       "type": "timeseries",
-      "title": "Holds placed",
+      "title": "Operations of the ledger by kind",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -163,7 +163,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Every accepted bet holds its stake in the same transaction.",
+      "description": "Operations committed: deposits, the holds of the accepted bets, and the releases, losses, wins, resettlements and voids that follow them.",
       "targets": [
         {
           "refId": "A",
@@ -171,13 +171,13 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(bets_total{result=\"accepted\"}[1m]))",
-          "legendFormat": "accepted bets"
+          "expr": "sum by (kind) (rate(ledger_tx_total[1m]))",
+          "legendFormat": "{{kind}}"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "reqps"
+          "unit": "ops"
         },
         "overrides": []
       },
@@ -291,6 +291,68 @@
               "mode": "line"
             }
           }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Time a stake is held",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 24
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "From the acceptance of a bet to the release, loss or win that takes its stake out of the hold: on the stand, the rest of its match.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(wallet_hold_duration_seconds_bucket[5m])))",
+          "legendFormat": "p50"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(wallet_hold_duration_seconds_bucket[5m])))",
+          "legendFormat": "p95"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(wallet_hold_duration_seconds_bucket[5m])))",
+          "legendFormat": "p99"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
         },
         "overrides": []
       },

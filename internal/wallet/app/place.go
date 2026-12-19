@@ -84,6 +84,7 @@ func (w *Wallet) PlaceBet(ctx context.Context, r BetRequest) (*walletv1.PlaceBet
 	var (
 		answer   []byte
 		repeated bool
+		hold     ledger.Operation
 	)
 	err := pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
 		var err error
@@ -91,10 +92,11 @@ func (w *Wallet) PlaceBet(ctx context.Context, r BetRequest) (*walletv1.PlaceBet
 			if err := w.step(ctx, stepKey); err != nil {
 				return nil, err
 			}
-			response, err := w.place(ctx, tx, r)
+			response, held, err := w.place(ctx, tx, r)
 			if err != nil {
 				return nil, err
 			}
+			hold = held
 			return proto.Marshal(response)
 		})
 		if err != nil {
@@ -112,57 +114,59 @@ func (w *Wallet) PlaceBet(ctx context.Context, r BetRequest) (*walletv1.PlaceBet
 	}
 	if !repeated {
 		w.placed.WithLabelValues(resultOf(response)).Inc()
+		w.ledger.committed(hold)
 	}
 	return response, nil
 }
 
 // place makes the bet in tx once its key is in, and returns the answer to
-// store: the bet accepted, or refused by a rule. Each step refuses the bet,
-// fails the transaction, or lets the bet go on.
-func (w *Wallet) place(ctx context.Context, tx pgx.Tx, r BetRequest) (*walletv1.PlaceBetResponse, error) {
+// store: the bet accepted, or refused by a rule, and the hold of an
+// accepted bet. Each step refuses the bet, fails the transaction, or lets
+// the bet go on.
+func (w *Wallet) place(ctx context.Context, tx pgx.Tx, r BetRequest) (*walletv1.PlaceBetResponse, ledger.Operation, error) {
 	// The key of the API is new, and still the key of a bet may be taken.
 	taken, err := store.BetKeyTaken(ctx, tx, r.BrandID, r.PlayerID, r.Key)
 	if err != nil {
-		return nil, fmt.Errorf("look for a bet with the key: %w", err)
+		return nil, ledger.Operation{}, fmt.Errorf("look for a bet with the key: %w", err)
 	}
 	if taken {
-		return nil, errKeyUsedUp
+		return nil, ledger.Operation{}, errKeyUsedUp
 	}
 
 	player, refused, err := w.checkRules(ctx, tx, r)
 	if refused != nil || err != nil {
-		return refused, err
+		return refused, ledger.Operation{}, err
 	}
 	if refused, err := w.lockDay(ctx, tx, r, player); refused != nil || err != nil {
-		return refused, err
+		return refused, ledger.Operation{}, err
 	}
 
 	betID, err := uuid.NewV7()
 	if err != nil {
-		return nil, fmt.Errorf("make the id of the bet: %w", err)
+		return nil, ledger.Operation{}, fmt.Errorf("make the id of the bet: %w", err)
 	}
 	bet := betting.Bet{ID: ids.BetID{UUID: betID}, BrandID: r.BrandID, PlayerID: r.PlayerID, Stake: r.Stake, Selection: r.Selection}
 	hold, refused, err := w.hold(ctx, tx, bet)
 	if refused != nil || err != nil {
-		return refused, err
+		return refused, ledger.Operation{}, err
 	}
 
 	if err := w.addToDay(ctx, tx, player, bet); err != nil {
-		return nil, err
+		return nil, ledger.Operation{}, err
 	}
 	acceptedAt, err := w.insertBet(ctx, tx, r.Key, bet)
 	if err != nil {
-		return nil, err
+		return nil, ledger.Operation{}, err
 	}
 	bet.AcceptedAt = acceptedAt
 	balance, err := w.addEvents(ctx, tx, bet, hold)
 	if err != nil {
-		return nil, err
+		return nil, ledger.Operation{}, err
 	}
 	return &walletv1.PlaceBetResponse{Result: &walletv1.PlaceBetResponse_Accepted{Accepted: &walletv1.PlaceBetAccepted{
 		Bet:     BetProto(bet),
 		Balance: BalanceProto(balance),
-	}}}, nil
+	}}}, hold, nil
 }
 
 // checkRules checks the bet against the brand's currency, the player's

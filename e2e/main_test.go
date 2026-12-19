@@ -244,7 +244,7 @@ func startWallet(ctx context.Context, t *testing.T, provider trace.TracerProvide
 		Currencies: []money.Currency{usd, eur}, StakeMin: stakeMin, StakeMax: stakeMax,
 		Keys: idem.DefaultConfig(), Topics: walletapp.DefaultTopics(),
 	}
-	wallet, err := walletapp.NewWallet(cfg, pool, line)
+	wallet, err := walletapp.NewWallet(cfg, pool, line, walletapp.NewLedgerMetrics())
 	if err != nil {
 		t.Fatal(err)
 	}

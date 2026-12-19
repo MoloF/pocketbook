@@ -29,54 +29,61 @@ import (
 func (w *Wallet) SettleBetManually(
 	ctx context.Context, brandID ids.BrandID, player *ids.PlayerID, betID ids.BetID, outcome betting.Outcome,
 ) (betting.Bet, error) {
-	var bet betting.Bet
+	var (
+		bet betting.Bet
+		op  ledger.Operation
+	)
 	err := pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
 		var err error
-		bet, err = w.settleManually(ctx, tx, brandID, player, betID, outcome)
+		bet, op, err = w.settleManually(ctx, tx, brandID, player, betID, outcome)
 		return err
 	})
-	return bet, err
+	if err != nil {
+		return betting.Bet{}, err
+	}
+	w.ledger.committedFor(bet, op)
+	return bet, nil
 }
 
 func (w *Wallet) settleManually(
 	ctx context.Context, tx pgx.Tx, brandID ids.BrandID, player *ids.PlayerID, betID ids.BetID, outcome betting.Outcome,
-) (betting.Bet, error) {
+) (betting.Bet, ledger.Operation, error) {
 	bet, err := lockBet(ctx, tx, brandID, player, betID)
 	if err != nil {
-		return betting.Bet{}, err
+		return betting.Bet{}, ledger.Operation{}, err
 	}
 	switch {
 	case bet.VoidedAt != nil:
-		return betting.Bet{}, betting.ErrBetVoided
+		return betting.Bet{}, ledger.Operation{}, betting.ErrBetVoided
 	case bet.ManualAt != nil && bet.Outcome == outcome:
-		return bet, nil
+		return bet, ledger.Operation{}, nil
 	case bet.ManualAt != nil:
-		return betting.Bet{}, betting.ErrSettledByHandElse
+		return betting.Bet{}, ledger.Operation{}, betting.ErrSettledByHandElse
 	}
 
 	payout, err := betting.Payout(outcome, bet.Stake.Amount(), bet.Selection.Odds)
 	if err != nil {
-		return betting.Bet{}, fmt.Errorf("the payout of the bet: %w", err)
+		return betting.Bet{}, ledger.Operation{}, fmt.Errorf("the payout of the bet: %w", err)
 	}
 	op, err := ledger.SettleManually(ctx, tx, ledger.ManualParams{
 		BrandID: bet.BrandID, PlayerID: bet.PlayerID,
 		Stake: bet.Stake, Payout: payout, BetID: bet.ID, Settled: bet.SettledAt != nil,
 	})
 	if err != nil {
-		return betting.Bet{}, fmt.Errorf("move the money of the settlement by hand: %w", err)
+		return betting.Bet{}, ledger.Operation{}, fmt.Errorf("move the money of the settlement by hand: %w", err)
 	}
 	settled, err := store.SettleBetManually(ctx, tx, bet.ID, outcome, payout)
 	if err != nil {
-		return betting.Bet{}, fmt.Errorf("set the latch manual_settlement_at: %w", err)
+		return betting.Bet{}, ledger.Operation{}, fmt.Errorf("set the latch manual_settlement_at: %w", err)
 	}
 	bet.SettledAt, bet.ManualAt, bet.Outcome, bet.Payout = settled.SettledAt, settled.ManualAt, outcome, payout
 
 	applied, err := settlementApplied(w.cfg.Topics.Bets, bet, settled.Version, op, true)
 	if err != nil {
-		return betting.Bet{}, err
+		return betting.Bet{}, ledger.Operation{}, err
 	}
 	if err := outbox.Add(ctx, tx, applied); err != nil {
-		return betting.Bet{}, err
+		return betting.Bet{}, ledger.Operation{}, err
 	}
-	return bet, addBalanceChanged(ctx, tx, w.cfg.Topics.Wallet, bet, op, walletv1.BalanceChangeReason_BALANCE_CHANGE_REASON_BET_SETTLED)
+	return bet, op, addBalanceChanged(ctx, tx, w.cfg.Topics.Wallet, bet, op, walletv1.BalanceChangeReason_BALANCE_CHANGE_REASON_BET_SETTLED)
 }
