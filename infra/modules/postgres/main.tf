@@ -8,6 +8,9 @@ locals {
   # with their role in it.
   cluster_name = "postgres"
 
+  # The port of PostgreSQL, on the instance and on the Service.
+  port = 5432
+
   roles = merge(
     { for name, role in var.service_roles : name => { connection_limit = role.connection_limit, in_roles = [] } },
     { (var.stand_account.name) = { connection_limit = var.stand_account.connection_limit, in_roles = ["pg_read_all_data"] } },
@@ -146,8 +149,8 @@ resource "kubernetes_service_v1" "postgres" {
 
     port {
       name        = "postgres"
-      port        = 5432
-      target_port = 5432
+      port        = local.port
+      target_port = local.port
       node_port   = var.node_port
     }
   }

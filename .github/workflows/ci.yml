@@ -719,11 +719,24 @@ jobs:
       - run: make infra-smoke
         timeout-minutes: 10
 
+      # Every pod that is not running and ready, or has restarted, with its
+      # description and the logs of its containers, those of the run before
+      # the last restart too.
       - name: The pods and the events of the stand
         if: failure()
         run: |
-          docker exec pocketbook-control-plane kubectl --kubeconfig=/etc/kubernetes/admin.conf get pods --all-namespaces -o wide || true
-          docker exec pocketbook-control-plane kubectl --kubeconfig=/etc/kubernetes/admin.conf get events --all-namespaces --sort-by=.lastTimestamp | tail -60 || true
+          k="docker exec pocketbook-control-plane kubectl --kubeconfig=/etc/kubernetes/admin.conf"
+          $k get pods --all-namespaces -o wide || true
+          $k get events --all-namespaces --sort-by=.lastTimestamp | tail -60 || true
+          $k get pods --all-namespaces --no-headers |
+            awk '{ split($3, ready, "/") } $4 == "Completed" { next } $4 != "Running" || ready[1] != ready[2] || $5 != "0" { print $1, $2 }' |
+            while read -r namespace pod; do
+              echo "::group::$namespace/$pod"
+              $k describe pod "$pod" -n "$namespace" || true
+              $k logs "$pod" -n "$namespace" --all-containers --previous --tail=200 || true
+              $k logs "$pod" -n "$namespace" --all-containers --tail=200 || true
+              echo "::endgroup::"
+            done
 
       - run: make infra-down
       - run: make infra-down

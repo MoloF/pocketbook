@@ -2,7 +2,8 @@
 # Checks the kind stand that make infra-up has raised, and returns 0 only
 # when every check passes. Each check prints one line; a failed one says
 # what it found, and the command goes on to the next, so one run names
-# every broken thing.
+# every broken thing. An answer that could not be read is a failure, never
+# an empty list of problems.
 #
 # kubectl runs inside the node of kind, as make infra-up asks it whether the
 # node is ready: the machine needs no kubectl of its own. The tools of Kafka
@@ -15,6 +16,7 @@ set -u
 cluster=${1:-pocketbook}
 proxy_port=${2:-8000}
 node="$cluster-control-plane"
+table=infra/stand.yaml
 failed=0
 
 k() { docker exec -i "$node" kubectl --kubeconfig=/etc/kubernetes/admin.conf "$@"; }
@@ -25,31 +27,91 @@ fail() {
 	failed=1
 }
 
-# The namespaces of the stand, and the pods kind runs for itself, which the
-# stand does not configure.
+# The namespaces of the stand, and those of the pods kind runs for itself,
+# which the stand does not configure.
 namespaces="operators data observability pocketbook"
 system="kube-system local-path-storage"
 
+# What a run leaves behind: its probe pods, and the files with the passwords
+# of Kafka in the broker's pod. They go when the run ends, however it ends,
+# and those of a run that was killed go before this one starts: a probe of
+# the same name would answer with its old log.
+broker="kafka-dual-role-0"
+cleanup() {
+	k delete pods --all-namespaces --selector check.pocketbook/probe=true --ignore-not-found --wait=true >/dev/null 2>&1
+	k exec -n data "$broker" -c kafka -- rm -f /tmp/check-stand.properties /tmp/check-wallet.properties >/dev/null 2>&1
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+cleanup
+
 # --- pods --------------------------------------------------------------------
 
-# Every pod that runs is ready and has never restarted; a finished pod, the
-# initdb job of CloudNativePG, is passed by.
-not_ready=$(k get pods -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name} {.status.phase} {.status.containerStatuses[*].ready} {.status.containerStatuses[*].restartCount}{"\n"}{end}' |
-	awk '$2 != "Succeeded" { for (i = 3; i <= NF; i++) if ($i == "false" || ($i ~ /^[0-9]+$/ && $i > 0)) { print $1; break } }')
-if [ -z "$not_ready" ]; then ok "pods ready, no restarts"; else fail "pods ready, no restarts" "$(echo $not_ready)"; fi
+# Every pod runs with all its containers ready, or has finished, as the
+# initdb job of CloudNativePG; none of the stand has restarted. The pods of
+# kind restart on a slow machine, when the scheduler or the controller
+# manager loses its lease, and only their readiness counts.
+name="pods running and ready, none of the stand restarted"
+# A line a pod: its name, its phase, the readiness of each container, a
+# semicolon, the restarts of each.
+pod_line='{.metadata.namespace}/{.metadata.name} {.status.phase} {.status.containerStatuses[*].ready}'
+pod_line="$pod_line ; {.status.containerStatuses[*].restartCount}"
+if pods=$(k get pods --all-namespaces -o jsonpath="{range .items[*]}$pod_line{\"\\n\"}{end}") && [ -n "$pods" ]; then
+	not_ready=$(echo "$pods" | awk -v systems=" $system " '
+		$2 == "Succeeded" { next }
+		{
+			split($1, at, "/")
+			own = index(systems, " " at[1] " ") == 0
+			bad = $2 != "Running"
+			containers = 0
+			counts = 0
+			for (i = 3; i <= NF; i++) {
+				if ($i == ";") { counts = 1; continue }
+				if (!counts) { containers++; if ($i != "true") bad = 1 }
+				else if (own && $i != "0") bad = 1
+			}
+			if (bad || containers == 0) print $1
+		}')
+	if [ -z "$not_ready" ]; then ok "$name"; else fail "$name" "$(echo $not_ready)"; fi
+else
+	fail "$name" "the pods could not be read"
+fi
 
 # Every container outside the system namespaces states its own requests and
 # limits of CPU and memory, the containers before the main one too: none
 # runs with nothing, nor with the defaults the limit range of its namespace
 # gives a container that states nothing.
-unbounded=$(
-	for ns in $(k get namespaces -o jsonpath='{.items[*].metadata.name}'); do
-		case " $system " in (*" $ns "*) continue ;; esac
-		defaults=$(k get limitrange containers -n "$ns" -o jsonpath='{.spec.limits[0].defaultRequest.cpu}/{.spec.limits[0].defaultRequest.memory}/{.spec.limits[0].default.cpu}/{.spec.limits[0].default.memory}' 2>/dev/null)
-		k get pods -n "$ns" -o jsonpath='{range .items[*]}{range .spec.initContainers[*]}{.name} {.resources.requests.cpu}/{.resources.requests.memory}/{.resources.limits.cpu}/{.resources.limits.memory}{"\n"}{end}{range .spec.containers[*]}{.name} {.resources.requests.cpu}/{.resources.requests.memory}/{.resources.limits.cpu}/{.resources.limits.memory}{"\n"}{end}{end}' |
-			awk -v ns="$ns" -v defaults="${defaults:-none}" '$2 ~ /^\/|\/\/|\/$/ || $2 == defaults { print ns "/" $1 }'
-	done)
-if [ -z "$unbounded" ]; then ok "requests and limits of its own on every container"; else fail "requests and limits of its own on every container" "$(echo $unbounded)"; fi
+name="requests and limits of its own on every container"
+# A line a container: its name, then its requests and limits of CPU and of
+# memory, as cpu/memory/cpu/memory.
+container='{.name} {.resources.requests.cpu}/{.resources.requests.memory}'
+container="$container/{.resources.limits.cpu}/{.resources.limits.memory}{\"\\n\"}"
+limits='.spec.limits[0]'
+unbounded=""
+unread=""
+if all=$(k get namespaces -o jsonpath='{.items[*].metadata.name}') && [ -n "$all" ]; then
+	for ns in $all; do
+		case " $system " in *" $ns "*) continue ;; esac
+		defaults=$(k get limitrange containers -n "$ns" 2>/dev/null \
+			-o jsonpath="{$limits.defaultRequest.cpu}/{$limits.defaultRequest.memory}/{$limits.default.cpu}/{$limits.default.memory}")
+		every="{range .spec.initContainers[*]}$container{end}{range .spec.containers[*]}$container{end}"
+		if containers=$(k get pods -n "$ns" -o jsonpath="{range .items[*]}$every{end}"); then
+			unbounded="$unbounded $(echo "$containers" | awk -v ns="$ns" -v defaults="${defaults:-none}" '
+				NF && ($2 ~ /^\/|\/\/|\/$/ || $2 == defaults) { print ns "/" $1 }')"
+		else
+			unread="$unread $ns"
+		fi
+	done
+else
+	unread="the namespaces"
+fi
+if [ -n "$unread" ]; then
+	fail "$name" "not read:$unread"
+elif [ -n "$(echo $unbounded)" ]; then
+	fail "$name" "$(echo $unbounded)"
+else
+	ok "$name"
+fi
 
 missing=""
 for ns in $namespaces; do
@@ -59,29 +121,35 @@ done
 if [ -z "$missing" ]; then ok "quota and limit range in every namespace"; else fail "quota and limit range in every namespace" "$missing"; fi
 
 # No process of the namespace pocketbook gets a token of the API.
-tokens=$(k get pods -n pocketbook -o jsonpath='{range .items[*]}{.metadata.name} {.spec.automountServiceAccountToken}{"\n"}{end}' | awk '$2 != "false" { print $1 }')
-if [ -z "$tokens" ]; then ok "no token of the API in pocketbook"; else fail "no token of the API in pocketbook" "$(echo $tokens)"; fi
+name="no token of the API in pocketbook"
+if mounts=$(k get pods -n pocketbook -o jsonpath='{range .items[*]}{.metadata.name} {.spec.automountServiceAccountToken}{"\n"}{end}') && [ -n "$mounts" ]; then
+	tokens=$(echo "$mounts" | awk 'NF && $2 != "false" { print $1 }')
+	if [ -z "$tokens" ]; then ok "$name"; else fail "$name" "$(echo $tokens)"; fi
+else
+	fail "$name" "the pods of pocketbook could not be read"
+fi
 
 # --- network -----------------------------------------------------------------
 
-# Probe pods knock at a port and say whether it opened: a pod with no name
-# of a process and one of BFF at the gRPC of wallet-service, one of
-# wallet-service at PostgreSQL and at PgBouncer. The open ports show that a
-# refusal is the policies' and not a closed port. A probe is never ready,
-# so one that carries the name of a process stays out of its Service. The
-# image of web-proxy has nc.
+# Probe pods knock at a port and say whether it opened. A pod of the
+# namespace observability, which no policy holds in, knocks at the gRPC of
+# wallet-service: only the policy of wallet-service can refuse it. A pod of
+# BFF knocks there too and gets in, so the port is open and the refusal is
+# the policy's. A pod of wallet-service knocks at PostgreSQL and at
+# PgBouncer. A probe is never ready, so one that carries the name of a
+# process stays out of its Service. The image of web-proxy has nc.
 image=$(k get deployment web-proxy -n pocketbook -o jsonpath='{.spec.template.spec.containers[0].image}')
 wallet_grpc=$(k get service wallet -n pocketbook -o jsonpath='{.spec.ports[?(@.name=="grpc")].port}')
 postgres_port=$(k get service postgres -n data -o jsonpath='{.spec.ports[0].port}')
 pgbouncer_port=$(k get service pgbouncer -n data -o jsonpath='{.spec.ports[0].port}')
 probe_start() {
-	name=$1 label=$2 address=$3 port=$4
-	k apply -f - >/dev/null <<MANIFEST
+	namespace=$1 pod=$2 label=$3 address=$4 port=$5
+	k create -f - >/dev/null <<MANIFEST
 apiVersion: v1
 kind: Pod
 metadata:
-  name: $name
-  namespace: pocketbook
+  name: $pod
+  namespace: $namespace
   labels: {check.pocketbook/probe: "true"${label:+, app.kubernetes.io/name: $label}}
 spec:
   restartPolicy: Never
@@ -95,22 +163,21 @@ spec:
 MANIFEST
 }
 probe_result() {
-	k wait pod "$1" -n pocketbook --for=jsonpath='{.status.phase}'=Succeeded --timeout=60s >/dev/null 2>&1
-	k logs "$1" -n pocketbook 2>/dev/null | tail -1
-	k delete pod "$1" -n pocketbook --wait=false >/dev/null 2>&1
+	k wait pod "$2" -n "$1" --for=jsonpath='{.status.phase}'=Succeeded --timeout=60s >/dev/null 2>&1
+	k logs "$2" -n "$1" 2>/dev/null | tail -1
 }
-probe_start check-stranger "" wallet "$wallet_grpc"
-probe_start check-bff bff wallet "$wallet_grpc"
-probe_start check-postgres wallet postgres.data "$postgres_port"
-probe_start check-pgbouncer wallet pgbouncer.data "$pgbouncer_port"
-stranger=$(probe_result check-stranger)
-caller=$(probe_result check-bff)
-postgres=$(probe_result check-postgres)
-pgbouncer=$(probe_result check-pgbouncer)
+probe_start observability check-stranger "" wallet.pocketbook "$wallet_grpc"
+probe_start pocketbook check-bff bff wallet "$wallet_grpc"
+probe_start pocketbook check-postgres wallet postgres.data "$postgres_port"
+probe_start pocketbook check-pgbouncer wallet pgbouncer.data "$pgbouncer_port"
+stranger=$(probe_result observability check-stranger)
+caller=$(probe_result pocketbook check-bff)
+postgres=$(probe_result pocketbook check-postgres)
+pgbouncer=$(probe_result pocketbook check-pgbouncer)
 if [ "$stranger" = refused ] && [ "$caller" = open ]; then
 	ok "only BFF reaches the gRPC of wallet-service"
 else
-	fail "only BFF reaches the gRPC of wallet-service" "a pod of no process: ${stranger:-no answer}; a pod of BFF: ${caller:-no answer}"
+	fail "only BFF reaches the gRPC of wallet-service" "a pod of observability: ${stranger:-no answer}; a pod of BFF: ${caller:-no answer}"
 fi
 if [ "$postgres" = refused ] && [ "$pgbouncer" = open ]; then
 	ok "wallet-service reaches PgBouncer, not PostgreSQL"
@@ -120,17 +187,26 @@ fi
 
 # --- PostgreSQL --------------------------------------------------------------
 
-sql() { k exec -i -n data svc/postgres -c postgres -- psql --username postgres --dbname pocketbook --no-align --tuples-only --command "$1"; }
+# A query that fails returns non-zero, so its empty answer is not read as
+# one with nothing in it.
+sql() {
+	k exec -i -n data svc/postgres -c postgres -- \
+		psql --username postgres --dbname pocketbook --no-align --tuples-only --set ON_ERROR_STOP=1 --command "$1"
+}
 
-fsync=$(sql 'SHOW fsync')
-if [ "$fsync" = off ]; then ok "PostgreSQL without fsync"; else fail "PostgreSQL without fsync" "fsync is ${fsync:-unknown}"; fi
+if fsync=$(sql 'SHOW fsync') && [ "$fsync" = off ]; then ok "PostgreSQL without fsync"; else fail "PostgreSQL without fsync" "fsync is ${fsync:-unknown}"; fi
 
 # Every role that logs in has its own limit. The operator makes two roles
 # that do not: streaming_replica, which logs in only by the operator's
 # certificate, and cnpg_metrics_exporter, which logs in only on the local
-# socket of the instance, by peer.
-unlimited=$(sql "SELECT string_agg(rolname, ' ') FROM pg_roles WHERE rolcanlogin AND NOT rolsuper AND rolconnlimit < 0 AND rolname NOT IN ('streaming_replica', 'cnpg_metrics_exporter')")
-if [ -z "$unlimited" ]; then ok "a connection limit on every role"; else fail "a connection limit on every role" "no limit: $unlimited"; fi
+# socket of the instance, by peer. The answer is the count, then the names.
+name="a connection limit on every role"
+if unlimited=$(sql "SELECT count(*) || ' ' || coalesce(string_agg(rolname, ' '), '') FROM pg_roles
+	WHERE rolcanlogin AND NOT rolsuper AND rolconnlimit < 0 AND rolname NOT IN ('streaming_replica', 'cnpg_metrics_exporter')"); then
+	if [ "${unlimited%% *}" = 0 ]; then ok "$name"; else fail "$name" "no limit: ${unlimited#* }"; fi
+else
+	fail "$name" "the roles could not be read"
+fi
 
 # --- PgBouncer and Redis -----------------------------------------------------
 
@@ -141,12 +217,13 @@ want_clients=$(sed -n 's/^max_client_conn = //p' "$ini")
 want_pools=$(sed -n 's/^\([a-z_]*\) = host=postgres .* pool_size=\([0-9]*\) .*/\1=\2/p' "$ini" | sort | tr '\n' ' ')
 console() {
 	k exec -i -n data deploy/pgbouncer -- sh -c \
-		"PGPASSWORD=\"\$PGBOUNCER_STATS_PASSWORD\" psql --host 127.0.0.1 --port 6432 --username pgbouncer_stats --dbname pgbouncer --no-align --tuples-only --command '$1'"
+		"PGPASSWORD=\"\$PGBOUNCER_STATS_PASSWORD\" psql --host 127.0.0.1 --port 6432 --username pgbouncer_stats --dbname pgbouncer \
+			--no-align --tuples-only --command '$1'"
 }
 # Columns by |: an empty one, force_user of an alias, must keep its place.
 got_clients=$(console 'SHOW CONFIG' | awk -F '|' '$1 == "max_client_conn" { print $2 }')
 got_pools=$(console 'SHOW DATABASES' | awk -F '|' '$1 != "pgbouncer" { print $1 "=" $6 }' | sort | tr '\n' ' ')
-if [ "$got_clients" = "$want_clients" ] && [ "$got_pools" = "$want_pools" ]; then
+if [ -n "$want_pools" ] && [ "$got_clients" = "$want_clients" ] && [ "$got_pools" = "$want_pools" ]; then
 	ok "PgBouncer as the compose stand"
 else
 	fail "PgBouncer as the compose stand" "max_client_conn $got_clients, pools $got_pools; want $want_clients, $want_pools"
@@ -168,17 +245,20 @@ fi
 
 # The tools of the broker's image, as a user of the stand with its password
 # from the Secret the user operator reads.
-broker="kafka-dual-role-0"
 bootstrap="kafka-kafka-bootstrap:9092"
 password() { k get secret "kafka-user-$1" -n data -o jsonpath='{.data.password}' | base64 -d; }
 signin() {
-	printf 'security.protocol=SASL_PLAINTEXT\nsasl.mechanism=SCRAM-SHA-512\nsasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username="%s" password="%s";\n' "$1" "$(password "$1")" |
-		k exec -i -n data "$broker" -c kafka -- sh -c "cat > /tmp/$1.properties"
+	{
+		echo 'security.protocol=SASL_PLAINTEXT'
+		echo 'sasl.mechanism=SCRAM-SHA-512'
+		printf 'sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username="%s" password="%s";\n' \
+			"$1" "$(password "$1")"
+	} | k exec -i -n data "$broker" -c kafka -- sh -c "cat > /tmp/check-$1.properties"
 }
 kafka() {
 	user=$1 tool=$2
 	shift 2
-	k exec -i -n data "$broker" -c kafka -- "/opt/kafka/bin/$tool" --bootstrap-server "$bootstrap" --command-config "/tmp/$user.properties" "$@"
+	k exec -i -n data "$broker" -c kafka -- "/opt/kafka/bin/$tool" --bootstrap-server "$bootstrap" --command-config "/tmp/check-$user.properties" "$@"
 }
 signin stand
 signin wallet
@@ -186,7 +266,6 @@ signin wallet
 # The topics are those of the table, each with its partitions and its
 # cleanup policy; the broker leaves out a policy that is its default,
 # delete.
-table=infra/stand.yaml
 partitions=$(sed -n 's/^  partitions: //p' "$table")
 want_topics=$(sed -n '/^  topics:$/,/^$/p' "$table" | sed -n "s/^    \([a-z.]*\): {cleanup.policy: \([a-z]*\).*/\1 $partitions \2/p" | sort)
 got_topics=$(kafka stand kafka-topics.sh --describe --exclude-internal 2>/dev/null | awk '
@@ -202,28 +281,55 @@ else
 	fail "the topics of the table" "the broker has: $(echo $got_topics); the table: $(echo $want_topics)"
 fi
 
+# The users are those of the table, each ready, with the quotas of the
+# table.
+name="the Kafka users and quotas of the table"
+quota() { sed -n "/^  quotas:/,/^\$/s/^    $1: \\([0-9]*\\)\$/\\1/p" "$table"; }
+want_quotas="$(quota producer_byte_rate) $(quota consumer_byte_rate) $(quota request_percentage) True"
+want_users=$(sed -n '/^  users:/,/^  quotas:/s/^    \([a-z-]*\):$/\1/p' "$table" | sort | tr '\n' ' ')
+user_line='{.metadata.name} {.spec.quotas.producerByteRate} {.spec.quotas.consumerByteRate} {.spec.quotas.requestPercentage}'
+user_line="$user_line {.status.conditions[?(@.type==\"Ready\")].status}"
+if users=$(k get kafkausers -n data -o jsonpath="{range .items[*]}$user_line{\"\\n\"}{end}") && [ -n "$users" ]; then
+	got_users=$(echo "$users" | awk 'NF { print $1 }' | sort | tr '\n' ' ')
+	unlike=$(echo "$users" | awk -v want="$want_quotas" 'NF && $2 " " $3 " " $4 " " $5 != want { print $1 }')
+	if [ "$got_users" = "$want_users" ] && [ -z "$unlike" ]; then
+		ok "$name"
+	else
+		fail "$name" "users $got_users, want $want_users; not ready or other quotas than $want_quotas: $(echo $unlike)"
+	fi
+else
+	fail "$name" "the Kafka users could not be read"
+fi
+
 # A service reaches only its own topics.
-refused=$(echo probe | kafka wallet kafka-console-producer.sh --topic feed.odds --command-property request.timeout.ms=10000 2>&1 | grep -c -i 'not authorized to access topics\|TOPIC_AUTHORIZATION_FAILED')
+refused=$(echo probe | kafka wallet kafka-console-producer.sh --topic feed.odds --command-property request.timeout.ms=10000 2>&1 |
+	grep -c -i 'not authorized to access topics\|TOPIC_AUTHORIZATION_FAILED')
 if [ "$refused" -gt 0 ]; then ok "wallet-service refused on feed.odds"; else fail "wallet-service refused on feed.odds" "the write was not refused"; fi
 
 # Every group of the services in the table is stable with members: the
 # consumers by their names, the readers of a copy by the prefixes of their
 # names. Two prefixes name no group that stays: line-service reads its
 # topic back at a start and leaves, and the stand reads only for a run.
+name="every group stable with members"
 states=$(kafka stand kafka-consumer-groups.sh --describe --all-groups --state 2>/dev/null | awk 'NF >= 5 && $1 != "GROUP" { print $1, $(NF - 1), $NF }')
 names() { sed -n "/^  users:/,/^  quotas:/s/^      $1: \[\(.*\)\]$/\1/p" "$table" | tr ',' ' '; }
+groups=$(names groups)
+prefixes=$(names group_prefixes)
 unstable=""
-for group in $(names groups); do
+for group in $groups; do
 	echo "$states" | awk -v g="$group" '$1 == g && $2 == "Stable" && $3 > 0 { found = 1 } END { exit !found }' || unstable="$unstable $group"
 done
-for prefix in $(names group_prefixes); do
+for prefix in $prefixes; do
 	case $prefix in line-restore- | stand-) continue ;; esac
 	echo "$states" | awk -v p="$prefix" 'index($1, p) == 1 && $2 == "Stable" && $3 > 0 { found = 1 } END { exit !found }' || unstable="$unstable $prefix*"
 done
-if [ -z "$unstable" ]; then ok "every group stable with members"; else fail "every group stable with members" "not stable:$unstable"; fi
-
-# The passwords leave the broker's pod with the check.
-k exec -i -n data "$broker" -c kafka -- rm -f /tmp/stand.properties /tmp/wallet.properties
+if [ -z "$(echo $groups)" ]; then
+	fail "$name" "the table names no group"
+elif [ -n "$unstable" ]; then
+	fail "$name" "not stable:$unstable"
+else
+	ok "$name"
+fi
 
 # --- through web-proxy -------------------------------------------------------
 
@@ -232,8 +338,10 @@ for host in brand-a.localhost brand-b.localhost bo.localhost; do
 	if [ "$code" = 200 ]; then ok "a page of $host"; else fail "a page of $host" "HTTP $code"; fi
 done
 
-# A player of Brand A signs up, signs in and reads the balance through the
-# API; the tokens come in the body and go back as a bearer.
+# A new player of Brand A signs up, signs in and reads the balance through
+# the API; the tokens come in the body and go back as a bearer. A new one
+# each run: its sign-up writes the events whose way out of the outboxes
+# the next check watches.
 brand=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
 email="check-$(date +%s)@example.com"
 secret="check-$(date +%s)-password"
@@ -252,14 +360,26 @@ else
 	fail "a player through the API" "sign-up HTTP $signup, sign-in token ${token:+given}${token:-missing}, balance HTTP $balance"
 fi
 
-# What the smoke wrote leaves the outboxes within half a minute.
+# What the smoke wrote leaves the outboxes within half a minute. The answer
+# is the total of the unpublished events, then the count of each outbox.
+name="the outboxes empty after the smoke"
 pending=""
 for attempt in $(seq 30); do
-	pending=$(sql "SELECT concat_ws(' ', (SELECT 'wallet=' || count(*) FROM wallet.outbox_events WHERE published_at IS NULL HAVING count(*) > 0), (SELECT 'settlement=' || count(*) FROM settlement.outbox_events WHERE published_at IS NULL HAVING count(*) > 0), (SELECT 'player=' || count(*) FROM player.outbox_events WHERE published_at IS NULL HAVING count(*) > 0))")
-	[ -z "$pending" ] && break
+	if pending=$(sql "SELECT format('%s wallet=%s settlement=%s player=%s', w + s + p, w, s, p) FROM (SELECT
+		(SELECT count(*) FROM wallet.outbox_events WHERE published_at IS NULL) AS w,
+		(SELECT count(*) FROM settlement.outbox_events WHERE published_at IS NULL) AS s,
+		(SELECT count(*) FROM player.outbox_events WHERE published_at IS NULL) AS p) AS outboxes") && [ "${pending%% *}" = 0 ]; then
+		break
+	fi
 	sleep 1
 done
-if [ -z "$pending" ]; then ok "the outboxes empty after the smoke"; else fail "the outboxes empty after the smoke" "unpublished after 30 s: $pending"; fi
+if [ "${pending%% *}" = 0 ]; then
+	ok "$name"
+elif [ -n "$pending" ]; then
+	fail "$name" "unpublished after 30 s: ${pending#* }"
+else
+	fail "$name" "the outboxes could not be read"
+fi
 
 if [ "$failed" -ne 0 ]; then
 	echo "check: the stand has failed checks"

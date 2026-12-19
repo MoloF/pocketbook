@@ -12,6 +12,11 @@ locals {
   resources = local.stand.workloads
   compose   = "${path.module}/../../../../deploy/compose"
 
+  # The ports of PgBouncer, Redis and Keycloak, those of the compose stand;
+  # the third layer opens them, with those of Kafka, PostgreSQL and the
+  # Collector, in its NetworkPolicies.
+  ports = { pgbouncer = 6432, redis = 6379, keycloak = 8080 }
+
   # The images of deploy/compose/compose.yaml: kind runs what compose runs.
   images = {
     pgbouncer      = "ghcr.io/cloudnative-pg/pgbouncer:1.26.1-202611251233-trixie"
@@ -104,8 +109,8 @@ module "pgbouncer" {
     PLAYER_POSTGRES_PASSWORD     = var.player_postgres_password
     PGBOUNCER_STATS_PASSWORD     = var.pgbouncer_stats_password
   }
-  ports         = { pgbouncer = 6432 }
-  probe         = { port = 6432 }
+  ports         = { pgbouncer = local.ports.pgbouncer }
+  probe         = { port = local.ports.pgbouncer }
   resources     = local.resources.data.pgbouncer
   run_as_user   = 998
   writable_dirs = ["/var/run/pgbouncer"]
@@ -139,8 +144,8 @@ module "redis" {
     BFF_REDIS_PASSWORD       = var.bff_redis_password
     ADMIN_REDIS_PASSWORD     = var.admin_redis_password
   }
-  ports         = { redis = 6379 }
-  probe         = { port = 6379 }
+  ports         = { redis = local.ports.redis }
+  probe         = { port = local.ports.redis }
   resources     = local.resources.data.redis
   run_as_user   = 999
   writable_dirs = ["/run/redis"]
@@ -180,7 +185,7 @@ module "keycloak" {
     KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET = var.keycloak_bff_signin_client_secret
     KEYCLOAK_BFF_STAFF_CLIENT_SECRET  = var.keycloak_bff_staff_client_secret
   }
-  ports      = { http = 8080, management = 9000 }
+  ports      = { http = local.ports.keycloak, management = 9000 }
   node_ports = { http = local.node_ports.keycloak }
   probe      = { port = 9000, http_path = "/health/ready", startup_seconds = 300 }
   resources  = local.resources.data.keycloak

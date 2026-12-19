@@ -14,14 +14,9 @@ locals {
   # The ports of what the processes reach in the namespace data, for their
   # addresses here and for the NetworkPolicies (network.tf). PostgreSQL
   # itself only the host reaches, for the migrations.
-  data_ports = {
-    pgbouncer = 6432
-    kafka     = tonumber(regex(":(\\d+)$", local.data.kafka_bootstrap_servers)[0])
-    redis     = 6379
-    keycloak  = 8080
-  }
-  postgres_port  = 5432
-  collector_port = tonumber(regex(":(\\d+)/", local.data.traces_endpoint)[0])
+  data_ports     = { for name in ["pgbouncer", "kafka", "redis", "keycloak"] : name => local.data.ports[name] }
+  postgres_port  = local.data.ports.postgres
+  collector_port = local.data.ports.collector
 
   kafka     = local.data.kafka_bootstrap_servers
   pgbouncer = "${local.data.pgbouncer_host}:${local.data_ports.pgbouncer}"

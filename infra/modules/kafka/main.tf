@@ -4,6 +4,9 @@
 locals {
   # Strimzi names the pods of a node pool <cluster>-<pool>-<n>.
   node_pool = "dual-role"
+
+  # The port of the listener of the clients.
+  port = 9092
 }
 
 resource "kubernetes_manifest" "node_pool" {
@@ -67,7 +70,7 @@ resource "kubernetes_manifest" "kafka" {
         # and for its operators.
         listeners = [{
           name = "scram"
-          port = 9092
+          port = local.port
           type = "internal"
           tls  = false
           authentication = {

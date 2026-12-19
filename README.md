@@ -679,13 +679,14 @@ make infra-down
 - `make infra-up` builds the images of the `Dockerfile`, loads them into the node and
   applies the layers in order, with `make migrate` between the second and the third.
   Its last step, `infra/check.sh`, checks the running stand and names every check that
-  failed: pods ready without a restart, requests and limits of its own on every
-  container, quotas, no API token in `pocketbook`, a pod of no process refused at the
-  gRPC of wallet-service and one of wallet-service refused at PostgreSQL itself,
-  `fsync=off` and the connection limits of PostgreSQL, the numbers of PgBouncer and Redis
-  against the compose files, the topics of the table, wallet-service refused on
-  `feed.odds`, every consumer group stable, the pages of both brands and the back-office
-  and a player through the API at 127.0.0.1:8000, the outboxes empty after it.
+  failed: pods running and ready, none of the stand restarted, requests and limits of its
+  own on every container, quotas, no API token in `pocketbook`, a pod of `observability`
+  refused at the gRPC of wallet-service and one of wallet-service refused at PostgreSQL
+  itself, `fsync=off` and the connection limits of PostgreSQL, the numbers of PgBouncer
+  and Redis against the compose files, the topics, Kafka users and quotas of the table,
+  wallet-service refused on `feed.odds`, every consumer group stable, the pages of both
+  brands and the back-office and a player through the API at 127.0.0.1:8000, the outboxes
+  empty after it. An answer it cannot read is a failure.
 - NetworkPolicies of `infra/envs/local/03-workloads/network.tf` allow in `pocketbook` and
   `data` only what is written there: a process reaches DNS, the processes it calls and
   the data it uses at their ports, PgBouncer and never PostgreSQL itself; the host

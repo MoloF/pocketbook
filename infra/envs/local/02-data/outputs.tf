@@ -23,6 +23,15 @@ output "keycloak_host" {
   value       = module.keycloak.address
 }
 
+output "ports" {
+  description = "The ports inside the cluster of PgBouncer, Kafka, Redis, Keycloak, PostgreSQL and the Collector."
+  value = merge(local.ports, {
+    kafka     = module.kafka.port
+    postgres  = module.postgres.port
+    collector = module.observability.collector_port
+  })
+}
+
 output "traces_endpoint" {
   description = "Where a service sends its spans: the Collector."
   value       = module.observability.traces_endpoint
