@@ -70,11 +70,21 @@ type standOutcome struct {
 	Restarts            []restart           `json:"restarts"`
 	InvariantViolations float64             `json:"ledger_invariant_violations"`
 	// ReconcileAgeWorstS is how old the last full check of the ledger got
-	// during the run, nil when Prometheus has none: invariants of 0 from a
-	// check that does not run prove nothing.
+	// during the run, nil when the run was too short to tell: invariants of
+	// 0 from a check that does not run prove nothing. ReconcileNever is a
+	// run long enough for a check that saw none, whose age is then the run.
 	ReconcileAgeWorstS *float64 `json:"reconcile_age_worst_s"`
+	ReconcileNever     bool     `json:"reconcile_never,omitempty"`
 	DeadLetters        float64  `json:"dlq_messages"`
 }
+
+// wallet-service checks its ledger every reconcileEvery on the stand, the
+// default of WALLET_RECONCILE_INTERVAL; reconcileGrace is the time a check
+// may take beyond it, and its start after the service's.
+const (
+	reconcileEvery = time.Minute
+	reconcileGrace = time.Minute
+)
 
 // readStand reads the stand's containers, processes and money over w.
 func readStand(ctx context.Context, p prometheus, w window) (standOutcome, error) {
@@ -96,17 +106,41 @@ func readStand(ctx context.Context, p prometheus, w window) (standOutcome, error
 		return o, err
 	}
 	o.InvariantViolations = highest(invariants)
-	ages, err := p.queryRange(ctx, `time() - max(ledger_reconcile_last_success_timestamp_seconds{namespace="`+appNamespace+`"})`,
+	checks, err := p.queryRange(ctx, `max(ledger_reconcile_last_success_timestamp_seconds{namespace="`+appNamespace+`"})`,
 		w.runStart, w.loadEnd, w.loadStart)
 	if err != nil {
 		return o, err
 	}
-	if len(ages) > 0 && len(ages[0].points) > 0 {
-		worst := highest(ages)
-		o.ReconcileAgeWorstS = &worst
+	var points []measure.Point
+	if len(checks) > 0 {
+		points = checks[0].points
 	}
+	o.ReconcileAgeWorstS, o.ReconcileNever = reconcileAge(points, w.loadStart, w.loadEnd.Sub(w.runStart))
 	o.DeadLetters, err = readDeadLetters(ctx, p, w)
 	return o, err
+}
+
+// reconcileAge is the oldest the last check of the ledger got in a run of
+// the length, from the samples of its time, each at its moment since
+// origin. A service that has not checked yet shows 0, which is no check
+// and no age: such samples are left out. A run that saw no check at all is
+// too short to tell, or, longer than a check and its grace, never checked:
+// its age is then the whole run.
+func reconcileAge(checks []measure.Point, origin time.Time, run time.Duration) (worst *float64, never bool) {
+	for _, c := range checks {
+		if c.Value <= 0 {
+			continue
+		}
+		age := float64(origin.Add(c.At).Unix()) - c.Value
+		if worst == nil || age > *worst {
+			worst = &age
+		}
+	}
+	if worst != nil || run <= reconcileEvery+reconcileGrace {
+		return worst, false
+	}
+	whole := run.Seconds()
+	return &whole, true
 }
 
 // readDeadLetters counts the messages sent to a dead-letter topic during the

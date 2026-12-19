@@ -246,11 +246,12 @@ func (r runner) read(ctx context.Context, result *runResult, w window, summary k
 	if err != nil {
 		r.logger.Printf("some waits of PgBouncer were not read: %v", err)
 	}
-	accepted := 0.0
+	var counted betCounts
 	for i := range steps {
 		steps[i].Signals = values[i]
 		maps.Copy(steps[i].Signals, waits[i])
-		accepted += steps[i].Accepted
+		counted.accepted += int64(steps[i].Accepted)
+		counted.interrupted += int64(steps[i].Interrupted)
 	}
 	if len(steps) > 1 {
 		judgedSteps, found := findLimit(steps, r.profile.Budgets)
@@ -266,7 +267,7 @@ func (r runner) read(ctx context.Context, result *runResult, w window, summary k
 	if result.Alerts, err = watch.alerts.alerts(); err != nil {
 		return err
 	}
-	result.Money, err = readMoney(ctx, r.cfg.postgresDSN, name+"-bet-", w, int64(accepted), summary.Unanswered)
+	result.Money, err = readMoney(ctx, r.cfg.postgresDSN, name+"-bet-", w, counted, summary.Unanswered)
 	return err
 }
 

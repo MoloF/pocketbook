@@ -59,7 +59,9 @@ func TestSummary_steps(t *testing.T) {
 		"bet_answers{step:1,answer:accepted}": {"values": {"count": 10790}},
 		"bet_answers{step:1,answer:LINE_STALE}": {"values": {"count": 7}},
 		"bet_answers{step:1,answer:status_5xx}": {"values": {"count": 3}},
-		"bet_duration{step:1}": {"values": {"p(99)": 240}}
+		"bet_duration{step:1}": {"values": {"p(99)": 240}},
+		"bets_sent{step:2}": {"values": {"count": 40}},
+		"bet_answers{step:2,answer:accepted}": {"values": {"count": 36}}
 	}, "setup_data": {"setupEnd": 1}}`
 	if err := json.Unmarshal([]byte(data), &s); err != nil {
 		t.Fatal(err)
@@ -69,7 +71,8 @@ func TestSummary_steps(t *testing.T) {
 		{Rate: 100, Sent: 6000, Accepted: 5990, Refused: 10, P50Ms: 20, P95Ms: 60, P99Ms: 90, MaxMs: 300, RateShare: 1},
 		{Rate: 200, Sent: 10800, Accepted: 10790, Errors: 10, P99Ms: 240, RateShare: 0.9,
 			Failures: map[string]float64{"LINE_STALE": 7, "status_5xx": 3}},
-		{Rate: 300},
+		// The run ended under four bets of its last step.
+		{Rate: 300, Sent: 40, Accepted: 36, Interrupted: 4, RateShare: 40.0 / 18000},
 	}
 	for i := range want {
 		if got := steps[i]; !reflect.DeepEqual(got, want[i]) {

@@ -83,6 +83,9 @@ func outcomeOf(stand standOutcome, steps []step, alerts []firedAlert, money mone
 	if age := stand.ReconcileAgeWorstS; age != nil {
 		outcome["reconcile_age_worst_s"] = measured{Value: *age}
 	}
+	if stand.ReconcileNever {
+		outcome["reconcile_age_worst_s"] = measured{Value: *stand.ReconcileAgeWorstS, Where: "no check of the ledger during the run"}
+	}
 
 	var restarts, killed measured
 	for _, r := range stand.Restarts {

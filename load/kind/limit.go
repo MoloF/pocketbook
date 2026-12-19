@@ -20,6 +20,9 @@ type step struct {
 	Refused  float64            `json:"refused"`
 	Errors   float64            `json:"errors"`
 	Failures map[string]float64 `json:"failures,omitempty"`
+	// Interrupted are the bets sent and never answered because the step or
+	// the run ended under them; they judge nothing.
+	Interrupted float64 `json:"interrupted,omitempty"`
 	// The time of an accepted POST /bets through web-proxy, as k6 saw it.
 	P50Ms float64 `json:"p50_ms"`
 	P95Ms float64 `json:"p95_ms"`

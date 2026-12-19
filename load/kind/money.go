@@ -16,9 +16,12 @@ type moneyOutcome struct {
 	// those, PlacedUnanswered are bets whose request k6 saw fail.
 	BetsInDatabase   int64 `json:"bets_in_database"`
 	PlacedUnanswered int64 `json:"placed_unanswered"`
+	// BetsInterrupted are the bets k6 sent and saw no answer to because a
+	// step or the run ended under them: each may be placed or not.
+	BetsInterrupted int64 `json:"bets_interrupted"`
 	// BetsLost are the bets k6 saw accepted that the database does not
-	// have; BetsUnexpected the bets the database has beyond them, as those
-	// in flight when a run stopped at its first failure.
+	// have; BetsUnexpected the bets the database has beyond them and beyond
+	// the interrupted ones.
 	BetsLost       int64 `json:"bets_lost"`
 	BetsUnexpected int64 `json:"bets_unexpected"`
 	// BetsNotHeldOnce are the bets of the run without exactly one hold.
@@ -28,11 +31,29 @@ type moneyOutcome struct {
 	UnbalancedOperations int64 `json:"unbalanced_operations"`
 }
 
+// betCounts are what k6 counted of the bets of a run: those it saw
+// accepted, and those cut off in flight, which it never saw answered.
+type betCounts struct {
+	accepted, interrupted int64
+}
+
+// tally weighs the bets placed under the run's keys against what k6
+// counted. A bet placed under the key of a failed request is told apart by
+// its key and hides nothing. An interrupted bet has no key k6 printed: one
+// that was placed is a bet beyond those accepted and is not unexpected, and
+// while a run has interrupted bets the bets lost are the fewest that can be
+// lost.
+func (o *moneyOutcome) tally(k betCounts) {
+	answered := o.BetsInDatabase - o.PlacedUnanswered
+	o.BetsInterrupted = k.interrupted
+	o.BetsLost = max(0, k.accepted-answered)
+	o.BetsUnexpected = max(0, answered-k.accepted-k.interrupted)
+}
+
 // readMoney checks the money of a run whose bets carry keys starting with
-// keyPrefix. k6 saw accepted bets; unanswered are the keys of the bets whose
-// request failed and which may be placed all the same. A bet placed under
-// an unanswered key is told apart by its key, so it cannot hide a lost one.
-func readMoney(ctx context.Context, dsn, keyPrefix string, w window, accepted int64, unanswered []string) (moneyOutcome, error) {
+// keyPrefix, against what k6 counted. unanswered are the keys of the bets
+// whose request failed and which may be placed all the same.
+func readMoney(ctx context.Context, dsn, keyPrefix string, w window, counted betCounts, unanswered []string) (moneyOutcome, error) {
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		return moneyOutcome{}, fmt.Errorf("connect to PostgreSQL as the account of the stand: %w", err)
@@ -51,9 +72,7 @@ func readMoney(ctx context.Context, dsn, keyPrefix string, w window, accepted in
 	if err != nil {
 		return moneyOutcome{}, fmt.Errorf("count the bets of the run: %w", err)
 	}
-	answered := o.BetsInDatabase - o.PlacedUnanswered
-	o.BetsLost = max(0, accepted-answered)
-	o.BetsUnexpected = max(0, answered-accepted)
+	o.tally(counted)
 
 	err = conn.QueryRow(ctx, `
 		SELECT count(*) FROM (
