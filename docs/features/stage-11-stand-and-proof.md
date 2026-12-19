@@ -1,6 +1,6 @@
 ---
 id: RM-0011
-rev: 3
+rev: 4
 class: spec
 status: draft
 title: "Этап 13. Стенд и доказательства"
@@ -8,7 +8,7 @@ parent: MEC-INFRA
 scope: [platform]
 release: proof
 priority: must
-estimate: 20-30
+estimate: 60-90
 date: "2026-12-09"
 links:
   depends_on: [RM-100001, RM-100002]
@@ -24,15 +24,15 @@ links:
 
 ## Что входит
 
-- Terraform в три слоя: kind, операторы Kafka и PostgreSQL, Redis, Keycloak, стек наблюдаемости, сервисы (MEC-INFRA).
-- Веб-слой в kind: сервер сайта, статика back-office и маршруты входа кластера по правилам прокси стенда — хосты брендов и back-office, `/api` в BFF, `/ws` в realtime-service (MEC-WEB).
-- Пять дашбордов и алерты из MEC-OBSERVABILITY, уведомления через Alertmanager.
-- Нагрузка k6: цели, найденный предел, узкое место; эксперимент с 1, 2 и 4 репликами wallet-service (MEC-SCALING).
-- Сценарии отказа: убить consumer между обработкой и коммитом offset, остановить relay, остановить Kafka, остановить wallet-service, остановить realtime-service.
+- Terraform в три слоя: kind, операторы Kafka и PostgreSQL, PgBouncer, Redis, Keycloak, стек наблюдаемости, сервисы — из тех же файлов, что стенд compose (MEC-INFRA, DEC-100156).
+- Веб-слой в kind (DEC-100207): тот же nginx-прокси, что у compose, со сборкой back-office в образе, на порту 8000 и с теми же хостами; сервер сайта — свой образ (MEC-WEB).
+- Пять дашбордов и алерты из MEC-OBSERVABILITY, уведомления через Alertmanager (DEC-100158); панели и алерты сайта — в дашбордах 4 и 5.
+- Нагрузка k6 через прокси: цели, найденный предел, узкое место по метрикам и флеймграфам Pyroscope (DEC-100159); эксперимент с 1, 2 и 4 репликами wallet-service (MEC-SCALING).
+- Шесть сценариев отказа: убить consumer между обработкой и коммитом offset, остановить relay, остановить Kafka, остановить wallet-service, остановить realtime-service, убить BFF посреди ставки — клиент повторяет её с тем же ключом, и ставка одна (DEC-100207).
 
 ## Не входит
 
-Облачный стенд.
+Облачный стенд. Ingress-контроллер и Vault (DEC-100156). e2e в kind: Playwright остаётся на стенде compose (DEC-100207).
 
 ## Опирается на
 
@@ -40,27 +40,27 @@ MEC-INFRA, MEC-OBSERVABILITY, MEC-SCALING, MEC-WEB, PRA-ENG-STABILITY.
 
 ## Решения этапа
 
-ADR в том же pull request (PRA-ENG-DOCS): Три слоя Terraform; операторы Strimzi и CloudNativePG.
+DEC-100154 — четыре части, DEC-100155 — задание `kind` в CI, DEC-100156 — стенд из файлов compose, DEC-100157 — лимиты и права, DEC-100158 — алерты в Prometheus и Alertmanager, DEC-100159 — Pyroscope, DEC-100207 — веб-слой и шестой сценарий. ADR в том же pull request, что и решение (PRA-ENG-DOCS), оба — в части 13a: ADR-100027 «Three Terraform layers; kind reuses the compose files» и ADR-100028 «Strimzi and CloudNativePG; a Kafka user per service».
 
 ## Критерии готовности
 
-Этап сдаётся четырьмя pull request, по одному на критерий (DEC-100154). Критерий проверяется автоматическим тестом, если не помечен как ручная проверка.
+Этап сдаётся четырьмя частями, по одной на критерий (DEC-100154): 13a — AC-01, 13b — AC-02, 13c — AC-03, 13d — AC-04. Каждая часть — свой pull request в `main` с зелёным CI и ревью, следующая — после слияния; «Реализация» называет все четыре. AC-01 и AC-02 проверяет CI — задание `kind` на каждом pull request и push в `main` (DEC-100155); AC-03 и AC-04 — ручная проверка по отчётам прогонов на ноутбуке.
 
-### `make infra-up` поднимает kind со всем стеком {#AC-01 done=false}
+### `make infra-up` поднимает kind со всем стеком {#AC-01 done=false rev=2}
 
-`make infra-up` поднимает kind со всем стеком.
+13a. `make infra-up` поднимает kind со всем стеком. Задание `kind`: два `make infra-up` подряд, второй ничего не меняет; проверка стенда; smoke k6 через прокси; два `make infra-down` подряд, оба с кодом 0.
 
-### Дашборды и алерты создаются из Terraform {#AC-02 done=false}
+### Дашборды и алерты создаются из Terraform {#AC-02 done=false rev=2}
 
-Пять дашбордов и алерты создаются из Terraform.
+13b. Пять дашбордов и алерты создаются из Terraform. Задание `kind` читает дашборды и правила через API и доводит тестовый алерт до Alertmanager; `promtool test rules` в `make lint` проверяет у каждого алерта срабатывание и тишину.
 
-### Нагрузочный отчёт в README {#AC-03 done=false}
+### Нагрузочный отчёт в README {#AC-03 done=false rev=2}
 
-В README есть нагрузочный отчёт k6 с найденным пределом и узким местом.
+13c. Ручная проверка: в README есть нагрузочный отчёт k6 с найденным пределом и узким местом.
 
-### Сценарии отказа в README {#AC-04 done=false}
+### Сценарии отказа в README {#AC-04 done=false rev=2}
 
-В README есть описание каждого сценария отказа с результатом: что видит клиент, какой алерт пришёл и что стало с деньгами.
+13d. Ручная проверка: в README есть описание каждого из шести сценариев отказа с результатом: что видит клиент, какой алерт пришёл и что стало с деньгами.
 
 ## Реализация
 
