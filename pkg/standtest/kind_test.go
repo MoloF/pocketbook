@@ -182,9 +182,19 @@ func TestStand_kindKafkaUsersOwnTopics(t *testing.T) {
 }
 
 // A Go service runs with GOMEMLIMIT below the memory limit of its
-// container, and every Go service of cmd/ is a release of the stand.
+// container, and every Go service of cmd/ is a release of the stand. Any
+// other row that states a GOMEMLIMIT, Pyroscope's, holds it below its limit
+// too.
 func TestStand_kindGoMemLimit(t *testing.T) {
-	releases := readStand(t).Workloads[standNamespace]
+	s := readStand(t)
+	for namespace, rows := range s.Workloads {
+		for name, w := range rows {
+			if w.GoMemLimit != "" && mebibytes(t, strings.TrimSuffix(w.GoMemLimit, "B")) >= mebibytes(t, w.Limits.Memory) {
+				t.Errorf("%s/%s: GOMEMLIMIT %s, want it below the limit %s", namespace, name, w.GoMemLimit, w.Limits.Memory)
+			}
+		}
+	}
+	releases := s.Workloads[standNamespace]
 	entries, err := os.ReadDir(commandsDir)
 	if err != nil {
 		t.Fatal(err)

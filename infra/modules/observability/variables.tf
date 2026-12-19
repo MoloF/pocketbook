@@ -72,9 +72,10 @@ variable "node_ports" {
 }
 
 variable "resources" {
-  description = "Requests and limits by workload, the rows of infra/stand.yaml for the namespace observability."
+  description = "Requests and limits by workload, the rows of infra/stand.yaml for the namespace observability, and the GOMEMLIMIT of a Go process that has one."
   type = map(object({
-    requests = object({ cpu = string, memory = string })
-    limits   = object({ cpu = string, memory = string })
+    requests   = object({ cpu = string, memory = string })
+    limits     = object({ cpu = string, memory = string })
+    gomemlimit = optional(string)
   }))
 }

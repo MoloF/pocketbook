@@ -9,6 +9,11 @@
 // wallet-service's replicas. scenario breaks a part of the stand under a
 // load; the failure scenarios are written with the stand's own part.
 //
+// A load run is the laptop's, never CI's: the Job of k6 asks for the core
+// of its row of infra/stand.yaml, and scale runs wallet-service at up to
+// four replicas. The stand fits the 4-CPU runner of CI only without them,
+// and the table counts it so; the node of the laptop has the room.
+//
 // The program reads Prometheus at a step of its scrape, Alertmanager while
 // the run goes on, and the database as the account of the stand, which reads
 // every schema and writes none. It writes the report to load/reports/kind-*,

@@ -295,6 +295,7 @@ module "pyroscope" {
   files = {
     "/etc/pyroscope/config.yaml" = file("${local.compose}/pyroscope.yaml")
   }
+  env           = { GOMEMLIMIT = var.resources.pyroscope.gomemlimit }
   ports         = { http = local.pyroscope_port }
   probe         = { port = local.pyroscope_port, http_path = "/ready", startup_seconds = 120 }
   resources     = var.resources.pyroscope
