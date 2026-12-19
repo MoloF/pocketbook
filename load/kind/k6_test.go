@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +17,8 @@ func TestReadSummary(t *testing.T) {
 	}{
 		{
 			name: "among other lines",
-			log:  "level=error msg=\"thresholds crossed\"\n" + summaryPrefix + `{"metrics": {}, "setup_data": {"setupEnd": 1797692081986}}` + "\n",
+			log: "thresholds crossed\n" + unansweredPrefix + "run-bet-1-7\n" +
+				summaryPrefix + `{"metrics": {}, "setup_data": {"setupEnd": 1797692081986}}` + "\n" + unansweredPrefix + "run-bet-2-9\n",
 		},
 		{name: "no summary", log: "level=error msg=\"setup failed\"\n", wantErr: "no summary"},
 		{name: "setup never ended", log: summaryPrefix + `{"metrics": {}}` + "\n", wantErr: "setup did not finish"},
@@ -33,21 +36,29 @@ func TestReadSummary(t *testing.T) {
 			if err != nil || s.SetupData.SetupEnd != 1797692081986 {
 				t.Fatalf("readSummary = %+v, %v", s, err)
 			}
+			if !slices.Equal(s.Unanswered, []string{"run-bet-1-7", "run-bet-2-9"}) {
+				t.Errorf("the keys with no answer are %v, want both, wherever they are in the log", s.Unanswered)
+			}
 		})
 	}
 }
 
 // Each step takes its own numbers out of the summary, and the share of its
-// rate from what it sent over the whole step.
+// rate from what it sent over the whole step. A refusal for a closed market
+// is refused, and every other answer but an acceptance a failure, by its
+// answer: LINE_STALE of a copy of the line that falls behind among them.
 func TestSummary_steps(t *testing.T) {
 	var s k6Summary
 	data := `{"metrics": {
 		"bets_sent{step:0}": {"values": {"count": 6000}},
-		"bets_accepted{step:0}": {"values": {"count": 5990}},
-		"bets_refused{step:0}": {"values": {"count": 10}},
+		"bet_answers{step:0,answer:accepted}": {"values": {"count": 5990}},
+		"bet_answers{step:0,answer:MARKET_SUSPENDED}": {"values": {"count": 10}},
+		"bet_answers{step:0,answer:LINE_STALE}": {"values": {"count": 0}},
 		"bet_duration{step:0}": {"values": {"p(50)": 20, "p(95)": 60, "p(99)": 90, "max": 300}},
 		"bets_sent{step:1}": {"values": {"count": 10800}},
-		"bet_errors{step:1}": {"values": {"count": 2}},
+		"bet_answers{step:1,answer:accepted}": {"values": {"count": 10790}},
+		"bet_answers{step:1,answer:LINE_STALE}": {"values": {"count": 7}},
+		"bet_answers{step:1,answer:status_5xx}": {"values": {"count": 3}},
 		"bet_duration{step:1}": {"values": {"p(99)": 240}}
 	}, "setup_data": {"setupEnd": 1}}`
 	if err := json.Unmarshal([]byte(data), &s); err != nil {
@@ -56,14 +67,12 @@ func TestSummary_steps(t *testing.T) {
 	steps := s.steps([]int{100, 200, 300}, time.Minute)
 	want := []step{
 		{Rate: 100, Sent: 6000, Accepted: 5990, Refused: 10, P50Ms: 20, P95Ms: 60, P99Ms: 90, MaxMs: 300, RateShare: 1},
-		{Rate: 200, Sent: 10800, Errors: 2, P99Ms: 240, RateShare: 0.9},
+		{Rate: 200, Sent: 10800, Accepted: 10790, Errors: 10, P99Ms: 240, RateShare: 0.9,
+			Failures: map[string]float64{"LINE_STALE": 7, "status_5xx": 3}},
 		{Rate: 300},
 	}
 	for i := range want {
-		got := steps[i]
-		got.Signals = nil
-		if got.Rate != want[i].Rate || got.Sent != want[i].Sent || got.Accepted != want[i].Accepted || got.Refused != want[i].Refused ||
-			got.Errors != want[i].Errors || got.P99Ms != want[i].P99Ms || got.MaxMs != want[i].MaxMs || got.RateShare != want[i].RateShare {
+		if got := steps[i]; !reflect.DeepEqual(got, want[i]) {
 			t.Errorf("step %d = %+v, want %+v", i, got, want[i])
 		}
 	}

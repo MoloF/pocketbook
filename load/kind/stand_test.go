@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -14,14 +15,16 @@ import (
 )
 
 // fakePrometheus answers each query with the series of the first key the
-// query contains, and with no series otherwise.
+// query contains, and with no series otherwise. A key with @ and a Unix
+// time answers an instant query at that time only.
 func fakePrometheus(t *testing.T, answers map[string][]map[string]any) prometheus {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		query := r.URL.Query().Get("query")
+		query, at := r.URL.Query().Get("query"), r.URL.Query().Get("time")
 		result := []map[string]any{}
 		for key, found := range answers {
-			if strings.Contains(query, key) {
+			metric, when, timed := strings.Cut(key, "@")
+			if strings.Contains(query, metric) && (!timed || when == at) {
 				result = found
 				break
 			}
@@ -51,8 +54,9 @@ func instantSeries(labels map[string]string, value float64) map[string]any {
 
 // readStand turns the series into the outcome: the memory of a container
 // against its limit and its slope, the goroutines of BFF less its requests
-// in flight, a restart killed for memory, the invariants and the dead
-// letters.
+// in flight, a restart killed for memory and a pod made during the run, the
+// invariants with the age of their check, and a dead letter whose series
+// was born at 1 during the run.
 func TestReadStand(t *testing.T) {
 	start := time.Unix(1_800_000_000, 0)
 	w := window{runStart: start.Add(-time.Minute), loadStart: start, loadEnd: start.Add(9 * time.Minute)}
@@ -73,8 +77,14 @@ func TestReadStand(t *testing.T) {
 		"bff_requests_in_flight":                    {rangeSeries(map[string]string{"pod": "bff-1"}, start, inFlight...)},
 		"kube_pod_container_status_restarts_total":  {rangeSeries(wallet, start, 0, 0, 1, 1)},
 		"kube_pod_container_status_last_terminated": {instantSeries(wallet, 1)},
-		"ledger_invariant_violations":               {rangeSeries(nil, start, 0, 2, 0)},
-		"dlq_messages_total":                        {instantSeries(nil, 2.4)},
+		"kube_pod_created": {
+			instantSeries(map[string]string{"namespace": "data", "pod": "redis-old"}, float64(w.runStart.Unix()-3600)),
+			instantSeries(map[string]string{"namespace": "data", "pod": "redis-new"}, float64(w.runStart.Unix()+30)),
+		},
+		"ledger_invariant_violations":                        {rangeSeries(nil, start, 0, 2, 0)},
+		"ledger_reconcile_last_success_timestamp_seconds":    {rangeSeries(nil, start, 20, 75, 10)},
+		"dlq_messages_total@" + fmt.Sprint(w.loadEnd.Unix()): {instantSeries(nil, 1)},
+		"dlq_messages_total":                                 {instantSeries(nil, 0)},
 	})
 
 	o, err := readStand(context.Background(), p, w)
@@ -87,11 +97,31 @@ func TestReadStand(t *testing.T) {
 	if len(o.Goroutines) != 1 || o.Goroutines[0].SlopePerMin != 0 || o.Goroutines[0].FloorEnd != 40 {
 		t.Errorf("goroutines = %+v, want BFF flat at 40 once its requests are taken away", o.Goroutines)
 	}
-	if len(o.Restarts) != 1 || o.Restarts[0].Restarts != 1 || !o.Restarts[0].OOMKilled {
-		t.Errorf("restarts = %+v, want wallet once, killed for memory", o.Restarts)
+	wantRestarts := []restart{{Container: "data/redis-new", Restarts: 1, Created: true}, {Container: "pocketbook/wallet-1/wallet", Restarts: 1, OOMKilled: true}}
+	if !reflect.DeepEqual(o.Restarts, wantRestarts) {
+		t.Errorf("restarts = %+v, want %+v", o.Restarts, wantRestarts)
 	}
-	if o.InvariantViolations != 2 || o.DeadLetters != 2 {
-		t.Errorf("invariants %v, dead letters %v; want 2 and 2", o.InvariantViolations, o.DeadLetters)
+	if o.InvariantViolations != 2 || o.ReconcileAgeWorstS == nil || *o.ReconcileAgeWorstS != 75 {
+		t.Errorf("invariants %v, the oldest check %v; want 2 and 75 s", o.InvariantViolations, o.ReconcileAgeWorstS)
+	}
+	if o.DeadLetters != 1 {
+		t.Errorf("dead letters = %v, want the 1 of the series born during the run", o.DeadLetters)
+	}
+}
+
+// A run whose wallet-service never checked its ledger has no age of the
+// check, and its invariants of 0 are not taken for held.
+func TestReadStand_noReconciliation(t *testing.T) {
+	start := time.Unix(1_800_000_000, 0)
+	o, err := readStand(context.Background(), fakePrometheus(t, nil), window{runStart: start, loadStart: start, loadEnd: start.Add(time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.ReconcileAgeWorstS != nil {
+		t.Errorf("the oldest check = %v, want none", *o.ReconcileAgeWorstS)
+	}
+	if _, found := outcomeOf(o, nil, nil, moneyOutcome{}, 0)["reconcile_age_worst_s"]; found {
+		t.Error("the outcome has an age of the check the run never saw")
 	}
 }
 

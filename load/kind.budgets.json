@@ -17,9 +17,12 @@
       "bet_p99_ms": 200,
       "bet_errors": 0,
       "rate_share": 0.95,
+      "refused_share": 0.05,
       "ledger_invariant_violations": 0,
+      "reconcile_age_worst_s": 180,
       "unbalanced_operations": 0,
       "bets_lost": 0,
+      "bets_not_held_once": 0,
       "dlq_messages": 0,
       "disk_growth_gib": 5
     }
@@ -37,9 +40,12 @@
       "bet_p99_ms": 200,
       "bet_errors": 0,
       "rate_share": 0.95,
+      "refused_share": 0.05,
       "ledger_invariant_violations": 0,
+      "reconcile_age_worst_s": 180,
       "unbalanced_operations": 0,
       "bets_lost": 0,
+      "bets_not_held_once": 0,
       "dlq_messages": 0
     }
   },
@@ -57,9 +63,12 @@
       "bet_p99_ms": 200,
       "bet_errors": 0,
       "rate_share": 0.95,
+      "refused_share": 0.05,
       "ledger_invariant_violations": 0,
+      "reconcile_age_worst_s": 180,
       "unbalanced_operations": 0,
       "bets_lost": 0,
+      "bets_not_held_once": 0,
       "dlq_messages": 0
     }
   },
@@ -71,8 +80,10 @@
     "max_vus": 100,
     "budgets": {
       "ledger_invariant_violations": 0,
+      "reconcile_age_worst_s": 180,
       "unbalanced_operations": 0,
       "bets_lost": 0,
+      "bets_not_held_once": 0,
       "dlq_messages": 0
     }
   }

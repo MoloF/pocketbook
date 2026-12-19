@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"strings"
 	"time"
@@ -156,15 +157,13 @@ func (r runner) load(ctx context.Context, replicas int, name string) (runResult,
 	if err != nil {
 		return result, err
 	}
-	watchCtx, stopWatch := context.WithCancel(ctx)
-	defer stopWatch()
-	watch := newAlertWatch(r.cfg.alertmanager)
-	go watch.run(watchCtx)
+	watch := r.startWatches(ctx)
+	defer watch.stop()
 
 	rates, d := r.profile.steps(), r.profile.stepDuration()
 	warmup := time.Duration(r.profile.SiteWarmup)
 	job := k6Job{
-		name:      "kind-load-" + name,
+		name:      jobPrefix + name,
 		namespace: appNamespace,
 		script:    r.script,
 		env:       jobEnv(r.profile, name, r.password, len(rates) > 1),
@@ -186,6 +185,9 @@ func (r runner) load(ctx context.Context, replicas int, name string) (runResult,
 			reached = i + 1
 		}
 	}
+	if reached == 0 {
+		return result, errors.New("k6 sent no bet: no step ran")
+	}
 	w := window{runStart: runStart, loadStart: time.UnixMilli(summary.SetupData.SetupEnd).Add(warmup)}
 	w.loadEnd = minTime(w.loadStart.Add(time.Duration(reached)*d), time.Now())
 	result.LoadStart, result.LoadEnd = w.loadStart.UTC(), w.loadEnd.UTC()
@@ -194,9 +196,9 @@ func (r runner) load(ctx context.Context, replicas int, name string) (runResult,
 		return result, ctx.Err()
 	case <-time.After(time.Until(w.loadEnd.Add(settle))):
 	}
-	stopWatch()
+	watch.stop()
 
-	if err := r.read(ctx, &result, w, steps, watch); err != nil {
+	if err := r.read(ctx, &result, w, summary, name, watch); err != nil {
 		return result, err
 	}
 	diskAfter, err := diskUsedGiB(ctx, r.cfg.diskProbeImage)
@@ -214,17 +216,40 @@ func (r runner) load(ctx context.Context, replicas int, name string) (runResult,
 	return result, nil
 }
 
+// watches read the stand while a run goes on: the alerts of Alertmanager
+// and the waits of PgBouncer.
+type watches struct {
+	alerts    *alertWatch
+	pgbouncer *pgbouncerWatch
+	stop      context.CancelFunc
+}
+
+func (r runner) startWatches(ctx context.Context) watches {
+	ctx, stop := context.WithCancel(ctx)
+	w := watches{alerts: newAlertWatch(r.cfg.alertmanager), pgbouncer: &pgbouncerWatch{cluster: r.cluster}, stop: stop}
+	go w.alerts.run(ctx)
+	go w.pgbouncer.run(ctx)
+	return w
+}
+
 // read reads the stand over w into the result: the signals of each step and
 // the limit the steps found, the containers and processes, the alerts and
-// the money.
-func (r runner) read(ctx context.Context, result *runResult, w window, steps []step, watch *alertWatch) error {
-	values, err := stepSignals(ctx, r.prom, w, len(steps), r.profile.stepDuration())
+// the money of the bets of the Job name.
+func (r runner) read(ctx context.Context, result *runResult, w window, summary k6Summary, name string, watch watches) error {
+	d := r.profile.stepDuration()
+	steps := summary.steps(r.profile.steps(), d)
+	values, err := stepSignals(ctx, r.prom, w, len(steps), d)
 	if err != nil {
 		return err
+	}
+	waits, err := watch.pgbouncer.stepWaits(w.loadStart, len(steps), d, signalWindow(d))
+	if err != nil {
+		r.logger.Printf("some waits of PgBouncer were not read: %v", err)
 	}
 	accepted := 0.0
 	for i := range steps {
 		steps[i].Signals = values[i]
+		maps.Copy(steps[i].Signals, waits[i])
 		accepted += steps[i].Accepted
 	}
 	if len(steps) > 1 {
@@ -238,10 +263,10 @@ func (r runner) read(ctx context.Context, result *runResult, w window, steps []s
 	if result.Stand, err = readStand(ctx, r.prom, w); err != nil {
 		return err
 	}
-	if result.Alerts, err = watch.alerts(); err != nil {
+	if result.Alerts, err = watch.alerts.alerts(); err != nil {
 		return err
 	}
-	result.Money, err = readMoney(ctx, r.cfg.postgresDSN, w, int64(accepted))
+	result.Money, err = readMoney(ctx, r.cfg.postgresDSN, name+"-bet-", w, int64(accepted), summary.Unanswered)
 	return err
 }
 

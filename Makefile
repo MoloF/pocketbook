@@ -1306,15 +1306,15 @@ infra-down: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 # layer again for each, and sets the count back; scenario, with NAME, breaks
 # a part of the stand under a load. k6 runs as a Job in the cluster, with
 # bets.js; the program reads Prometheus, Alertmanager and the database as
-# the account of the stand, CANARY_POSTGRES_DSN of .env, which reaches it in
-# the environment, never on a command line. The report goes to
+# the account of the stand, POSTGRES_USER of .env at POSTGRES_PORT, whose
+# connection string reaches it in the environment, never on a command line. The report goes to
 # load/reports/kind-*, the exit code is 0 only when every budget held.
 # KIND_BUDGETS runs a profile of another file, a short one to try the
 # plumbing.
 KIND_BUDGETS ?= load/kind.budgets.json
 NAME ?=
 
-kind-load: export STAND_POSTGRES_DSN := $(CANARY_POSTGRES_DSN)
+kind-load: export STAND_POSTGRES_DSN := postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@127.0.0.1:$(POSTGRES_PORT)/$(POSTGRES_DB)?sslmode=disable
 kind-load: docker-ready gen-ready $(TERRAFORM_STAMP)
 	@$(call docker_disk_check,kind-load)
 	go build -o $(BIN)/kind-load ./load/kind

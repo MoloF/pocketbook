@@ -13,9 +13,14 @@ type step struct {
 	Rate     int     `json:"rate"`
 	Sent     float64 `json:"sent"`
 	Accepted float64 `json:"accepted"`
-	Refused  float64 `json:"refused"`
-	Errors   float64 `json:"errors"`
-	// The time of POST /bets through web-proxy, as k6 saw it.
+	// Refused are the bets refused for a market that closed since the
+	// catalog was read; Errors every other bet that was not accepted, and
+	// Failures those by their answer: a refusal's code, a class of status,
+	// none at all.
+	Refused  float64            `json:"refused"`
+	Errors   float64            `json:"errors"`
+	Failures map[string]float64 `json:"failures,omitempty"`
+	// The time of an accepted POST /bets through web-proxy, as k6 saw it.
 	P50Ms float64 `json:"p50_ms"`
 	P95Ms float64 `json:"p95_ms"`
 	P99Ms float64 `json:"p99_ms"`
@@ -36,10 +41,20 @@ func (s step) ran() bool {
 	return s.Sent > 0
 }
 
-// judgeStep judges a step by the rule of a step: the 99th percentile of
-// the bets at most BetP99Ms, at most BetErrors failed, and at least
-// RateShare of the target rate sent. It returns the step with Held and
-// Broken set.
+// refusedShare is the share of the bets sent that were refused for their
+// market.
+func (s step) refusedShare() float64 {
+	if s.Sent == 0 {
+		return 0
+	}
+	return s.Refused / s.Sent
+}
+
+// judgeStep judges a step by the rule of a step: at most BetErrors failed,
+// the 99th percentile of the accepted bets at most BetP99Ms, at least
+// RateShare of the target rate sent, and at most RefusedShare of the bets
+// refused for their market: a step whose bets are refused holds no load.
+// It returns the step with Held and Broken set.
 func judgeStep(s step, b Budgets) step {
 	s.Held, s.Broken = false, ""
 	switch {
@@ -50,7 +65,9 @@ func judgeStep(s step, b Budgets) step {
 	case s.P99Ms > *b.BetP99Ms:
 		s.Broken = fmt.Sprintf("p99 %s ms, at most %v", measure.Format(s.P99Ms), *b.BetP99Ms)
 	case s.RateShare < *b.RateShare:
-		s.Broken = fmt.Sprintf("%.3f of the rate, at least %v", s.RateShare, *b.RateShare)
+		s.Broken = fmt.Sprintf("%s of the rate, at least %v", measure.Format(s.RateShare), *b.RateShare)
+	case s.refusedShare() > *b.RefusedShare:
+		s.Broken = fmt.Sprintf("%s of the bets refused for their market, at most %v", measure.Format(s.refusedShare()), *b.RefusedShare)
 	default:
 		s.Held = true
 	}

@@ -22,8 +22,9 @@ func TestLoadProfile_repository(t *testing.T) {
 
 func TestLoadProfile(t *testing.T) {
 	const limitOK = `"start_rate": 100, "rate_step": 100, "max_rate": 300, "step_duration": "1m", "players": 30, "max_vus": 50,
-		"budgets": {"restarts": 0, "oom_kills": 0, "bet_p99_ms": 200, "bet_errors": 0, "rate_share": 0.95,
-		"ledger_invariant_violations": 0, "unbalanced_operations": 0, "bets_lost": 0, "dlq_messages": 0}`
+		"budgets": {"restarts": 0, "oom_kills": 0, "bet_p99_ms": 200, "bet_errors": 0, "rate_share": 0.95, "refused_share": 0.05,
+		"ledger_invariant_violations": 0, "reconcile_age_worst_s": 180, "unbalanced_operations": 0, "bets_lost": 0,
+		"bets_not_held_once": 0, "dlq_messages": 0}`
 	tests := []struct {
 		name    string
 		profile string
@@ -41,7 +42,7 @@ func TestLoadProfile(t *testing.T) {
 		},
 		{
 			name: "a budget missing", profile: "limit",
-			file:    `{"limit": {` + strings.Replace(limitOK, `"bets_lost": 0, `, "", 1) + `}}`,
+			file:    `{"limit": {` + strings.Replace(limitOK, `"bets_lost": 0,`, "", 1) + `}}`,
 			wantErr: "budgets missing: bets_lost",
 		},
 		{
@@ -53,6 +54,11 @@ func TestLoadProfile(t *testing.T) {
 			name: "too few players for the top rate", profile: "limit",
 			file:    `{"limit": {` + strings.Replace(limitOK, `"players": 30`, `"players": 29`, 1) + `}}`,
 			wantErr: "300 bets a second need 30 players",
+		},
+		{
+			name: "fewer VUs than players", profile: "limit",
+			file:    `{"limit": {` + strings.Replace(limitOK, `"max_vus": 50`, `"max_vus": 29`, 1) + `}}`,
+			wantErr: "max_vus as many at least",
 		},
 		{
 			name: "replicas outside scale", profile: "limit",
@@ -73,7 +79,8 @@ func TestLoadProfile(t *testing.T) {
 		{
 			name: "a warm-up without pages", profile: "scenario",
 			file: `{"scenario": {"bet_rate": 10, "duration": "5m", "site_warmup": "1m", "players": 5, "max_vus": 10,
-				"budgets": {"ledger_invariant_violations": 0, "unbalanced_operations": 0, "bets_lost": 0, "dlq_messages": 0}}}`,
+				"budgets": {"ledger_invariant_violations": 0, "reconcile_age_worst_s": 180, "unbalanced_operations": 0, "bets_lost": 0,
+				"bets_not_held_once": 0, "dlq_messages": 0}}}`,
 			wantErr: "a warm-up needs site_rate",
 		},
 		{

@@ -5,20 +5,27 @@
 //
 // setup signs the players of the run up in one brand, signs each in once and
 // tops it up. Each VU then plays one of them: it signs in, renews its token
-// before it runs out, reads the open selections of the catalog and bets 1 in
-// the currency of the brand at the lowest odds the line gives, so that a bet
-// is refused only when its market is closed. The pages, when SITE_RATE asks
-// for them, warm the server of the site up for SITE_WARMUP_SECONDS first and
-// go on beside the bets.
+// before it runs out, reads the open selections of the catalog, those of the
+// matches not yet started, and bets 1 in the currency of the brand at the
+// lowest odds the line gives, so that the odds never refuse a bet. The pages, when SITE_RATE asks for them, warm the
+// server of the site up for SITE_WARMUP_SECONDS first and go on beside the
+// bets.
 //
 // The bets go in STEPS steps of STEP_SECONDS each, from START_RATE bets a
-// second up by RATE_STEP. A bet is counted in the step it started in: its
-// time, whether it was sent, accepted or refused, and whether it failed — a
-// status other than 201 and 422, or no answer. With ABORT_ON_ERROR=true the
-// first failure ends the run: the step it fell in is past the limit.
+// second up by RATE_STEP. A bet is counted in the step it started in, by its
+// answer: accepted, refused for its market (MARKET_SUSPENDED, the market
+// closed since the catalog was read, and the VU drops the selection), or
+// failed: a refusal of any other code, LINE_STALE of a copy of the line that
+// falls behind among them, any other status, or no answer. The time of a bet
+// is that of the accepted ones. With ABORT_ON_ERROR=true the first failure
+// ends the run: the step it fell in is past the limit.
 //
-// handleSummary prints one line, KIND_LOAD_SUMMARY and the summary as JSON,
-// which the program reads from the log of the Job.
+// The key of every bet starts with RUN-bet-, so the program finds the run's
+// bets in the database. A bet that failed may still be placed, and its key is
+// printed on a line of its own, KIND_LOAD_UNANSWERED and the key, for the
+// program to tell such a bet from a lost one. handleSummary prints one line,
+// KIND_LOAD_SUMMARY and the summary as JSON, which the program reads from the
+// log of the Job.
 
 import http from 'k6/http';
 import exec from 'k6/execution';
@@ -53,16 +60,23 @@ const abortOnError = __ENV.ABORT_ON_ERROR === 'true';
 const lowestOdds = '1.01';
 // A token is renewed at this share of its life, well before it runs out.
 const renewAt = 0.7;
-// The selections a VU bets on are read again this often, and at once when a
-// bet finds its market closed.
+// The selections a VU bets on are read again this often, and at once when it
+// has dropped every one.
 const selectionsMaxAgeMs = 60 * 1000;
 // What setup tops every player up with: more than any run stakes.
 const topUp = '1000000';
 
+// The answers a bet is counted by: accepted, a refusal by its code, a class
+// of status, or none at all. Each has its count of each step in the
+// summary, which the program reads.
+const answers = [
+  'accepted', 'MARKET_SUSPENDED', 'ODDS_CHANGED', 'LINE_STALE', 'INSUFFICIENT_FUNDS', 'LIMIT_EXCEEDED', 'PLAYER_BLOCKED',
+  'other_refusal', 'status_401', 'status_429', 'status_4xx', 'status_5xx', 'no_answer', 'no_selection',
+];
+
 const betDuration = new Trend('bet_duration', true);
 const betsSent = new Counter('bets_sent');
-const betsAccepted = new Counter('bets_accepted');
-const betsRefused = new Counter('bets_refused');
+const betAnswers = new Counter('bet_answers');
 const betErrors = new Counter('bet_errors');
 const pageDuration = new Trend('page_duration', true);
 const pageErrors = new Counter('page_errors');
@@ -90,9 +104,9 @@ function thresholds() {
   for (let i = 0; i < steps; i++) {
     t[`bet_duration{step:${i}}`] = ['p(99)>=0'];
     t[`bets_sent{step:${i}}`] = ['count>=0'];
-    t[`bets_accepted{step:${i}}`] = ['count>=0'];
-    t[`bets_refused{step:${i}}`] = ['count>=0'];
-    t[`bet_errors{step:${i}}`] = ['count>=0'];
+    for (const answer of answers) {
+      t[`bet_answers{step:${i},answer:${answer}}`] = ['count>=0'];
+    }
   }
   return t;
 }
@@ -105,7 +119,10 @@ const scenarios = {
     timeUnit: '1s',
     startTime: `${warmupSeconds}s`,
     stages: betStages(),
-    preAllocatedVUs: Math.min(maxVUs, Math.max(10, startRate)),
+    // A VU plays one player, so as many VUs as players from the start: with
+    // fewer, a few players would place every bet and reach BFF's limit of
+    // a player, 20 a second.
+    preAllocatedVUs: Math.min(maxVUs, players),
     maxVUs,
   },
 };
@@ -208,9 +225,11 @@ function openSelections() {
     return selections;
   }
   const response = http.get(`${proxy}/api/catalog/events`, { headers: headers(), responseType: 'text', tags: { name: 'GET /catalog/events' } });
-  const found = [];
+  const prematch = [];
+  const live = [];
   if (response.status === 200) {
     for (const event of JSON.parse(response.body).events || []) {
+      const found = event.state === undefined || event.state === 'EVENT_STATE_PREMATCH' ? prematch : live;
       for (const market of event.markets || []) {
         if (market.status === undefined || market.status === 'MARKET_STATUS_OPEN') {
           for (const selection of market.selections || []) {
@@ -220,7 +239,10 @@ function openSelections() {
       }
     }
   }
-  selections = found;
+  // The markets of a match before its start stay open; those of a live
+  // match the line suspends and opens again by the second, faster than the
+  // catalog follows, and a bet on one of them is refused a time in five.
+  selections = prematch.length > 0 ? prematch : live;
   selectionsAt = now;
   return selections;
 }
@@ -231,31 +253,58 @@ function stepNow() {
   return String(Math.min(steps - 1, Math.max(0, Math.floor(elapsed / (stepSeconds * 1000)))));
 }
 
+// answerOf names the answer to a bet, one of answers.
+function answerOf(response) {
+  switch (true) {
+    case response.status === 201:
+      return 'accepted';
+    case response.status === 422: {
+      const code = JSON.parse(response.body).code;
+      return answers.includes(code) ? code : 'other_refusal';
+    }
+    case response.status === 0:
+      return 'no_answer';
+    case response.status === 401 || response.status === 429:
+      return `status_${response.status}`;
+    case response.status >= 500:
+      return 'status_5xx';
+  }
+  return 'status_4xx';
+}
+
 export function bet() {
   const token = signedIn();
   const open = openSelections();
   const step = stepNow();
-  const tags = { step };
-  betsSent.add(1, tags);
+  betsSent.add(1, { step });
   if (open.length === 0) {
-    betErrors.add(1, tags);
+    betAnswers.add(1, { step, answer: 'no_selection' });
+    betErrors.add(1);
     return;
   }
   const selection = open[Math.floor(Math.random() * open.length)];
-  const key = `${run}-${exec.vu.idInTest}-${exec.scenario.iterationInTest}`;
+  const key = `${run}-bet-${exec.vu.idInTest}-${exec.scenario.iterationInTest}`;
   const response = post('/bets', {
     selections: [{ selection_id: selection, odds: lowestOdds, odds_version: 1 }],
     stake: '1',
     currency,
-  }, token, key, 'POST /bets', 'none');
-  betDuration.add(response.timings.duration, tags);
-  if (response.status === 201) {
-    betsAccepted.add(1, tags);
-  } else if (response.status === 422) {
-    betsRefused.add(1, tags);
-    selectionsAt = 0;
-  } else {
-    betErrors.add(1, tags);
+  }, token, key, 'POST /bets');
+  const answer = answerOf(response);
+  betAnswers.add(1, { step, answer });
+  switch (answer) {
+    case 'accepted':
+      betDuration.add(response.timings.duration, { step });
+      break;
+    case 'MARKET_SUSPENDED':
+      selections = selections.filter((id) => id !== selection);
+      break;
+    default:
+      betErrors.add(1);
+      // A refusal placed nothing; a bet with no answer or another status
+      // may have been placed all the same.
+      if (response.status !== 422) {
+        console.log(`KIND_LOAD_UNANSWERED ${key}`);
+      }
   }
 }
 

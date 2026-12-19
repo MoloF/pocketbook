@@ -24,6 +24,10 @@ const k6Container = "k6"
 // k6User is the user of k6Image.
 const k6User = 12345
 
+// jobPrefix starts the name of every Job of a run, and of its pod: the
+// stand's judgement leaves them out.
+const jobPrefix = "kind-load-"
+
 // The brand the players of a run sign up in, and how they reach it: Brand A
 // of the stand (deploy/compose/wallet/brands.sql) at its host, through the
 // Service of web-proxy.
@@ -34,8 +38,20 @@ const (
 	proxyURL  = "http://web-proxy:8000"
 )
 
-// summaryPrefix starts the line bets.js prints its summary on.
-const summaryPrefix = "KIND_LOAD_SUMMARY "
+// summaryPrefix starts the line bets.js prints its summary on, and
+// unansweredPrefix each line with the key of a bet that failed and may still
+// be placed.
+const (
+	summaryPrefix    = "KIND_LOAD_SUMMARY "
+	unansweredPrefix = "KIND_LOAD_UNANSWERED "
+)
+
+// The answers to a bet that are not failures: accepted, and refused for
+// its market, which closed since the catalog was read.
+const (
+	answerAccepted = "accepted"
+	answerRefused  = "MARKET_SUSPENDED"
+)
 
 // resources are the requests and limits of the container of k6, its row of
 // infra/stand.yaml.
@@ -98,8 +114,9 @@ func (j k6Job) manifest() ([]byte, error) {
 	container := map[string]any{
 		"name":  k6Container,
 		"image": k6Image,
-		// No progress bar; the summary is the one line handleSummary prints.
-		"args":      []string{"run", "--quiet", "--no-color", "/scripts/bets.js"},
+		// No progress bar; the summary is the one line handleSummary prints,
+		// and the lines of the script are written as they are.
+		"args":      []string{"run", "--quiet", "--no-color", "--log-format=raw", "/scripts/bets.js"},
 		"env":       env,
 		"resources": j.resources,
 		"securityContext": map[string]any{
@@ -120,6 +137,9 @@ func (j k6Job) manifest() ([]byte, error) {
 			// A run that fails is read and judged, never run again.
 			"backoffLimit":          0,
 			"activeDeadlineSeconds": int(j.deadline.Seconds()),
+			// The program takes the Job away when it has read it; this takes
+			// it away when the program could not.
+			"ttlSecondsAfterFinished": int(time.Hour.Seconds()),
 			"template": map[string]any{
 				"metadata": map[string]any{"labels": labels},
 				"spec": map[string]any{
@@ -153,30 +173,45 @@ type k6Summary struct {
 		// the warm-up of the site starts then, and the bets after it.
 		SetupEnd int64 `json:"setupEnd"`
 	} `json:"setup_data"`
+	// Unanswered are the keys of the bets that failed with no refusal: each
+	// may be placed all the same.
+	Unanswered []string `json:"-"`
 }
 
-// readSummary finds the summary in the log of the Job.
+// readSummary finds the summary, and the keys of the bets with no answer,
+// in the log of the Job.
 func readSummary(log string) (k6Summary, error) {
+	var (
+		s          k6Summary
+		found      bool
+		unanswered []string
+	)
 	scanner := bufio.NewScanner(strings.NewReader(log))
 	scanner.Buffer(make([]byte, 0, 1<<20), 64<<20)
 	for scanner.Scan() {
-		line, found := strings.CutPrefix(scanner.Text(), summaryPrefix)
-		if !found {
+		if key, isKey := strings.CutPrefix(scanner.Text(), unansweredPrefix); isKey {
+			unanswered = append(unanswered, strings.TrimSpace(key))
 			continue
 		}
-		var s k6Summary
+		line, isSummary := strings.CutPrefix(scanner.Text(), summaryPrefix)
+		if !isSummary {
+			continue
+		}
 		if err := json.Unmarshal([]byte(line), &s); err != nil {
 			return k6Summary{}, fmt.Errorf("the summary of k6: %w", err)
 		}
-		if s.SetupData.SetupEnd == 0 {
-			return k6Summary{}, errors.New("the summary of k6 has no end of its setup: setup did not finish")
-		}
-		return s, nil
+		found = true
 	}
-	if err := scanner.Err(); err != nil {
+	switch err := scanner.Err(); {
+	case err != nil:
 		return k6Summary{}, err
+	case !found:
+		return k6Summary{}, errors.New("the log of k6 has no summary: it stopped before its end")
+	case s.SetupData.SetupEnd == 0:
+		return k6Summary{}, errors.New("the summary of k6 has no end of its setup: setup did not finish")
 	}
-	return k6Summary{}, errors.New("the log of k6 has no summary: it stopped before its end")
+	s.Unanswered = unanswered
+	return s, nil
 }
 
 // pageStats is what the pages of the site beside the bets got.
@@ -196,7 +231,8 @@ func (s k6Summary) pages() *pageStats {
 }
 
 // steps turns the summary into the steps of the bets, each with its target
-// rate and length.
+// rate and length. Every answer but an acceptance and a refusal for a
+// closed market is a failure.
 func (s k6Summary) steps(rates []int, d time.Duration) []step {
 	steps := make([]step, len(rates))
 	for i, rate := range rates {
@@ -204,17 +240,38 @@ func (s k6Summary) steps(rates []int, d time.Duration) []step {
 			return s.Metrics[fmt.Sprintf("%s{step:%d}", metric, i)].Values[value]
 		}
 		steps[i] = step{
-			Rate:     rate,
-			Sent:     of("bets_sent", "count"),
-			Accepted: of("bets_accepted", "count"),
-			Refused:  of("bets_refused", "count"),
-			Errors:   of("bet_errors", "count"),
-			P50Ms:    of("bet_duration", "p(50)"),
-			P95Ms:    of("bet_duration", "p(95)"),
-			P99Ms:    of("bet_duration", "p(99)"),
-			MaxMs:    of("bet_duration", "max"),
+			Rate:  rate,
+			Sent:  of("bets_sent", "count"),
+			P50Ms: of("bet_duration", "p(50)"),
+			P95Ms: of("bet_duration", "p(95)"),
+			P99Ms: of("bet_duration", "p(99)"),
+			MaxMs: of("bet_duration", "max"),
 		}
 		steps[i].RateShare = steps[i].Sent / (float64(rate) * d.Seconds())
+	}
+	for name, metric := range s.Metrics {
+		rest, isAnswer := strings.CutPrefix(name, "bet_answers{step:")
+		if !isAnswer || metric.Values["count"] == 0 {
+			continue
+		}
+		index, answer, cut := strings.Cut(strings.TrimSuffix(rest, "}"), ",answer:")
+		i, err := strconv.Atoi(index)
+		if !cut || err != nil || i < 0 || i >= len(steps) {
+			continue
+		}
+		count := metric.Values["count"]
+		switch answer {
+		case answerAccepted:
+			steps[i].Accepted = count
+		case answerRefused:
+			steps[i].Refused = count
+		default:
+			steps[i].Errors += count
+			if steps[i].Failures == nil {
+				steps[i].Failures = map[string]float64{}
+			}
+			steps[i].Failures[answer] = count
+		}
 	}
 	return steps
 }
