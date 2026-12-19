@@ -2,10 +2,13 @@
 // server on node:http, with the pages on SITE_HTTP_ADDR and /healthz and
 // /metrics on SITE_ADMIN_ADDR. Started by
 //
-//   node --max-old-space-size=256 server/main.ts
+//   NODE_ENV=production node --max-old-space-size=256 server/main.ts
 //
 // after `pnpm --dir web/site run build`; Node runs the TypeScript of this
 // directory as it is, and the pages come from the build (server/app.ts).
+// The build leaves React to node_modules, whose packages pick their
+// production or development build by NODE_ENV when they are imported: the
+// variable, not the build, decides which one renders the pages.
 // SIGTERM stops taking requests, lets the ones begun finish within
 // SITE_SHUTDOWN_TIMEOUT and exits.
 
