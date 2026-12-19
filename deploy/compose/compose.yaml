@@ -330,7 +330,8 @@ services:
   # the prefix, /ws to realtime-service, the rest to the server of the site
   # or to the back-office (web-proxy/nginx.conf). The services run on the
   # host, as for Prometheus (DEC-100171): the proxy reaches them at
-  # host.docker.internal, where they listen on every interface.
+  # host.docker.internal, where they listen on every interface
+  # (web-proxy/upstreams.conf).
   #
   # The proxy is alone on its network, at the fixed address WEB_PROXY_ADDR.
   # On Linux the services see its connections come from that address, which
@@ -342,6 +343,7 @@ services:
     image: nginx:1.30.9-alpine
     volumes:
       - ./web-proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./web-proxy/upstreams.conf:/etc/nginx/upstreams.conf:ro
       # The package, not its build directory: a new build replaces build/,
       # and a mount of the old directory would keep serving the old one.
       - ../../web/backoffice:/srv/backoffice:ro
