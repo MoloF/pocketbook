@@ -53,17 +53,22 @@ type ReplaySelection struct {
 // to the end the broker names at the call, so a later message is not waited
 // for, and it joins no group and commits nothing.
 //
+// The clients sign in as sasl; its zero value speaks PLAINTEXT.
+//
 // ctx bounds the whole read.
-func ListDeadLetters(ctx context.Context, brokers []string, topic string) ([]DeadLetter, error) {
+func ListDeadLetters(ctx context.Context, brokers []string, sasl SASL, topic string) ([]DeadLetter, error) {
 	if _, err := sourceTopic(topic); err != nil {
 		return nil, err
 	}
-	client, err := kgo.NewClient(kgo.SeedBrokers(brokers...))
+	if err := sasl.Validate(); err != nil {
+		return nil, err
+	}
+	client, err := kgo.NewClient(append([]kgo.Opt{kgo.SeedBrokers(brokers...)}, sasl.options()...)...)
 	if err != nil {
 		return nil, fmt.Errorf("kafka dlq: %w", err)
 	}
 	defer client.Close()
-	return readDeadLetters(ctx, brokers, kadm.NewClient(client), topic)
+	return readDeadLetters(ctx, brokers, sasl, kadm.NewClient(client), topic)
 }
 
 // Replay sends dead-letter messages back to the topic they came from, the
@@ -79,13 +84,19 @@ func ListDeadLetters(ctx context.Context, brokers []string, topic string) ([]Dea
 // midway may have written each partition's first messages; sending again
 // writes copies, which the groups drop.
 //
+// The clients sign in as sasl; its zero value speaks PLAINTEXT.
+//
 // ctx bounds the whole replay.
-func Replay(ctx context.Context, brokers []string, topic string, selection ReplaySelection) ([]DeadLetter, error) {
+func Replay(ctx context.Context, brokers []string, sasl SASL, topic string, selection ReplaySelection) ([]DeadLetter, error) {
 	source, err := sourceTopic(topic)
 	if err != nil {
 		return nil, err
 	}
-	client, err := kgo.NewClient(append(producerOptions(), kgo.SeedBrokers(brokers...))...)
+	if err := sasl.Validate(); err != nil {
+		return nil, err
+	}
+	options := append(producerOptions(), kgo.SeedBrokers(brokers...))
+	client, err := kgo.NewClient(append(options, sasl.options()...)...)
 	if err != nil {
 		return nil, fmt.Errorf("kafka dlq: %w", err)
 	}
@@ -95,7 +106,7 @@ func Replay(ctx context.Context, brokers []string, topic string, selection Repla
 	if err := checkReplayable(ctx, admin, source); err != nil {
 		return nil, err
 	}
-	letters, err := readDeadLetters(ctx, brokers, admin, topic)
+	letters, err := readDeadLetters(ctx, brokers, sasl, admin, topic)
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +200,7 @@ func replayRecord(topic, source string, letter DeadLetter) (*kgo.Record, error) 
 // end at the call. Dead-letter topics are written without transactions, so a
 // partition's offsets are consecutive and the last one before the end is a
 // message.
-func readDeadLetters(ctx context.Context, brokers []string, admin *kadm.Client, topic string) ([]DeadLetter, error) {
+func readDeadLetters(ctx context.Context, brokers []string, sasl SASL, admin *kadm.Client, topic string) ([]DeadLetter, error) {
 	starts, err := admin.ListStartOffsets(ctx, topic)
 	if err != nil {
 		return nil, fmt.Errorf("kafka dlq: the start of %s: %w", topic, err)
@@ -217,14 +228,15 @@ func readDeadLetters(ctx context.Context, brokers []string, admin *kadm.Client, 
 		return nil, nil
 	}
 
-	reader, err := kgo.NewClient(
+	options := []kgo.Opt{
 		kgo.SeedBrokers(brokers...),
 		kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{topic: from}),
 		// The consumer's fetch bounds: a dead-letter topic holds messages of
 		// the same sizes.
 		kgo.FetchMaxBytes(DefaultConsumerConfig().FetchMaxBytes),
 		kgo.FetchMaxPartitionBytes(DefaultConsumerConfig().FetchMaxPartitionBytes),
-	)
+	}
+	reader, err := kgo.NewClient(append(options, sasl.options()...)...)
 	if err != nil {
 		return nil, fmt.Errorf("kafka dlq: %w", err)
 	}

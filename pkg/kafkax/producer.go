@@ -100,6 +100,8 @@ type ProducerConfig struct {
 	// Brokers are the addresses the client first connects to; it learns the
 	// rest of the cluster from them.
 	Brokers []string
+	// SASL is the account the client signs in with; none speaks PLAINTEXT.
+	SASL SASL
 }
 
 // Validate checks what the types of the fields do not.
@@ -107,7 +109,7 @@ func (c ProducerConfig) Validate() error {
 	if len(c.Brokers) == 0 {
 		return errors.New("kafka brokers: at least one address is needed")
 	}
-	return nil
+	return c.SASL.Validate()
 }
 
 // Producer writes messages to Kafka.
@@ -132,6 +134,7 @@ func newProducer(cfg ProducerConfig, clientOptions ...kgo.Opt) (*Producer, error
 		return nil, err
 	}
 	options := append(producerOptions(), kgo.SeedBrokers(cfg.Brokers...))
+	options = append(options, cfg.SASL.options()...)
 	client, err := kgo.NewClient(append(options, clientOptions...)...)
 	if err != nil {
 		return nil, fmt.Errorf("kafka producer: %w", err)

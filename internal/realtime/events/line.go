@@ -56,6 +56,7 @@ func NewLineReader(cfg Config, l *line.Line, h *hub.Hub, skipped *prometheus.Cou
 func (r *LineReader) Run(ctx context.Context) {
 	reader, err := kafkax.NewReader(kafkax.ReaderConfig{
 		Brokers:      r.cfg.Brokers,
+		SASL:         r.cfg.SASL,
 		Topics:       []string{r.cfg.LineTopic},
 		GroupPrefix:  lineGroupPrefix,
 		From:         kafkax.FromStart,

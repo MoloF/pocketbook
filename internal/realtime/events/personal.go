@@ -82,6 +82,7 @@ func (r *PersonalReader) IsReady() bool {
 func (r *PersonalReader) Run(ctx context.Context) {
 	reader, err := kafkax.NewReader(kafkax.ReaderConfig{
 		Brokers:      r.cfg.Brokers,
+		SASL:         r.cfg.SASL,
 		Topics:       []string{r.cfg.BetTopic, r.cfg.WalletTopic},
 		GroupPrefix:  personalGroupPrefix,
 		From:         kafkax.FromEnds,

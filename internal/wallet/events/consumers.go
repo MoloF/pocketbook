@@ -28,9 +28,9 @@ type Topic struct {
 // every player's state to the players' copy. No more than handlers of them
 // work on the database at once; the others wait here, not in the pool.
 func NewPlayerConsumer(
-	brokers []string, topic Topic, players *app.Players, handlers int, logger *slog.Logger, watchdog *obs.Watchdog,
+	brokers []string, sasl kafkax.SASL, topic Topic, players *app.Players, handlers int, logger *slog.Logger, watchdog *obs.Watchdog,
 ) (*kafkax.Consumer, error) {
-	consumer, err := newConsumer(brokers, topic, logger, watchdog)
+	consumer, err := newConsumer(brokers, sasl, topic, logger, watchdog)
 	if err != nil {
 		return nil, err
 	}
@@ -53,9 +53,9 @@ func NewPlayerConsumer(
 // NewSettlementConsumer returns the consumer of settlement.events, which
 // applies the settlements to the bets, handlers of them at once at most.
 func NewSettlementConsumer(
-	brokers []string, topic Topic, settler *app.Settler, handlers int, logger *slog.Logger, watchdog *obs.Watchdog,
+	brokers []string, sasl kafkax.SASL, topic Topic, settler *app.Settler, handlers int, logger *slog.Logger, watchdog *obs.Watchdog,
 ) (*kafkax.Consumer, error) {
-	consumer, err := newConsumer(brokers, topic, logger, watchdog)
+	consumer, err := newConsumer(brokers, sasl, topic, logger, watchdog)
 	if err != nil {
 		return nil, err
 	}
@@ -75,8 +75,8 @@ func NewSettlementConsumer(
 	return consumer, nil
 }
 
-func newConsumer(brokers []string, topic Topic, logger *slog.Logger, watchdog *obs.Watchdog) (*kafkax.Consumer, error) {
+func newConsumer(brokers []string, sasl kafkax.SASL, topic Topic, logger *slog.Logger, watchdog *obs.Watchdog) (*kafkax.Consumer, error) {
 	cfg := kafkax.DefaultConsumerConfig()
-	cfg.Brokers, cfg.Group, cfg.Topics = brokers, topic.Group, []string{topic.Name}
+	cfg.Brokers, cfg.SASL, cfg.Group, cfg.Topics = brokers, sasl, topic.Group, []string{topic.Name}
 	return kafkax.NewConsumer(cfg, logger, watchdog)
 }

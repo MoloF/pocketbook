@@ -24,6 +24,8 @@ type ConsumerConfig struct {
 	// Brokers are the addresses the client first connects to; it learns the
 	// rest of the cluster from them.
 	Brokers []string
+	// SASL is the account the client signs in with; none speaks PLAINTEXT.
+	SASL SASL
 	// Group is the consumer group; a service's instances in one group share
 	// its topics' partitions.
 	Group string
@@ -106,6 +108,9 @@ func DefaultConsumerConfig() ConsumerConfig {
 // Validate checks what the types of the fields do not.
 func (c ConsumerConfig) Validate() error {
 	if err := c.validateWork(); err != nil {
+		return err
+	}
+	if err := c.SASL.Validate(); err != nil {
 		return err
 	}
 	return c.validateCommitsAndFetches()
@@ -334,6 +339,7 @@ func (c *Consumer) Run(ctx context.Context) error {
 		// this one for them too.
 		kgo.OnPartitionsRevoked(c.onRevoked),
 	)
+	options = append(options, c.cfg.SASL.options()...)
 	client, err := kgo.NewClient(append(options, c.clientOptions...)...)
 	if err != nil {
 		return fmt.Errorf("kafka consumer: %w", err)

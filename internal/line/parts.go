@@ -62,16 +62,17 @@ func openParts(cfg Config, telemetry *obs.Telemetry) (p *parts, err error) {
 		return p, err
 	}
 	p.line = line.New(margin, cfg.SuspendAfter, cfg.RemoveAfter, cfg.ForgetAfter)
-	if p.producer, err = kafkax.NewProducer(kafkax.ProducerConfig{Brokers: cfg.KafkaBrokers}); err != nil {
+	sasl := cfg.kafkaSASL()
+	if p.producer, err = kafkax.NewProducer(kafkax.ProducerConfig{Brokers: cfg.KafkaBrokers, SASL: sasl}); err != nil {
 		return p, err
 	}
 	p.writer = app.NewWriter(p.line, p.producer, topics.line, logger, p.watchdog)
 	feed := []string{topics.odds, topics.results, topics.events}
-	if p.consumer, err = events.NewFeedConsumer(cfg.KafkaBrokers, topics.group, feed, p.writer, logger, p.watchdog); err != nil {
+	if p.consumer, err = events.NewFeedConsumer(cfg.KafkaBrokers, sasl, topics.group, feed, p.writer, logger, p.watchdog); err != nil {
 		return p, err
 	}
 	p.restore = func(ctx context.Context) error {
-		return events.Restore(ctx, cfg.KafkaBrokers, topics.line, topics.events, p.line, logger, p.watchdog)
+		return events.Restore(ctx, cfg.KafkaBrokers, sasl, topics.line, topics.events, p.line, logger, p.watchdog)
 	}
 	p.consume = p.consumer.Run
 	p.catalog = catalog.New(catalog.Config{

@@ -57,6 +57,8 @@ func TestValidate(t *testing.T) {
 	}{
 		{"no time to stop", func(c *Config) { c.ShutdownTimeout = 0 }, "LINE_SHUTDOWN_TIMEOUT"},
 		{"no brokers", func(c *Config) { c.KafkaBrokers = nil }, "LINE_KAFKA_BROKERS"},
+		{"a Kafka user without a password", func(c *Config) { c.KafkaSASLUsername = "line" }, "LINE_KAFKA_SASL_USERNAME, LINE_KAFKA_SASL_PASSWORD"},
+		{"a Kafka password without a user", func(c *Config) { c.KafkaSASLPassword = "secret" }, "LINE_KAFKA_SASL_USERNAME, LINE_KAFKA_SASL_PASSWORD"},
 		{"a margin that is no number", func(c *Config) { c.Margin = "five" }, "LINE_MARGIN"},
 		{"a margin below zero", func(c *Config) { c.Margin = "-0.05" }, "LINE_MARGIN"},
 		{"a margin of 1", func(c *Config) { c.Margin = "1" }, "LINE_MARGIN"},

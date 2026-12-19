@@ -50,7 +50,7 @@ func TestReadBack_severalFetches(t *testing.T) {
 	}
 	logger, watchdog := discard(t)
 	var offsets []int64
-	if err := readBack(ctx, theStand.KafkaBrokers(t), topic, time.Now, logger, watchdog, func(record *kgo.Record, _ time.Time) {
+	if err := readBack(ctx, theStand.KafkaBrokers(t), kafkax.SASL{}, topic, time.Now, logger, watchdog, func(record *kgo.Record, _ time.Time) {
 		offsets = append(offsets, record.Offset)
 	}); err != nil {
 		t.Fatal(err)
@@ -101,7 +101,7 @@ func TestRestoreLine_controlRecord(t *testing.T) {
 	logger, watchdog := discard(t)
 	readCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	if err := restoreLine(readCtx, theStand.KafkaBrokers(t), topic, l, time.Now, logger, watchdog); err != nil {
+	if err := restoreLine(readCtx, theStand.KafkaBrokers(t), kafkax.SASL{}, topic, l, time.Now, logger, watchdog); err != nil {
 		t.Fatalf("restoreLine = %v, want the reading to end at the control record", err)
 	}
 	if got := l.Selections(); got != 1 {

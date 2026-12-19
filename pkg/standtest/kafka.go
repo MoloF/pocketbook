@@ -95,21 +95,12 @@ func startKafkaOnce(ctx context.Context) (*kafkaStand, error) {
 	if err != nil {
 		return nil, fmt.Errorf("choose a port: %w", err)
 	}
-	portSpec := port + "/tcp"
 
 	s := &kafkaStand{address: net.JoinHostPort("localhost", port)}
 	s.container, err = testcontainers.Run(ctx, KafkaImage,
 		testcontainers.WithEnv(kafkaEnvironment(port)),
-		testcontainers.WithExposedPorts(portSpec),
-		// Published as on the stand: the same port, on 127.0.0.1 only.
-		testcontainers.WithHostConfigModifier(func(hostConfig *container.HostConfig) {
-			hostConfig.PortBindings = network.PortMap{
-				network.MustParsePort(portSpec): []network.PortBinding{{
-					HostIP:   netip.MustParseAddr("127.0.0.1"),
-					HostPort: port,
-				}},
-			}
-		}),
+		testcontainers.WithExposedPorts(port+"/tcp"),
+		publishedOnLoopback(port),
 		testcontainers.WithWaitStrategy(wait.ForLog("Kafka Server started")),
 	)
 	if err != nil {
@@ -128,6 +119,19 @@ func startKafkaOnce(ctx context.Context) (*kafkaStand, error) {
 		return nil, errors.Join(fmt.Errorf("ask the broker: %w", err), testcontainers.TerminateContainer(s.container))
 	}
 	return s, nil
+}
+
+// publishedOnLoopback publishes the container's port as the stand does:
+// the same port of the host, on 127.0.0.1 only.
+func publishedOnLoopback(port string) testcontainers.CustomizeRequestOption {
+	return testcontainers.WithHostConfigModifier(func(hostConfig *container.HostConfig) {
+		hostConfig.PortBindings = network.PortMap{
+			network.MustParsePort(port + "/tcp"): []network.PortBinding{{
+				HostIP:   netip.MustParseAddr("127.0.0.1"),
+				HostPort: port,
+			}},
+		}
+	})
 }
 
 func (s *kafkaStand) terminate() error {
@@ -224,11 +228,16 @@ func (s *Stand) createTopic(ctx context.Context, t testing.TB, name string, part
 	if _, err := admin.CreateTopic(ctx, partitions, 1, configs, name); err != nil {
 		t.Fatalf("create the topic %s: %v", name, err)
 	}
+	waitForLeaders(ctx, t, admin, name, partitions)
+}
 
-	// A topic exists a moment before its partitions have leaders. A client
-	// that asks in that moment is told to come back and does not ask again
-	// for five seconds: one run in several, a test would stand still that
-	// long.
+// waitForLeaders returns once every partition of the new topic has a
+// leader. A topic exists a moment before its partitions have leaders. A
+// client that asks in that moment is told to come back and does not ask
+// again for five seconds: one run in several, a test would stand still that
+// long.
+func waitForLeaders(ctx context.Context, t testing.TB, admin *kadm.Client, name string, partitions int32) {
+	t.Helper()
 	for {
 		topics, err := admin.ListTopics(ctx, name)
 		if err == nil && hasLeaders(topics[name], partitions) {

@@ -64,7 +64,7 @@ func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry, grpcListene
 	if err != nil {
 		return p, err
 	}
-	if p.producer, err = kafkax.NewProducer(kafkax.ProducerConfig{Brokers: cfg.KafkaBrokers}); err != nil {
+	if p.producer, err = kafkax.NewProducer(kafkax.ProducerConfig{Brokers: cfg.KafkaBrokers, SASL: cfg.kafkaSASL()}); err != nil {
 		return p, err
 	}
 	if p.relay, err = outbox.NewRelay(outbox.DefaultRelayConfig(), p.pool, p.producer, logger, watchdog); err != nil {

@@ -12,6 +12,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/obs"
 	"github.com/MoloF/pocketbook/pkg/svc"
 )
@@ -45,6 +46,11 @@ type Config struct {
 	// KafkaBrokers are the addresses Kafka's clients first connect to,
 	// separated by commas.
 	KafkaBrokers []string `env:"SETTLEMENT_KAFKA_BROKERS" envDefault:"localhost:9092"`
+	// KafkaSASLUsername and KafkaSASLPassword are the account Kafka's
+	// clients sign in with, by SCRAM-SHA-512: both or neither. Without them
+	// the clients speak PLAINTEXT, as to the broker of the compose stand.
+	KafkaSASLUsername string `env:"SETTLEMENT_KAFKA_SASL_USERNAME"`
+	KafkaSASLPassword string `env:"SETTLEMENT_KAFKA_SASL_PASSWORD"`
 	// BatchSize is how many bets a job's page settles, in one transaction.
 	BatchSize int `env:"SETTLEMENT_BATCH_SIZE" envDefault:"200"`
 	// ResultHandlers and BetHandlers are how many handlers of feed.results
@@ -115,7 +121,15 @@ func (c Config) Validate() error {
 			"%d + %d handlers and %d connections of the outbox and of a scrape do not fit into a pool of %d",
 			c.ResultHandlers, c.BetHandlers, outboxConns, c.PostgresPoolMaxConns)
 	}
+	if err := c.kafkaSASL().Validate(); err != nil {
+		return fmt.Errorf("SETTLEMENT_KAFKA_SASL_USERNAME, SETTLEMENT_KAFKA_SASL_PASSWORD: %w", err)
+	}
 	return nil
+}
+
+// kafkaSASL is the account of Kafka's clients.
+func (c Config) kafkaSASL() kafkax.SASL {
+	return kafkax.SASL{Username: c.KafkaSASLUsername, Password: c.KafkaSASLPassword}
 }
 
 // Run serves until ctx is cancelled, then stops within cfg.ShutdownTimeout;

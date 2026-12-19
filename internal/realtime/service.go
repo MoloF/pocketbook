@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/obs"
 	"github.com/MoloF/pocketbook/pkg/svc"
 	"github.com/MoloF/pocketbook/pkg/ticket"
@@ -47,6 +48,11 @@ type Config struct {
 	// KafkaBrokers are the addresses Kafka's clients first connect to,
 	// separated by commas.
 	KafkaBrokers []string `env:"REALTIME_KAFKA_BROKERS" envDefault:"localhost:9092"`
+	// KafkaSASLUsername and KafkaSASLPassword are the account Kafka's
+	// clients sign in with, by SCRAM-SHA-512: both or neither. Without them
+	// the clients speak PLAINTEXT, as to the broker of the compose stand.
+	KafkaSASLUsername string `env:"REALTIME_KAFKA_SASL_USERNAME"`
+	KafkaSASLPassword string `env:"REALTIME_KAFKA_SASL_PASSWORD"`
 
 	// TicketKey is the key BFF signs the tickets with. It never reaches a
 	// log line, a span or an error.
@@ -120,6 +126,11 @@ func (c Config) clock() func() time.Time {
 	return c.now
 }
 
+// kafkaSASL is the account of Kafka's clients.
+func (c Config) kafkaSASL() kafkax.SASL {
+	return kafkax.SASL{Username: c.KafkaSASLUsername, Password: c.KafkaSASLPassword}
+}
+
 // Validate checks what the types of the fields do not. A broken rule is
 // reported under its variable's name.
 func (c Config) Validate() error {
@@ -137,6 +148,9 @@ func (c Config) Validate() error {
 	}
 	if len(c.KafkaBrokers) == 0 {
 		return errors.New("REALTIME_KAFKA_BROKERS: must not be empty")
+	}
+	if err := c.kafkaSASL().Validate(); err != nil {
+		return fmt.Errorf("REALTIME_KAFKA_SASL_USERNAME, REALTIME_KAFKA_SASL_PASSWORD: %w", err)
 	}
 	if len(c.TicketKey) < ticket.MinKeyLength {
 		return fmt.Errorf("REALTIME_TICKET_KEY: must be %d bytes at least", ticket.MinKeyLength)

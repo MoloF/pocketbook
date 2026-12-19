@@ -68,6 +68,7 @@ func open(cfg Config, telemetry *obs.Telemetry) (*parts, error) {
 	topics := cfg.topicsOrStand()
 	readers := events.Config{
 		Brokers:   cfg.KafkaBrokers,
+		SASL:      cfg.kafkaSASL(),
 		LineTopic: topics.line, BetTopic: topics.bets, WalletTopic: topics.wallet,
 		// The readers leave their groups while the clients close, and are
 		// done by the time the connections have to be.

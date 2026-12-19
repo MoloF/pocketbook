@@ -46,6 +46,8 @@ const (
 type ReaderConfig struct {
 	// Brokers are the addresses the client first connects to.
 	Brokers []string
+	// SASL is the account the client signs in with; none speaks PLAINTEXT.
+	SASL SASL
 	// Topics are the topics the reader reads.
 	Topics []string
 	// GroupPrefix begins the name of the consumer group; the rest is made
@@ -76,7 +78,7 @@ func (c ReaderConfig) Validate() error {
 	case c.LeaveTimeout <= 0:
 		return errors.New("kafka reader leave timeout: must be positive")
 	}
-	return nil
+	return c.SASL.Validate()
 }
 
 // Reader reads topics in a consumer group of its own that commits nothing.
@@ -136,6 +138,7 @@ func (r *Reader) options() []kgo.Opt {
 		kgo.FetchMaxBytes(readerFetchMaxBytes),
 		kgo.FetchMaxPartitionBytes(readerFetchMaxBytes),
 	}
+	options = append(options, r.cfg.SASL.options()...)
 	if r.cfg.From == FromEnds {
 		options = append(options, kgo.AdjustFetchOffsetsFn(r.startAtEnds))
 	} else {

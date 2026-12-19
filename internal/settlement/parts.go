@@ -54,7 +54,7 @@ func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry) (p *parts, 
 	if err != nil {
 		return p, err
 	}
-	if p.producer, err = kafkax.NewProducer(kafkax.ProducerConfig{Brokers: cfg.KafkaBrokers}); err != nil {
+	if p.producer, err = kafkax.NewProducer(kafkax.ProducerConfig{Brokers: cfg.KafkaBrokers, SASL: cfg.kafkaSASL()}); err != nil {
 		return p, err
 	}
 	if p.relay, err = outbox.NewRelay(outbox.DefaultRelayConfig(), p.pool, p.producer, logger, watchdog); err != nil {
@@ -104,12 +104,13 @@ func (p *parts) openPool(ctx context.Context, cfg Config) error {
 func openConsumers(
 	cfg Config, topics topics, results *app.Results, bets *app.Bets, logger *slog.Logger, watchdog *obs.Watchdog,
 ) (resultConsumer, betConsumer *kafkax.Consumer, err error) {
+	sasl := cfg.kafkaSASL()
 	resultTopic := events.Topic{Name: topics.results, Group: topics.resultsGroup}
-	if resultConsumer, err = events.NewResultConsumer(cfg.KafkaBrokers, resultTopic, results, cfg.ResultHandlers, logger, watchdog); err != nil {
+	if resultConsumer, err = events.NewResultConsumer(cfg.KafkaBrokers, sasl, resultTopic, results, cfg.ResultHandlers, logger, watchdog); err != nil {
 		return nil, nil, err
 	}
 	betTopic := events.Topic{Name: topics.bets, Group: topics.betsGroup}
-	if betConsumer, err = events.NewBetConsumer(cfg.KafkaBrokers, betTopic, bets, cfg.BetHandlers, logger, watchdog); err != nil {
+	if betConsumer, err = events.NewBetConsumer(cfg.KafkaBrokers, sasl, betTopic, bets, cfg.BetHandlers, logger, watchdog); err != nil {
 		return nil, nil, err
 	}
 	return resultConsumer, betConsumer, nil

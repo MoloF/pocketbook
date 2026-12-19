@@ -44,12 +44,12 @@ var (
 // the feed may still bring its odds. It returns nil once it has read both,
 // and ctx's error when ctx is cancelled first; Kafka away is asked again.
 func Restore(
-	ctx context.Context, brokers []string, lineTopic, eventsTopic string, l *line.Line, logger *slog.Logger, watchdog *obs.Watchdog,
+	ctx context.Context, brokers []string, sasl kafkax.SASL, lineTopic, eventsTopic string, l *line.Line, logger *slog.Logger, watchdog *obs.Watchdog,
 ) error {
-	if err := restoreLine(ctx, brokers, lineTopic, l, time.Now, logger, watchdog); err != nil {
+	if err := restoreLine(ctx, brokers, sasl, lineTopic, l, time.Now, logger, watchdog); err != nil {
 		return err
 	}
-	return restoreDescriptions(ctx, brokers, eventsTopic, l, time.Now, logger, watchdog)
+	return restoreDescriptions(ctx, brokers, sasl, eventsTopic, l, time.Now, logger, watchdog)
 }
 
 // restoreLine reads the line back from line.odds: every partition from its
@@ -59,9 +59,9 @@ func Restore(
 // The service writes nothing to line.odds before the line is read back, so
 // what is in the topic at the start is all there is.
 func restoreLine(
-	ctx context.Context, brokers []string, topic string, l *line.Line, now func() time.Time, logger *slog.Logger, watchdog *obs.Watchdog,
+	ctx context.Context, brokers []string, sasl kafkax.SASL, topic string, l *line.Line, now func() time.Time, logger *slog.Logger, watchdog *obs.Watchdog,
 ) error {
-	return readBack(ctx, brokers, topic, now, logger, watchdog, func(record *kgo.Record, at time.Time) {
+	return readBack(ctx, brokers, sasl, topic, now, logger, watchdog, func(record *kgo.Record, at time.Time) {
 		restoreRecord(l, record, at, logger)
 	})
 }
@@ -73,9 +73,9 @@ func restoreLine(
 // match until the feed described it again, which for a match being played
 // may be never.
 func restoreDescriptions(
-	ctx context.Context, brokers []string, topic string, l *line.Line, now func() time.Time, logger *slog.Logger, watchdog *obs.Watchdog,
+	ctx context.Context, brokers []string, sasl kafkax.SASL, topic string, l *line.Line, now func() time.Time, logger *slog.Logger, watchdog *obs.Watchdog,
 ) error {
-	return readBack(ctx, brokers, topic, now, logger, watchdog, func(record *kgo.Record, at time.Time) {
+	return readBack(ctx, brokers, sasl, topic, now, logger, watchdog, func(record *kgo.Record, at time.Time) {
 		restoreDescriptionRecord(l, record, at, logger)
 	})
 }
@@ -85,11 +85,12 @@ func restoreDescriptions(
 // hands every record but the control records to apply, with its fetch's
 // time.
 func readBack(
-	ctx context.Context, brokers []string, topic string, now func() time.Time, logger *slog.Logger, watchdog *obs.Watchdog,
+	ctx context.Context, brokers []string, sasl kafkax.SASL, topic string, now func() time.Time, logger *slog.Logger, watchdog *obs.Watchdog,
 	apply func(record *kgo.Record, at time.Time),
 ) error {
 	reader, err := kafkax.NewReader(kafkax.ReaderConfig{
 		Brokers:      brokers,
+		SASL:         sasl,
 		Topics:       []string{topic},
 		GroupPrefix:  restoreGroupPrefix,
 		From:         kafkax.FromStart,

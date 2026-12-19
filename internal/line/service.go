@@ -39,6 +39,11 @@ type Config struct {
 	// KafkaBrokers are the addresses Kafka's clients first connect to,
 	// separated by commas.
 	KafkaBrokers []string `env:"LINE_KAFKA_BROKERS" envDefault:"localhost:9092"`
+	// KafkaSASLUsername and KafkaSASLPassword are the account Kafka's
+	// clients sign in with, by SCRAM-SHA-512: both or neither. Without them
+	// the clients speak PLAINTEXT, as to the broker of the compose stand.
+	KafkaSASLUsername string `env:"LINE_KAFKA_SASL_USERNAME"`
+	KafkaSASLPassword string `env:"LINE_KAFKA_SASL_PASSWORD"`
 
 	// Margin is the house's margin, a decimal number: the line offers
 	// raw / (1 + margin), rounded down to two places. A new margin holds
@@ -102,6 +107,11 @@ func (c Config) topicsOrStand() topics {
 	return c.topics
 }
 
+// kafkaSASL is the account of Kafka's clients.
+func (c Config) kafkaSASL() kafkax.SASL {
+	return kafkax.SASL{Username: c.KafkaSASLUsername, Password: c.KafkaSASLPassword}
+}
+
 // Validate checks what the types of the fields do not. A broken rule is
 // reported under its variable's name.
 func (c Config) Validate() error {
@@ -110,6 +120,9 @@ func (c Config) Validate() error {
 	}
 	if len(c.KafkaBrokers) == 0 {
 		return errors.New("LINE_KAFKA_BROKERS: at least one address is needed")
+	}
+	if err := c.kafkaSASL().Validate(); err != nil {
+		return fmt.Errorf("LINE_KAFKA_SASL_USERNAME, LINE_KAFKA_SASL_PASSWORD: %w", err)
 	}
 	if _, err := c.margin(); err != nil {
 		return err

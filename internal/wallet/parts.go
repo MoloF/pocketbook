@@ -144,18 +144,19 @@ func (p *parts) openPools(ctx context.Context, cfg Config) error {
 // whose metrics are registered with the rest.
 func (p *parts) openBackground(cfg Config, logger *slog.Logger, watchdog *obs.Watchdog) (*app.Settler, error) {
 	topics := cfg.topicsOrStand()
+	sasl := cfg.kafkaSASL()
 	var err error
-	if p.lineReader, err = events.NewLineReader(cfg.KafkaBrokers, topics.line, p.line, logger, watchdog); err != nil {
+	if p.lineReader, err = events.NewLineReader(cfg.KafkaBrokers, sasl, topics.line, p.line, logger, watchdog); err != nil {
 		return nil, err
 	}
-	if p.producer, err = kafkax.NewProducer(kafkax.ProducerConfig{Brokers: cfg.KafkaBrokers}); err != nil {
+	if p.producer, err = kafkax.NewProducer(kafkax.ProducerConfig{Brokers: cfg.KafkaBrokers, SASL: sasl}); err != nil {
 		return nil, err
 	}
 	if p.relay, err = outbox.NewRelay(outbox.DefaultRelayConfig(), p.worker, p.producer, logger, watchdog); err != nil {
 		return nil, err
 	}
 	players := events.Topic{Name: topics.players, Group: topics.playersGroup}
-	if p.players, err = events.NewPlayerConsumer(cfg.KafkaBrokers, players, app.NewPlayers(p.worker), playerHandlers, logger, watchdog); err != nil {
+	if p.players, err = events.NewPlayerConsumer(cfg.KafkaBrokers, sasl, players, app.NewPlayers(p.worker), playerHandlers, logger, watchdog); err != nil {
 		return nil, err
 	}
 	settler, err := app.NewSettler(app.Topics{Bets: topics.bets, Wallet: topics.wallet}, p.settlement, logger)
@@ -164,7 +165,7 @@ func (p *parts) openBackground(cfg Config, logger *slog.Logger, watchdog *obs.Wa
 	}
 	settlements := events.Topic{Name: topics.settlements, Group: topics.settlementsGroup}
 	handlers := settlementHandlers(cfg.SettlementPostgresPoolMaxConns)
-	if p.settled, err = events.NewSettlementConsumer(cfg.KafkaBrokers, settlements, settler, handlers, logger, watchdog); err != nil {
+	if p.settled, err = events.NewSettlementConsumer(cfg.KafkaBrokers, sasl, settlements, settler, handlers, logger, watchdog); err != nil {
 		return nil, err
 	}
 	p.checks = newReconciler(p.worker, cfg.ReconcileInterval, cfg.ReconcileTimeout, logger, watchdog)

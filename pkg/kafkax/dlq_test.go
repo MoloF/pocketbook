@@ -53,7 +53,7 @@ func TestListDeadLetters(t *testing.T) {
 	}
 	topic := dlqTopics(ctx, t, nil, letters...)
 
-	got, err := ListDeadLetters(ctx, theStand.KafkaBrokers(t), topic+DLQSuffix)
+	got, err := ListDeadLetters(ctx, theStand.KafkaBrokers(t), SASL{}, topic+DLQSuffix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,13 +74,13 @@ func TestListDeadLetters(t *testing.T) {
 
 	t.Run("an empty dead-letter topic lists nothing", func(t *testing.T) {
 		empty := dlqTopics(ctx, t, nil)
-		got, err := ListDeadLetters(ctx, theStand.KafkaBrokers(t), empty+DLQSuffix)
+		got, err := ListDeadLetters(ctx, theStand.KafkaBrokers(t), SASL{}, empty+DLQSuffix)
 		if err != nil || len(got) != 0 {
 			t.Errorf("ListDeadLetters = %v, %v; want nothing and no error", got, err)
 		}
 	})
 	t.Run("a topic that is no dead-letter topic is refused", func(t *testing.T) {
-		if _, err := ListDeadLetters(ctx, theStand.KafkaBrokers(t), topic); err == nil {
+		if _, err := ListDeadLetters(ctx, theStand.KafkaBrokers(t), SASL{}, topic); err == nil {
 			t.Error("ListDeadLetters read a topic whose name does not end in .dlq")
 		}
 	})
@@ -116,7 +116,7 @@ func TestReplay(t *testing.T) {
 				deadLetterRecord(t, "", 1, item{"player-2", 1}, "no bet", "wallet-settlement", 3),
 			)
 
-			sent, err := Replay(ctx, theStand.KafkaBrokers(t), topic+DLQSuffix, tt.selection)
+			sent, err := Replay(ctx, theStand.KafkaBrokers(t), SASL{}, topic+DLQSuffix, tt.selection)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -239,7 +239,7 @@ func TestReplay_refuses(t *testing.T) {
 			if tt.topicOf != nil {
 				name = tt.topicOf(topic)
 			}
-			sent, err := Replay(ctx, theStand.KafkaBrokers(t), name, tt.selection)
+			sent, err := Replay(ctx, theStand.KafkaBrokers(t), SASL{}, name, tt.selection)
 			if err == nil || !strings.Contains(err.Error(), tt.wantInErr) {
 				t.Errorf("Replay returned %v, want an error that says %q", err, tt.wantInErr)
 			}
