@@ -54,7 +54,7 @@ func TestLineWatch_note(t *testing.T) {
 	watch.note(chainRecord(t, LineTopic, "s1", 1300, nil), at(1300))
 
 	feed, line, undecodable := watch.Records()
-	wantFeed := []FeedRecord{{At: at(1000), Selection: "s1", FeedVersion: 4}}
+	wantFeed := []FeedRecord{{At: at(1000), Market: "m1", Selection: "s1", FeedVersion: 4}}
 	wantLine := []LineRecord{
 		{
 			At: at(1100), Selection: "s1", Event: "e1", Market: "m1",

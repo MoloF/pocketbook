@@ -27,9 +27,15 @@ func at(millis int) time.Time {
 	return loadStart.Add(time.Duration(millis) * time.Millisecond)
 }
 
-// update is one OddsReceived of a selection at a version of the feed.
+// update is one OddsReceived of a selection at a version of the feed. Its
+// market is the one of every state below.
 func update(millis int, selection string, feedVersion int64) FeedRecord {
-	return FeedRecord{At: at(millis), Selection: selection, FeedVersion: feedVersion}
+	return FeedRecord{At: at(millis), Market: "market-1", Selection: selection, FeedVersion: feedVersion}
+}
+
+// result is the first version of a market's result in feed.results.
+func result(millis int, market string) ResultRecord {
+	return ResultRecord{At: at(millis), Market: market, Version: 1}
 }
 
 // state is one LineUpdated of a selection: its version of the line, the
@@ -46,14 +52,15 @@ func tombstone(millis int, selection string) LineRecord {
 	return LineRecord{At: at(millis), Selection: selection, Tombstone: true}
 }
 
-// What the harness read of feed.odds and line.odds becomes the numbers of
-// the budgets of the chain. The records are made up here, so every number
-// can be read off the table.
+// What the harness read of feed.odds, feed.results and line.odds becomes the
+// numbers of the budgets of the chain. The records are made up here, so
+// every number can be read off the table.
 func TestChain(t *testing.T) {
 	tests := []struct {
-		name string
-		feed []FeedRecord
-		line []LineRecord
+		name    string
+		feed    []FeedRecord
+		results []ResultRecord
+		line    []LineRecord
 		// readUntil is when the harness stopped reading; the end of the run
 		// unless the case says otherwise.
 		readUntil time.Time
@@ -129,6 +136,66 @@ func TestChain(t *testing.T) {
 			},
 		},
 		{
+			// The feed sends a selection's first odds and its market's result
+			// in one batch to two topics. When the result is applied first,
+			// the line drops the odds and the selection never has a state.
+			name:    "a first odds that lost the race to its market's result is excused",
+			feed:    []FeedRecord{update(10_000, "s1", 1)},
+			results: []ResultRecord{result(10_000, "market-1")},
+			line:    nil,
+			want: ChainMeasured{
+				UpdatesSeen: 1, UpdatesInWindow: 1, FeedRateShare: 1.0 / 60,
+				UpdatesExcused: 1,
+			},
+		},
+		{
+			name:    "an update whose result came 5 s later is lost",
+			feed:    []FeedRecord{update(10_000, "s1", 1)},
+			results: []ResultRecord{result(15_000, "market-1")},
+			line:    nil,
+			want: ChainMeasured{
+				UpdatesSeen: 1, UpdatesInWindow: 1, FeedRateShare: 1.0 / 60,
+				UpdatesLost:  1,
+				FirstProblem: "the version 1 of the feed of the selection s1 reached no state of the line",
+			},
+		},
+		{
+			name:    "an update whose market had its result long before is excused too",
+			feed:    []FeedRecord{update(30_000, "s1", 1)},
+			results: []ResultRecord{result(10_000, "market-1")},
+			line:    nil,
+			want: ChainMeasured{
+				UpdatesSeen: 1, UpdatesInWindow: 1, FeedRateShare: 1.0 / 60,
+				UpdatesExcused: 1,
+			},
+		},
+		{
+			// The result goes out before the line closes the market, by the
+			// line's lag: a selection with a CLOSED state is judged by it,
+			// and an update the line lost 5.5 s before it stays lost.
+			name:    "a selection's own close outweighs the earlier result",
+			feed:    []FeedRecord{update(1000, "s1", 1), update(10_000, "s1", 2)},
+			results: []ResultRecord{result(14_500, "market-1")},
+			line:    []LineRecord{state(1010, "s1", 1, 1, open), state(15_500, "s1", 2, 1, closed)},
+			want: ChainMeasured{
+				UpdatesSeen: 2, UpdatesInWindow: 2, FeedRateShare: 2.0 / 60,
+				StatesSeen: 2, UpdatesLost: 1,
+				LatencyMs:    Latency{P50: 10, P95: 10, P99: 10, Worst: 10},
+				FirstProblem: "the version 2 of the feed of the selection s1 reached no state of the line",
+			},
+		},
+		{
+			name:    "the result of another market excuses nothing",
+			feed:    []FeedRecord{update(10_000, "s1", 1)},
+			results: []ResultRecord{result(10_000, "market-2")},
+			line:    nil,
+			want: ChainMeasured{
+				UpdatesSeen: 1, UpdatesInWindow: 1, FeedRateShare: 1.0 / 60,
+				UpdatesLost:  1,
+				FirstProblem: "the version 1 of the feed of the selection s1 reached no state of the line",
+			},
+		},
+		{
 			// The harness stopped reading 10 s after the update: its 30 s
 			// were not up, so nothing is said of it.
 			name:      "an update whose deadline had not passed is still on its way",
@@ -198,7 +265,7 @@ func TestChain(t *testing.T) {
 			if readUntil.IsZero() {
 				readUntil = readToTheEnd
 			}
-			got := Chain(tt.feed, tt.line, oneMinute, 1, readUntil)
+			got := Chain(tt.feed, tt.results, tt.line, oneMinute, 1, readUntil)
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("measureChain =\n%+v\nwant\n%+v", got, tt.want)
 			}

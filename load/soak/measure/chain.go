@@ -31,6 +31,7 @@ type FeedRecord struct {
 	// run on the machine of the harness, so their clock and its own are the
 	// same within a moment.
 	At        time.Time
+	Market    string
 	Selection string
 	// FeedVersion is envelope.entity_version: the version the feed numbers
 	// the updates of a selection with.
@@ -67,8 +68,8 @@ type LineState struct {
 	Version   int64
 }
 
-// ChainMeasured is what the harness read of feed.odds and line.odds, in the
-// numbers the budgets of the chain are written in.
+// ChainMeasured is what the harness read of feed.odds, feed.results and
+// line.odds, in the numbers the budgets of the chain are written in.
 type ChainMeasured struct {
 	// UpdatesSeen is the OddsReceived read from feed.odds, UpdatesInWindow
 	// those whose timestamp falls inside the load.
@@ -105,15 +106,17 @@ func (w Window) holds(at time.Time) bool {
 	return !at.Before(w.From) && !at.After(w.To)
 }
 
-// Chain turns the records of the two topics into the numbers of the
-// chain. load is the time the load ran, rate the target rate of the feed and
-// readUntil the moment the harness stopped reading: an update whose deadline
-// falls after it is still on its way, not lost.
-func Chain(feed []FeedRecord, states []LineRecord, load Window, rate int, readUntil time.Time) ChainMeasured {
+// Chain turns the records of feed.odds, feed.results and line.odds into the
+// numbers of the chain. load is the time the load ran, rate the target rate
+// of the feed and readUntil the moment the harness stopped reading: an
+// update whose deadline falls after it is still on its way, not lost.
+func Chain(feed []FeedRecord, results []ResultRecord, states []LineRecord, load Window, rate int, readUntil time.Time) ChainMeasured {
 	walk := chainWalk{
 		measured: ChainMeasured{UpdatesSeen: len(feed)},
 		line:     map[string]*selectionHistory{},
+		resulted: map[string]time.Time{},
 	}
+	walk.readResults(results)
 	walk.readStates(states)
 	latencies := walk.readFeed(feed, load, readUntil)
 
@@ -136,11 +139,14 @@ type selectionHistory struct {
 	versioned bool
 }
 
-// chainWalk reads the records of the two topics into the numbers of the
-// chain, the states first.
+// chainWalk reads the records of the topics into the numbers of the chain,
+// the results and the states before the feed they judge.
 type chainWalk struct {
 	measured ChainMeasured
 	line     map[string]*selectionHistory
+	// resulted is when feed.results first carried the result of each
+	// market: line-service closes the market on it.
+	resulted map[string]time.Time
 }
 
 // problem keeps the first problem of the run, which the report names.
@@ -157,6 +163,15 @@ func (w *chainWalk) of(selection string) *selectionHistory {
 		w.line[selection] = seen
 	}
 	return seen
+}
+
+// readResults notes the first result of every market.
+func (w *chainWalk) readResults(results []ResultRecord) {
+	for _, result := range results {
+		if first, found := w.resulted[result.Market]; !found || result.At.Before(first) {
+			w.resulted[result.Market] = result.At
+		}
+	}
 }
 
 // readStates takes what line.odds says of every selection.
@@ -212,7 +227,7 @@ func (w *chainWalk) readFeed(feed []FeedRecord, load Window, readUntil time.Time
 			if inLoad {
 				latencies = append(latencies, max(carriedAt.Sub(update.At), 0))
 			}
-		case seen.closed && seen.closedAt.Before(update.At.Add(closeExcuse)):
+		case w.closedSoonAfter(update, seen):
 			w.measured.UpdatesExcused++
 		case readUntil.Sub(update.At) < lineUpdateDeadline:
 			w.measured.UpdatesInFlight++
@@ -222,4 +237,20 @@ func (w *chainWalk) readFeed(feed []FeedRecord, load Window, readUntil time.Time
 		}
 	}
 	return latencies
+}
+
+// closedSoonAfter tells whether the market of the update closed less than
+// closeExcuse after the update was sent. The close is the CLOSED state of
+// the selection. A selection that has none goes by its market's first
+// result instead: a first odds the result beat to line-service is dropped,
+// and its selection has no state to be closed in. The result is sent before
+// the line closes the market, by the line's lag, so for a selection with a
+// CLOSED state it would excuse more than the close does.
+func (w *chainWalk) closedSoonAfter(update FeedRecord, seen *selectionHistory) bool {
+	excusedUntil := update.At.Add(closeExcuse)
+	if seen.closed {
+		return seen.closedAt.Before(excusedUntil)
+	}
+	resultAt, resulted := w.resulted[update.Market]
+	return resulted && resultAt.Before(excusedUntil)
 }
