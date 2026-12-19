@@ -76,7 +76,10 @@ workloads:
     loki: {requests: {cpu: 50m, memory: 256Mi}, limits: {cpu: 500m, memory: 512Mi}}
     tempo: {requests: {cpu: 50m, memory: 256Mi}, limits: {cpu: 500m, memory: 512Mi}}
     otel-collector: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "1", memory: 512Mi}}
-    pyroscope: {requests: {cpu: 50m, memory: 256Mi}, limits: {cpu: 500m, memory: 512Mi}}
+    # Pyroscope took 82 MiB idle and 121 MiB at most over 30 minutes of
+    # loads of every profile on the laptop: its limit is twice that, and its
+    # Go collector works harder under GOMEMLIMIT before the kernel kills it.
+    pyroscope: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: 500m, memory: 256Mi}, gomemlimit: 204MiB}
   # The releases of deploy/helm/service, with the ports of the process by
   # name: the Service of a release publishes them at the same numbers, those
   # of the compose stand, and deploy/kind/web-proxy/upstreams.conf names the
