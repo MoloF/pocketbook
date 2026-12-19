@@ -310,6 +310,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100218](records/DEC/DEC-100218.md) Смешанно · docs · accepted
 - [DEC-100219](records/DEC/DEC-100219.md) Ряд горутин для наклона — огибающая из трёх последних проб; заменяе… · docs · accepted
 - [DEC-100220](records/DEC/DEC-100220.md) Помнить результат · docs · accepted
+- [DEC-100221](records/DEC/DEC-100221.md) 1) Учётная запись стенда в PostgreSQL kind — роль POSTGRES_USER из .env (pocketbook), а не р… · docs · accepted
 
 ## Specs
 
