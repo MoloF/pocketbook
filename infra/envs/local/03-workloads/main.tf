@@ -11,14 +11,26 @@ locals {
 
   namespace = local.platform.namespaces.pocketbook
 
+  # The ports of what the processes reach in the namespace data, for their
+  # addresses here and for the NetworkPolicies (network.tf). PostgreSQL
+  # itself only the host reaches, for the migrations.
+  data_ports = {
+    pgbouncer = 6432
+    kafka     = tonumber(regex(":(\\d+)$", local.data.kafka_bootstrap_servers)[0])
+    redis     = 6379
+    keycloak  = 8080
+  }
+  postgres_port  = 5432
+  collector_port = tonumber(regex(":(\\d+)/", local.data.traces_endpoint)[0])
+
   kafka     = local.data.kafka_bootstrap_servers
-  pgbouncer = "${local.data.pgbouncer_host}:6432"
-  redis     = "${local.data.redis_host}:6379"
+  pgbouncer = "${local.data.pgbouncer_host}:${local.data_ports.pgbouncer}"
+  redis     = "${local.data.redis_host}:${local.data_ports.redis}"
 
   # The services reach Keycloak at its Service, the back channel; the
   # browser at the port of the host, which the tokens name as their issuer.
   realm          = "realms/pocketbook"
-  keycloak       = "http://${local.data.keycloak_host}:8080"
+  keycloak       = "http://${local.data.keycloak_host}:${local.data_ports.keycloak}"
   keycloak_front = "http://localhost:${local.platform.host_ports.keycloak}"
 
   # The connection string of a role to an alias of PgBouncer.
@@ -60,17 +72,19 @@ locals {
   # under GOMEMLIMIT of infra/stand.yaml.
   traces = { OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = local.data.traces_endpoint }
 
+  # The ports of the processes, from the table.
+  ports = { for name, workload in local.stand.workloads.pocketbook : name => try(workload.ports, {}) }
+
   # The processes: the port of /healthz and /metrics, their variables and
-  # the names of their secrets; their ports are in infra/stand.yaml. Every address listens on all
-  # interfaces of the pod; the Services and the NetworkPolicies decide who
-  # reaches it.
+  # the names of their secrets. Every address listens on all interfaces of
+  # the pod; the Services and the NetworkPolicies decide who reaches it.
   releases = {
     wallet = {
       admin    = "http"
       replicas = var.wallet_replicas
       env = merge(local.traces, {
-        WALLET_HTTP_ADDR           = "0.0.0.0:8081"
-        WALLET_GRPC_ADDR           = "0.0.0.0:9081"
+        WALLET_HTTP_ADDR           = "0.0.0.0:${local.ports.wallet.http}"
+        WALLET_GRPC_ADDR           = "0.0.0.0:${local.ports.wallet.grpc}"
         WALLET_KAFKA_BROKERS       = local.kafka
         WALLET_KAFKA_SASL_USERNAME = "wallet"
       })
@@ -79,7 +93,7 @@ locals {
     settlement = {
       admin = "admin"
       env = merge(local.traces, {
-        SETTLEMENT_ADMIN_ADDR          = "0.0.0.0:8088"
+        SETTLEMENT_ADMIN_ADDR          = "0.0.0.0:${local.ports.settlement.admin}"
         SETTLEMENT_KAFKA_BROKERS       = local.kafka
         SETTLEMENT_KAFKA_SASL_USERNAME = "settlement"
       })
@@ -88,7 +102,7 @@ locals {
     line = {
       admin = "http"
       env = merge(local.traces, {
-        LINE_HTTP_ADDR           = "0.0.0.0:8082"
+        LINE_HTTP_ADDR           = "0.0.0.0:${local.ports.line.http}"
         LINE_KAFKA_BROKERS       = local.kafka
         LINE_KAFKA_SASL_USERNAME = "line"
         LINE_REDIS_ADDR          = local.redis
@@ -101,7 +115,7 @@ locals {
     feed-simulator = {
       admin = "http"
       env = merge(local.traces, {
-        FEED_HTTP_ADDR           = "0.0.0.0:8083"
+        FEED_HTTP_ADDR           = "0.0.0.0:${local.ports["feed-simulator"].http}"
         FEED_SEED                = var.feed_seed
         FEED_KAFKA_BROKERS       = local.kafka
         FEED_KAFKA_SASL_USERNAME = "feed-simulator"
@@ -111,8 +125,8 @@ locals {
     player = {
       admin = "admin"
       env = merge(local.traces, {
-        PLAYER_ADMIN_ADDR          = "0.0.0.0:8089"
-        PLAYER_GRPC_ADDR           = "0.0.0.0:9089"
+        PLAYER_ADMIN_ADDR          = "0.0.0.0:${local.ports.player.admin}"
+        PLAYER_GRPC_ADDR           = "0.0.0.0:${local.ports.player.grpc}"
         PLAYER_KAFKA_BROKERS       = local.kafka
         PLAYER_KAFKA_SASL_USERNAME = "player"
       })
@@ -121,8 +135,8 @@ locals {
     realtime = {
       admin = "admin"
       env = merge(local.traces, {
-        REALTIME_HTTP_ADDR           = "0.0.0.0:8086"
-        REALTIME_ADMIN_ADDR          = "0.0.0.0:8087"
+        REALTIME_HTTP_ADDR           = "0.0.0.0:${local.ports.realtime.http}"
+        REALTIME_ADMIN_ADDR          = "0.0.0.0:${local.ports.realtime.admin}"
         REALTIME_KAFKA_BROKERS       = local.kafka
         REALTIME_KAFKA_SASL_USERNAME = "realtime"
         REALTIME_ALLOWED_ORIGINS     = var.realtime_allowed_origins
@@ -132,11 +146,11 @@ locals {
     bff = {
       admin = "admin"
       env = merge(local.traces, {
-        BFF_HTTP_ADDR           = "0.0.0.0:8084"
-        BFF_ADMIN_ADDR          = "0.0.0.0:8085"
+        BFF_HTTP_ADDR           = "0.0.0.0:${local.ports.bff.http}"
+        BFF_ADMIN_ADDR          = "0.0.0.0:${local.ports.bff.admin}"
         BFF_PROFILE             = "dev"
-        BFF_WALLET_GRPC_ADDR    = "wallet:9081"
-        BFF_PLAYER_GRPC_ADDR    = "player:9089"
+        BFF_WALLET_GRPC_ADDR    = "wallet:${local.ports.wallet.grpc}"
+        BFF_PLAYER_GRPC_ADDR    = "player:${local.ports.player.grpc}"
         BFF_REDIS_ADDR          = local.redis
         BFF_OIDC_ISSUER         = "${local.keycloak_front}/${local.realm}"
         BFF_JWKS_URL            = "${local.keycloak}/${local.realm}/protocol/openid-connect/certs"
@@ -159,9 +173,9 @@ locals {
     site = {
       admin = "admin"
       env = {
-        SITE_HTTP_ADDR     = "0.0.0.0:8090"
-        SITE_ADMIN_ADDR    = "0.0.0.0:8091"
-        SITE_BFF_URL       = "http://bff:8084"
+        SITE_HTTP_ADDR     = "0.0.0.0:${local.ports.site.http}"
+        SITE_ADMIN_ADDR    = "0.0.0.0:${local.ports.site.admin}"
+        SITE_BFF_URL       = "http://bff:${local.ports.bff.http}"
         SITE_DEMO_DEPOSITS = "true"
       }
       secrets = []
@@ -178,7 +192,7 @@ locals {
   }
 
   # The releases with their ports from the table.
-  processes = { for name, release in local.releases : name => merge(release, { ports = local.stand.workloads.pocketbook[name].ports }) }
+  processes = { for name, release in local.releases : name => merge(release, { ports = local.ports[name] }) }
 
   # The pod network of kind, which web-proxy's connections come from.
   pod_network = "10.244.0.0/16"
@@ -212,6 +226,7 @@ locals {
     for name, process in local.processes : name => yamlencode({
       image     = "pocketbook/${name}:${var.image_tag}"
       replicas  = try(process.replicas, 1)
+      rolls     = try(local.stand.workloads.pocketbook[name].rolls, false)
       ports     = process.ports
       nodePorts = try(process.node_ports, {})
 

@@ -97,6 +97,12 @@ resource "kubernetes_manifest" "kafka" {
           # A group on the stand starts with one consumer: the three seconds
           # the broker waits for more members would only delay it.
           "group.initial.rebalance.delay.ms" = 0
+
+          # Six hours of records, and a segment that rolls every hour, as on
+          # the compose stand: with the broker's week and its segments of
+          # 1 GiB a topic of the feed alone would fill the volume.
+          "log.retention.ms" = 21600000
+          "log.roll.ms"      = 3600000
         }
       }
 

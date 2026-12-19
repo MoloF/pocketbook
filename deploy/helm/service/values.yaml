@@ -9,6 +9,11 @@ image: ""
 
 replicas: 1
 
+# Whether the Deployment starts a new pod before it stops an old one, the
+# rolls of infra/stand.yaml. Without, it stops one pod first: a process
+# whose replicas take all the connections PgBouncer keeps for it.
+rolls: true
+
 # The ports the process listens on, by name. The Service publishes each at
 # the same number; a port named in nodePorts is published on the node too.
 ports: {}
