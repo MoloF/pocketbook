@@ -438,7 +438,7 @@ after `make down`. The logs are in `load/reports/demo-*`.
 | `make migrate` | For every `internal/<service>/migrations/`: applies with goose the migrations of the shared packages the service uses, then those of the service, each as a history of its own in the schema of the service, by the connection string of the migrations, to PostgreSQL directly. With nothing new to apply it says so, once a history, and returns 0. Then it gives Brand A and Brand B of the stand their settings, `deploy/compose/wallet/brands.sql`, keeping a brand that has them; with `MIGRATIONS_ROOT` set to another tree, such as main before a branch, it applies the migrations of that tree and no seed, which the next plain `make migrate` applies. Needs `make up`, which also calls it. See [Migrations](#migrations). |
 | `make load` | Smoke profile: starts line-service, feed-simulator at 20 updates/s with 5 % of its results corrected by a second version, wallet-service, player-service, settlement-service and BFF, and makes the brand and the users of the run in Keycloak, whose players register through BFF; 30 s of `GET /catalog/events` through BFF at 20 requests/s and 10 bets a second as `POST /bets` through BFF against the line the harness reads from `line.odds`, five players erasing themselves halfway; then 6 s until the last sample, the end of the feed, the comparison of the catalog, the wait for an empty line and the canary of the personal data, about two minutes in all. Thirty-one budgets: no version of a player lost in `player.events`, no player the projection holds otherwise, no hit of the canary, zero errors of the requests and of the calls of the API, no key with two answers, no event lost or with a second effect, zero violations of the ledger invariants, a last successful check of them no older than 15 s, no stall of a watchdog, no message sent to a dead-letter topic by any consumer group, no client waiting over 100 ms for a server connection in any pool of PgBouncer, no update of the feed lost, no version of the line that goes back, no difference between the catalog and the line, the memory of Redis grown by at most 0.5 MiB over the run, at most 30 keys left in it at the end beyond the names of the history of the run, one a selection and one a match, and every one of those names readable through `GET /catalog/selections` of BFF, no 429 to a player of the scenario, no request the limit of BFF let through uncounted because Redis did not answer or no connection of its pool was free in time, no bet of a closed market left without its latest result or a void, no bet whose money differs from its target, no settlement applied over a newer one; and every rule of `PlaceBet` but `LINE_STALE` has to answer once, a bet has to be settled again by a correction and voided before and after its settlement, and BFF has to answer 401, 403 and 429 where the scenario asks for them. With the bets runs the server of the site: k6 asks 10 of its pages a second through `web-proxy`, with the hosts of both brands, and the smoke holds no 5xx, no stall of its watchdog and no delay of its event loop over 400 ms ([the budgets of the site](#the-site-in-the-soak)); the site stops with the load. 34 budgets in all. Builds the site and the back-office and generates the code first. Needs `make up`. |
 | `make load PROFILE=soak` | Soak run: the same chain, 5 minutes of 100 requests/s, 50 bets and 100 updates of the feed a second, and 20 pages of the site a second ([why 20, and the budgets of the site](#the-site-in-the-soak)); `SITE=off` leaves the site out; a report in `load/reports/`, a non-zero exit code when one of the 122 budgets is exceeded, 111 with `SITE=off`. Needs `make up`. See [Soak numbers](#soak-numbers). |
-| `make load PROFILE=soak-ci SITE=off` | The CI soak: the soak's load without the site, and its 111 non-site budgets. The latency budgets and BFF's Redis pool wait are measured on CI, whose runners are many times slower than the laptop and differ among themselves; every other budget is the soak's ([The soak of CI](#the-soak-of-ci)). Refused without `SITE=off`. Needs `make up`. |
+| `make load PROFILE=soak-ci SITE=off` | The CI soak: the soak's load without the site, and its 111 non-site budgets. The latency budgets and BFF's Redis pool wait are measured on CI, whose runners are many times slower than the laptop and differ among themselves; the growth of Redis stays at 1.5 MiB, under the soak's 2 MiB, which was measured with the site warmed up; every other budget is the soak's ([The soak of CI](#the-soak-of-ci)). Refused without `SITE=off`. Needs `make up`. |
 | `make e2e` | The end-to-end tests of the web layer in Chromium through `web-proxy` of the stand (`web/e2e`), as the profile `e2e` of the soak program, `make load PROFILE=e2e`: the harness starts the chain, the services and the server of the site (`web/site`) on the host, runs a light load beside them, starts Playwright as its child and waits for it, then checks the ledger and searches for the canary. The site shows each brand by its host without scripts and without odds, the same page with and without the cookies of a session, the odds of a guest after hydration; a player signs up, tops up, bets from the slip and sees a bet won; changed odds are refused with the money untouched; axe finds nothing serious on any screen in either palette, and every target is 44 × 44. The tests of stage 11a stay: cookies a script cannot read, CSRF, the sign-in of the staff with PKCE, the proxy that replaces `X-Forwarded-For`. The back-office (`web/backoffice`, served by `web-proxy` at `bo.localhost`): the staff signs in from its screen by a code with PKCE, the realm refuses a password to the staff client and a player gets 403; the bets of the brand filter by status and period; finance settles a bet by hand and voids one from its card, whose latches show it and whose entries add up to the bet's total; support has no such button and gets 403; the staff of one brand sees nothing of another; no response the back-office gets carries a player's name or email; axe finds nothing serious on any screen. Root signs in with PKCE, reads no brand route before it picks a brand, sees in each brand that brand's bets alone, settles and voids there, reads its entries and players and saves its settings, while `pocketbook-dev` gives it no token for a password; the staff naming a brand, its own or another, gets 403. Last, a check reads the log of the proxy: every route of BFF but `POST /signin` and `POST /token/refresh` was called (`internal/bff/testdata/routes.txt`, which a Go test holds equal to the route table). The output of Playwright is `load/reports/e2e-*-e2e.log`. Needs `make up`. |
 | `make demo` | Runs the whole system for a person to try by hand (see [Try it by hand](#try-it-by-hand)): every service, the feed at 10 updates a second with matches of 16 minutes, the site and the back-office behind `web-proxy`. No load, no budgets; it runs until Ctrl+C and then stops everything it started. Needs `make up`. |
 | `make dlq` | Builds `bin/dlq`, which lists a dead-letter topic and sends its messages back to their topic (see [Settlement](#settlement)). |
@@ -2639,18 +2639,18 @@ a stall. The SSD of the laptop took 1.1 GB and 0.8 GB during the two runs.
 The budgets are in `load/healthz.budgets.json`; a soak profile without any one of the
 108 is refused before it starts. Stage 11b added the last two and judged the memory of
 Redis anew. `redis_used_memory_growth_mib` replaces the peak: the highest `used_memory`
-of a sample minus the one at the start of the chain, 0.5 MiB in the smoke and 1.5 MiB in
-the soak, because the names of earlier runs live six hours on top of the 1.5 MiB of an
-empty server and would fail repeated runs; whether the names of the stand fit its Redis
-is a test of `internal/line/catalog`. `line_names_keys_end` is the keys a run leaves in
-Redis beside the catalog once its line is empty, beyond one for every selection and every
-match of the run: 30 in the smoke, 40 in the soak, where two keys a selection would leave
-hundreds. `INFO keyspace` counts an expired counter of BFF until the server reclaims
-it, so the number moves by about a dozen either way and may be below zero. And
-`line_names_missing`, 0 in both, is the selections and matches of the run whose names
-`GET /catalog/selections` of BFF does not give at the end, asked a hundred at a time
-without a token: line-service and BFF each keep the prefixes of the keys, and a slip in
-either fails the run. `make load` and the harness both refuse to start without
+of a sample minus the one at the start of the chain, 0.5 MiB in the smoke, 2 MiB in the
+soak and 1.5 MiB in soak-ci, because the names of earlier runs live six hours on top of
+the 1.5 MiB of an empty server and would fail repeated runs; whether the names of the
+stand fit its Redis is a test of `internal/line/catalog`. `line_names_keys_end` is the
+keys a run leaves in Redis beside the catalog once its line is empty, beyond one for
+every selection and every match of the run: 30 in the smoke, 40 in the soak, where two
+keys a selection would leave hundreds. `INFO keyspace` counts an expired counter of BFF
+until the server reclaims it, so the number moves by about a dozen either way and may be
+below zero. And `line_names_missing`, 0 in both, is the selections and matches of the run
+whose names `GET /catalog/selections` of BFF does not give at the end, asked a hundred at
+a time without a token: line-service and BFF each keep the prefixes of the keys, and a
+slip in either fails the run. `make load` and the harness both refuse to start without
 `LINE_NAMES_TTL`, which an `.env` older than it lacks: line-service would keep the names
 thirty days.
 
@@ -2664,7 +2664,9 @@ each, all of them passing, the worst run times two to three (PRA-ENG-SOAK-BUDGET
   `feed.events`;
 - `line_consumer_lag_worst`, 10 to 15: the worst was 6 messages, in one sample;
 - `redis_used_memory_growth_mib` stays at 1.5 MiB: the worst growth was 0.636 MiB,
-  1.5 is 2.36 times it.
+  1.5 is 2.36 times it. The soak's later went to 2 MiB: in five soaks with the 3-minute
+  warm-up of the site the worst growth was 0.898 MiB, 2.0 is 2.23 times it; soak-ci,
+  without the site, keeps 1.5 MiB.
 
 The descriptions cost the catalog: `GET /catalog/events` through BFF answered at a p50 of
 1.51 to 1.63 ms, against 1.07 ms on `main`, and an answer carries about 2 KiB a match
@@ -2882,8 +2884,6 @@ help, and is not in the harness. In the two runs the footprints peaked at 17.0 t
 sloped at -0.67 to 0.37 MiB/min. In each run one sample of realtime-service and one of
 settlement-service had no footprint yet when it was taken, which the report counts.
 
-**The sign-in is measured under the load.** Every player-type user of a run signs up and
-in through BFF, as above, and at the rate of the players one signs in again by its email;
 **The memory slope of a Go process is taken less its runtime's reserve** (DEC-100217).
 Every sample reads the reserve from the same `/metrics` as the RSS: the free heap the Go
 runtime keeps without giving it back to the OS, `go_memstats_heap_idle_bytes` less
@@ -2900,6 +2900,8 @@ In reports from before this change, `memory_slope_mib_per_min` of a Go process i
 slope, now `raw_memory_slope_mib_per_min`: old and new reports are not compared on that
 field.
 
+**The sign-in is measured under the load.** Every player-type user of a run signs up and
+in through BFF, as above, and at the rate of the players one signs in again by its email;
 its latency is judged at its 99th percentile, 1000 ms at the most until runs of CI set
 it, and a failure of a sign-in or of a renewal is an error of the run.
 
@@ -3113,8 +3115,9 @@ takes the lesser of the two, so a worst delay of 734 ms reads 734 ms, not 1000.
 ### The soak of CI
 
 CI runs its own profile, `soak-ci`, with `SITE=off`: the soak's load without the site, and
-the soak's budgets except the site's, 111 in all. Only the latency budgets and BFF's Redis
-pool wait differ. Every CI
+the soak's budgets except the site's, 111 in all. Only the latency budgets, BFF's Redis
+pool wait and the growth of Redis differ: soak-ci holds the growth of Redis at 1.5 MiB,
+under the soak's 2 MiB, which was measured with the site warmed up. Every CI
 runner has 4 CPUs, but the processors differ, and chain latency differs tenfold and more
 between them: the catalog through BFF had p99 154 to 263 ms on an AMD EPYC 7763 and 7 to
 8 ms on an Intel Xeon 6973P-C or 6975P-C. All four soaks on an AMD EPYC 7763 failed the
@@ -3214,7 +3217,7 @@ near 750 ms means the calls queued for BFF's two connections; short waits with s
 calls mean Keycloak itself was slow.
 
 A test holds `soak-ci` to the soak: the same load without the site, every other budget
-equal, and no budget measured on CI under the soak's. The harness refuses `soak-ci` without
+equal, no budget measured on CI under the soak's, and the growth of Redis not over it. The harness refuses `soak-ci` without
 `SITE=off`: the site would compete for CPU with a chain whose budgets were measured
 without it, and none of its own budgets would be judged.
 

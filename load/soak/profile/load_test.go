@@ -163,7 +163,7 @@ func TestLoad_shippedBudgets(t *testing.T) {
 				"line_restore_worst_s":          1,
 				"catalog_age_worst_s":           3,
 				"catalog_mismatches":            0,
-				"redis_used_memory_growth_mib":  1.5,
+				"redis_used_memory_growth_mib":  2,
 				"line_names_keys_end":           40,
 				"line_names_missing":            0,
 				"line_memory_slope_mib_per_min": 1,
@@ -275,7 +275,8 @@ func checkBudgets(t *testing.T, got, want map[string]float64) {
 // soak-ci is the soak with the latency budgets and BFF's Redis pool wait
 // measured on CI: the same load without the site, every other budget equal
 // to the soak's, and no budget measured on CI below the soak's, which the
-// laptop keeps.
+// laptop keeps. The growth of Redis was measured on soaks that warm the site
+// up: soak-ci, without the site, holds it no higher than the soak.
 func TestLoad_soakCIFollowsTheSoak(t *testing.T) {
 	soak, err := Load(shippedBudgets, SoakProfile)
 	if err != nil {
@@ -306,11 +307,12 @@ func TestLoad_soakCIFollowsTheSoak(t *testing.T) {
 		"player_latency_p99_ms", "signin_latency_p99_ms",
 		"bff_redis_pool_wait_s",
 	}
+	grownByTheSite := []string{"redis_used_memory_growth_mib"}
 	soakValue := make(map[string]*float64)
 	for _, budget := range soak.Budgets.Named() {
 		soakValue[budget.Name] = budget.Value
 	}
-	for _, name := range measuredOnCI {
+	for _, name := range slices.Concat(measuredOnCI, grownByTheSite) {
 		if _, known := soakValue[name]; !known {
 			t.Errorf("%s is no budget", name)
 		}
@@ -321,27 +323,45 @@ func TestLoad_soakCIFollowsTheSoak(t *testing.T) {
 		isSiteBudget[budget.Name] = true
 	}
 	for _, budget := range ci.Budgets.Named() {
-		checkCIBudget(t, budget, soakValue[budget.Name], slices.Contains(measuredOnCI, budget.Name), isSiteBudget[budget.Name])
+		rule := ciEqual
+		switch {
+		case isSiteBudget[budget.Name]:
+			rule = ciUnset
+		case slices.Contains(measuredOnCI, budget.Name):
+			rule = ciAtLeast
+		case slices.Contains(grownByTheSite, budget.Name):
+			rule = ciAtMost
+		}
+		checkCIBudget(t, budget, soakValue[budget.Name], rule)
 	}
 }
 
-// checkCIBudget holds one budget of soak-ci to the soak's want: equal, or at
-// least as high where CI measured it, and unset for the site CI leaves out.
-func checkCIBudget(t *testing.T, budget NamedBudget, want *float64, onCI, isSite bool) {
+// ciRule is how soak-ci holds one of its budgets to the soak's.
+type ciRule int
+
+const (
+	ciEqual   ciRule = iota // equal to the soak's
+	ciAtLeast               // measured on CI: at least the soak's
+	ciAtMost                // grown by the site: at most the soak's
+	ciUnset                 // the site's: CI runs without it
+)
+
+// checkCIBudget holds one budget of soak-ci to the soak's want by its rule.
+func checkCIBudget(t *testing.T, budget NamedBudget, want *float64, rule ciRule) {
 	t.Helper()
 	switch {
-	case isSite:
+	case rule == ciUnset:
 		if budget.Value != nil {
 			t.Errorf("soak-ci sets %s: CI runs it without the site", budget.Name)
 		}
 	case budget.Value == nil:
 		t.Errorf("soak-ci does not set %s", budget.Name)
-	case onCI:
-		if *budget.Value < *want {
-			t.Errorf("soak-ci holds %s to %v, under the soak's %v", budget.Name, *budget.Value, *want)
-		}
-	case *budget.Value != *want:
-		t.Errorf("soak-ci holds %s to %v, want the soak's %v: only the latency budgets and BFF's Redis pool wait follow CI", budget.Name, *budget.Value, *want)
+	case rule == ciAtLeast && *budget.Value < *want:
+		t.Errorf("soak-ci holds %s to %v, under the soak's %v", budget.Name, *budget.Value, *want)
+	case rule == ciAtMost && *budget.Value > *want:
+		t.Errorf("soak-ci holds %s to %v, over the soak's %v", budget.Name, *budget.Value, *want)
+	case rule == ciEqual && *budget.Value != *want:
+		t.Errorf("soak-ci holds %s to %v, want the soak's %v: only the latency budgets and BFF's Redis pool wait follow CI, and the growth of Redis may be lower", budget.Name, *budget.Value, *want)
 	}
 }
 

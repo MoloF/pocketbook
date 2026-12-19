@@ -111,7 +111,7 @@
       "line_restore_worst_s": 1,
       "catalog_age_worst_s": 3,
       "catalog_mismatches": 0,
-      "redis_used_memory_growth_mib": 1.5,
+      "redis_used_memory_growth_mib": 2.0,
       "line_names_keys_end": 40,
       "line_names_missing": 0,
       "line_memory_slope_mib_per_min": 1,
