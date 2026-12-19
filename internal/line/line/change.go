@@ -102,8 +102,8 @@ func (l *Line) OnResult(result *feedv1.ResultReported) (Change, error) {
 	c := Change{closes: key}
 	ev := l.events[key.event]
 	if ev == nil {
-		// The line has no odds of the match: nothing to close, and odds
-		// that come late are kept out by their age.
+		// The line has no odds of the match, so nothing to write; Commit
+		// keeps the market closed all the same.
 		return c, nil
 	}
 	if m := ev.markets[key.market]; m != nil {
@@ -233,7 +233,7 @@ func (l *Line) Commit(c Change, confirmed int, now time.Time) {
 	if ev := l.events[c.heard]; ev != nil {
 		ev.heardAt = now
 	}
-	if c.closes.event != (ids.MatchID{}) && l.events[c.closes.event] != nil {
+	if c.closes.event != (ids.MatchID{}) {
 		l.close(c.closes, now)
 	}
 	// The markets forgotten are the first ones of closing: one change at a

@@ -155,11 +155,13 @@ func (l *Line) marketOffer(id ids.MarketID, m *market, d *description) MarketOff
 }
 
 // name adds to c the match's name and its selections' names not handed out
-// yet, every one with again, and counts them handed out. The caller holds
-// mu.
+// yet, every one with again, and counts them handed out. A match the line
+// offers nothing on, one it knows only from its results among them, has no
+// selection a bet could take, and its name would outlive it in Redis for
+// nothing. The caller holds mu.
 func (l *Line) name(id ids.MatchID, again bool, c *Changes) {
 	ev, d := l.events[id], l.descriptions[id]
-	if ev == nil || d == nil {
+	if ev == nil || d == nil || !l.offers(id) {
 		return
 	}
 	if again || !ev.named {
