@@ -309,6 +309,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100217](records/DEC/DEC-100217.md) Вычитать запас рантайма Go · docs · accepted
 - [DEC-100218](records/DEC/DEC-100218.md) Смешанно · docs · accepted
 - [DEC-100219](records/DEC/DEC-100219.md) Ряд горутин для наклона — огибающая из трёх последних проб; заменяе… · docs · accepted
+- [DEC-100220](records/DEC/DEC-100220.md) Помнить результат · docs · accepted
 
 ## Specs
 
