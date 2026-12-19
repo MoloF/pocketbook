@@ -1,6 +1,6 @@
 ---
 id: PRA-ENG-SOAK-BUDGETS
-rev: 5
+rev: 6
 class: canon
 tier: 2
 title: "Разработка: бюджеты выдержки"
@@ -14,17 +14,17 @@ disciplines: [engineering]
 
 Числа, которыми выдержка судит стенд; как она идёт и что измеряет, сказано в PRA-STAB-SOAK и PRA-ENG-SOAK-SCENARIO. Профили и их бюджеты лежат в `load/healthz.budgets.json`. Профиль задаёт частоты — `rate`, `bet_rate`, `read_rate`, `feed_rate`, `player_rate`, а с RM-100001 и `site_rate`, страниц сайта в секунду через прокси, — длительность, долю правки результатов и с RM-100001 ещё `e2e` — тесты веб-слоя дочерним процессом прогона — и `event_lifetime` — срок матча фида, без него 120 с, — а с DEC-100215 и `site_warmup` — срок, за который k6 до нагрузки прогревает сервер сайта его страницами на частоте `site_rate` (MEC-WEB-SOAK). До запуска отвергается профиль soak без любого бюджета своей таблицы, профиль soak-ci — без любого бюджета той же таблицы, кроме бюджетов сервера сайта и `web-proxy`, и профиль без единого бюджета; бюджет ставок в профиле без `bet_rate`, бюджет цепочки линии без `feed_rate`, бюджет сервера сайта, `site_rate` и `e2e` без ставок, а бюджет страниц сайта без `site_rate`; отвергается и `site_warmup` отрицательный, без `site_rate`, в профиле soak-ci и в demo. Превышение любого бюджета завершает прогон ненулевым кодом. Какой этап ввёл какой бюджет, числа прогонов и их причины записаны в README, раздел «Soak numbers».
 
-Цепочка работает и во время прогрева сайта, и входит ли он в число, зависит от того, откуда число считается (рабочий ответ открытого вопроса PR-100589). От старта нагрузки — пробы, а с ними наклоны, пики, худшие значения в пробе и ожидания пулов как разность последней пробы и первой; страницы сайта и их TTFB; задержка линии, по обновлениям `feed.odds` за время нагрузки; задержка дельт realtime-service, по состояниям `line.odds` с начала нагрузки: более ранние отчёт считает отдельно, `deltas_before_load`, и не судит; задержка цикла событий сайта. От старта процесса или цепочки, с прогревом, — счётчики, которые бюджет берёт наибольшим значением в пробах: срабатывания сторожей всех процессов, `site_watchdog_stalls` тоже, отказы лимита и тайм-ауты пула Redis BFF; нарушения `seq` и неожиданные закрытия realtime-service, которые его клиенты считают со своего старта; потерянные обновления линии; прирост `used_memory` Redis и ключи, оставшиеся в конце, — от того, что Redis держал на старте цепочки.
+Цепочка работает и во время прогрева сайта, и входит ли он в число, зависит от того, откуда число считается (DEC-100218). От старта нагрузки — пробы, а с ними наклоны, пики, худшие значения в пробе и ожидания пулов как разность последней пробы и первой; страницы сайта и их TTFB; задержка линии, по обновлениям `feed.odds` за время нагрузки; задержка дельт realtime-service, по состояниям `line.odds` с начала нагрузки, и после её конца тоже: более ранние отчёт считает отдельно, `deltas_before_load`, и не судит; задержка цикла событий сайта. От старта процесса или цепочки, с прогревом, — счётчики, которые бюджет берёт наибольшим значением в пробах: срабатывания сторожей всех процессов, `site_watchdog_stalls` тоже, отказы лимита и тайм-ауты пула Redis BFF; нарушения `seq` и неожиданные закрытия realtime-service, которые его клиенты считают со своего старта; потерянные обновления линии; прирост `used_memory` Redis и ключи, оставшиеся в конце, — от того, что Redis держал на старте цепочки.
 
-## Как ставятся числа {#PRA-BUDGETS-RULE rev=10}
+## Как ставятся числа {#PRA-BUDGETS-RULE rev=11}
 
-Бюджет — худшее, что намерено, умноженное на 2–3 (DEC-100104, DEC-100119). Нули стоят у потерь, регрессий, расхождений, открытого лимита и пропущенных сообщений, доля частоты — 0.95, наклоны памяти, кучи Go и горутин — 1 у каждого процесса; наклон горутин считается по их огибающей из трёх последних проб, у BFF — за вычетом запросов в обработке, у realtime-service — двух горутин на соединение (PRA-STAB-SOAK, DEC-100152, PR-100596).
+Бюджет — худшее, что намерено, умноженное на 2–3 (DEC-100104, DEC-100119). Нули стоят у потерь, регрессий, расхождений, открытого лимита и пропущенных сообщений, доля частоты — 0.95, наклоны памяти, кучи Go и горутин — 1 у каждого процесса; наклон памяти процесса Go считается за вычетом запаса рантайма — свободной кучи, не отданной системе, и стеков горутин (DEC-100217), наклон горутин — по их огибающей из трёх последних проб, у BFF — за вычетом запросов в обработке, у realtime-service — двух горутин на соединение (PRA-STAB-SOAK, DEC-100152, PR-100596).
 
 По каким прогонам поставлены числа каждого этапа и почему некоторые из них стоят не по этому правилу, записано в PRA-ENG-SOAK-NUMBERS.
 
 Что память линии ограничена, доказывает не пик исходов, а пустая линия в конце прогона (PRA-STAB-SOAK).
 
-## Профиль soak {#PRA-BUDGETS-SOAK rev=14}
+## Профиль soak {#PRA-BUDGETS-SOAK rev=15}
 
 У профиля soak сто двадцать два бюджета; он идёт 5 минут на 100 запросах/с, 50 ставках/с, 20 чтениях/с, 100 обновлениях фида/с, 1 состоянии игрока/с и, с RM-100001, 20 страницах сайта/с. Перед нагрузкой k6 3 мин спрашивает страницы сайта на той же частоте — прогрев, `site_warmup` (DEC-100215, MEC-WEB-SOAK). Бюджеты сервера сайта и `web-proxy` судит выдержка на ноутбуке: выдержка CI идёт профилем soak-ci с `SITE=off`, без сайта (PRA-BUDGETS-SOAK-CI), и их не судит, а профиль soak всё равно задаёт их все (DEC-100188). С RM-0009 фид правит 5% результатов (`result_correction_share` 0.05, MEC-LINE). С RM-100001 рядом с игроками realtime-service весь прогон читают двадцать гостей бренда прогона: билет `POST /realtime/guest-ticket` без игрока, подписка на `live`.
 
@@ -32,7 +32,7 @@ disciplines: [engineering]
 | --- | --- | --- |
 | `latency_p50_ms`, `latency_p95_ms`, `latency_p99_ms`, `latency_worst_ms` | 5, 20, 50, 1000 | Задержка запроса, мс, не больше: со ставками — каталога через BFF |
 | `errors`, `hangs` | 0, 0 | Запросы с ответом не 200 и запросы без ответа; 404 события, ушедшего из каталога, и 503 входа или обновления, повтор которого прошёл, — не ошибки |
-| `memory_slope_mib_per_min`, `heap_slope_mib_per_min`, `memory_peak_mib` | 1, 1, 200 | Наклон памяти, наклон кучи Go и пик памяти wallet-service, не больше |
+| `memory_slope_mib_per_min`, `heap_slope_mib_per_min`, `memory_peak_mib` | 1, 1, 200 | Наклон памяти за вычетом запаса рантайма Go, наклон кучи Go и пик памяти wallet-service, не больше |
 | `goroutines_slope_per_min`, `goroutines_peak` | 1, 400 | Наклон и пик числа горутин wallet-service, не больше |
 | `rate_share` | 0.95 | Доля целевой частоты запросов, не меньше |
 | `ledger_invariant_violations` | 0 | Наибольшее по пробам значение метрики сервиса |
@@ -51,7 +51,7 @@ disciplines: [engineering]
 | `events_lost`, `events_duplicate_effects` | 0, 0 | Потерянные события ставок и балансов и вторые эффекты |
 | `event_latency_p50_ms`, `event_latency_p99_ms` | 150, 500 | Задержка `BetAccepted` от ответа на `POST /bets` до чтения программой, мс, не больше |
 | `rate_limited_unexpected` | 0 | Ответы 429 кому-либо, кроме шумного игрока; возврат или ручной расчёт сотрудника — только когда 429 получила последняя из четырёх попыток |
-| `bff_memory_slope_mib_per_min`, `bff_heap_slope_mib_per_min`, `bff_memory_peak_mib` | 1, 1, 150 | Наклон памяти, наклон кучи Go и пик памяти BFF, не больше |
+| `bff_memory_slope_mib_per_min`, `bff_heap_slope_mib_per_min`, `bff_memory_peak_mib` | 1, 1, 150 | Наклон памяти за вычетом запаса рантайма Go, наклон кучи Go и пик памяти BFF, не больше |
 | `bff_goroutines_slope_per_min`, `bff_goroutines_peak` | 1, 300 | Наклон и пик числа горутин BFF, не больше |
 | `bff_rate_limit_failures`, `bff_redis_pool_timeouts` | 0, 0 | Запросы, которые лимит BFF пропустил несосчитанными: Redis не ответил или соединения пула не нашлось в срок. Наибольшее значение счётчика в пробах: BFF стартует с прогоном |
 | `bff_redis_pool_wait_s` | 1 | Сколько обращения BFF к Redis, дождавшиеся соединения пула, ждали за прогон, с, не больше: `bff_redis_pool_wait_seconds_total` последней пробы минус первой. Ожидание до срока пула считает `bff_redis_pool_timeouts` |
@@ -66,14 +66,14 @@ disciplines: [engineering]
 | `line_restore_worst_s` | 1 | Восстановление линии на старте, с, не больше: line-service — с описаниями из `feed.events` — и realtime-service — до первого 200 на `/healthz`, wallet-service — до `SERVING` |
 | `catalog_age_worst_s` | 3 | Возраст последней синхронизации каталога в пробе, с, по `catalog_synced_timestamp_seconds`, не больше |
 | `catalog_mismatches` | 0 | Расхождения каталога в Redis с линией в конце прогона: событие, рынок, статус или набор исходов |
-| `redis_used_memory_growth_mib` | 1.5 | Прирост `used_memory` общего Redis за прогон, МиБ, не больше: наибольшее значение в пробе минус значение на старте цепочки; прогрев сайта входит, бюджет пересматривается по PR-100589 |
+| `redis_used_memory_growth_mib` | 2.0 | Прирост `used_memory` общего Redis за прогон, МиБ, не больше: наибольшее значение в пробе минус значение на старте цепочки; прогрев сайта входит (DEC-100218) |
 | `line_names_keys_end` | 40 | Ключи вне каталога, которые прогон оставил в Redis, когда линия опустела, сверх одного на каждый исход и каждый матч прогона: названия для истории (DEC-100174) и ещё живые счётчики BFF; не больше. Считает живые ключи `SCAN` пользователем `admin` в контейнере Redis (MEC-INFRA-REDIS) |
 | `line_names_missing` | 0 | Исходы прогона, которых `GET /catalog/selections` BFF в конце не назвал или назвал с чужим матчем, и матчи прогона без названия; спрашивается по 100 id без токена, не спрошенные считаются все |
-| `line_memory_slope_mib_per_min`, `line_heap_slope_mib_per_min`, `line_memory_peak_mib` | 1, 1, 100 | Наклон памяти, наклон кучи Go и пик памяти line-service, не больше |
+| `line_memory_slope_mib_per_min`, `line_heap_slope_mib_per_min`, `line_memory_peak_mib` | 1, 1, 100 | Наклон памяти за вычетом запаса рантайма Go, наклон кучи Go и пик памяти line-service, не больше |
 | `line_goroutines_slope_per_min`, `line_goroutines_peak` | 1, 400 | Наклон и пик числа горутин line-service, не больше |
-| `feed_memory_slope_mib_per_min`, `feed_heap_slope_mib_per_min`, `feed_memory_peak_mib` | 1, 1, 80 | Наклон памяти, наклон кучи Go и пик памяти feed-simulator, не больше |
+| `feed_memory_slope_mib_per_min`, `feed_heap_slope_mib_per_min`, `feed_memory_peak_mib` | 1, 1, 80 | Наклон памяти за вычетом запаса рантайма Go, наклон кучи Go и пик памяти feed-simulator, не больше |
 | `feed_goroutines_slope_per_min`, `feed_goroutines_peak` | 1, 40 | Наклон и пик числа горутин feed-simulator, не больше |
-| `realtime_memory_slope_mib_per_min`, `realtime_heap_slope_mib_per_min`, `realtime_memory_peak_mib` | 1, 1, 100 | Наклон памяти, наклон кучи Go и пик памяти realtime-service, не больше |
+| `realtime_memory_slope_mib_per_min`, `realtime_heap_slope_mib_per_min`, `realtime_memory_peak_mib` | 1, 1, 100 | Наклон памяти за вычетом запаса рантайма Go, наклон кучи Go и пик памяти realtime-service, не больше |
 | `realtime_goroutines_slope_per_min`, `realtime_goroutines_peak` | 1, 600 | Наклон и пик числа горутин realtime-service, не больше |
 | `realtime_goroutines_end_excess` | 4 | На сколько горутин у сервиса больше, чем до первого клиента, когда клиенты прогона ушли, не больше |
 | `realtime_connections_end` | 0 | `realtime_connections` гостей и игроков вместе, когда клиенты прогона ушли |
@@ -86,7 +86,7 @@ disciplines: [engineering]
 | `realtime_messages_skipped` | 0 | Наибольшее по пробам значение `realtime_messages_skipped_total`, все топики и причины вместе |
 | `realtime_projection_lag_worst_s` | 5 | Отставание копии линии realtime-service в пробе, с, не больше: `projection_lag_seconds` |
 | `realtime_shutdown_worst_s` | 1 | Остановка с 20 подключёнными клиентами, от SIGTERM до выхода процесса, с, не больше |
-| `settlement_memory_slope_mib_per_min`, `settlement_heap_slope_mib_per_min`, `settlement_memory_peak_mib` | 1, 1, 100 | Наклон памяти, наклон кучи Go и пик памяти settlement-service, не больше |
+| `settlement_memory_slope_mib_per_min`, `settlement_heap_slope_mib_per_min`, `settlement_memory_peak_mib` | 1, 1, 100 | Наклон памяти за вычетом запаса рантайма Go, наклон кучи Go и пик памяти settlement-service, не больше |
 | `settlement_goroutines_slope_per_min`, `settlement_goroutines_peak` | 1, 300 | Наклон и пик числа горутин settlement-service, не больше |
 | `settlement_latency_p50_ms`, `settlement_latency_p99_ms` | 750, 8000 | Задержка расчёта от времени Kafka у версии результата в `feed.results` до `BetSettlementApplied` этой версии, мс, не больше |
 | `settlement_unsettled_end` | 0 | Ставки прогона, которые через 30 с после закрытия рынков не рассчитаны по последней версии результата своего исхода и не возвращены, а рассчитанные вручную — без защёлки и исхода руки |
@@ -94,7 +94,7 @@ disciplines: [engineering]
 | `settlement_stale_applied` | 0 | `BetSettlementApplied` версии не новее уже применённой к той же ставке |
 | `settlement_outbox_age_worst_s` | 1 | Возраст самого старого неотправленного события settlement-service в пробе, с, не больше |
 | `settlement_consumer_lag_worst` | 150 | Отставание каждой группы расчёта в пробе — `settlement-results`, `settlement-bets`, `wallet-settlement`, — сообщений по всем партициям, не больше |
-| `player_memory_slope_mib_per_min`, `player_heap_slope_mib_per_min`, `player_memory_peak_mib` | 1, 1, 100 | Наклон памяти, наклон кучи Go и пик памяти player-service, не больше |
+| `player_memory_slope_mib_per_min`, `player_heap_slope_mib_per_min`, `player_memory_peak_mib` | 1, 1, 100 | Наклон памяти за вычетом запаса рантайма Go, наклон кучи Go и пик памяти player-service, не больше |
 | `player_goroutines_slope_per_min`, `player_goroutines_peak` | 1, 300 | Наклон и пик числа горутин player-service, не больше |
 | `player_latency_p99_ms` | 200 | Задержка вызова `/me` от начала запроса до ответа BFF, все маршруты вместе, мс, не больше |
 | `signin_latency_p99_ms` | 1000 | Задержка `POST /signin`, входа по почте через BFF, от начала запроса до ответа, мс, не больше |
@@ -112,9 +112,9 @@ disciplines: [engineering]
 | `site_watchdog_stalls` | 0 | Срабатывания сторожа сервера сайта с его старта, прогрев тоже (MEC-WEB) |
 | `proxy_memory_slope_mib_per_min` | 1 | Наклон памяти контейнера `web-proxy` по `docker stats`, не больше |
 
-## Профиль soak-ci {#PRA-BUDGETS-SOAK-CI rev=7}
+## Профиль soak-ci {#PRA-BUDGETS-SOAK-CI rev=8}
 
-Выдержка CI идёт своим профилем, soak-ci: `make load PROFILE=soak-ci SITE=off` (выбор владельца 17.12.2026, карточка C-0023). Частоты, длительность и доля правки результатов у него те же, что у soak, но без `site_rate` и `site_warmup`. Бюджетов — сто одиннадцать: бюджеты soak без одиннадцати бюджетов сервера сайта и `web-proxy`. Все они равны бюджетам soak, кроме тринадцати бюджетов задержки и `bff_redis_pool_wait_s`, поставленных по раннерам CI (PRA-ENG-SOAK-NUMBERS):
+Выдержка CI идёт своим профилем, soak-ci: `make load PROFILE=soak-ci SITE=off` (выбор владельца 17.12.2026, карточка C-0023). Частоты, длительность и доля правки результатов у него те же, что у soak, но без `site_rate` и `site_warmup`. Бюджетов — сто одиннадцать: бюджеты soak без одиннадцати бюджетов сервера сайта и `web-proxy`. Все они равны бюджетам soak, кроме тринадцати бюджетов задержки и `bff_redis_pool_wait_s`, поставленных по раннерам CI (PRA-ENG-SOAK-NUMBERS), и `redis_used_memory_growth_mib`: в soak он 2.0, поставлен по выдержкам с трёхминутным прогревом сайта (DEC-100218), а soak-ci идёт без сайта и держит прежние 1.5:
 
 | Бюджет | soak | soak-ci |
 | --- | --- | --- |
@@ -124,8 +124,9 @@ disciplines: [engineering]
 | `line_latency_p50_ms`, `line_latency_p99_ms` | 3, 9 | 6, 25 |
 | `realtime_delta_latency_p50_ms`, `realtime_delta_latency_p99_ms` | 5, 15 | 7.5, 60 |
 | `settlement_latency_p99_ms` | 8000 | 12000 |
+| `redis_used_memory_growth_mib` | 2.0 | 1.5 |
 
-Тест пакета `load/soak/profile` держит soak-ci таким: та же нагрузка без сайта, остальные бюджеты равны бюджетам soak, ни один бюджет, поставленный по CI, не ниже бюджета soak. Без `SITE=off` профиль отвергается до запуска (PRA-ENG-SOAK-SCENARIO). Ноутбук судит строгий soak.
+Тест пакета `load/soak/profile` держит soak-ci таким: та же нагрузка без сайта, бюджетов сайта нет, поставленные по CI не ниже бюджетов soak, рост Redis не выше, остальные равны. Без `SITE=off` профиль отвергается до запуска (PRA-ENG-SOAK-SCENARIO). Ноутбук судит строгий soak.
 
 ## Профиль smoke {#PRA-BUDGETS-SMOKE rev=7}
 
