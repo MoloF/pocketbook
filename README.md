@@ -2988,6 +2988,11 @@ its pages through `web-proxy` beside the load of the chain (MEC-WEB, «Выде�
 pages a second. The first CI run of the site asked 50 and failed, on the budgets of BFF,
 not of the site.
 
+The harness starts the site as `pnpm --dir web/site start` does: Node with
+`NODE_ENV=production`, so React renders with its production build, and an old space of at
+most 256 MiB. The numbers below were measured before it set `NODE_ENV`, on React's development
+build.
+
 **What a page costs.** Two runs of two minutes at the rates of the soak on the laptop (14
 CPUs), the CPU time of every process read with `ps` every 5 seconds: the site used 0.175 of
 a CPU at 50 pages a second and 0.061 at 10, so about 2.9 ms of CPU a page and 0.03 of a CPU
@@ -3386,7 +3391,7 @@ judges such a file by its modification time and a checkout makes it new.
 | `pkg/` | The shared blocks: see [Shared blocks in `pkg/`](#shared-blocks-in-pkg). A package with tables holds its migrations and its contract as tests: `outboxtest/`, `inboxtest/`, `idemtest/`. |
 | `e2e/` | The tests that put a request through more than one service: a bet as one trace from REST to the ledger, a bet taken while realtime-service is down, bets settled across a killed settlement-service, an erasure that leaves the money whole and bets taken while player-service is down. |
 | `web/ui/` | The design system of the web layer: the tokens, the components, money as decimal strings, the BFF client, and the names of the catalog, the brand settings and the bet status the site and the back-office share. |
-| `web/site/` | The site of the brands: React Router with SSR, its Node server with `/healthz`, `/metrics` and the watchdog. |
+| `web/site/` | The site of the brands: React Router with SSR, its Node server with `/healthz`, `/metrics` and the watchdog. `pnpm --dir web/site start` runs it after the build with `NODE_ENV=production`: React's packages pick their build by it at run time. |
 | `web/backoffice/` | The back-office: a single-page app of React Router, built into static files that `web-proxy` serves. |
 | `web/e2e/` | The end-to-end tests of the site and the back-office, Playwright through `web-proxy`. |
 | `web/lint/` | The fixtures each lint rule of the web layer must reject. |

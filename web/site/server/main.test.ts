@@ -1,10 +1,11 @@
 // The server of the site as a process (server/main.ts): its /healthz, its
-// stop on SIGTERM and its log, with a fake BFF and a fake build. The files
-// of the server are copied as they are into a directory of their own beside
-// a build/ whose render answers by the path, so the test needs no build of
-// the pages: /slow waits for a call to BFF the test holds, /boom fails.
+// stop on SIGTERM, its log and the mode its start script gives it, with a
+// fake BFF and a fake build. The files of the server are copied as they are
+// into a directory of their own beside a build/ whose render answers by the
+// path, so the test needs no build of the pages: /slow waits for a call to
+// BFF the test holds, /boom fails.
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -205,6 +206,19 @@ describe('the server of the site as a process', () => {
     expect(lines.find((line) => line.includes('"msg":"a page failed"'))).toMatch(/"trace_id":"[0-9a-f]{32}"/);
     expect(s.output()).not.toMatch(/canary-91c2/);
   }, 30_000);
+
+  // React's packages pick their production or development build by NODE_ENV
+  // when the server imports them, so the start script sets it. pnpm runs a
+  // script by sh -c; the main.ts here only prints the mode it was given.
+  test('the start script runs main.ts with NODE_ENV=production', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'site-start-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, 'server'));
+    writeFileSync(join(dir, 'server', 'main.ts'), 'process.stdout.write(String(process.env.NODE_ENV));');
+    const { scripts } = JSON.parse(readFileSync(join(site, 'package.json'), 'utf8')) as { scripts: { start: string } };
+    const mode = execFileSync('/bin/sh', ['-c', scripts.start], { cwd: dir, env: { PATH: process.env.PATH ?? '' }, encoding: 'utf8', timeout: 10_000 });
+    expect(mode).toBe('production');
+  });
 });
 
 // preload writes a module that the process of the site imports first, by

@@ -37,12 +37,15 @@ type Site struct {
 // siteEnv is the environment of the site's server: its addresses, on every
 // interface so that web-proxy and Prometheus reach it from their
 // containers; BFF; and the demo top-up, which a run's BFF has in its dev
-// profile. Nothing else of the harness's environment reaches it: it has no
-// secret to know.
+// profile. NODE_ENV=production makes React render with its production
+// build, as `pnpm --dir web/site start` does, so a run measures the build a
+// real site runs. Nothing else of the harness's environment reaches it: it
+// has no secret to know.
 func siteEnv(cfg Config, bffURL string) []string {
 	return []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + os.Getenv("HOME"),
+		"NODE_ENV=production",
 		"SITE_HTTP_ADDR=" + cfg.SiteAddr,
 		"SITE_ADMIN_ADDR=" + cfg.SiteAdminAddr,
 		"SITE_BFF_URL=" + bffURL,
