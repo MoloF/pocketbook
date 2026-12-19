@@ -201,11 +201,15 @@ func runSection(b *strings.Builder, run runResult, titled bool) {
 // their check was, and the dead letters.
 func moneySection(b *strings.Builder, run runResult) {
 	m := run.Money
-	fmt.Fprintf(b, "\n### Money\n\n- Bets of the run in the database: %d, of them %d whose request failed; lost: %d; beyond those k6 saw: %d\n",
-		m.BetsInDatabase, m.PlacedUnanswered, m.BetsLost, m.BetsUnexpected)
+	fmt.Fprintf(b, "\n### Money\n\n- Bets of the run in the database: %d, of them %d whose request failed; lost: %d; cut off in flight: %d; "+
+		"beyond those k6 saw and those cut off: %d\n",
+		m.BetsInDatabase, m.PlacedUnanswered, m.BetsLost, m.BetsInterrupted, m.BetsUnexpected)
 	fmt.Fprintf(b, "- Bets without exactly one hold: %d; operations of the ledger that do not sum to zero: %d\n", m.BetsNotHeldOnce, m.UnbalancedOperations)
-	age := "never"
-	if a := run.Stand.ReconcileAgeWorstS; a != nil {
+	age := "not seen, in a run too short for a check"
+	switch a := run.Stand.ReconcileAgeWorstS; {
+	case run.Stand.ReconcileNever:
+		age = "none during the run"
+	case a != nil:
 		age = measure.Format(*a) + " s"
 	}
 	fmt.Fprintf(b, "- Highest ledger_invariant_violations: %s, the oldest check behind it %s; messages to a dead-letter topic: %s\n",

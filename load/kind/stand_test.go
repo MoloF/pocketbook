@@ -14,19 +14,20 @@ import (
 	"github.com/MoloF/pocketbook/load/soak/measure"
 )
 
-// fakePrometheus answers each query with the series of the first key the
-// query contains, and with no series otherwise. A key with @ and a Unix
-// time answers an instant query at that time only.
+// fakePrometheus answers each query with the series of a key the query
+// contains, and with no series otherwise. A key with @ and a Unix time
+// answers an instant query at that time only, before the same key without
+// a time.
 func fakePrometheus(t *testing.T, answers map[string][]map[string]any) prometheus {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query, at := r.URL.Query().Get("query"), r.URL.Query().Get("time")
 		result := []map[string]any{}
+		matched := ""
 		for key, found := range answers {
 			metric, when, timed := strings.Cut(key, "@")
-			if strings.Contains(query, metric) && (!timed || when == at) {
-				result = found
-				break
+			if strings.Contains(query, metric) && (!timed || when == at) && len(key) > len(matched) {
+				result, matched = found, key
 			}
 		}
 		kind := "matrix"
@@ -81,10 +82,11 @@ func TestReadStand(t *testing.T) {
 			instantSeries(map[string]string{"namespace": "data", "pod": "redis-old"}, float64(w.runStart.Unix()-3600)),
 			instantSeries(map[string]string{"namespace": "data", "pod": "redis-new"}, float64(w.runStart.Unix()+30)),
 		},
-		"ledger_invariant_violations":                        {rangeSeries(nil, start, 0, 2, 0)},
-		"ledger_reconcile_last_success_timestamp_seconds":    {rangeSeries(nil, start, 20, 75, 10)},
+		"ledger_invariant_violations": {rangeSeries(nil, start, 0, 2, 0)},
+		// No check yet, then one 70 s old at 5 s, then one at 10 s.
+		"ledger_reconcile_last_success_timestamp_seconds":    {rangeSeries(nil, start, 0, float64(start.Unix()-70), float64(start.Unix()))},
 		"dlq_messages_total@" + fmt.Sprint(w.loadEnd.Unix()): {instantSeries(nil, 1)},
-		"dlq_messages_total":                                 {instantSeries(nil, 0)},
+		"dlq_messages_total": {instantSeries(nil, 0)},
 	})
 
 	o, err := readStand(context.Background(), p, w)
@@ -109,19 +111,25 @@ func TestReadStand(t *testing.T) {
 	}
 }
 
-// A run whose wallet-service never checked its ledger has no age of the
-// check, and its invariants of 0 are not taken for held.
+// A run too short for a check that saw none has no age of the check; a run
+// long enough for one fails the budget, and says that no check ran.
 func TestReadStand_noReconciliation(t *testing.T) {
 	start := time.Unix(1_800_000_000, 0)
-	o, err := readStand(context.Background(), fakePrometheus(t, nil), window{runStart: start, loadStart: start, loadEnd: start.Add(time.Minute)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if o.ReconcileAgeWorstS != nil {
-		t.Errorf("the oldest check = %v, want none", *o.ReconcileAgeWorstS)
-	}
-	if _, found := outcomeOf(o, nil, nil, moneyOutcome{}, 0)["reconcile_age_worst_s"]; found {
-		t.Error("the outcome has an age of the check the run never saw")
+	budgets := Budgets{ReconcileAgeWorstS: ptr(180)}
+	for _, tt := range []struct {
+		run  time.Duration
+		want []breach
+	}{
+		{run: time.Minute, want: []breach{{Budget: "reconcile_age_worst_s", Limit: 180, Unmeasured: true}}},
+		{run: 5 * time.Minute, want: []breach{{Budget: "reconcile_age_worst_s", Limit: 180, Value: 300, Where: "no check of the ledger during the run"}}},
+	} {
+		o, err := readStand(context.Background(), fakePrometheus(t, nil), window{runStart: start, loadStart: start, loadEnd: start.Add(tt.run)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := judge(budgets, outcomeOf(o, nil, nil, moneyOutcome{}, 0), nil); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("a run of %s with no check: %+v, want %+v", tt.run, got, tt.want)
+		}
 	}
 }
 
@@ -132,4 +140,47 @@ func TestLess(t *testing.T) {
 	if got[0].Value != 50 || got[1].Value != 50 {
 		t.Errorf("less = %v, want 50 and 50", got)
 	}
+}
+
+// The age of the check counts from the first check of the run: before it
+// the service shows 0, no check. A run long enough for a check that saw
+// none fails with the whole run as the age; a shorter one cannot tell.
+func TestReconcileAge(t *testing.T) {
+	origin := time.Unix(1_800_000_000, 0)
+	ages := func(values ...float64) []measure.Point {
+		points := make([]measure.Point, len(values))
+		for i, v := range values {
+			points[i] = measure.Point{At: time.Duration(i*5) * time.Second, Value: v}
+		}
+		return points
+	}
+	start := float64(origin.Unix())
+	tests := []struct {
+		name      string
+		checks    []measure.Point
+		run       time.Duration
+		wantWorst *float64
+		wantNever bool
+	}{
+		{name: "checked before the run", checks: ages(start-30, start-30, start+5), run: 5 * time.Minute, wantWorst: ptr(35)},
+		{name: "zeros before the first check", checks: ages(0, 0, start+10), run: 5 * time.Minute, wantWorst: ptr(0)},
+		{name: "no check in a long run", checks: ages(0, 0, 0), run: 5 * time.Minute, wantWorst: ptr(300), wantNever: true},
+		{name: "no sample in a long run", run: 3 * time.Minute, wantWorst: ptr(180), wantNever: true},
+		{name: "no check in a short run", checks: ages(0, 0), run: 90 * time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			worst, never := reconcileAge(tt.checks, origin, tt.run)
+			if never != tt.wantNever || (worst == nil) != (tt.wantWorst == nil) || (worst != nil && *worst != *tt.wantWorst) {
+				t.Errorf("reconcileAge = %v, %v; want %v, %v", deref(worst), never, deref(tt.wantWorst), tt.wantNever)
+			}
+		})
+	}
+}
+
+func deref(v *float64) any {
+	if v == nil {
+		return nil
+	}
+	return *v
 }

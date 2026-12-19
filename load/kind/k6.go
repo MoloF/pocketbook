@@ -273,5 +273,8 @@ func (s k6Summary) steps(rates []int, d time.Duration) []step {
 			steps[i].Failures[answer] = count
 		}
 	}
+	for i, s := range steps {
+		steps[i].Interrupted = max(0, s.Sent-s.Accepted-s.Refused-s.Errors)
+	}
 	return steps
 }
