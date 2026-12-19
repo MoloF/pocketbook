@@ -1,5 +1,5 @@
-# A local Kubernetes cluster in Docker. With no node list kind creates one
-# node that is both control plane and worker.
+# A local Kubernetes cluster in Docker: one node that is both control plane
+# and worker.
 resource "kind_cluster" "this" {
   name       = var.name
   node_image = "kindest/node:${var.node_image_tag}@${var.node_image_digest}"
@@ -11,4 +11,28 @@ resource "kind_cluster" "this" {
   # Without one it would add the cluster to the kubeconfig in the home
   # directory.
   kubeconfig_path = var.kubeconfig_path
+
+  kind_config {
+    kind        = "Cluster"
+    api_version = "kind.x-k8s.io/v1alpha4"
+
+    node {
+      role = "control-plane"
+
+      # Docker publishes a port of the node container on the host, and a
+      # NodePort Service of the same number takes it inside the cluster. A
+      # node gets its ports only when it is created: a change here replaces
+      # the cluster.
+      dynamic "extra_port_mappings" {
+        for_each = var.port_mappings
+
+        content {
+          host_port      = extra_port_mappings.value.host_port
+          container_port = extra_port_mappings.value.node_port
+          listen_address = "127.0.0.1"
+          protocol       = "TCP"
+        }
+      }
+    }
+  }
 }

@@ -93,13 +93,30 @@ BUDGETS ?= load/healthz.budgets.json
 # SITE=off runs the load without the site and skips its budgets.
 SITE ?= on
 
-# The full stand is built in kind by Terraform, layer by layer. So far there
-# is the first layer, and in it only the cluster.
-INFRA_LAYER := infra/envs/local/01-platform
+# The full stand is built in kind by Terraform, layer by layer, in this order:
+# the cluster with its operators, then the data. A layer plans only once the
+# one before it is applied, and infra-down takes them away in reverse.
+INFRA_PLATFORM_LAYER := infra/envs/local/01-platform
+INFRA_LAYERS         := $(INFRA_PLATFORM_LAYER) infra/envs/local/02-data
 
-# Name of the kind cluster: the default of `cluster_name` in the layer. The
-# checks of infra-up and infra-down look for the cluster by this name.
+# Name of the kind cluster: the default of `cluster_name` in the first layer.
+# The checks of infra-up and infra-down look for the cluster by this name.
 KIND_CLUSTER := pocketbook
+
+# Alertmanager answers on the host only on the kind stand. A .env made from
+# an older .env.example has no line for it.
+ALERTMANAGER_PORT ?= 9093
+
+# The ports of 127.0.0.1 the kind stand publishes: those of the compose
+# stand, which never runs at the same time, plus Alertmanager.
+INFRA_HOST_PORTS := $(WEB_PROXY_PORT) $(KEYCLOAK_PORT) $(GRAFANA_PORT) $(PROMETHEUS_PORT) $(ALERTMANAGER_PORT) $(POSTGRES_PORT)
+
+# infra-up stops while the disk of Docker has less free space than this: the
+# images and volumes of the stand take several gigabytes, and a full disk
+# stops every container on it, those of other projects too. The disk is the
+# one of the Docker VM on macOS, so a container reads it.
+INFRA_MIN_FREE_GIB := 3
+DISK_PROBE_IMAGE   := alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 # Terraform asks its vendor for newer versions on every command and keeps the
 # answer in the home directory. The version is pinned here, so it does not.
@@ -267,9 +284,9 @@ test: docker-ready gen-ready web-ready $(BUF_STAMP)
 # build says it. A type turned into an alias of uuid.UUID takes the bare
 # UUID and fails the step.
 #
-# The last four steps check the Terraform code: its format, the layer as a
-# whole (`validate` needs the provider, so `init` downloads it first) and the
-# tflint rules in every directory under infra/.
+# The last three steps check the Terraform code: its format, each layer as a
+# whole (`validate` needs the providers, so `init` downloads them first) and
+# the tflint rules in every directory under infra/.
 BOUNDARY_FIXTURE_RULES   := pkg-no-internal ledger-no-betting domain-no-clients transport-no-database line-own-internal-only feed-simulator-own-internal-only bff-no-kafka bff-no-postgres realtime-own-internal-only realtime-no-redis-postgres-grpc settlement-own-internal-only settlement-no-redis-grpc player-own-internal-only player-no-redis bff-transport-no-redis internal-in-services-and-e2e-tests-only
 BOUNDARY_FIXTURE_IMPORTS := 75
 FLOAT_FIXTURE_CALLS      := 7
@@ -376,8 +393,10 @@ lint: gen-ready web-ready style $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLI
 	printf '%s\n' "$$out" | grep 'cannot use'; \
 	echo "lint: typed id fixture refused by the compiler, as it must be"
 	$(TERRAFORM) fmt -check -diff -recursive infra
-	$(TERRAFORM) -chdir=$(INFRA_LAYER) init -input=false
-	$(TERRAFORM) -chdir=$(INFRA_LAYER) validate
+	@for layer in $(INFRA_LAYERS); do \
+		$(TERRAFORM) -chdir=$$layer init -input=false && \
+		$(TERRAFORM) -chdir=$$layer validate || exit 1; \
+	done
 	cd infra && "$(CURDIR)/$(TFLINT)" --recursive
 
 # ------------------------------------------------------------ code style ---
@@ -969,15 +988,60 @@ dlq: gen-ready
 
 # ----------------------------------------------------------------- infra ---
 
-# Creates the kind cluster through Terraform and returns 0 only when kind
-# lists the cluster and its node is Ready. The provider waits for the node
-# too, but kind only warns when the wait runs out and Terraform still
-# succeeds; so the node is asked once more, with the kubectl inside it.
+# Terraform takes the values of .env: the ports the stand publishes and the
+# accounts of PostgreSQL, the same the compose stand runs with, so one set of
+# connection strings reaches either stand. The passwords reach Terraform in
+# the environment of the command, never on its command line. destroy needs
+# them as well: Terraform asks for every variable without a default, whatever
+# the command.
+infra-up infra-down: export TF_VAR_host_ports := {web_proxy=$(WEB_PROXY_PORT),keycloak=$(KEYCLOAK_PORT),grafana=$(GRAFANA_PORT),prometheus=$(PROMETHEUS_PORT),alertmanager=$(ALERTMANAGER_PORT),postgres=$(POSTGRES_PORT)}
+infra-up infra-down: export TF_VAR_postgres_database := $(POSTGRES_DB)
+infra-up infra-down: export TF_VAR_stand_postgres_user := $(POSTGRES_USER)
+infra-up infra-down: export TF_VAR_stand_postgres_password := $(POSTGRES_PASSWORD)
+infra-up infra-down: export TF_VAR_wallet_postgres_password := $(WALLET_POSTGRES_PASSWORD)
+infra-up infra-down: export TF_VAR_settlement_postgres_password := $(SETTLEMENT_POSTGRES_PASSWORD)
+infra-up infra-down: export TF_VAR_player_postgres_password := $(PLAYER_POSTGRES_PASSWORD)
+
+# Builds the kind stand through Terraform, layer by layer, and returns 0 only
+# when every layer is applied, kind lists the cluster and its node is Ready.
+# The provider waits for the node too, but kind only warns when the wait
+# runs out and Terraform still succeeds; so the node is asked once more,
+# with the kubectl inside it.
+#
+# First the command refuses what would stop the stand halfway: the compose
+# stand running, since the two publish the same ports and share the memory
+# of Docker; a port of the stand taken while the cluster does not hold it
+# yet; less than INFRA_MIN_FREE_GIB free on the disk of Docker.
 #
 # Running the command again changes nothing and returns 0.
 infra-up: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
-	$(TERRAFORM) -chdir=$(INFRA_LAYER) init -input=false
-	$(TERRAFORM) -chdir=$(INFRA_LAYER) apply -input=false -auto-approve
+	@if [ -n "$$(docker ps --quiet --filter label=com.docker.compose.project=pocketbook)" ]; then \
+		echo "infra-up: the compose stand is running: stop it with make down, then run the command again"; \
+		exit 1; \
+	fi
+	@clusters=$$($(KIND) get clusters) || exit 1; \
+	if ! printf '%s\n' "$$clusters" | grep -qxF '$(KIND_CLUSTER)'; then \
+		for port in $(INFRA_HOST_PORTS); do \
+			if nc -z -w 1 127.0.0.1 $$port >/dev/null 2>&1; then \
+				echo "infra-up: something already listens on 127.0.0.1:$$port, a port the stand publishes"; \
+				exit 1; \
+			fi; \
+		done; \
+	fi
+	@free=$$(docker run --rm $(DISK_PROBE_IMAGE) df -Pk / | awk 'NR == 2 { print $$4 }'); \
+	if [ -z "$$free" ]; then \
+		echo "infra-up: the free space on the disk of Docker could not be read"; \
+		exit 1; \
+	fi; \
+	if [ "$$free" -lt $$(( $(INFRA_MIN_FREE_GIB) * 1024 * 1024 )) ]; then \
+		echo "infra-up: the disk of Docker has $$(( free / 1024 / 1024 )) GiB free, the stand needs $(INFRA_MIN_FREE_GIB) GiB"; \
+		exit 1; \
+	fi
+	@for layer in $(INFRA_LAYERS); do \
+		echo "infra-up: $$layer"; \
+		$(TERRAFORM) -chdir=$$layer init -input=false && \
+		$(TERRAFORM) -chdir=$$layer apply -input=false -auto-approve || exit 1; \
+	done
 	@clusters=$$($(KIND) get clusters) || exit 1; \
 	if ! printf '%s\n' "$$clusters" | grep -qxF '$(KIND_CLUSTER)'; then \
 		echo "infra-up: kind does not list the cluster $(KIND_CLUSTER)"; \
@@ -987,20 +1051,47 @@ infra-up: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 		wait --for=condition=Ready node --all --timeout=60s
 	@echo "infra-up: the cluster $(KIND_CLUSTER) is up and its node is ready"
 
-# Removes the cluster and returns 0 only when kind no longer lists it; with no
-# cluster there is nothing to remove and the command returns 0 as well.
+# Takes the stand away, the layers in reverse order, and returns 0 only when
+# kind no longer lists the cluster; with no cluster there is nothing to
+# remove and the command returns 0 as well.
 #
-# -refresh=false: the provider cannot read a cluster that was removed behind
-# Terraform's back (a Docker reset, for one) and fails the refresh, while
-# removing a missing cluster succeeds. Without the refresh the command clears
-# the state in that case too.
+# -refresh=false: the providers cannot read a cluster that was removed behind
+# Terraform's back (a Docker reset, for one) and fail the refresh, while
+# removing a missing cluster succeeds. Everything else the layers made lived
+# in the cluster and went with it; with no API left to delete it through,
+# the command drops it from their state and destroys only the record of the
+# cluster, INFRA_CLUSTER_ADDRESS. A layer with nothing in its state is left
+# alone. `set -f`: the addresses of the state hold brackets, which the shell
+# would take for a pattern.
+INFRA_CLUSTER_ADDRESS := module.cluster.
+
 infra-down: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
-	$(TERRAFORM) -chdir=$(INFRA_LAYER) init -input=false
-	$(TERRAFORM) -chdir=$(INFRA_LAYER) destroy -input=false -auto-approve -refresh=false
+	@clusters=$$($(KIND) get clusters) || exit 1; \
+	cluster=; \
+	if printf '%s\n' "$$clusters" | grep -qxF '$(KIND_CLUSTER)'; then cluster=up; fi; \
+	layers=; \
+	for layer in $(INFRA_LAYERS); do layers="$$layer $$layers"; done; \
+	set -f; \
+	for layer in $$layers; do \
+		echo "infra-down: $$layer"; \
+		$(TERRAFORM) -chdir=$$layer init -input=false || exit 1; \
+		resources=$$($(TERRAFORM) -chdir=$$layer state list) || exit 1; \
+		if [ -z "$$cluster" ]; then \
+			inside=$$(printf '%s\n' "$$resources" | grep -vF '$(INFRA_CLUSTER_ADDRESS)'); \
+			if [ -n "$$inside" ]; then \
+				echo "infra-down: no cluster $(KIND_CLUSTER), what $$layer made in it is gone with it"; \
+				$(TERRAFORM) -chdir=$$layer state rm $$inside || exit 1; \
+			fi; \
+			resources=$$(printf '%s\n' "$$resources" | grep -F '$(INFRA_CLUSTER_ADDRESS)'); \
+		fi; \
+		if [ -n "$$resources" ]; then \
+			$(TERRAFORM) -chdir=$$layer destroy -input=false -auto-approve -refresh=false || exit 1; \
+		fi; \
+	done
 	@clusters=$$($(KIND) get clusters) || exit 1; \
 	if printf '%s\n' "$$clusters" | grep -qxF '$(KIND_CLUSTER)'; then \
 		echo "infra-down: kind still lists the cluster $(KIND_CLUSTER): the Terraform state has no record of it."; \
-		echo "Remove it with: $(KIND) delete cluster --name $(KIND_CLUSTER) --kubeconfig $(INFRA_LAYER)/kubeconfig"; \
+		echo "Remove it with: $(KIND) delete cluster --name $(KIND_CLUSTER) --kubeconfig $(INFRA_PLATFORM_LAYER)/kubeconfig"; \
 		exit 1; \
 	fi
 	@echo "infra-down: the cluster $(KIND_CLUSTER) is gone"
