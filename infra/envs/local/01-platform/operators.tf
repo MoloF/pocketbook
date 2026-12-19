@@ -1,6 +1,8 @@
 # The operators of Kafka and PostgreSQL, from the charts of their projects.
 # The API of an operator changes from release to release, and a chart
-# version pins the operator, its images and its CRDs together.
+# version pins the operator, its images and its CRDs together. Helm installs
+# the CRDs of a chart's crds/ directory and never upgrades them: a chart
+# version changes through make infra-down and make infra-up.
 #
 # Both releases wait until their operator is ready: the webhooks of
 # CloudNativePG refuse every Cluster while the operator is down, and the next

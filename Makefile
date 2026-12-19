@@ -1011,7 +1011,10 @@ infra-up infra-down: export TF_VAR_player_postgres_password := $(PLAYER_POSTGRES
 # First the command refuses what would stop the stand halfway: the compose
 # stand running, since the two publish the same ports and share the memory
 # of Docker; a port of the stand taken while the cluster does not hold it
-# yet; less than INFRA_MIN_FREE_GIB free on the disk of Docker.
+# yet; less than INFRA_MIN_FREE_GIB free on the disk of Docker. It refuses
+# as well a first layer whose state records a cluster kind does not list (a
+# Docker reset removed it): the refresh would fail on the cluster's address,
+# and only infra-down clears that state.
 #
 # Running the command again changes nothing and returns 0.
 infra-up: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
@@ -1047,6 +1050,12 @@ infra-up: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 		echo "infra-up: kind does not list the cluster $(KIND_CLUSTER)"; \
 		exit 1; \
 	fi
+		if [ -f $(INFRA_PLATFORM_LAYER)/terraform.tfstate ] && \
+			[ -n "$$($(TERRAFORM) -chdir=$(INFRA_PLATFORM_LAYER) state list)" ]; then \
+			echo "infra-up: the state of $(INFRA_PLATFORM_LAYER) records a cluster $(KIND_CLUSTER) that kind does not list"; \
+			echo "Clear it with make infra-down, then run the command again"; \
+			exit 1; \
+		fi; \
 	docker exec $(KIND_CLUSTER)-control-plane kubectl --kubeconfig=/etc/kubernetes/admin.conf \
 		wait --for=condition=Ready node --all --timeout=60s
 	@echo "infra-up: the cluster $(KIND_CLUSTER) is up and its node is ready"
@@ -1060,9 +1069,14 @@ infra-up: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 # removing a missing cluster succeeds. Everything else the layers made lived
 # in the cluster and went with it; with no API left to delete it through,
 # the command drops it from their state and destroys only the record of the
-# cluster, INFRA_CLUSTER_ADDRESS. A layer with nothing in its state is left
-# alone. `set -f`: the addresses of the state hold brackets, which the shell
-# would take for a pattern.
+# cluster, INFRA_CLUSTER_ADDRESS. `state rm` keeps a copy of the state it
+# changed, passwords of the stand included, and the copy describes a cluster
+# that is gone: the command deletes it.
+#
+# A layer that was never applied has no state file, and one with nothing in
+# its state is left alone: infra-up that failed halfway, and a fresh clone,
+# are taken down as well. `set -f`: the addresses of the state hold
+# brackets, which the shell would take for a pattern.
 INFRA_CLUSTER_ADDRESS := module.cluster.
 
 infra-down: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
@@ -1099,6 +1113,10 @@ infra-down: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 # ----------------------------------------------------------------- tools ---
 
 $(GOLANGCI_LINT_STAMP):
+		if [ ! -f "$$layer/terraform.tfstate" ]; then \
+			echo "infra-down: $$layer was never applied"; \
+			continue; \
+		fi; \
 	GOBIN="$(CURDIR)/$(BIN)" go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 	@rm -f $(BIN)/.golangci-lint-*
 	@touch $@
@@ -1107,6 +1125,7 @@ $(BUF_STAMP):
 	GOBIN="$(CURDIR)/$(BIN)" go install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
 	@rm -f $(BIN)/.buf-*
 	@touch $@
+				find "$$layer" -maxdepth 1 -name 'terraform.tfstate.*.backup' -delete; \
 
 # The stamps of protoc-gen-go are removed by `-v*`: a plain `-*` would match
 # the stamp of protoc-gen-go-grpc as well.

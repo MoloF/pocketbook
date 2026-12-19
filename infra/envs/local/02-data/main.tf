@@ -1,5 +1,5 @@
 # Second layer of the full stand: the data the services keep, in the
-# namespace data. So far Kafka and PostgreSQL.
+# namespace data.
 
 locals {
   namespaces = data.terraform_remote_state.platform.outputs.namespaces
