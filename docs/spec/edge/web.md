@@ -1,6 +1,6 @@
 ---
 id: MEC-WEB
-rev: 10
+rev: 11
 class: canon
 tier: 2
 title: "Сайт и back-office"
@@ -24,7 +24,7 @@ links:
 | Сайт, `web/site` | React Router 8 в режиме фреймворка: SSR каждой страницы — линии, live, события и статических страниц правил приёма и ответственной игры; пререндера нет (DEC-100185) | Процесс Node: свой сервер на `node:http`, который Node исполняет из `server/*.ts` как есть, со страницами из сборки `pnpm --dir web/site run build`; рядом `/healthz` и `/metrics` |
 | Back-office, `web/backoffice` | React Router 8 в режиме SPA (`ssr: false`) | Статическая сборка, её отдаёт прокси |
 | Общее, `web/ui` | Токены `tokens.json` в CSS-переменных, компоненты дизайн-системы, деньги и коэффициенты, клиент BFF | Пакет рабочего пространства pnpm |
-| Прокси | nginx: один источник на бренд | Контейнер `web-proxy` стенда |
+| Прокси | nginx: один источник на бренд | Контейнер `web-proxy` стенда; в kind — под того же nginx со сборкой back-office в образе |
 
 React 19, TypeScript в режиме strict, сборка Vite, стили — CSS Modules на токенах. Node — Active LTS на старте этапа, версия закреплена в `.nvmrc` и `engines`. Тексты интерфейса — по-русски, в каталогах строк `web/*/app/i18n/` (RULE-ENGLISH-IN-CODE); код и комментарии — по-английски. `make lint` и `make test` идут и по `web/`; пакеты, версии и линт — MEC-REPOSITORY, раздел «Веб-слой».
 
@@ -64,7 +64,7 @@ React 19, TypeScript в режиме strict, сборка Vite, стили — C
 - **Журнал прокси.** Формат журнала доступа — адрес соединения, время, метод, хост, путь без строки запроса (`$uri`), протокол, статус, байты ответа и время ответа. Строки запроса, `Cookie`, `Set-Cookie`, `Authorization` и пришедшего `X-Forwarded-For` в нём нет: в адресе `/ws` лежит билет (MEC-REALTIME). Журнал ошибок nginx цитирует всю строку запроса, поэтому `error_log` — только `crit`; статусы отказов апстрима видны в журнале доступа (DEC-100178). Тест `pkg/standtest` читает `nginx.conf` и краснеет, когда заголовок дописывается или берётся у клиента, когда блок с `proxy_set_header` его не ставит, когда формат журнала пишет строку запроса, cookie, `Authorization` или пришедший адрес и когда `error_log` ниже `crit`.
 - **Порт — 8000** на `127.0.0.1` хоста, `WEB_PROXY_PORT` закреплён. Источник — схема, хост и порт, и 8000 называют `BFF_WEB_ORIGINS`, `REALTIME_ALLOWED_ORIGINS`, `BFF_STAFF_REDIRECT_URL` и адрес возврата клиента сотрудника в realm: другой порт меняет их все.
 - `*.localhost` браузер ведёт на loopback и считает безопасным контекстом: cookie `Secure` работают по http в Chromium и Firefox. Safari нужен TLS; на стенде его нет.
-- Апстримы прокси — процессы стенда на хосте, как у Prometheus: API BFF, WebSocket realtime-service и сервер сайта; `make load` и `make e2e` запускают их на всех интерфейсах (DEC-100171, MEC-INFRA). В kind (RM-0011) те же правила становятся маршрутами входа кластера.
+- Апстримы прокси — API BFF, WebSocket realtime-service и сервер сайта; их адреса лежат в отдельном `upstreams.conf`, остальной `nginx.conf` у стендов общий (DEC-100207). На compose апстримы — процессы стенда на хосте, как у Prometheus, по имени `host.docker.internal`; `make load` и `make e2e` запускают их на всех интерфейсах (DEC-100171, MEC-INFRA). В kind (RM-0011) прокси — тот же nginx с тем же `nginx.conf`, а апстримы — Service сервисов и сервера сайта.
 
 ## Вход в браузере
 
@@ -129,7 +129,7 @@ Cookie ставит и стирает только BFF. Токенов нет н
 | Пределы сайта | `SITE_MAX_IN_FLIGHT` 128; `SITE_RENDER_TIMEOUT` 5 с; `--max-old-space-size` 256 МиБ; `SITE_SHUTDOWN_TIMEOUT` 10 с |
 | Сторож | `SITE_WATCHDOG_STALL` 5 с без отметки цикла событий; файл стека — не чаще раза в `SITE_WATCHDOG_REPORT_EVERY`, 1 мин |
 | Прокси | `nginx:1.30.9-alpine`; порт `WEB_PROXY_PORT` 8000 на `127.0.0.1`, закреплён; сеть `web`, подсеть `WEB_PROXY_SUBNET` 172.31.250.0/28, адрес прокси `WEB_PROXY_ADDR` 172.31.250.2; хосты `brand-a.localhost`, `brand-b.localhost`, `bo.localhost`; один рабочий процесс, `worker_connections` 4096 (MEC-CONNECTION-LIMITS) |
-| BFF | `BFF_WEB_ORIGINS` — `http://brand-a.localhost:8000`, `http://brand-b.localhost:8000`, `http://bo.localhost:8000`; `BFF_TRUSTED_PROXIES` — `127.0.0.1/32`, на Linux — `WEB_PROXY_ADDR`/32; `BFF_GUEST_SESSION` 30 мин |
+| BFF | `BFF_WEB_ORIGINS` — `http://brand-a.localhost:8000`, `http://brand-b.localhost:8000`, `http://bo.localhost:8000`; `BFF_TRUSTED_PROXIES` — `127.0.0.1/32`, на Linux — `WEB_PROXY_ADDR`/32, в kind — сеть подов; `BFF_GUEST_SESSION` 30 мин |
 | e2e | BFF: `BFF_IP_RATE_LIMIT_PER_SECOND` 1000, `BFF_PROFILE=dev`, `BFF_RATE_LIMIT_PER_SECOND` 200: тесты параллельно делят немногих сотрудников стенда, а smoke и soak держат 20 — их шумный игрок должен получить 429; матч фида — 60 с; Playwright — два потока, Chromium, тест по умолчанию 60 с, `globalTimeout` 15 мин; программа — 17 мин от начала нагрузки; задание CI — 45 мин |
 | Пополнение | `SITE_DEMO_DEPOSITS`: в коде `false`; программа выдержки ставит `true` — её BFF в dev-профиле |
 
