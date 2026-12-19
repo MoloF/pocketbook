@@ -1,20 +1,28 @@
-# The build context of the Dockerfile: the sources, without what a build or
-# a run on the machine leaves behind, and without secrets. The generated Go
-# code is written again inside the build, from the sources alone.
-.git
-.github
-.claude
-docs
-
-# Local configuration and secrets: only .env.example goes in
-.env
-.env.*
+# The build context of the Dockerfile, as a list of what it may hold: the
+# sources the images are built from and nothing else. A file nobody listed
+# here, a private note at the root or a .env beside a package, never reaches
+# an image. The generated Go code is written again inside the build, from
+# the sources alone.
+*
+!go.mod
+!go.sum
+!Makefile
 !.env.example
+!buf.yaml
+!buf.gen.yaml
+!proto
+!cmd
+!internal
+!pkg
+!web
+!deploy
 
-# Tools, builds and generated code
-bin/
-dist/
-gen/
+# Inside those: what a build or a run on the machine leaves behind, the
+# generated code, the tests of the web layer and any local configuration.
+**/.env
+**/.env.*
+!.env.example
+**/node_modules
 internal/wallet/ledger/ledgerdb/
 internal/wallet/store/betdb/
 internal/settlement/store/settlementdb/
@@ -22,20 +30,12 @@ internal/player/store/playerdb/
 pkg/idem/idemdb/
 pkg/inbox/inboxdb/
 pkg/outbox/outboxdb/
-**/node_modules
 web/site/build/
 web/site/.react-router/
 web/backoffice/build/
 web/backoffice/.react-router/
-
-# The tests of the web layer and what their runs leave
 web/**/*.test.ts
 web/**/*.test.tsx
 web/e2e/logs/
 web/e2e/test-results/
 web/e2e/playwright-report/
-
-# Load reports, and the Terraform of the stand with its state, its
-# kubeconfig and the passwords in them
-load/reports/
-infra/
