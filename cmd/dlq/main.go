@@ -56,12 +56,9 @@ func say(stderr io.Writer, line string) {
 	_, _ = io.WriteString(stderr, line)
 }
 
-// account is who the command signs in to Kafka as: no one. It reaches the
-// broker of the compose stand, which speaks PLAINTEXT; the broker of the
-// kind stand takes no connection from the host.
-var account = kafkax.SASL{}
-
-// options are the flags both commands take.
+// options are the flags both commands take. The command signs in to Kafka
+// as no one: it reaches the broker of the compose stand, which speaks
+// PLAINTEXT; the broker of the kind stand takes no connection from the host.
 type options struct {
 	topic   string
 	brokers string
@@ -110,7 +107,7 @@ func list(ctx context.Context, flags *flag.FlagSet, o *options, args []string, s
 	}
 	ctx, cancel := context.WithTimeout(ctx, o.timeout)
 	defer cancel()
-	letters, err := kafkax.ListDeadLetters(ctx, strings.Split(o.brokers, ","), account, o.topic)
+	letters, err := kafkax.ListDeadLetters(ctx, strings.Split(o.brokers, ","), kafkax.SASL{}, o.topic)
 	if err != nil {
 		return err
 	}
@@ -135,7 +132,7 @@ func replay(ctx context.Context, flags *flag.FlagSet, o *options, args []string,
 	}
 	ctx, cancel := context.WithTimeout(ctx, o.timeout)
 	defer cancel()
-	sent, err := kafkax.Replay(ctx, strings.Split(o.brokers, ","), account, o.topic,
+	sent, err := kafkax.Replay(ctx, strings.Split(o.brokers, ","), kafkax.SASL{}, o.topic,
 		kafkax.ReplaySelection{All: *all, Partition: int32(*partition), Offset: *offset})
 	source := strings.TrimSuffix(o.topic, kafkax.DLQSuffix)
 	for _, letter := range sent {

@@ -417,8 +417,7 @@ func TestServe_serverFails(t *testing.T) {
 // the value was set by.
 func TestValidate(t *testing.T) {
 	valid := withDefaults(Config{ShutdownTimeout: 10 * time.Second, ReconcileInterval: time.Minute, ReconcileTimeout: 30 * time.Second, PostgresPoolMaxConns: 10})
-	const walletSASLError = "WALLET_KAFKA_SASL_USERNAME, WALLET_KAFKA_SASL_PASSWORD: " +
-		"kafka sasl: the username and the password go together, and one of them is empty"
+	walletSASLError := "WALLET_KAFKA_SASL_USERNAME, WALLET_KAFKA_SASL_PASSWORD: " + kafkax.SASL{Username: "wallet"}.Validate().Error()
 
 	tests := []struct {
 		name string

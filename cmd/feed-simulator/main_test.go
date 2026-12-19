@@ -149,6 +149,12 @@ func TestConfigFromEnv(t *testing.T) {
 			wantInErr: []string{`"FEED_SEED"`, "should not be empty"},
 		},
 		{
+			name:      "a Kafka user without a password",
+			environ:   []string{"FEED_SEED=1", "FEED_KAFKA_SASL_USERNAME=feed-simulator"},
+			wantErr:   true,
+			wantInErr: []string{"FEED_KAFKA_SASL_USERNAME, FEED_KAFKA_SASL_PASSWORD"},
+		},
+		{
 			// The library reports the field of feedsim.Config, not the
 			// variable, next to the value it could not read.
 			name:      "a seed that is not a number",

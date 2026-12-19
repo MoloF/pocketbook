@@ -78,6 +78,7 @@ func TestConfigFromEnv(t *testing.T) {
 		// rest.
 		{name: "guests as many as the connections", environ: with("REALTIME_MAX_GUEST_CONNECTIONS=1000"), wantInErr: "REALTIME_MAX_GUEST_CONNECTIONS: must be below REALTIME_MAX_CONNECTIONS"},
 		{name: "no limit of topics", environ: with("REALTIME_MAX_TOPICS=0"), wantInErr: "REALTIME_MAX_TOPICS: must be positive"},
+		{name: "a Kafka password without a user", environ: with("REALTIME_KAFKA_SASL_PASSWORD=secret"), wantInErr: "REALTIME_KAFKA_SASL_USERNAME, REALTIME_KAFKA_SASL_PASSWORD"},
 		{name: "no limit of a message", environ: with("REALTIME_MAX_FRAME_BYTES=0"), wantInErr: "REALTIME_MAX_FRAME_BYTES: must be positive"},
 		{name: "no commands a second", environ: with("REALTIME_COMMANDS_PER_SECOND=0"), wantInErr: "REALTIME_COMMANDS_PER_SECOND: must be positive"},
 		{name: "no burst of commands", environ: with("REALTIME_COMMAND_BURST=0"), wantInErr: "REALTIME_COMMAND_BURST: must be positive"},

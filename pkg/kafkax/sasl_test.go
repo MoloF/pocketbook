@@ -110,12 +110,19 @@ func TestSASL_clientOptions(t *testing.T) {
 	}
 }
 
+// One broker that lets a client in only by SCRAM-SHA-512, for both: the
+// clients with the account, and those turned away.
+func TestSASL_broker(t *testing.T) {
+	broker := standtest.StartSCRAMKafka(t)
+	t.Run("signed in", func(t *testing.T) { signedIn(t, broker) })
+	t.Run("refused", func(t *testing.T) { refusedClients(t, broker) })
+}
+
 // With the account the producer, the reader, the consumer and its
 // dead-letter topic, the list of dead letters and their replay work as they
 // do on the stand's broker.
-func TestSASL_signedIn(t *testing.T) {
+func signedIn(t *testing.T, broker *standtest.SCRAMKafka) {
 	ctx := testContext(t)
-	broker := standtest.StartSCRAMKafka(t)
 	account := SASL{Username: broker.Username, Password: broker.Password}
 
 	t.Run("the producer writes", func(t *testing.T) {
@@ -199,9 +206,8 @@ func TestSASL_signedIn(t *testing.T) {
 
 // A client that has no account, or a wrong password, is turned away: each
 // one gives up by its deadline with an error, and none hangs.
-func TestSASL_refused(t *testing.T) {
+func refusedClients(t *testing.T, broker *standtest.SCRAMKafka) {
 	ctx := testContext(t)
-	broker := standtest.StartSCRAMKafka(t)
 	topic := "refused"
 	broker.NewTopic(ctx, t, topic, 1)
 	broker.NewTopic(ctx, t, topic+DLQSuffix, 1)

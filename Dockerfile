@@ -71,9 +71,11 @@ RUN pnpm --dir site run build && pnpm --dir backoffice run build
 FROM web-manifests AS site-deps
 RUN pnpm install --frozen-lockfile --prod --filter '@pocketbook/site...'
 
-# The server of the site, started as `pnpm start` of web/site starts it: Node
-# runs the TypeScript of server/ as it is, with the modules of app/ and of
-# the ui package it imports, and the pages come from the build.
+# The server of the site, started with the command of `pnpm start` of
+# web/site: Node itself is the process, not a package manager in front of
+# it, so SIGTERM reaches the server and it stops as it should. Node runs the
+# TypeScript of server/ as it is, with the modules of app/ and of the ui
+# package it imports, and the pages come from the build.
 FROM ${NODE_IMAGE} AS site
 WORKDIR /srv/web
 COPY --from=site-deps /src/web/node_modules node_modules
@@ -82,7 +84,9 @@ COPY --from=site-deps /src/web/site site
 COPY web/ui ui
 COPY web/site site
 COPY --from=web-build /src/web/site/build site/build
-USER node
+# The user node of the image, by its number: a pod that must not run as root
+# can tell only a number from root.
+USER 1000:1000
 WORKDIR /srv/web/site
 ENTRYPOINT ["node", "--max-old-space-size=256", "server/main.ts"]
 
@@ -93,3 +97,7 @@ FROM ${NGINX_IMAGE} AS web-proxy
 COPY deploy/compose/web-proxy/nginx.conf /etc/nginx/nginx.conf
 COPY deploy/kind/web-proxy/upstreams.conf /etc/nginx/upstreams.conf
 COPY --from=web-build /src/web/backoffice/build/client /srv/backoffice/build/client
+# The user nginx of the image, by its number. Its port is above 1024 and its
+# pid in /tmp; it writes its temporary files where the image keeps them.
+RUN chown -R 101:101 /var/cache/nginx
+USER 101:101

@@ -77,6 +77,7 @@ func TestConfigFromEnv(t *testing.T) {
 		{name: "no time to stop", environ: with("PLAYER_SHUTDOWN_TIMEOUT=0s"), wantInErr: "PLAYER_SHUTDOWN_TIMEOUT: must be positive"},
 		{name: "a currency too long", environ: with("PLAYER_CURRENCIES=USD,ABCDEFGHI"), wantInErr: "PLAYER_CURRENCIES"},
 		{name: "no time to live of a registration", environ: with("PLAYER_SIGNUP_TTL=0s"), wantInErr: "PLAYER_SIGNUP_TTL: must be positive"},
+		{name: "a Kafka user without a password", environ: with("PLAYER_KAFKA_SASL_USERNAME=player"), wantInErr: "PLAYER_KAFKA_SASL_USERNAME, PLAYER_KAFKA_SASL_PASSWORD"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
