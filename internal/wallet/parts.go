@@ -86,7 +86,8 @@ func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry, grpcListene
 	}
 
 	p.line = betting.NewLine(cfg.LineStaleAfter, time.Now)
-	wallet, err := app.NewWallet(appConfig, p.requests, p.line)
+	ledgerMetrics := app.NewLedgerMetrics()
+	wallet, err := app.NewWallet(appConfig, p.requests, p.line, ledgerMetrics)
 	if err != nil {
 		return p, err
 	}
@@ -94,7 +95,7 @@ func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry, grpcListene
 	if p.grpc, err = grpcapi.NewGRPCServer(grpcListener, api, logger, telemetry.Tracer(), cfg.GRPCDefaultTimeout, cfg.GRPCMaxConcurrentStreams); err != nil {
 		return p, err
 	}
-	settler, err := p.openBackground(cfg, logger, watchdog)
+	settler, err := p.openBackground(cfg, ledgerMetrics, logger, watchdog)
 	if err != nil {
 		return p, err
 	}
@@ -105,6 +106,7 @@ func open(ctx context.Context, cfg Config, telemetry *obs.Telemetry, grpcListene
 		pgpool.Collectors(p.worker, workerPool),
 		pgpool.Collectors(p.settlement, settlementPool),
 		wallet.Collectors(),
+		ledgerMetrics.Collectors(),
 		p.relay.Collectors(),
 		p.players.Collectors(),
 		settler.Collectors(),
@@ -142,7 +144,7 @@ func (p *parts) openPools(ctx context.Context, cfg Config) error {
 // outbox relay, the consumers of player.events and settlement.events, the
 // ledger's check and the keys' cleanup. It returns the settlements' applier,
 // whose metrics are registered with the rest.
-func (p *parts) openBackground(cfg Config, logger *slog.Logger, watchdog *obs.Watchdog) (*app.Settler, error) {
+func (p *parts) openBackground(cfg Config, ledgerMetrics *app.LedgerMetrics, logger *slog.Logger, watchdog *obs.Watchdog) (*app.Settler, error) {
 	topics := cfg.topicsOrStand()
 	sasl := cfg.kafkaSASL()
 	var err error
@@ -159,7 +161,7 @@ func (p *parts) openBackground(cfg Config, logger *slog.Logger, watchdog *obs.Wa
 	if p.players, err = events.NewPlayerConsumer(cfg.KafkaBrokers, sasl, players, app.NewPlayers(p.worker), playerHandlers, logger, watchdog); err != nil {
 		return nil, err
 	}
-	settler, err := app.NewSettler(app.Topics{Bets: topics.bets, Wallet: topics.wallet}, p.settlement, logger)
+	settler, err := app.NewSettler(app.Topics{Bets: topics.bets, Wallet: topics.wallet}, p.settlement, ledgerMetrics, logger)
 	if err != nil {
 		return nil, err
 	}

@@ -45,7 +45,7 @@ func startSettlement(t *testing.T, dsn string) *exec.Cmd {
 // until the test ends.
 func startSettler(t *testing.T, pool *pgxpool.Pool, logger *slog.Logger) {
 	t.Helper()
-	settler, err := walletapp.NewSettler(walletapp.DefaultTopics(), pool, logger)
+	settler, err := walletapp.NewSettler(walletapp.DefaultTopics(), pool, walletapp.NewLedgerMetrics(), logger)
 	if err != nil {
 		t.Fatal(err)
 	}

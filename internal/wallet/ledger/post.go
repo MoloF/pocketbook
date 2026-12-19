@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -209,7 +210,7 @@ func insertOperation(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, 
 	if err != nil {
 		return Operation{}, false, fmt.Errorf("ledger: %s: insert the operation: %w", op.kind, err)
 	}
-	return Operation{ID: ids.OperationID{UUID: id}, CreatedAt: createdAt}, true, nil
+	return op.made(id, createdAt, false), true, nil
 }
 
 // earlier looks for the operation stored under op's key and writes nothing.
@@ -244,7 +245,19 @@ func earlier(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries, op opera
 			return Operation{}, true, ErrKeyReused
 		}
 	}
-	return Operation{ID: ids.OperationID{UUID: stored.ID}, CreatedAt: stored.CreatedAt, Repeated: true}, true, nil
+	return op.made(stored.ID, stored.CreatedAt, true), true, nil
+}
+
+// made is the operation as the ledger functions return it, once its row is
+// in.
+func (op operation) made(id uuid.UUID, createdAt time.Time, repeated bool) Operation {
+	return Operation{
+		ID:         ids.OperationID{UUID: id},
+		Kind:       string(op.kind),
+		CreatedAt:  createdAt,
+		ClosesHold: op.kind.closesHold(),
+		Repeated:   repeated,
+	}
 }
 
 // applyAll applies the transfers in order under the operation id.

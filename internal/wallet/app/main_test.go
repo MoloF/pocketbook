@@ -85,6 +85,9 @@ type fixture struct {
 	players *app.Players
 	clock   *clock
 	line    *betting.Line
+	// ledger counts the ledger's operations of the API and of the
+	// settlements' applier alike, as in the service.
+	ledger *app.LedgerMetrics
 
 	brand, player, selection uuid.UUID
 	// offset is partition 0's next offset in the line.
@@ -120,11 +123,12 @@ func newFixture(t *testing.T) *fixture {
 		t: t, ctx: ctx, pool: pool, cfg: testConfig(),
 		players: app.NewPlayers(pool),
 		clock:   &clock{now: time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)},
+		ledger:  app.NewLedgerMetrics(),
 		brand:   uuid.Must(uuid.NewV7()), player: uuid.Must(uuid.NewV7()), selection: uuid.Must(uuid.NewV7()),
 	}
 	f.line = betting.NewLine(staleAfter, f.clock.Now)
 	f.line.StartFrom(map[int32]int64{})
-	f.wallet, f.server, f.client = serve(t, f.cfg, pool, f.line)
+	f.wallet, f.server, f.client = serve(t, f.cfg, pool, f.line, f.ledger)
 
 	f.setPlayer(f.player, 1, playerv1.PlayerStatus_PLAYER_STATUS_ACTIVE, "", false)
 	f.setLine(f.selection, "1.85", linev1.MarketStatus_MARKET_STATUS_OPEN, 1)
@@ -137,21 +141,23 @@ func newFixture(t *testing.T) *fixture {
 func (f *fixture) reconfigure(change func(*app.Config)) {
 	f.t.Helper()
 	change(&f.cfg)
-	f.wallet, f.server, f.client = serve(f.t, f.cfg, f.pool, f.line)
+	f.wallet, f.server, f.client = serve(f.t, f.cfg, f.pool, f.line, f.ledger)
 }
 
 // useLine serves the API again, on the same pool, with another line's copy.
 func (f *fixture) useLine(line *betting.Line) {
 	f.t.Helper()
 	f.line = line
-	f.wallet, f.server, f.client = serve(f.t, f.cfg, f.pool, f.line)
+	f.wallet, f.server, f.client = serve(f.t, f.cfg, f.pool, f.line, f.ledger)
 }
 
 // serve makes the scenarios and the API on the pool and serves the API on an
 // in-memory listener. Both ends stop when the test ends.
-func serve(t *testing.T, cfg app.Config, pool *pgxpool.Pool, line *betting.Line) (*app.Wallet, *grpcapi.Server, walletv1.WalletServiceClient) {
+func serve(
+	t *testing.T, cfg app.Config, pool *pgxpool.Pool, line *betting.Line, ledger *app.LedgerMetrics,
+) (*app.Wallet, *grpcapi.Server, walletv1.WalletServiceClient) {
 	t.Helper()
-	wallet, err := app.NewWallet(cfg, pool, line)
+	wallet, err := app.NewWallet(cfg, pool, line, ledger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +184,7 @@ func serve(t *testing.T, cfg app.Config, pool *pgxpool.Pool, line *betting.Line)
 // newSettler returns the settlements' applier on the fixture's pool.
 func (f *fixture) newSettler() *app.Settler {
 	f.t.Helper()
-	settler, err := app.NewSettler(app.DefaultTopics(), f.pool, discard)
+	settler, err := app.NewSettler(app.DefaultTopics(), f.pool, f.ledger, discard)
 	if err != nil {
 		f.t.Fatal(err)
 	}

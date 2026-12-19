@@ -403,7 +403,7 @@ func storedCorrection(ctx context.Context, tx pgx.Tx, queries *ledgerdb.Queries,
 	if stored.Kind != string(op.kind) {
 		return Operation{}, ErrKeyReused
 	}
-	return Operation{ID: ids.OperationID{UUID: stored.ID}, CreatedAt: stored.CreatedAt, Repeated: true}, nil
+	return op.made(stored.ID, stored.CreatedAt, true), nil
 }
 
 // paid sums what the bet has paid: its win and corrections on the player's

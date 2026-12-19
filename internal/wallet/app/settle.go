@@ -57,10 +57,12 @@ type Settler struct {
 
 	// skipped counts the settlements that moved nothing, by reason.
 	skipped *prometheus.CounterVec
+	ledger  *LedgerMetrics
 }
 
-// NewSettler returns the settlements' applier on its own pool.
-func NewSettler(topics Topics, pool *pgxpool.Pool, logger *slog.Logger) (*Settler, error) {
+// NewSettler returns the settlements' applier on its own pool, with the
+// ledger's operations counted by metrics.
+func NewSettler(topics Topics, pool *pgxpool.Pool, metrics *LedgerMetrics, logger *slog.Logger) (*Settler, error) {
 	if topics.Bets == "" || topics.Wallet == "" {
 		return nil, errors.New("settler: the topic of the bets and of the balances are needed")
 	}
@@ -78,6 +80,7 @@ func NewSettler(topics Topics, pool *pgxpool.Pool, logger *slog.Logger) (*Settle
 			Help: "Settlements that were not applied to their bet, by reason: voided, the bet was voided; manual, the bet was settled by hand; " +
 				"stale, the bet has this version of the result or a newer one.",
 		}, []string{"reason"}),
+		ledger: metrics,
 	}, nil
 }
 
@@ -110,22 +113,23 @@ func (s *Settler) Apply(ctx context.Context, event *settlementv1.BetSettled) err
 	if err != nil {
 		return err
 	}
-	var skipped string
+	var done application
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		skipped = ""
+		done = application{}
 		first, err := s.inbox.Record(ctx, tx, in.eventID)
 		if err != nil || !first {
 			return err
 		}
-		skipped, err = s.apply(ctx, tx, in)
+		done, err = s.apply(ctx, tx, in)
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	if skipped != "" {
-		s.skipped.WithLabelValues(skipped).Inc()
-		if skipped == skippedManual {
+	s.ledger.committedFor(done.bet, done.op)
+	if done.skipped != "" {
+		s.skipped.WithLabelValues(done.skipped).Inc()
+		if done.skipped == skippedManual {
 			s.logger.WarnContext(ctx, "a settlement came for a bet settled by hand and was not applied",
 				"bet_id", in.betID.String(), "result_version", in.resultVersion)
 		}
@@ -133,30 +137,38 @@ func (s *Settler) Apply(ctx context.Context, event *settlementv1.BetSettled) err
 	return nil
 }
 
-// apply works in tx after the inbox row. skipped is why the settlement
-// changed nothing, empty when it was applied.
-func (s *Settler) apply(ctx context.Context, tx pgx.Tx, in settled) (skipped string, err error) {
+// application is what apply did: the bet and the ledger's operation it
+// made, or why the settlement changed nothing.
+type application struct {
+	bet     betting.Bet
+	op      ledger.Operation
+	skipped string
+}
+
+// apply works in tx after the inbox row.
+func (s *Settler) apply(ctx context.Context, tx pgx.Tx, in settled) (application, error) {
 	bet, err := lockSettledBet(ctx, tx, in)
 	if err != nil {
-		return "", err
+		return application{}, err
 	}
 	if reason := skipReason(bet, in); reason != "" {
-		return reason, nil
+		return application{skipped: reason}, nil
 	}
 	op, version, err := settle(ctx, tx, bet, in)
 	if err != nil {
-		return "", err
+		return application{}, err
 	}
 
 	bet.Outcome, bet.Payout, bet.ResultVersion = in.outcome, in.payout, in.resultVersion
 	applied, err := settlementApplied(s.topics.Bets, bet, version, op, false)
 	if err != nil {
-		return "", err
+		return application{}, err
 	}
 	if err := outbox.Add(ctx, tx, applied); err != nil {
-		return "", err
+		return application{}, err
 	}
-	return "", addBalanceChanged(ctx, tx, s.topics.Wallet, bet, op, walletv1.BalanceChangeReason_BALANCE_CHANGE_REASON_BET_SETTLED)
+	err = addBalanceChanged(ctx, tx, s.topics.Wallet, bet, op, walletv1.BalanceChangeReason_BALANCE_CHANGE_REASON_BET_SETTLED)
+	return application{bet: bet, op: op}, err
 }
 
 // lockSettledBet locks the bet the result names. The lock puts the bet's

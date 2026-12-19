@@ -429,7 +429,7 @@ func TestWallet_oneConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	_, _, client := serve(t, testConfig(), pool, f.line)
+	_, _, client := serve(t, testConfig(), pool, f.line, app.NewLedgerMetrics())
 
 	brand, player := f.brand.String(), f.player.String()
 	for _, tt := range []struct {

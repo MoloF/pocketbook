@@ -32,6 +32,14 @@ const (
 	kindVoid         operationKind = "void"
 )
 
+// Kinds returns every kind of operation, as Operation.Kind names them.
+func Kinds() []string {
+	return []string{
+		string(kindDeposit), string(kindHold), string(kindRelease), string(kindLoss),
+		string(kindWin), string(kindResettlement), string(kindVoid),
+	}
+}
+
 // closesHold reports whether the kind takes a bet's money out of the hold.
 // The unique index ledger_tx_bet_closed_once_idx names the same three kinds:
 // a bet has one such operation at most.
@@ -73,8 +81,13 @@ const maxDepositKeyLength = 512
 
 // Operation is a wallet.ledger_tx row as the ledger functions return it.
 type Operation struct {
-	ID        ids.OperationID
+	ID ids.OperationID
+	// Kind is the operation's kind, as wallet.ledger_tx.kind stores it.
+	Kind      string
 	CreatedAt time.Time
+	// ClosesHold is true for the kinds that take a bet's stake out of its
+	// hold: a release, a loss and a win.
+	ClosesHold bool
 	// Repeated is true when an earlier call with the same key made the
 	// operation and this call wrote nothing.
 	Repeated bool

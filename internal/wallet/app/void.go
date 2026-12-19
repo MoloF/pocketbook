@@ -22,22 +22,29 @@ import (
 //
 // An unset player is BFF acting for a member of the brand's staff.
 func (w *Wallet) VoidBet(ctx context.Context, brandID ids.BrandID, player *ids.PlayerID, betID ids.BetID) (betting.Bet, error) {
-	var bet betting.Bet
+	var (
+		bet betting.Bet
+		op  ledger.Operation
+	)
 	err := pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
 		var err error
-		bet, err = w.void(ctx, tx, brandID, player, betID)
+		bet, op, err = w.void(ctx, tx, brandID, player, betID)
 		return err
 	})
-	return bet, err
-}
-
-func (w *Wallet) void(ctx context.Context, tx pgx.Tx, brandID ids.BrandID, player *ids.PlayerID, betID ids.BetID) (betting.Bet, error) {
-	bet, err := lockBet(ctx, tx, brandID, player, betID)
 	if err != nil {
 		return betting.Bet{}, err
 	}
+	w.ledger.committedFor(bet, op)
+	return bet, nil
+}
+
+func (w *Wallet) void(ctx context.Context, tx pgx.Tx, brandID ids.BrandID, player *ids.PlayerID, betID ids.BetID) (betting.Bet, ledger.Operation, error) {
+	bet, err := lockBet(ctx, tx, brandID, player, betID)
+	if err != nil {
+		return betting.Bet{}, ledger.Operation{}, err
+	}
 	if bet.VoidedAt != nil {
-		return bet, nil
+		return bet, ledger.Operation{}, nil
 	}
 
 	var op ledger.Operation
@@ -51,22 +58,22 @@ func (w *Wallet) void(ctx context.Context, tx pgx.Tx, brandID ids.BrandID, playe
 		})
 	}
 	if err != nil {
-		return betting.Bet{}, fmt.Errorf("return the money of the bet: %w", err)
+		return betting.Bet{}, ledger.Operation{}, fmt.Errorf("return the money of the bet: %w", err)
 	}
 	version, voidedAt, err := store.VoidBet(ctx, tx, bet.ID)
 	if err != nil {
-		return betting.Bet{}, fmt.Errorf("set the latch voided_at: %w", err)
+		return betting.Bet{}, ledger.Operation{}, fmt.Errorf("set the latch voided_at: %w", err)
 	}
 	bet.VoidedAt = voidedAt
 
 	voided, err := betVoided(w.cfg.Topics.Bets, bet, version)
 	if err != nil {
-		return betting.Bet{}, err
+		return betting.Bet{}, ledger.Operation{}, err
 	}
 	if err := outbox.Add(ctx, tx, voided); err != nil {
-		return betting.Bet{}, err
+		return betting.Bet{}, ledger.Operation{}, err
 	}
-	return bet, addBalanceChanged(ctx, tx, w.cfg.Topics.Wallet, bet, op, walletv1.BalanceChangeReason_BALANCE_CHANGE_REASON_BET_VOIDED)
+	return bet, op, addBalanceChanged(ctx, tx, w.cfg.Topics.Wallet, bet, op, walletv1.BalanceChangeReason_BALANCE_CHANGE_REASON_BET_VOIDED)
 }
 
 // lockBet locks the bet's row for the void and the settlement by hand: they

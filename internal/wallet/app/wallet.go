@@ -24,6 +24,7 @@ type Wallet struct {
 	// placed counts PlaceBet's answers by result, the refusal's code or
 	// "accepted"; a repeat under a key is not counted again.
 	placed *prometheus.CounterVec
+	ledger *LedgerMetrics
 
 	// afterWrite, when set, is called after every step of PlaceBet that
 	// writes, with the step's name: a test cuts the transaction there to see
@@ -32,8 +33,9 @@ type Wallet struct {
 }
 
 // NewWallet returns the operations on the requests' pool, with the bets
-// checked against the copy of the line.
-func NewWallet(cfg Config, pool *pgxpool.Pool, line *betting.Line) (*Wallet, error) {
+// checked against the copy of the line and the ledger's operations counted
+// by metrics.
+func NewWallet(cfg Config, pool *pgxpool.Pool, line *betting.Line, metrics *LedgerMetrics) (*Wallet, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -50,6 +52,7 @@ func NewWallet(cfg Config, pool *pgxpool.Pool, line *betting.Line) (*Wallet, err
 			Name: "bets_total",
 			Help: "Bets placed, by result: accepted, or the code of the refusal. A repeat of a request is not counted again.",
 		}, []string{"result"}),
+		ledger: metrics,
 	}, nil
 }
 
