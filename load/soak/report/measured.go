@@ -41,7 +41,10 @@ func measuredSection(b *strings.Builder, o *measure.Outcome) {
 	b.WriteString("over the last two thirds of the run; a peak is taken over the whole run. The\n")
 	b.WriteString("slope of the goroutines is that of their floor, every sample lowered to the\n")
 	b.WriteString("lowest of the last three; BFF's are less its requests in flight, those of\n")
-	b.WriteString("realtime-service less two for every connection.\n")
+	b.WriteString("realtime-service less two for every connection. The memory slope of a Go\n")
+	b.WriteString("process is that of its memory less the reserve of its runtime, the free heap\n")
+	b.WriteString("it keeps and the stacks of its goroutines, which step up once as the load\n")
+	b.WriteString("arrives; its peak is that of the memory itself.\n")
 }
 
 // poolRows writes a row for every pool a sample saw, by name in order: the
@@ -77,15 +80,25 @@ func poolWaitRows(b *strings.Builder, waits, waitS map[string]float64) {
 // under the heading given. On macOS the RSS is shown as well, with no budget.
 func memoryRows(b *strings.Builder, process, heap string, m measure.MemoryOutcome) {
 	if measure.FootprintMeasured {
-		fmt.Fprintf(b, "| Physical footprint of %s | slope %s MiB/min, peak %s MiB |\n",
-			process, measure.Format(m.MemorySlopeMiBPerMin), measure.Format(m.MemoryPeakMiB))
+		fmt.Fprintf(b, "| Physical footprint of %s | %s, peak %s MiB |\n", process, memorySlopes(m), measure.Format(m.MemoryPeakMiB))
 		fmt.Fprintf(b, "| RSS of %s, no budget on macOS | slope %s MiB/min, peak %s MiB |\n",
 			process, measure.Format(m.RSSSlopeMiBPerMin), measure.Format(m.RSSPeakMiB))
 	} else {
-		fmt.Fprintf(b, "| RSS of %s | slope %s MiB/min, peak %s MiB |\n", process, measure.Format(m.MemorySlopeMiBPerMin), measure.Format(m.MemoryPeakMiB))
+		fmt.Fprintf(b, "| RSS of %s | %s, peak %s MiB |\n", process, memorySlopes(m), measure.Format(m.MemoryPeakMiB))
 	}
 	fmt.Fprintf(b, "| %s | slope %s MiB/min, peak %s MiB |\n", heap, measure.Format(m.HeapSlopeMiBPerMin), measure.Format(m.HeapPeakMiB))
 	if m.MissingFootprints > 0 {
 		fmt.Fprintf(b, "| Samples of %s without a footprint | %d |\n", process, m.MissingFootprints)
 	}
+}
+
+// memorySlopes tells the slopes of a process's memory as its row shows
+// them: for a Go process the slope the budget judges, of its memory less the
+// reserve of its runtime, with the slope of the memory itself beside it.
+func memorySlopes(m measure.MemoryOutcome) string {
+	if m.RawMemorySlopeMiBPerMin == nil {
+		return fmt.Sprintf("slope %s MiB/min", measure.Format(m.MemorySlopeMiBPerMin))
+	}
+	return fmt.Sprintf("slope less the Go runtime's reserve %s MiB/min, raw slope %s MiB/min with no budget",
+		measure.Format(m.MemorySlopeMiBPerMin), measure.Format(*m.RawMemorySlopeMiBPerMin))
 }

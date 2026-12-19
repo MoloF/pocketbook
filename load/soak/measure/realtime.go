@@ -35,12 +35,15 @@ type RealtimeScraped struct {
 	// HeapInuseBytes is go_memstats_heap_inuse_bytes: the spans of the heap
 	// of the Go runtime in use.
 	HeapInuseBytes float64
-	Goroutines     float64
-	Connections    float64
-	LineSelections float64
-	ProjectionLag  float64
-	Skipped        float64
-	WatchdogStalls float64
+	// RuntimeReserveBytes is the reserve of its Go runtime: the free heap it
+	// keeps and the stacks of its goroutines (runtimeReserve).
+	RuntimeReserveBytes float64
+	Goroutines          float64
+	Connections         float64
+	LineSelections      float64
+	ProjectionLag       float64
+	Skipped             float64
+	WatchdogStalls      float64
 }
 
 // ScrapeRealtime reads the state of realtime-service from its /metrics.
@@ -74,6 +77,9 @@ func parseRealtimeMetrics(body io.Reader) (RealtimeScraped, error) {
 		if *read.into, err = gauge(families, read.name); err != nil {
 			return RealtimeScraped{}, err
 		}
+	}
+	if state.RuntimeReserveBytes, err = runtimeReserve(families); err != nil {
+		return RealtimeScraped{}, err
 	}
 	// The connections of the guests and of the players, one series each.
 	for _, kind := range []string{"guest", "player"} {
@@ -153,14 +159,14 @@ type RealtimeOutcome struct {
 // fromSamples fills in what the samples of the chain say of
 // realtime-service: the ones taken while it ran.
 func (o *RealtimeOutcome) fromSamples(samples []ChainSample, run time.Duration) error {
-	var memory memoryTrack
+	memory := memoryTrack{goRuntime: true}
 	var goroutines []point
 	for _, s := range samples {
 		r := s.Realtime
 		if r == nil {
 			continue
 		}
-		memory.add(s.At, memoryReading{rss: r.RSSBytes, footprint: r.FootprintBytes, heap: r.HeapInuseBytes})
+		memory.add(s.At, memoryReading{rss: r.RSSBytes, footprint: r.FootprintBytes, heap: r.HeapInuseBytes, reserve: r.RuntimeReserveBytes})
 		goroutines = append(goroutines, point{at: s.At, value: r.Goroutines - goroutinesPerConnection*r.Connections})
 		o.GoroutinesPeak = max(o.GoroutinesPeak, r.Goroutines)
 		o.ConnectionsPeak = max(o.ConnectionsPeak, r.Connections)

@@ -21,7 +21,10 @@ type LineScraped struct {
 	// HeapInuseBytes is go_memstats_heap_inuse_bytes: the spans of the heap
 	// of the Go runtime in use.
 	HeapInuseBytes float64
-	Goroutines     float64
+	// RuntimeReserveBytes is the reserve of its Go runtime: the free heap it
+	// keeps and the stacks of its goroutines (runtimeReserve).
+	RuntimeReserveBytes float64
+	Goroutines          float64
 	// Selections is line_selections: what the line holds in memory.
 	Selections float64
 	// WatchdogStalls is watchdog_stalls_total, summed over the loops.
@@ -68,6 +71,9 @@ func parseLineMetrics(body io.Reader) (LineScraped, error) {
 		if *read.into, err = gauge(families, read.name); err != nil {
 			return LineScraped{}, err
 		}
+	}
+	if state.RuntimeReserveBytes, err = runtimeReserve(families); err != nil {
+		return LineScraped{}, err
 	}
 	// A loop has a stall count from its first piece of work on, and the
 	// consumer lag a series for every partition it holds: what is there

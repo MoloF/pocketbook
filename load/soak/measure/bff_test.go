@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/MoloF/pocketbook/load/soak/soaktest"
 )
 
 func TestParseBFFMetrics(t *testing.T) {
@@ -39,13 +41,13 @@ bff_keycloak_connection_wait_seconds_bucket{le="0.75"} 990
 bff_keycloak_connection_wait_seconds_bucket{le="+Inf"} 1000
 bff_keycloak_connection_wait_seconds_sum 80
 bff_keycloak_connection_wait_seconds_count 1000
-`
+` + soaktest.RuntimeReserveText
 	got, err := parseBFFMetrics(strings.NewReader(text))
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := BFFScraped{
-		RSSBytes: 31457280, HeapInuseBytes: 8 * MiB, Goroutines: 25, RequestsInFlight: 4, WatchdogStalls: 1, RedisInUse: 2, RedisMax: 8,
+		RSSBytes: 31457280, HeapInuseBytes: 8 * MiB, RuntimeReserveBytes: 3.5 * MiB, Goroutines: 25, RequestsInFlight: 4, WatchdogStalls: 1, RedisInUse: 2, RedisMax: 8,
 		RateLimitFailures: 3, PoolTimeouts: 2, RedisWaits: 40, RedisWaitSeconds: 0.75, OpenOverloaded: 118,
 		KeycloakWaits: []HistogramBucket{{0.01, 900}, {0.75, 990}, {math.Inf(1), 1000}},
 	}
@@ -58,6 +60,7 @@ bff_keycloak_connection_wait_seconds_count 1000
 		"bff_redis_pool_max_connections 8", "bff_rate_limit_failures_total 3", "bff_redis_pool_timeouts_total 2",
 		"bff_redis_pool_waits_total 40", "bff_redis_pool_wait_seconds_total 0.75",
 		"bff_open_requests_overloaded_total 118", "# TYPE bff_keycloak_connection_wait_seconds histogram",
+		"go_memstats_heap_idle_bytes 3.145728e+06",
 	} {
 		if _, err := parseBFFMetrics(strings.NewReader(strings.Replace(text, gone, "", 1))); err == nil {
 			t.Errorf("parseBFFMetrics without %q = nil error, want one", gone)

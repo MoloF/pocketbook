@@ -28,7 +28,10 @@ type BFFScraped struct {
 	// HeapInuseBytes is go_memstats_heap_inuse_bytes: the spans of the heap
 	// of the Go runtime in use.
 	HeapInuseBytes float64
-	Goroutines     float64
+	// RuntimeReserveBytes is the reserve of its Go runtime: the free heap it
+	// keeps and the stacks of its goroutines (runtimeReserve).
+	RuntimeReserveBytes float64
+	Goroutines          float64
 	// RequestsInFlight is bff_requests_in_flight: the requests BFF is
 	// serving, which the slope of its goroutines leaves out.
 	RequestsInFlight  float64
@@ -81,6 +84,9 @@ func parseBFFMetrics(body io.Reader) (BFFScraped, error) {
 		if *read.into, err = gauge(families, read.name); err != nil {
 			return BFFScraped{}, err
 		}
+	}
+	if state.RuntimeReserveBytes, err = runtimeReserve(families); err != nil {
+		return BFFScraped{}, err
 	}
 	for _, read := range []struct {
 		name string

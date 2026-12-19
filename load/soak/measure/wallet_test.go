@@ -29,7 +29,7 @@ var wellPools = map[string]PoolUse{
 // well is what metricsText says, the numbers of the test changed by change.
 func well(change func(*WalletScraped)) WalletScraped {
 	state := WalletScraped{
-		RSSBytes: 28 * MiB, HeapInuseBytes: 8 * MiB, Goroutines: 61,
+		RSSBytes: 28 * MiB, HeapInuseBytes: 8 * MiB, RuntimeReserveBytes: 3.5 * MiB, Goroutines: 61,
 		Violations: 0, LastReconcile: 1.7965e+09,
 		Pools:         wellPools,
 		OutboxPending: 3, OutboxAge: 0.25, ProjectionLag: 0.5,
@@ -78,6 +78,7 @@ func TestParseMetrics(t *testing.T) {
 		},
 		{name: "no resident memory", text: withoutIn(metricsText, "process_resident_memory_bytes"), wantErr: true},
 		{name: "no goroutines", text: withoutIn(metricsText, "go_goroutines"), wantErr: true},
+		{name: "no stacks of the goroutines", text: withoutIn(metricsText, "go_memstats_stack_inuse_bytes"), wantErr: true},
 		{name: "no violations", text: withoutIn(metricsText, "ledger_invariant_violations"), wantErr: true},
 		{name: "no time of the last ledger check", text: withoutIn(metricsText, "ledger_reconcile_last_success_timestamp_seconds"), wantErr: true},
 		{name: "no connections in use", text: withoutIn(metricsText, "db_pool_acquired_connections"), wantErr: true},
@@ -190,7 +191,8 @@ func TestScrape_hangingService(t *testing.T) {
 
 // A dead letter on /metrics of either service reaches its sample: the
 // harness reads the counter of every wallet-service consumer group, and
-// that of line-service's feed consumer.
+// that of line-service's feed consumer. The reserve of the runtime of
+// wallet-service reaches its sample too.
 func TestTakeSample_deadLetters(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		const deadLetters = "# TYPE dlq_messages_total counter\n"
@@ -212,6 +214,9 @@ func TestTakeSample_deadLetters(t *testing.T) {
 	}
 	if got := taken.DeadLetters[WalletLineGroup]; got != 1 {
 		t.Errorf("the sample of wallet-service has %v dead letters of %s, want 1", got, WalletLineGroup)
+	}
+	if taken.RuntimeReserveBytes != 3.5*MiB {
+		t.Errorf("the sample of wallet-service has a reserve of %v MiB, want 3.5", taken.RuntimeReserveBytes/MiB)
 	}
 	line, err := ScrapeLine(context.Background(), client, server.URL+"/line")
 	if err != nil {

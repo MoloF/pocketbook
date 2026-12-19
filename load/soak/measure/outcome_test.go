@@ -2,6 +2,7 @@ package measure_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/MoloF/pocketbook/load/soak/measure"
 	"github.com/MoloF/pocketbook/load/soak/measure/measuretest"
@@ -98,6 +99,65 @@ func TestNewOutcome_failures(t *testing.T) {
 			summary.Requests = tt.requests
 			if measured, err := measure.NewOutcome(p, summary, tt.samples, tt.bets, tt.chain, tt.chainSamples, nil, nil); err == nil {
 				t.Errorf("measure = %+v, want an error", measured)
+			}
+		})
+	}
+}
+
+// Every Go process is judged on its memory less the reserve of its runtime,
+// read in its own samples: a reserve that grows with the memory, 2 MiB a
+// minute, leaves no slope to judge, while the raw slope and the peak show
+// the memory itself.
+func TestNewOutcome_runtimeReserve(t *testing.T) {
+	run := 5 * time.Minute
+	reserve := func(at time.Duration) float64 { return measuretest.Growing(4, 2)(at) * measure.MiB }
+	memory := func(at time.Duration) float64 { return 30*measure.MiB + reserve(at) }
+	samples := measuretest.FiveMinutesOfSamples(measuretest.Flat(0), measuretest.Flat(60))
+	for i, s := range samples {
+		samples[i].RSSBytes, samples[i].RuntimeReserveBytes = memory(s.At), reserve(s.At)
+	}
+	chainSamples := measuretest.FiveMinutesOfChainSamples(measuretest.Flat(0), measuretest.Flat(0))
+	for i := range chainSamples {
+		s := &chainSamples[i]
+		m, r := memory(s.At), reserve(s.At)
+		s.Line.RSSBytes, s.Line.RuntimeReserveBytes = m, r
+		s.Feed.RSSBytes, s.Feed.RuntimeReserveBytes = m, r
+		s.BFF.RSSBytes, s.BFF.RuntimeReserveBytes = m, r
+		s.Realtime.RSSBytes, s.Realtime.RuntimeReserveBytes = m, r
+		s.Settlement.RSSBytes, s.Settlement.RuntimeReserveBytes = m, r
+		s.Player = &measure.PlayerScraped{RSSBytes: m, RuntimeReserveBytes: r, Goroutines: 40}
+	}
+	measured, err := measure.NewOutcome(measuretest.SoakOfFiveMinutes(), measuretest.HealthySummary(), samples,
+		measuretest.HealthyBets(), measuretest.HealthyChain(), chainSamples, measuretest.HealthyRealtime(), measuretest.HealthySettlement())
+	if err != nil {
+		t.Fatalf("measure: %v", err)
+	}
+	var player measure.PlayerOutcome
+	if err := player.FromSamples(chainSamples, run); err != nil {
+		t.Fatalf("measure player-service: %v", err)
+	}
+	for _, tt := range []struct {
+		process string
+		memory  measure.MemoryOutcome
+	}{
+		{process: measure.WalletProcess, memory: measured.MemoryOutcome},
+		{process: measure.LineProcess, memory: measured.Chain.LineMemory},
+		{process: measure.FeedProcess, memory: measured.Chain.FeedMemory},
+		{process: measure.BFFProcess, memory: measured.BFF.MemoryOutcome},
+		{process: measure.RealtimeProcess, memory: measured.Realtime.MemoryOutcome},
+		{process: measure.SettlementProcess, memory: measured.Settlement.MemoryOutcome},
+		{process: measure.PlayerProcess, memory: player.MemoryOutcome},
+	} {
+		t.Run(tt.process, func(t *testing.T) {
+			m := tt.memory
+			if m.RawMemorySlopeMiBPerMin == nil {
+				t.Fatal("no raw slope, want one beside the slope less the reserve")
+			}
+			if !measuretest.Near(m.MemorySlopeMiBPerMin, 0) || !measuretest.Near(*m.RawMemorySlopeMiBPerMin, 2) {
+				t.Errorf("slope %v MiB/min, raw %v; want 0 less the reserve and 2 raw", m.MemorySlopeMiBPerMin, *m.RawMemorySlopeMiBPerMin)
+			}
+			if m.MemoryPeakMiB != 44 {
+				t.Errorf("peak %v MiB, want the memory's own, 44", m.MemoryPeakMiB)
 			}
 		})
 	}

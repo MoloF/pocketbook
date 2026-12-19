@@ -9,12 +9,13 @@ import (
 // FiveMinutesOfSamples is a sample every 5 s of a five-minute run. The
 // ledger of the service is sound in each of them: no violation, the last
 // check two seconds old, one connection of each pool in use, and 500
-// selections in its copy of the line.
+// selections in its copy of the line. Its Go runtime holds a reserve of
+// 3 MiB.
 func FiveMinutesOfSamples(rssMiB, goroutines func(time.Duration) float64) []measure.Sample {
 	samples := make([]measure.Sample, 0, 61)
 	for at := time.Duration(0); at <= 5*time.Minute; at += 5 * time.Second {
 		samples = append(samples, measure.Sample{
-			At: at, RSSBytes: rssMiB(at) * measure.MiB, Goroutines: goroutines(at),
+			At: at, RSSBytes: rssMiB(at) * measure.MiB, RuntimeReserveBytes: 3 * measure.MiB, Goroutines: goroutines(at),
 			ReconcileAge:   2 * time.Second,
 			Pools:          map[string]measure.PoolUse{"requests": {Acquired: 1, Max: 10}, "worker": {Acquired: 1, Max: 4}, "settlement": {Acquired: 1, Max: 4}},
 			LineSelections: 500,
@@ -26,23 +27,26 @@ func FiveMinutesOfSamples(rssMiB, goroutines func(time.Duration) float64) []meas
 // FiveMinutesOfChainSamples is a sample of the chain every 5 s of a
 // five-minute run: line-service and feed-simulator with the memory and the
 // goroutines given, a line of 500 selections, a catalog synced a moment ago,
-// a Redis of 4 MiB and the site with its memory flat.
+// a Redis of 4 MiB and the site with its memory flat. The Go processes hold
+// a reserve of their runtimes that stands, 1.5 to 3 MiB.
 func FiveMinutesOfChainSamples(lineRSSMiB, feedRSSMiB func(time.Duration) float64) []measure.ChainSample {
 	samples := make([]measure.ChainSample, 0, 61)
 	for at := time.Duration(0); at <= 5*time.Minute; at += 5 * time.Second {
 		samples = append(samples, measure.ChainSample{
 			At: at,
 			Line: measure.LineScraped{
-				RSSBytes: lineRSSMiB(at) * measure.MiB, Goroutines: 40,
+				RSSBytes: lineRSSMiB(at) * measure.MiB, RuntimeReserveBytes: 2 * measure.MiB, Goroutines: 40,
 				Selections: 500, ConsumerLag: 2,
 			},
 			CatalogAge:           time.Second,
-			Feed:                 measure.FeedScraped{RSSBytes: feedRSSMiB(at) * measure.MiB, Goroutines: 20},
+			Feed:                 measure.FeedScraped{RSSBytes: feedRSSMiB(at) * measure.MiB, RuntimeReserveBytes: 1.5 * measure.MiB, Goroutines: 20},
 			RedisUsedMemoryBytes: 4 * measure.MiB,
-			BFF:                  &measure.BFFScraped{RSSBytes: 30 * measure.MiB, Goroutines: 25, RedisInUse: 2, RedisMax: 8},
-			Realtime:             &measure.RealtimeScraped{RSSBytes: 25 * measure.MiB, Goroutines: 230, Connections: 101, LineSelections: 500},
+			BFF:                  &measure.BFFScraped{RSSBytes: 30 * measure.MiB, RuntimeReserveBytes: 3 * measure.MiB, Goroutines: 25, RedisInUse: 2, RedisMax: 8},
+			Realtime: &measure.RealtimeScraped{
+				RSSBytes: 25 * measure.MiB, RuntimeReserveBytes: 2.5 * measure.MiB, Goroutines: 230, Connections: 101, LineSelections: 500,
+			},
 			Settlement: &measure.SettlementScraped{
-				RSSBytes: 30 * measure.MiB, Goroutines: 150, OutboxAge: 0.2, PoolAcquired: 3, PoolMax: 10,
+				RSSBytes: 30 * measure.MiB, RuntimeReserveBytes: 2 * measure.MiB, Goroutines: 150, OutboxAge: 0.2, PoolAcquired: 3, PoolMax: 10,
 				ConsumerLag: map[string]float64{measure.SettlementResultsGroup: 1, measure.SettlementBetsGroup: 4},
 				DeadLetters: map[string]float64{},
 			},

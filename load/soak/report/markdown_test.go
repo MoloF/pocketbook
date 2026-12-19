@@ -182,8 +182,8 @@ func markdownCases(t *testing.T) []markdownCase {
 				"| Time wallet-service took to open | 0.8 s |",
 				"| Mismatches of the catalog in Redis | 0, 0 matches still settling |",
 				"| Kafka log on the stand: at the start, at the end, growth; the topics that grew most | 2 MiB, 50.5 MiB, 48.5 MiB; feed.odds 20 MiB, line.odds 12.5 MiB, bet.events 6 MiB |",
-				"| RSS of line-service | slope 0.2 MiB/min, peak 41 MiB |",
-				"| RSS of feed-simulator | slope 0 MiB/min, peak 20 MiB |",
+				"| RSS of line-service | slope less the Go runtime's reserve 0.2 MiB/min, raw slope 0.2 MiB/min with no budget, peak 41 MiB |",
+				"| RSS of feed-simulator | slope less the Go runtime's reserve 0 MiB/min, raw slope 0 MiB/min with no budget, peak 20 MiB |",
 				"| line updates lost, updates | 0 | <= 0 | ok |",
 				"| catalog mismatches, mismatches | 0 | <= 0 | ok |",
 				"| restore line-service, s | 1.5 | <= 10 | ok |",
@@ -321,5 +321,56 @@ func markdownCases(t *testing.T) []markdownCase {
 			wantChainRows: 7,
 			wantSiteRows:  7,
 		},
+	}
+}
+
+// A Go process's memory row shows the slope its budget judges, of the
+// memory less the reserve of its runtime, beside the slope of the memory
+// itself; the site's shows the one slope it has. On macOS the memory is the
+// footprint and the RSS has a row of its own.
+func TestMemoryRows(t *testing.T) {
+	defer func(was bool) { measure.FootprintMeasured = was }(measure.FootprintMeasured)
+	raw := 1.125
+	goProcess := measure.MemoryOutcome{
+		MemorySlopeMiBPerMin: 0.05, RawMemorySlopeMiBPerMin: &raw, MemoryPeakMiB: 24.75,
+		RSSSlopeMiBPerMin: 1.5, RSSPeakMiB: 40, HeapSlopeMiBPerMin: 0.1, HeapPeakMiB: 12,
+	}
+	site := measure.MemoryOutcome{MemorySlopeMiBPerMin: 0.3, MemoryPeakMiB: 160, RSSSlopeMiBPerMin: 0.5, RSSPeakMiB: 180}
+	tests := []struct {
+		name      string
+		footprint bool
+		memory    measure.MemoryOutcome
+		want      []string
+	}{
+		{
+			name: "a Go process on Linux", memory: goProcess,
+			want: []string{
+				"| RSS of the process | slope less the Go runtime's reserve 0.05 MiB/min, raw slope 1.125 MiB/min with no budget, peak 24.75 MiB |",
+				"| Heap of the process | slope 0.1 MiB/min, peak 12 MiB |",
+			},
+		},
+		{
+			name: "a Go process on macOS", footprint: true, memory: goProcess,
+			want: []string{
+				"| Physical footprint of the process | slope less the Go runtime's reserve 0.05 MiB/min, raw slope 1.125 MiB/min with no budget, peak 24.75 MiB |",
+				"| RSS of the process, no budget on macOS | slope 1.5 MiB/min, peak 40 MiB |",
+			},
+		},
+		{
+			name: "the site on macOS", footprint: true, memory: site,
+			want: []string{"| Physical footprint of the process | slope 0.3 MiB/min, peak 160 MiB |"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			measure.FootprintMeasured = tt.footprint
+			var b strings.Builder
+			memoryRows(&b, "the process", "Heap of the process", tt.memory)
+			for _, want := range tt.want {
+				if !strings.Contains(b.String(), want+"\n") {
+					t.Errorf("the rows have no line %q:\n%s", want, b.String())
+				}
+			}
+		})
 	}
 }

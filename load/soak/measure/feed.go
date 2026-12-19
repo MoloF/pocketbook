@@ -21,8 +21,11 @@ type FeedScraped struct {
 	// HeapInuseBytes is go_memstats_heap_inuse_bytes: the spans of the heap
 	// of the Go runtime in use.
 	HeapInuseBytes float64
-	Goroutines     float64
-	WatchdogStalls float64
+	// RuntimeReserveBytes is the reserve of its Go runtime: the free heap it
+	// keeps and the stacks of its goroutines (runtimeReserve).
+	RuntimeReserveBytes float64
+	Goroutines          float64
+	WatchdogStalls      float64
 }
 
 // ScrapeFeed reads the state of feed-simulator from its /metrics.
@@ -55,6 +58,9 @@ func parseFeedMetrics(body io.Reader) (FeedScraped, error) {
 		if *read.into, err = gauge(families, read.name); err != nil {
 			return FeedScraped{}, err
 		}
+	}
+	if state.RuntimeReserveBytes, err = runtimeReserve(families); err != nil {
+		return FeedScraped{}, err
 	}
 	state.WatchdogStalls = sum(families[watchdogStallsMetric])
 	return state, nil

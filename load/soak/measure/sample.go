@@ -17,7 +17,10 @@ type Sample struct {
 	// HeapInuseBytes is go_memstats_heap_inuse_bytes: the spans of the heap
 	// of the Go runtime in use.
 	HeapInuseBytes float64
-	Goroutines     float64
+	// RuntimeReserveBytes is the reserve of its Go runtime: the free heap it
+	// keeps and the stacks of its goroutines (runtimeReserve).
+	RuntimeReserveBytes float64
+	Goroutines          float64
 	// Violations is what the metric ledger_invariant_violations showed.
 	Violations float64
 	// ReconcileAge is how long before the sample the service last checked
@@ -51,6 +54,7 @@ func (s Sample) MarshalJSON() ([]byte, error) {
 		RSSMiB               float64            `json:"rss_mib"`
 		FootprintMiB         float64            `json:"footprint_mib,omitempty"`
 		HeapInuseMiB         float64            `json:"heap_inuse_mib"`
+		RuntimeReserveMiB    float64            `json:"runtime_reserve_mib"`
 		Goroutines           float64            `json:"goroutines"`
 		InvariantViolations  float64            `json:"ledger_invariant_violations"`
 		ReconcileAgeSeconds  float64            `json:"reconcile_age_seconds"`
@@ -67,6 +71,7 @@ func (s Sample) MarshalJSON() ([]byte, error) {
 		RSSMiB:               Round(s.RSSBytes / MiB),
 		FootprintMiB:         Round(s.FootprintBytes / MiB),
 		HeapInuseMiB:         Round(s.HeapInuseBytes / MiB),
+		RuntimeReserveMiB:    Round(s.RuntimeReserveBytes / MiB),
 		Goroutines:           s.Goroutines,
 		InvariantViolations:  s.Violations,
 		ReconcileAgeSeconds:  Round(s.ReconcileAge.Seconds()),
@@ -122,6 +127,7 @@ type chainSampleJSON struct {
 	LineRSSMiB         float64 `json:"line_rss_mib"`
 	LineFootprintMiB   float64 `json:"line_footprint_mib,omitempty"`
 	LineHeapInuseMiB   float64 `json:"line_heap_inuse_mib"`
+	LineReserveMiB     float64 `json:"line_runtime_reserve_mib"`
 	LineGoroutines     float64 `json:"line_goroutines"`
 	LineSelections     float64 `json:"line_selections"`
 	LineWatchdogStalls float64 `json:"line_watchdog_stalls"`
@@ -131,6 +137,7 @@ type chainSampleJSON struct {
 	FeedRSSMiB         float64 `json:"feed_rss_mib"`
 	FeedFootprintMiB   float64 `json:"feed_footprint_mib,omitempty"`
 	FeedHeapInuseMiB   float64 `json:"feed_heap_inuse_mib"`
+	FeedReserveMiB     float64 `json:"feed_runtime_reserve_mib"`
 	FeedGoroutines     float64 `json:"feed_goroutines"`
 	FeedWatchdogStalls float64 `json:"feed_watchdog_stalls"`
 	// The shared Redis of the stand.
@@ -138,6 +145,7 @@ type chainSampleJSON struct {
 	// BFF, once it runs.
 	BFFFootprintMiB *float64 `json:"bff_footprint_mib,omitempty"`
 	BFFHeapInuseMiB *float64 `json:"bff_heap_inuse_mib,omitempty"`
+	BFFReserveMiB   *float64 `json:"bff_runtime_reserve_mib,omitempty"`
 	BFFRSSMiB       *float64 `json:"bff_rss_mib,omitempty"`
 	BFFGoroutines   *float64 `json:"bff_goroutines,omitempty"`
 	// BFFRequestsInFlight are the requests BFF was serving at the sample,
@@ -153,6 +161,7 @@ type chainSampleJSON struct {
 	// realtime-service, once it runs.
 	RealtimeFootprintMiB    *float64 `json:"realtime_footprint_mib,omitempty"`
 	RealtimeHeapInuseMiB    *float64 `json:"realtime_heap_inuse_mib,omitempty"`
+	RealtimeReserveMiB      *float64 `json:"realtime_runtime_reserve_mib,omitempty"`
 	RealtimeRSSMiB          *float64 `json:"realtime_rss_mib,omitempty"`
 	RealtimeGoroutines      *float64 `json:"realtime_goroutines,omitempty"`
 	RealtimeConnections     *float64 `json:"realtime_connections,omitempty"`
@@ -163,6 +172,7 @@ type chainSampleJSON struct {
 	// settlement-service, once it runs.
 	SettlementFootprintMiB   *float64           `json:"settlement_footprint_mib,omitempty"`
 	SettlementHeapInuseMiB   *float64           `json:"settlement_heap_inuse_mib,omitempty"`
+	SettlementReserveMiB     *float64           `json:"settlement_runtime_reserve_mib,omitempty"`
 	SettlementRSSMiB         *float64           `json:"settlement_rss_mib,omitempty"`
 	SettlementGoroutines     *float64           `json:"settlement_goroutines,omitempty"`
 	SettlementOutboxAge      *float64           `json:"settlement_outbox_oldest_age_seconds,omitempty"`
@@ -174,6 +184,7 @@ type chainSampleJSON struct {
 	PlayerFootprintMiB    *float64 `json:"player_footprint_mib,omitempty"`
 	PlayerHeapInuseMiB    *float64 `json:"player_heap_inuse_mib,omitempty"`
 	PlayerHeapAllocMiB    *float64 `json:"player_heap_alloc_mib,omitempty"`
+	PlayerReserveMiB      *float64 `json:"player_runtime_reserve_mib,omitempty"`
 	PlayerGoroutines      *float64 `json:"player_goroutines,omitempty"`
 	PlayerOutboxAge       *float64 `json:"player_outbox_oldest_age_seconds,omitempty"`
 	PlayerPoolInUse       *float64 `json:"player_pool_in_use,omitempty"`
@@ -192,6 +203,7 @@ func (s ChainSample) MarshalJSON() ([]byte, error) {
 		LineRSSMiB:         Round(s.Line.RSSBytes / MiB),
 		LineFootprintMiB:   Round(s.Line.FootprintBytes / MiB),
 		LineHeapInuseMiB:   Round(s.Line.HeapInuseBytes / MiB),
+		LineReserveMiB:     Round(s.Line.RuntimeReserveBytes / MiB),
 		LineGoroutines:     s.Line.Goroutines,
 		LineSelections:     s.Line.Selections,
 		LineWatchdogStalls: s.Line.WatchdogStalls,
@@ -200,6 +212,7 @@ func (s ChainSample) MarshalJSON() ([]byte, error) {
 		FeedRSSMiB:         Round(s.Feed.RSSBytes / MiB),
 		FeedFootprintMiB:   Round(s.Feed.FootprintBytes / MiB),
 		FeedHeapInuseMiB:   Round(s.Feed.HeapInuseBytes / MiB),
+		FeedReserveMiB:     Round(s.Feed.RuntimeReserveBytes / MiB),
 		FeedGoroutines:     s.Feed.Goroutines,
 		FeedWatchdogStalls: s.Feed.WatchdogStalls,
 		RedisUsedMemoryMiB: Round(s.RedisUsedMemoryBytes / MiB),
@@ -217,6 +230,7 @@ func (j *chainSampleJSON) takeBFF(b *BFFScraped) {
 	j.BFFRSSMiB = sampleValue(b, func(b BFFScraped) float64 { return Round(b.RSSBytes / MiB) })
 	j.BFFFootprintMiB = measured(sampleValue(b, func(b BFFScraped) float64 { return Round(b.FootprintBytes / MiB) }))
 	j.BFFHeapInuseMiB = sampleValue(b, func(b BFFScraped) float64 { return Round(b.HeapInuseBytes / MiB) })
+	j.BFFReserveMiB = sampleValue(b, func(b BFFScraped) float64 { return Round(b.RuntimeReserveBytes / MiB) })
 	j.BFFGoroutines = sampleValue(b, func(b BFFScraped) float64 { return b.Goroutines })
 	j.BFFRequestsInFlight = sampleValue(b, func(b BFFScraped) float64 { return b.RequestsInFlight })
 	j.BFFWatchdogStalls = sampleValue(b, func(b BFFScraped) float64 { return b.WatchdogStalls })
@@ -230,6 +244,7 @@ func (j *chainSampleJSON) takeRealtime(r *RealtimeScraped) {
 	j.RealtimeRSSMiB = sampleValue(r, func(r RealtimeScraped) float64 { return Round(r.RSSBytes / MiB) })
 	j.RealtimeFootprintMiB = measured(sampleValue(r, func(r RealtimeScraped) float64 { return Round(r.FootprintBytes / MiB) }))
 	j.RealtimeHeapInuseMiB = sampleValue(r, func(r RealtimeScraped) float64 { return Round(r.HeapInuseBytes / MiB) })
+	j.RealtimeReserveMiB = sampleValue(r, func(r RealtimeScraped) float64 { return Round(r.RuntimeReserveBytes / MiB) })
 	j.RealtimeGoroutines = sampleValue(r, func(r RealtimeScraped) float64 { return r.Goroutines })
 	j.RealtimeConnections = sampleValue(r, func(r RealtimeScraped) float64 { return r.Connections })
 	j.RealtimeLineSelections = sampleValue(r, func(r RealtimeScraped) float64 { return r.LineSelections })
@@ -242,6 +257,7 @@ func (j *chainSampleJSON) takeSettlement(st *SettlementScraped) {
 	j.SettlementRSSMiB = sampleValue(st, func(st SettlementScraped) float64 { return Round(st.RSSBytes / MiB) })
 	j.SettlementFootprintMiB = measured(sampleValue(st, func(st SettlementScraped) float64 { return Round(st.FootprintBytes / MiB) }))
 	j.SettlementHeapInuseMiB = sampleValue(st, func(st SettlementScraped) float64 { return Round(st.HeapInuseBytes / MiB) })
+	j.SettlementReserveMiB = sampleValue(st, func(st SettlementScraped) float64 { return Round(st.RuntimeReserveBytes / MiB) })
 	j.SettlementGoroutines = sampleValue(st, func(st SettlementScraped) float64 { return st.Goroutines })
 	j.SettlementOutboxAge = sampleValue(st, func(st SettlementScraped) float64 { return Round(st.OutboxAge) })
 	j.SettlementPoolInUse = sampleValue(st, func(st SettlementScraped) float64 { return st.PoolAcquired })
@@ -256,6 +272,7 @@ func (j *chainSampleJSON) takePlayer(p *PlayerScraped) {
 	j.PlayerFootprintMiB = measured(sampleValue(p, func(p PlayerScraped) float64 { return Round(p.FootprintBytes / MiB) }))
 	j.PlayerHeapInuseMiB = sampleValue(p, func(p PlayerScraped) float64 { return Round(p.HeapInuseBytes / MiB) })
 	j.PlayerHeapAllocMiB = sampleValue(p, func(p PlayerScraped) float64 { return Round(p.HeapAllocBytes / MiB) })
+	j.PlayerReserveMiB = sampleValue(p, func(p PlayerScraped) float64 { return Round(p.RuntimeReserveBytes / MiB) })
 	j.PlayerGoroutines = sampleValue(p, func(p PlayerScraped) float64 { return p.Goroutines })
 	j.PlayerOutboxAge = sampleValue(p, func(p PlayerScraped) float64 { return Round(p.OutboxAge) })
 	j.PlayerPoolInUse = sampleValue(p, func(p PlayerScraped) float64 { return p.PoolAcquired })

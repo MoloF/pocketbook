@@ -18,8 +18,10 @@ type Budgets struct {
 	// The slopes are judged over the last two thirds of the run, the peaks
 	// over all of it. A process's memory is its physical footprint on macOS
 	// and its RSS on Linux; its heap is its Go runtime's heap in use,
-	// go_memstats_heap_inuse_bytes, on both. The other processes have the
-	// same three budgets under their own prefix.
+	// go_memstats_heap_inuse_bytes, on both. The memory slope of a Go
+	// process is taken of its memory less the reserve of its runtime
+	// (measure.MemoryOutcome), the peak of the memory itself. The other
+	// processes have the same three budgets under their own prefix.
 	MemorySlopeMiBPerMin  *float64 `json:"memory_slope_mib_per_min,omitempty"`
 	HeapSlopeMiBPerMin    *float64 `json:"heap_slope_mib_per_min,omitempty"`
 	MemoryPeakMiB         *float64 `json:"memory_peak_mib,omitempty"`
