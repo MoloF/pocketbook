@@ -1,0 +1,278 @@
+# The alerts of the stand. The third layer of the kind stand loads this file
+# into Prometheus as a PrometheusRule, and make lint runs rules.test.yaml
+# against it with promtool. Every alert has a severity, which Alertmanager
+# routes by, a runbook in runbooks/ and the UID of the dashboard to open
+# first; a test of pkg/standtest holds the three to the files.
+#
+# The thresholds are start values: the load runs of the kind stand set the
+# final ones.
+
+groups:
+  - name: money
+    rules:
+      - alert: LedgerInvariantViolated
+        expr: max by (namespace, job) (ledger_invariant_violations) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: The reconciliation found entries that break an invariant of the ledger.
+          runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/LedgerInvariantViolated.md
+          dashboard: pocketbook-money
+
+      # Three passes of WALLET_RECONCILE_INTERVAL, a minute. The gauge is 0
+      # until the first pass of a new pod ends, within its 30 s timeout:
+      # `for` keeps a start from firing.
+      - alert: LedgerReconcileStale
+        expr: time() - ledger_reconcile_last_success_timestamp_seconds > 3 * 60
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: The reconciliation of the ledger has not finished a pass for three intervals.
+          runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/LedgerReconcileStale.md
+          dashboard: pocketbook-money
+
+  - name: bets
+    rules:
+      # The objective: 99.9% of POST /bets without a 5xx over 30 days. At a
+      # burn rate of 14.4 an hour spends 2% of that budget. Both windows
+      # must burn: the hour keeps a short burst from firing, the five
+      # minutes end the alert soon after the errors end.
+      - alert: BetErrorBudgetBurn
+        expr: |
+          (
+            sum by (namespace, job) (rate(http_requests_total{job="bff", route="POST /bets", status=~"5.."}[1h]))
+            / sum by (namespace, job) (rate(http_requests_total{job="bff", route="POST /bets"}[1h]))
+          ) > 14.4 * 0.001
+          and
+          (
+            sum by (namespace, job) (rate(http_requests_total{job="bff", route="POST /bets", status=~"5.."}[5m]))
+            / sum by (namespace, job) (rate(http_requests_total{job="bff", route="POST /bets"}[5m]))
+          ) > 14.4 * 0.001
+        labels:
+          severity: critical
+        annotations:
+          summary: POST /bets answers 5xx fast enough to spend the error budget of 30 days in about two days.
+          runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/BetErrorBudgetBurn.md
+          dashboard: pocketbook-bets
+
+      # 200 ms lies between the buckets 0.1 and 0.25 s, and
+      # histogram_quantile places the 99th percentile inside that bucket by
+      # linear interpolation. So the alert reads no 200 ms measured: it fires
+      # once 1% of the bets take longer than 0.25 s, or, with none that
+      # slow, once about 3% take longer than 0.1 s.
+      - alert: SlowBetPlacement
+        expr: |
+          histogram_quantile(0.99,
+            sum by (namespace, job, le) (rate(http_request_duration_seconds_bucket{job="bff", route="POST /bets"}[5m]))
+          ) > 0.2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: The 99th percentile of POST /bets has been above 200 ms for 10 minutes.
+          runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/SlowBetPlacement.md
+          dashboard: pocketbook-bets
+
+  - name: events
+    rules:
+      # Every replica of a service reports the same table.
+      - alert: OutboxNotPublishing
+        expr: max by (namespace, job) (outbox_oldest_age_seconds) > 30
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: The oldest unpublished event of an outbox is older than 30 seconds.
+          runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/OutboxNotPublishing.md
+          dashboard: pocketbook-events
+
+      # A series of the counter is born at 1, with the first message of its
+      # group and topic, and increase() sees no rise in a series that
+      # starts there: a series younger than five minutes fires as well.
+      - alert: DeadLetters
+        expr: |
+          increase(dlq_messages_total[5m]) > 0
+          or (dlq_messages_total unless dlq_messages_total offset 5m)
+        labels:
+          severity: critical
+        annotations:
+          summary: A consumer sent messages to a dead-letter topic.
+          runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/DeadLetters.md
+          dashboard: pocketbook-events
+
+      # Above the lag of a minute before, at every evaluation for five
+      # minutes: a lag that only wobbles under load falls back within them.
+      - alert: ConsumerLagGrowing
+        expr: |
+          sum by (namespace, job, group) (kafka_consumer_lag)
+            > sum by (namespace, job, group) (kafka_consumer_lag offset 1m)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: The lag of a consumer group has grown for five minutes in a row.
+          runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/ConsumerLagGrowing.md
+          dashboard: pocketbook-events
+
+      # Twice the worst lag of the copy the soak allows, 5 s.
+      - alert: LineProjectionLagging
+        expr: projection_lag_seconds{job="wallet", projection="line"} > 10
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: The copy of the line in wallet-service has been more than 10 seconds behind for a minute.
+          runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/LineProjectionLagging.md
+          dashboard: pocketbook-line
+
+      # Born at 1, as dlq_messages_total.
+      - alert: RealtimeSkippingMessages
+        expr: |
+          increase(realtime_messages_skipped_total[5m]) > 0
+          or (realtime_messages_skipped_total unless realtime_messages_skipped_total offset 5m)
+        labels:
+          severity: critical
+        annotations:
+          summary: realtime-service skipped Kafka messages it could not use.
+          runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/RealtimeSkippingMessages.md
+          dashboard: pocketbook-line
+
+  - name: services
+    rules:
+      # A pod that is deleted takes its target with it: its `up` goes away
+      # instead of turning 0, and a service scaled to nothing has no `up`
+      # at all. absent() names the job then.
+      - alert: ServiceDown
+        expr: |
+          up{namespace="pocketbook", job=~"bff|wallet|settlement|line|player|feed-simulator"} == 0
+          or absent(up{namespace="pocketbook", job="bff"})
+          or absent(up{namespace="pocketbook", job="wallet"})
+          or absent(up{namespace="pocketbook", job="settlement"})
+          or absent(up{namespace="pocketbook", job="line"})
+          or absent(up{namespace="pocketbook", job="player"})
+          or absent(up{namespace="pocketbook", job="feed-simulator"})
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: A service of the core does not answer its scrape, or has no pod to scrape.
+          runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/ServiceDown.md
+          dashboard: pocketbook-runtime
+
+      # Without realtime-service the bets go on and only the live updates
+      # stop; without the server of the site its pages do.
+      - alert: ServiceDown
+        expr: |
+          up{namespace="pocketbook", job=~"realtime|site"} == 0
+          or absent(up{namespace="pocketbook", job="realtime"})
+          or absent(up{namespace="pocketbook", job="site"})
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: realtime-service or the server of the site does not answer its scrape, or has no pod to scrape.
+          runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/ServiceDown.md
+          dashboard: pocketbook-runtime
+
+      # A pool is starved when its callers wait, not when it is full.
+      - alert: ConnectionPoolWaiting
+        expr: increase(db_pool_acquire_wait_seconds_total[5m]) > 1
+        labels:
+          severity: warning
+        annotations:
+          summary: The callers of a connection pool waited more than a second in all over five minutes.
+          runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/ConnectionPoolWaiting.md
+          dashboard: pocketbook-runtime
+
+      # The counters of the Go services are born at 0 with their loop, the
+      # site's with the process.
+      - alert: WatchdogStall
+        expr: |
+          increase(watchdog_stalls_total[5m]) > 0
+          or increase(web_watchdog_stalls_total[5m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: A watchdog caught a loop that stalled; it wrote a stack dump.
+          runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/WatchdogStall.md
+          dashboard: pocketbook-runtime
+
+  - name: resources
+    rules:
+      # The slope of the minima of five-minute windows over half an hour:
+      # a spike moves no minimum. PromQL has only a least-squares slope.
+      # A container judged from its start would fire on its own warm-up,
+      # so it is judged once the first window lies past its first minutes.
+      - alert: MemoryGrowing
+        expr: |
+          deriv(min_over_time(container_memory_working_set_bytes{namespace="pocketbook", container!=""}[5m])[30m:5m]) * 60 > 1048576
+          and on (namespace, pod, container)
+          time() - container_start_time_seconds > 40 * 60
+        labels:
+          severity: warning
+        annotations:
+          summary: The memory of a container has grown by more than 1 MiB a minute for half an hour.
+          runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/MemoryGrowing.md
+          dashboard: pocketbook-runtime
+
+      # As the soak counts them: less the requests in flight of BFF and the
+      # two goroutines of every connection of realtime-service.
+      - alert: GoroutinesGrowing
+        expr: |
+          deriv(min_over_time((
+            go_goroutines{namespace="pocketbook"}
+              - on (namespace, pod) group_left ()
+                (sum by (namespace, pod) (bff_requests_in_flight) or 2 * sum by (namespace, pod) (realtime_connections))
+            or go_goroutines{namespace="pocketbook"}
+          )[5m:])[30m:5m]) * 60 > 1
+          and on (namespace, pod)
+          time() - process_start_time_seconds > 40 * 60
+        labels:
+          severity: warning
+        annotations:
+          summary: The goroutines of a service have grown by more than one a minute for half an hour.
+          runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/GoroutinesGrowing.md
+          dashboard: pocketbook-runtime
+
+      - alert: ContainerNearMemoryLimit
+        expr: |
+          max by (namespace, pod, container) (container_memory_working_set_bytes{namespace=~"operators|data|observability|pocketbook", container!=""})
+            / on (namespace, pod, container)
+          max by (namespace, pod, container) (kube_pod_container_resource_limits{resource="memory"})
+          > 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: A container has used more than 90% of its memory limit for five minutes.
+          runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/ContainerNearMemoryLimit.md
+          dashboard: pocketbook-runtime
+
+      # A container that restarts, or one that the kernel killed and that
+      # does not restart, as the pod of a job.
+      - alert: ContainerRestarted
+        expr: |
+          max by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total{namespace=~"operators|data|observability|pocketbook"}[5m])) > 0
+          or max by (namespace, pod, container) (kube_pod_container_status_terminated_reason{namespace=~"operators|data|observability|pocketbook", reason="OOMKilled"}) == 1
+        labels:
+          severity: critical
+        annotations:
+          summary: A container of the stand restarted or was killed for its memory.
+          runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/ContainerRestarted.md
+          dashboard: pocketbook-runtime
+
+  - name: site
+    rules:
+      - alert: SiteServerErrors
+        expr: |
+          sum by (namespace, job) (rate(site_request_duration_seconds_count{status=~"5.."}[5m]))
+            / sum by (namespace, job) (rate(site_request_duration_seconds_count[5m]))
+          > 0.05
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: More than 5% of the pages of the site have been answered with a 5xx for two minutes.
+          runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/SiteServerErrors.md
+          dashboard: pocketbook-line

@@ -18,6 +18,44 @@ locals {
     alertmanager = { port = 9093, selector = { "app.kubernetes.io/name" = "alertmanager" } }
     grafana      = { port = 3000, selector = { "app.kubernetes.io/name" = "grafana" } }
   }
+
+  # Alertmanager sends an alert of the stand by its severity: a critical one
+  # at once and again every hour while it fires, a warning twice a day. They
+  # go to Telegram when .env gives a bot, and to no one otherwise, when the
+  # failure scenarios read them from the API of Alertmanager. An alert
+  # without either severity, as the one infra/check.sh sends, goes to no one.
+  # Whether a bot is given is no secret; the token is.
+  telegram = nonsensitive(var.telegram_bot_token != "")
+  receiver = local.telegram ? "telegram" : "null"
+  alertmanager_config = {
+    route = {
+      receiver        = "null"
+      group_by        = ["alertname"]
+      group_wait      = "30s"
+      group_interval  = "5m"
+      repeat_interval = "12h"
+      routes = [
+        { matchers = ["severity=\"critical\""], receiver = local.receiver, group_wait = "10s", repeat_interval = "1h" },
+        { matchers = ["severity=\"warning\""], receiver = local.receiver },
+      ]
+    }
+
+    # The chart's inhibitions would hold back the warning of one service
+    # while the same alert is critical for another.
+    inhibit_rules = []
+
+    receivers = concat([{ name = "null" }], [
+      for secret in kubernetes_secret_v1.telegram : {
+        name = "telegram"
+        telegram_configs = [{
+          # The operator mounts the Secret of the token at this path.
+          bot_token_file = "/etc/alertmanager/secrets/${secret.metadata[0].name}/bot-token"
+          chat_id        = tonumber(var.telegram_chat_id)
+          send_resolved  = true
+        }]
+      }
+    ])
+  }
 }
 
 resource "helm_release" "kube_prometheus_stack" {
@@ -78,8 +116,10 @@ resource "helm_release" "kube_prometheus_stack" {
     }
 
     alertmanager = {
+      config = local.alertmanager_config
       alertmanagerSpec = {
         resources = var.resources.alertmanager
+        secrets   = [for secret in kubernetes_secret_v1.telegram : secret.metadata[0].name]
       }
     }
 
@@ -91,6 +131,10 @@ resource "helm_release" "kube_prometheus_stack" {
       resources     = var.resources.grafana
       testFramework = { enabled = false }
 
+      # The dashboards of the stand are its own, as its rules: those of the
+      # chart read recording rules that are not there.
+      defaultDashboardsEnabled = false
+
       admin = {
         existingSecret = kubernetes_secret_v1.grafana_admin.metadata[0].name
         userKey        = "admin-user"
@@ -98,12 +142,17 @@ resource "helm_release" "kube_prometheus_stack" {
       }
 
       # The data sources of the compose stand, from its file: Prometheus,
-      # Tempo and Loki at the names the Services here give them.
+      # Tempo and Loki at the names the Services here give them. The
+      # dashboards come from the ConfigMaps the third layer makes, into one
+      # folder, and are read-only: the files in the repository are them.
       sidecar = {
         resources = var.resources["grafana-sidecar"]
         datasources = {
           defaultDatasourceEnabled = false
           alertmanager             = { enabled = false }
+        }
+        dashboards = {
+          provider = { folder = "Pocketbook", folderUid = "pocketbook" }
         }
       }
       datasources = {
@@ -131,6 +180,20 @@ resource "kubernetes_secret_v1" "grafana_admin" {
   data = {
     admin-user     = var.grafana_admin.user
     admin-password = var.grafana_admin.password
+  }
+}
+
+# The token of the bot of Telegram, which Alertmanager reads from a file.
+resource "kubernetes_secret_v1" "telegram" {
+  count = local.telegram ? 1 : 0
+
+  metadata {
+    name      = "alertmanager-telegram"
+    namespace = var.namespace
+  }
+
+  data = {
+    bot-token = var.telegram_bot_token
   }
 }
 

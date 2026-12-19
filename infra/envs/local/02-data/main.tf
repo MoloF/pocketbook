@@ -220,6 +220,8 @@ module "observability" {
     user     = var.grafana_admin_user
     password = var.grafana_admin_password
   }
+  telegram_bot_token = var.telegram_bot_token
+  telegram_chat_id   = var.telegram_chat_id
   node_ports = {
     prometheus   = local.node_ports.prometheus
     alertmanager = local.node_ports.alertmanager

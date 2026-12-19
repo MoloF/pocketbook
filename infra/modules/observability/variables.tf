@@ -45,6 +45,22 @@ variable "grafana_admin" {
   sensitive = true
 }
 
+variable "telegram_bot_token" {
+  description = "Token of the bot of Telegram that Alertmanager sends the alerts with; empty sends them to no one."
+  type        = string
+  sensitive   = true
+}
+
+variable "telegram_chat_id" {
+  description = "Chat of Telegram the alerts go to, a number; empty when there is no bot."
+  type        = string
+
+  validation {
+    condition     = (var.telegram_chat_id == "") == (var.telegram_bot_token == "") && (var.telegram_chat_id == "" || can(tonumber(var.telegram_chat_id)))
+    error_message = "TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID come together or not at all, and the chat is a number."
+  }
+}
+
 variable "node_ports" {
   description = "Node ports of Prometheus, Alertmanager and Grafana, which ports of the host lead to."
   type = object({

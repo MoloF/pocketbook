@@ -686,7 +686,9 @@ make infra-down
   and Redis against the compose files, the topics, Kafka users and quotas of the table,
   wallet-service refused on `feed.odds`, every consumer group stable, the pages of both
   brands and the back-office and a player through the API at 127.0.0.1:8000, the outboxes
-  empty after it. An answer it cannot read is a failure.
+  empty after it, the five dashboards in Grafana, every alert rule loaded with the health
+  ok, Prometheus connected to Alertmanager and a test alert taken by Alertmanager. An
+  answer it cannot read is a failure.
 - NetworkPolicies of `infra/envs/local/03-workloads/network.tf` allow in `pocketbook` and
   `data` only what is written there: a process reaches DNS, the processes it calls and
   the data it uses at their ports, PgBouncer and never PostgreSQL itself; the host
@@ -721,6 +723,63 @@ make infra-down
   the machine share it.
 - CI runs the stand in the job `kind`: `make infra-up` twice, a minute of k6 through
   `web-proxy` (`make infra-smoke`), `make infra-down` twice.
+
+### Alerts and dashboards
+
+The kind stand watches itself with the alerts and the five dashboards of MEC-OBSERVABILITY.
+Both are files of the repository, and the third layer of Terraform loads them once the
+processes run: the rules as a PrometheusRule, the dashboards as ConfigMaps that the
+sidecar of Grafana reads.
+
+| Alert | Fires when | Severity | Dashboard |
+| --- | --- | --- | --- |
+| `LedgerInvariantViolated` | the reconciliation of the ledger finds a broken invariant | critical | money |
+| `LedgerReconcileStale` | no pass of the reconciliation has ended for three minutes, for a minute | critical | money |
+| `BetErrorBudgetBurn` | more than 1.44% of `POST /bets` answer 5xx over both the last hour and the last five minutes: a burn rate of 14.4 of 99.9% over 30 days | critical | bets |
+| `SlowBetPlacement` | p99 of `POST /bets` above 200 ms for 10 minutes | warning | bets |
+| `OutboxNotPublishing` | the oldest unpublished event older than 30 s, for 2 minutes | critical | events |
+| `DeadLetters` | a message sent to a dead-letter topic | critical | events |
+| `ConsumerLagGrowing` | the lag of a group above that of a minute before, for 5 minutes | warning | events |
+| `LineProjectionLagging` | the copy of the line in wallet-service more than 10 s behind, for a minute | warning | line |
+| `RealtimeSkippingMessages` | realtime-service skips a message it cannot use | critical | line |
+| `ServiceDown` | a process has `up` 0 or no target at all, for a minute: critical for the six of the core, warning for realtime-service and the site | critical, warning | runtime |
+| `ConnectionPoolWaiting` | the callers of a pool waited more than 1 s in all over 5 minutes | warning | runtime |
+| `WatchdogStall` | a watchdog of a Go service or of the site caught a stall | critical | runtime |
+| `MemoryGrowing` | the working set of a container of `pocketbook` grows by more than 1 MiB a minute over half an hour, once it has run 40 minutes | warning | runtime |
+| `GoroutinesGrowing` | the goroutines grow by more than one a minute over half an hour, counted as the soak counts them | warning | runtime |
+| `ContainerNearMemoryLimit` | a container above 90% of its memory limit for 5 minutes | warning | runtime |
+| `ContainerRestarted` | a container of the stand restarted, or was killed for its memory | critical | runtime |
+| `SiteServerErrors` | more than 5% of the pages answer 5xx, for 2 minutes | warning | line |
+
+- The rules live in `infra/alerts/rules.yaml`. Every alert has a severity, a `summary`, a
+  `runbook_url` to its page in `runbooks/` and a `dashboard`, the UID of the dashboard to
+  open first. The thresholds are start values, which the load runs of the stand settle.
+- `make lint` runs `promtool check rules` and `promtool test rules` over
+  `infra/alerts/rules.test.yaml`, in which every alert fires where it must and keeps
+  silent before its `for`, at its threshold and on the series it does not read.
+  `ServiceDown` fires for a service with no pod at all, whose `up` is gone rather than 0.
+  A test of `pkg/standtest` holds every alert to its severity, its runbook, a dashboard
+  that exists and a firing and a silent test.
+- Alertmanager routes by severity: a critical alert goes out at once and again every hour,
+  a warning twice a day. They go to Telegram when `.env` gives `TELEGRAM_BOT_TOKEN` and
+  `TELEGRAM_CHAT_ID`; the token reaches Alertmanager as a file from a Secret. Without them,
+  as in `.env.example`, they go to no one and are read from the API of Alertmanager.
+- The dashboards are `infra/dashboards/*.json`, in the folder Pocketbook of Grafana,
+  read-only there: change the file and run `make infra-up`. The compose stand's Grafana
+  has the data sources and no dashboards.
+
+| UID | Dashboard |
+| --- | --- |
+| `pocketbook-bets` | 1. Bet path: `POST /bets` by status, bets by result, p50/p95/p99, the burn rate of the error budget, the limits of BFF |
+| `pocketbook-money` | 2. Money: the invariants of the ledger and the age of their check, the holds of accepted bets, settlements; entries by kind and the time of a hold have no metric yet |
+| `pocketbook-events` | 3. Event pipeline: the outboxes, the lag by group and partition, duplicates, dead letters, the projections |
+| `pocketbook-line` | 4. Line, realtime and site: the copies of the line, the feed, connections, closes and handshakes of realtime-service, the pages, 5xx and catalog of the site |
+| `pocketbook-runtime` | 5. Service internals: up, restarts, memory and CPU against the limits, the Go runtime, the pools, PostgreSQL (scraped through a PodMonitor) and the Node runtime of the site |
+
+On a running kind stand: Grafana at <http://127.0.0.1:3000> (`GRAFANA_ADMIN_USER` and
+`GRAFANA_ADMIN_PASSWORD`), a dashboard at `http://127.0.0.1:3000/d/<uid>`; the rules and
+what fires at <http://127.0.0.1:9090/alerts>; what Alertmanager holds at
+<http://127.0.0.1:9093>.
 
 ## Configuration and ports
 
@@ -992,6 +1051,7 @@ it takes the values of `.env.example`.
 | Terraform provider `tehcyx/kind` | 0.13.0 | `infra/envs/local/01-platform/versions.tf` and `.terraform.lock.hcl` |
 | kind node image | `kindest/node:v1.37.0`, by digest | `infra/envs/local/01-platform/variables.tf` |
 | Helm (`make lint` of the chart) | v4.3.3 | `Makefile`, with the SHA-256 of the archive for macOS and Linux, arm64 and amd64 |
+| promtool (`make lint` of the alert rules) | 3.17.0, the Prometheus of kube-prometheus-stack 96.8.2 | `Makefile`, with the SHA-256 of the archive of Prometheus for macOS and Linux, arm64 and amd64 |
 | Terraform providers `hashicorp/kubernetes`, `hashicorp/helm`, `hashicorp/random` | 3.6.0, 3.3.0, 3.9.1 | `versions.tf` and `.terraform.lock.hcl` of each layer |
 | Charts Strimzi, CloudNativePG, kube-prometheus-stack | 1.4.0, 0.30.0, 96.8.2 | `infra/envs/local/01-platform/operators.tf`, `infra/envs/local/02-data/main.tf` |
 | Images of the kind stand | Go 1.27.5, Node 26.15.0, nginx 1.30.9, distroless static, PostgreSQL 19.0 of CloudNativePG, by digest | `Dockerfile`, `infra/envs/local/02-data/main.tf` |
@@ -1006,10 +1066,12 @@ it takes the values of `.env.example`.
 | Tempo | 3.1.1 | `deploy/compose/compose.yaml` |
 | GitHub Actions and the runner image | by commit; `ubuntu-26.04` | `.github/workflows/ci.yml` |
 
-All tools but Terraform and Helm are built with `go install <package>@<version>`. Terraform cannot
+All tools but Terraform, Helm and promtool are built with `go install <package>@<version>`. Terraform cannot
 be built that way, so `make` downloads the official archive from
 `releases.hashicorp.com` and installs it only when its SHA-256 equals the one recorded in
-the `Makefile`; Helm the same way, from `get.helm.sh`.
+the `Makefile`; Helm the same way, from `get.helm.sh`, and promtool out of the release
+archive of Prometheus on GitHub. promtool follows the version of Prometheus that
+kube-prometheus-stack runs: a new chart takes a new promtool with it.
 
 To move to another version:
 
@@ -3437,7 +3499,8 @@ judges such a file by its modification time and a checkout makes it new.
 | `gen/`, `internal/wallet/ledger/ledgerdb/`, `internal/wallet/store/betdb/`, `internal/settlement/store/settlementdb/`, `internal/player/store/playerdb/`, `pkg/idem/idemdb/`, `pkg/outbox/outboxdb/`, `pkg/inbox/inboxdb/` | The Go code generated from the contracts and from the SQL queries. Not in the repository: `make proto`, `make test`, `make lint` and `make load` write it. |
 | `buf.yaml`, `buf.gen.yaml` | The lint and breaking rules buf applies to the contracts, and how the Go code is generated. |
 | `deploy/compose/` | The local stand and the configuration of its containers; `postgres/init.sh` creates the roles and the schemas of the services, `pgbouncer/` holds the aliases and their limits, `kafka/topics.sh` declares the topics, `redis/` holds the limits and the users of Redis. |
-| `infra/` | Terraform: the full stand in kind. |
+| `infra/` | Terraform: the full stand in kind; `infra/alerts/` the rules of the alerts and their tests, `infra/dashboards/` the five dashboards of Grafana. |
+| `runbooks/` | A page per alert: what it means, what to check, what to do. |
 | `load/` | The k6 scenario, the budgets and the harness that starts the chain, places the bets, publishes the players, reads the feed, the line and the events, and judges a run. |
 | `tools/` | Programs `make` runs and nothing deploys: `tools/codestyle` checks test names, spec IDs in comments and the Go names in the spec glossary, `tools/testcount` counts the passed tests. |
 | `.golangci.yml`, `.golangci.style.yml`, `.golangci.style-tests.yml` | The import boundaries and the rules on money, UUIDs and plumbing; the code style thresholds for production code and for tests. |
