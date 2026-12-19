@@ -81,6 +81,7 @@ locals {
     wallet = {
       admin    = "http"
       replicas = var.wallet_replicas
+      headless = ["grpc"]
       env = merge(local.telemetry, {
         WALLET_HTTP_ADDR           = "0.0.0.0:${local.ports.wallet.http}"
         WALLET_GRPC_ADDR           = "0.0.0.0:${local.ports.wallet.grpc}"
@@ -122,7 +123,8 @@ locals {
       secrets = ["FEED_KAFKA_SASL_PASSWORD"]
     }
     player = {
-      admin = "admin"
+      admin    = "admin"
+      headless = ["grpc"]
       env = merge(local.telemetry, {
         PLAYER_ADMIN_ADDR          = "0.0.0.0:${local.ports.player.admin}"
         PLAYER_GRPC_ADDR           = "0.0.0.0:${local.ports.player.grpc}"
@@ -145,11 +147,12 @@ locals {
     bff = {
       admin = "admin"
       env = merge(local.telemetry, {
-        BFF_HTTP_ADDR           = "0.0.0.0:${local.ports.bff.http}"
-        BFF_ADMIN_ADDR          = "0.0.0.0:${local.ports.bff.admin}"
-        BFF_PROFILE             = "dev"
-        BFF_WALLET_GRPC_ADDR    = "wallet:${local.ports.wallet.grpc}"
-        BFF_PLAYER_GRPC_ADDR    = "player:${local.ports.player.grpc}"
+        BFF_HTTP_ADDR  = "0.0.0.0:${local.ports.bff.http}"
+        BFF_ADMIN_ADDR = "0.0.0.0:${local.ports.bff.admin}"
+        BFF_PROFILE    = "dev"
+        # One address per replica, which BFF calls in turn.
+        BFF_WALLET_GRPC_ADDR    = "wallet-pods:${local.ports.wallet.grpc}"
+        BFF_PLAYER_GRPC_ADDR    = "player-pods:${local.ports.player.grpc}"
         BFF_REDIS_ADDR          = local.redis
         BFF_OIDC_ISSUER         = "${local.keycloak_front}/${local.realm}"
         BFF_JWKS_URL            = "${local.keycloak}/${local.realm}/protocol/openid-connect/certs"
@@ -228,6 +231,7 @@ locals {
       rolls     = try(local.stand.workloads.pocketbook[name].rolls, false)
       ports     = process.ports
       nodePorts = try(process.node_ports, {})
+      headless  = try(process.headless, [])
 
       # A Go service keeps its heap below its limit; the others have no
       # GOMEMLIMIT in the table.
