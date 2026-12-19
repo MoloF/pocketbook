@@ -743,6 +743,7 @@ sidecar of Grafana reads.
 | `LineProjectionLagging` | the copy of the line in wallet-service more than 10 s behind, for a minute | warning | line |
 | `RealtimeSkippingMessages` | realtime-service skips a message it cannot use | critical | line |
 | `ServiceDown` | a process has `up` 0 or no target at all, for a minute: critical for the six of the core, warning for realtime-service and the site | critical, warning | runtime |
+| `WebProxyDown` | web-proxy has no ready pod, or no Deployment, for a minute: it has no `/metrics`, so kube-state-metrics tells | critical | runtime |
 | `ConnectionPoolWaiting` | the callers of a pool waited more than 1 s in all over 5 minutes | warning | runtime |
 | `WatchdogStall` | a watchdog of a Go service or of the site caught a stall | critical | runtime |
 | `MemoryGrowing` | the working set of a container of `pocketbook` grows by more than 1 MiB a minute over half an hour, once it has run 40 minutes | warning | runtime |
