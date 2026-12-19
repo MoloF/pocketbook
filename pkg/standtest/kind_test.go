@@ -46,6 +46,14 @@ type stand struct {
 			Memory string `yaml:"memory"`
 		} `yaml:"container_max"`
 	} `yaml:"namespaces"`
+	Node struct {
+		CPU    string `yaml:"cpu"`
+		Memory string `yaml:"memory"`
+		System struct {
+			Requests   resources `yaml:"requests"`
+			WorkingSet string    `yaml:"working_set"`
+		} `yaml:"system"`
+	} `yaml:"node"`
 	Workloads map[string]map[string]workload `yaml:"workloads"`
 	Kafka     struct {
 		Partitions int32                        `yaml:"partitions"`
@@ -215,19 +223,8 @@ func TestStand_kindQuotas(t *testing.T) {
 			if _, found := rows[w.Pod]; w.Pod != "" && !found {
 				t.Errorf("%s/%s names the pod of %q, which the namespace has no row for", namespace, name, w.Pod)
 			}
-			if !w.Rolls {
-				continue
-			}
-			// The pod a rolling Deployment starts beside its old one: the
-			// row and the rows that name it as their pod.
-			pod := quantities(t, w)
-			for _, other := range rows {
-				if other.Pod == name {
-					pod = add(pod, max(other.Containers, 1), quantities(t, other))
-				}
-			}
-			for i := range surge {
-				surge[i] = max(surge[i], pod[i])
+			if w.Rolls {
+				surge = largest(surge, podOf(t, rows, name))
 			}
 		}
 		total = add(total, 1, surge)
@@ -365,6 +362,27 @@ var quantityNames = [4]string{"requests of CPU, millicores", "limits of CPU, mil
 func quantities(t *testing.T, w workload) [4]int {
 	t.Helper()
 	return [4]int{milliCPU(t, w.Requests.CPU), milliCPU(t, w.Limits.CPU), mebibytes(t, w.Requests.Memory), mebibytes(t, w.Limits.Memory)}
+}
+
+// podOf returns what one pod of the row name states: the row and the rows
+// that name it as their pod.
+func podOf(t *testing.T, rows map[string]workload, name string) [4]int {
+	t.Helper()
+	pod := quantities(t, rows[name])
+	for _, other := range rows {
+		if other.Pod == name {
+			pod = add(pod, max(other.Containers, 1), quantities(t, other))
+		}
+	}
+	return pod
+}
+
+// largest returns, quantity by quantity, the larger of a and b.
+func largest(a, b [4]int) [4]int {
+	for i := range a {
+		a[i] = max(a[i], b[i])
+	}
+	return a
 }
 
 // add returns sum with n times each of the quantities q.

@@ -137,7 +137,8 @@ fi
 # BFF knocks there too and gets in, so the port is open and the refusal is
 # the policy's. A pod of wallet-service knocks at PostgreSQL and at
 # PgBouncer. A probe is never ready, so one that carries the name of a
-# process stays out of its Service. The image of web-proxy has nc.
+# process stays out of its Service, and asks for little, so the four fit
+# beside the stand on the smallest node. The image of web-proxy has nc.
 image=$(k get deployment web-proxy -n pocketbook -o jsonpath='{.spec.template.spec.containers[0].image}')
 wallet_grpc=$(k get service wallet -n pocketbook -o jsonpath='{.spec.ports[?(@.name=="grpc")].port}')
 postgres_port=$(k get service postgres -n data -o jsonpath='{.spec.ports[0].port}')
@@ -160,6 +161,7 @@ spec:
       imagePullPolicy: Never
       command: [sh, -c, 'if nc -z -w 3 $address $port; then echo open; else echo refused; fi']
       readinessProbe: {exec: {command: ["false"]}}
+      resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {cpu: 100m, memory: 32Mi}}
 MANIFEST
 }
 probe_result() {

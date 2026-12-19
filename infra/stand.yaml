@@ -4,24 +4,42 @@
 # it against the files of the compose stand and against itself, so a number
 # here is written once.
 
+# The smallest machine the stand must run on: the runner of the job kind of
+# CI, 4 CPUs and 15 GiB, a kind node of the same size. Besides the stand the
+# node runs what kind brings, the control plane, CoreDNS, kindnet and the
+# provisioner of volumes, with the requests kind gives them; working_set is
+# the memory those take on a running stand. The requests of the stand and
+# of kind, with one more pod that rolls, fit the node with room to spare
+# (TestStand_kindFitsTheRunner).
+node:
+  cpu: "4"
+  memory: 15Gi
+  system:
+    requests: {cpu: 950m, memory: 290Mi}
+    working_set: 1280Mi
+
 # The budget of a namespace: the requests and limits of its pods together,
 # with room for one more of its largest pod that rolls, and the most one
 # container may state.
 namespaces:
   operators:
-    quota: {requests_cpu: 500m, requests_memory: 1Gi, limits_cpu: "2", limits_memory: 1536Mi}
+    quota: {requests_cpu: 250m, requests_memory: 1Gi, limits_cpu: "2", limits_memory: 1536Mi}
     container_max: {cpu: 500m, memory: 384Mi}
   data:
-    quota: {requests_cpu: "2", requests_memory: 4Gi, limits_cpu: "8", limits_memory: 6Gi}
+    quota: {requests_cpu: "1", requests_memory: 4Gi, limits_cpu: "8", limits_memory: 6Gi}
     container_max: {cpu: "2", memory: 1536Mi}
   observability:
-    quota: {requests_cpu: 1500m, requests_memory: 3Gi, limits_cpu: "8", limits_memory: 5Gi}
+    quota: {requests_cpu: 750m, requests_memory: 3Gi, limits_cpu: "8", limits_memory: 5Gi}
     container_max: {cpu: 1200m, memory: 1152Mi}
   pocketbook:
-    quota: {requests_cpu: "4", requests_memory: 3Gi, limits_cpu: "12", limits_memory: 5Gi}
+    quota: {requests_cpu: 2500m, requests_memory: 3Gi, limits_cpu: "12", limits_memory: 5Gi}
     container_max: {cpu: "2", memory: 768Mi}
 
 # Requests and limits of every container of every workload, by namespace.
+# The requests of CPU are what the scheduler counts on the one node: they
+# keep the share of each process when the node is busy, and together with
+# those of kind they fit the smallest machine of the stand (node, below).
+# The limits are what a process may burst to.
 # replicas is the most the stand runs of it, 1 when absent; containers the
 # like containers a row stands for, 1 when absent; pod the row whose pod
 # also holds these. rolls marks a Deployment that starts its new pod before
@@ -29,32 +47,35 @@ namespaces:
 # the others stop the old pod first, or are a StatefulSet or a Job.
 workloads:
   operators:
-    strimzi: {requests: {cpu: 100m, memory: 384Mi}, limits: {cpu: 500m, memory: 384Mi}, rolls: true}
-    cloudnative-pg: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: 250m, memory: 256Mi}, rolls: true}
+    strimzi: {requests: {cpu: 50m, memory: 384Mi}, limits: {cpu: 500m, memory: 384Mi}, rolls: true}
+    cloudnative-pg: {requests: {cpu: 25m, memory: 128Mi}, limits: {cpu: 250m, memory: 256Mi}, rolls: true}
   data:
-    kafka: {requests: {cpu: 500m, memory: 1Gi}, limits: {cpu: "2", memory: 1536Mi}}
-    topic-operator: {requests: {cpu: 50m, memory: 256Mi}, limits: {cpu: 250m, memory: 384Mi}}
-    user-operator: {requests: {cpu: 50m, memory: 256Mi}, limits: {cpu: 250m, memory: 384Mi}}
-    postgres: {requests: {cpu: 500m, memory: 768Mi}, limits: {cpu: "2", memory: 1Gi}}
-    pgbouncer: {requests: {cpu: 50m, memory: 32Mi}, limits: {cpu: 500m, memory: 64Mi}}
-    redis: {requests: {cpu: 50m, memory: 96Mi}, limits: {cpu: 250m, memory: 128Mi}}
-    keycloak: {requests: {cpu: 250m, memory: 768Mi}, limits: {cpu: "1", memory: 1Gi}}
+    kafka: {requests: {cpu: 300m, memory: 1Gi}, limits: {cpu: "2", memory: 1536Mi}}
+    # The two operators of the entity operator are JVMs: at a quarter of a
+    # core they started on the runner of CI after their probes began, and
+    # half a core lets them start within the 40 s the probes allow.
+    topic-operator: {requests: {cpu: 25m, memory: 256Mi}, limits: {cpu: 500m, memory: 384Mi}}
+    user-operator: {requests: {cpu: 25m, memory: 256Mi}, limits: {cpu: 500m, memory: 384Mi}}
+    postgres: {requests: {cpu: 300m, memory: 768Mi}, limits: {cpu: "2", memory: 1Gi}}
+    pgbouncer: {requests: {cpu: 25m, memory: 32Mi}, limits: {cpu: 500m, memory: 64Mi}}
+    redis: {requests: {cpu: 25m, memory: 96Mi}, limits: {cpu: 250m, memory: 128Mi}}
+    keycloak: {requests: {cpu: 150m, memory: 768Mi}, limits: {cpu: "1", memory: 1Gi}}
   observability:
-    prometheus: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: "1", memory: 1Gi}}
-    prometheus-operator: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 200m, memory: 128Mi}, rolls: true}
-    alertmanager: {requests: {cpu: 20m, memory: 32Mi}, limits: {cpu: 100m, memory: 64Mi}}
+    prometheus: {requests: {cpu: 150m, memory: 512Mi}, limits: {cpu: "1", memory: 1Gi}}
+    prometheus-operator: {requests: {cpu: 25m, memory: 64Mi}, limits: {cpu: 200m, memory: 128Mi}, rolls: true}
+    alertmanager: {requests: {cpu: 10m, memory: 32Mi}, limits: {cpu: 100m, memory: 64Mi}}
     # The reloader of the configuration beside Prometheus and beside
     # Alertmanager.
-    config-reloader: {requests: {cpu: 10m, memory: 16Mi}, limits: {cpu: 100m, memory: 64Mi}, containers: 2}
-    kube-state-metrics: {requests: {cpu: 20m, memory: 64Mi}, limits: {cpu: 100m, memory: 128Mi}, rolls: true}
+    config-reloader: {requests: {cpu: 5m, memory: 16Mi}, limits: {cpu: 100m, memory: 64Mi}, containers: 2}
+    kube-state-metrics: {requests: {cpu: 10m, memory: 64Mi}, limits: {cpu: 100m, memory: 128Mi}, rolls: true}
     # At half a core Grafana 13 took longer than its liveness probe allows to
     # run its first migrations, and was restarted before it ever listened.
-    grafana: {requests: {cpu: 100m, memory: 192Mi}, limits: {cpu: "1", memory: 384Mi}, rolls: true}
+    grafana: {requests: {cpu: 50m, memory: 192Mi}, limits: {cpu: "1", memory: 384Mi}, rolls: true}
     # The two sidecars of Grafana that load its dashboards and data sources.
-    grafana-sidecar: {requests: {cpu: 20m, memory: 64Mi}, limits: {cpu: 100m, memory: 128Mi}, containers: 2, pod: grafana}
-    loki: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: 500m, memory: 512Mi}}
-    tempo: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: 500m, memory: 512Mi}}
-    otel-collector: {requests: {cpu: 200m, memory: 256Mi}, limits: {cpu: "1", memory: 512Mi}}
+    grafana-sidecar: {requests: {cpu: 10m, memory: 64Mi}, limits: {cpu: 100m, memory: 128Mi}, containers: 2, pod: grafana}
+    loki: {requests: {cpu: 50m, memory: 256Mi}, limits: {cpu: 500m, memory: 512Mi}}
+    tempo: {requests: {cpu: 50m, memory: 256Mi}, limits: {cpu: 500m, memory: 512Mi}}
+    otel-collector: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "1", memory: 512Mi}}
   # The releases of deploy/helm/service, with the ports of the process by
   # name: the Service of a release publishes them at the same numbers, those
   # of the compose stand, and deploy/kind/web-proxy/upstreams.conf names the
@@ -63,15 +84,15 @@ workloads:
   pocketbook:
     # wallet-service stops a pod before it starts the next: PgBouncer has
     # room for the connections of its replicas and no more.
-    wallet: {requests: {cpu: 250m, memory: 160Mi}, limits: {cpu: "1", memory: 320Mi}, gomemlimit: 256MiB, replicas: 4, ports: {http: 8081, grpc: 9081}}
-    bff: {requests: {cpu: 250m, memory: 128Mi}, limits: {cpu: "1", memory: 256Mi}, gomemlimit: 204MiB, ports: {http: 8084, admin: 8085}, rolls: true}
-    line: {requests: {cpu: 100m, memory: 80Mi}, limits: {cpu: 500m, memory: 160Mi}, gomemlimit: 128MiB, ports: {http: 8082}, rolls: true}
-    realtime: {requests: {cpu: 100m, memory: 80Mi}, limits: {cpu: 500m, memory: 160Mi}, gomemlimit: 128MiB, ports: {http: 8086, admin: 8087}, rolls: true}
-    settlement: {requests: {cpu: 100m, memory: 80Mi}, limits: {cpu: 500m, memory: 160Mi}, gomemlimit: 128MiB, ports: {admin: 8088}, rolls: true}
-    player: {requests: {cpu: 100m, memory: 80Mi}, limits: {cpu: 500m, memory: 160Mi}, gomemlimit: 128MiB, ports: {admin: 8089, grpc: 9089}, rolls: true}
-    feed-simulator: {requests: {cpu: 100m, memory: 64Mi}, limits: {cpu: 500m, memory: 128Mi}, gomemlimit: 102MiB, ports: {http: 8083}, rolls: true}
-    site: {requests: {cpu: 250m, memory: 384Mi}, limits: {cpu: "1", memory: 768Mi}, ports: {http: 8090, admin: 8091}, rolls: true}
-    web-proxy: {requests: {cpu: 50m, memory: 32Mi}, limits: {cpu: 250m, memory: 64Mi}, ports: {http: 8000}, rolls: true}
+    wallet: {requests: {cpu: 150m, memory: 160Mi}, limits: {cpu: "1", memory: 320Mi}, gomemlimit: 256MiB, replicas: 4, ports: {http: 8081, grpc: 9081}}
+    bff: {requests: {cpu: 150m, memory: 128Mi}, limits: {cpu: "1", memory: 256Mi}, gomemlimit: 204MiB, ports: {http: 8084, admin: 8085}, rolls: true}
+    line: {requests: {cpu: 50m, memory: 80Mi}, limits: {cpu: 500m, memory: 160Mi}, gomemlimit: 128MiB, ports: {http: 8082}, rolls: true}
+    realtime: {requests: {cpu: 50m, memory: 80Mi}, limits: {cpu: 500m, memory: 160Mi}, gomemlimit: 128MiB, ports: {http: 8086, admin: 8087}, rolls: true}
+    settlement: {requests: {cpu: 50m, memory: 80Mi}, limits: {cpu: 500m, memory: 160Mi}, gomemlimit: 128MiB, ports: {admin: 8088}, rolls: true}
+    player: {requests: {cpu: 50m, memory: 80Mi}, limits: {cpu: 500m, memory: 160Mi}, gomemlimit: 128MiB, ports: {admin: 8089, grpc: 9089}, rolls: true}
+    feed-simulator: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 500m, memory: 128Mi}, gomemlimit: 102MiB, ports: {http: 8083}, rolls: true}
+    site: {requests: {cpu: 100m, memory: 384Mi}, limits: {cpu: "1", memory: 768Mi}, ports: {http: 8090, admin: 8091}, rolls: true}
+    web-proxy: {requests: {cpu: 25m, memory: 32Mi}, limits: {cpu: 250m, memory: 64Mi}, ports: {http: 8000}, rolls: true}
     # The job of k6 that loads the stand through the proxy.
     k6: {requests: {cpu: "1", memory: 256Mi}, limits: {cpu: "2", memory: 512Mi}}
 

@@ -695,9 +695,15 @@ make infra-down
   Keycloak 8080, Grafana 3000, Prometheus 9090, PostgreSQL 5432, and Alertmanager 9093.
   So **the two stands are never up together**: `make infra-up` refuses while the compose
   stand runs or one of its ports is taken.
+- The smallest machine is the CI runner, 4 CPUs and 15 GiB (`node` in `infra/stand.yaml`).
+  The CPU requests of the stand and of kind's own pods come to about 3.2 of the 4 CPUs,
+  with one more pod rolling; `TestStand_kindFitsTheRunner` keeps them under 85 % and the
+  memory limits 2 GiB below 15 GiB. The requests only place the pods and share the CPU
+  when it is busy; the limits are what a process may burst to.
 - Memory: idle, the node takes about 5 GiB; with wallet-service at four replicas the
   limits come to about 12 GiB. Give OrbStack or Docker 12 GiB at least, 14 is better, and
-  3 GB of free disk, which `make infra-up` checks.
+  3 GB of free disk, which `make infra-up` checks. A load run, with wallet-service at four
+  replicas and the job of k6, needs more than the runner: the laptop.
 - The first run takes about 5 minutes with the images built; a second run changes
   nothing. `make infra-down` deletes the cluster and clears the states of the layers.
 - The kubeconfig is written to `infra/envs/local/01-platform/kubeconfig`;
