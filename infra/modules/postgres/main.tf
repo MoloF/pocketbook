@@ -18,6 +18,10 @@ locals {
   # owner to exist, and the operator gives the roles their logins, passwords
   # and limits only once the instance runs.
   #
+  # The operator runs this SQL once, when it creates the instance: a role
+  # added to a live stand gets its login and limit, and its schema and
+  # search path only from a new instance.
+  #
   # The database the operator creates belongs to the account of the stand,
   # and with it the schema public and the right to create schemas. The
   # account only reads, so the database goes to the superuser.

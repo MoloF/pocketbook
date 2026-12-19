@@ -22,7 +22,8 @@ resource "kind_cluster" "this" {
       # Docker publishes a port of the node container on the host, and a
       # NodePort Service of the same number takes it inside the cluster. A
       # node gets its ports only when it is created: a change here replaces
-      # the cluster.
+      # the cluster, and the new one would lack what the layers installed in
+      # the old. Ports change through make infra-down and make infra-up.
       dynamic "extra_port_mappings" {
         for_each = var.port_mappings
 
