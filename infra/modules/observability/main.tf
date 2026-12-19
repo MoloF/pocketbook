@@ -6,6 +6,10 @@
 locals {
   compose = "${path.module}/../../../deploy/compose"
 
+  # The OTLP/HTTP receiver of the Collector, where the services send their
+  # spans.
+  collector_port = 4318
+
   # The pods of the chart, by the labels the operator and the chart give
   # them: the Services below lead to them under the names the files of
   # compose use, and from the ports of the host.
@@ -207,7 +211,7 @@ module "otel_collector" {
     TRACE_SAMPLING_SLOW_THRESHOLD_MS = var.trace_sampling.slow_threshold_ms
     TRACE_SAMPLING_REST_PERCENT      = var.trace_sampling.rest_percent
   }
-  ports         = { otlp-http = 4318, health = 13133 }
+  ports         = { otlp-http = local.collector_port, health = 13133 }
   probe         = { port = 13133, http_path = "/" }
   resources     = var.resources["otel-collector"]
   run_as_user   = 10001
