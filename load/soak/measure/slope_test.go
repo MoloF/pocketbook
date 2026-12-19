@@ -11,21 +11,21 @@ import (
 
 // series returns count points, one every step from the start of a run, with
 // the value the function gives for each moment.
-func series(count int, step time.Duration, value func(at time.Duration) float64) []point {
-	points := make([]point, 0, count)
+func series(count int, step time.Duration, value func(at time.Duration) float64) []Point {
+	points := make([]Point, 0, count)
 	for i := range count {
 		at := time.Duration(i) * step
-		points = append(points, point{at: at, value: value(at)})
+		points = append(points, Point{At: at, Value: value(at)})
 	}
 	return points
 }
 
 // samplesOf is a series of a five-minute run sampled every 5 s, the index of
 // each sample beside its moment.
-func samplesOf(value func(at time.Duration, i int) float64) []point {
-	var points []point
+func samplesOf(value func(at time.Duration, i int) float64) []Point {
+	var points []Point
 	for i, at := 0, time.Duration(0); at < 5*time.Minute; i, at = i+1, at+5*time.Second {
-		points = append(points, point{at: at, value: value(at, i)})
+		points = append(points, Point{At: at, Value: value(at, i)})
 	}
 	return points
 }
@@ -45,15 +45,15 @@ func near(got, want float64) bool {
 // endPointSlope is the estimate Theil-Sen replaces: the line through the
 // first and the last point. The tests use it to show what one bad point does
 // to it.
-func endPointSlope(points []point) float64 {
+func endPointSlope(points []Point) float64 {
 	first, last := points[0], points[len(points)-1]
-	return (last.value - first.value) / (last.at - first.at).Minutes()
+	return (last.Value - first.Value) / (last.At - first.At).Minutes()
 }
 
 func TestTheilSen(t *testing.T) {
 	tests := []struct {
 		name   string
-		points []point
+		points []Point
 		want   float64
 		wantOK bool
 	}{
@@ -77,25 +77,25 @@ func TestTheilSen(t *testing.T) {
 		},
 		{
 			name:   "two points",
-			points: []point{{at: 0, value: 10}, {at: 30 * time.Second, value: 11}},
+			points: []Point{{At: 0, Value: 10}, {At: 30 * time.Second, Value: 11}},
 			want:   2,
 			wantOK: true,
 		},
 		{
 			name: "even number of slopes takes the middle of the two central ones",
 			// Slopes per minute between the pairs: 0, 0, 0 and 2, 3, 6.
-			points: []point{
-				{at: 0, value: 0},
-				{at: time.Minute, value: 0},
-				{at: 2 * time.Minute, value: 0},
-				{at: 3 * time.Minute, value: 6},
+			points: []Point{
+				{At: 0, Value: 0},
+				{At: time.Minute, Value: 0},
+				{At: 2 * time.Minute, Value: 0},
+				{At: 3 * time.Minute, Value: 6},
 			},
 			want:   1,
 			wantOK: true,
 		},
 		{
 			name:   "one point has no slope",
-			points: []point{{at: time.Minute, value: 10}},
+			points: []Point{{At: time.Minute, Value: 10}},
 			wantOK: false,
 		},
 		{
@@ -105,14 +105,14 @@ func TestTheilSen(t *testing.T) {
 		},
 		{
 			name:   "points at one moment have no slope",
-			points: []point{{at: time.Minute, value: 10}, {at: time.Minute, value: 20}},
+			points: []Point{{At: time.Minute, Value: 10}, {At: time.Minute, Value: 20}},
 			wantOK: false,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := theilSen(tt.points)
+			got, ok := TheilSen(tt.points)
 			if ok != tt.wantOK {
 				t.Fatalf("theilSen ok = %v, want %v", ok, tt.wantOK)
 			}
@@ -151,9 +151,9 @@ func TestTheilSen_oneBriefDip(t *testing.T) {
 		for _, bump := range bumps {
 			t.Run(shape.name+" with a "+bump.name, func(t *testing.T) {
 				points := series(samples, 5*time.Second, shape.value)
-				points[bump.index].value += bump.by
+				points[bump.index].Value += bump.by
 
-				got, ok := theilSen(points)
+				got, ok := TheilSen(points)
 				if !ok {
 					t.Fatal("theilSen found no slope")
 				}
@@ -178,7 +178,7 @@ func TestLastTwoThirds(t *testing.T) {
 
 	tests := []struct {
 		name      string
-		points    []point
+		points    []Point
 		wantCount int
 		wantFirst time.Duration
 	}{
@@ -190,13 +190,13 @@ func TestLastTwoThirds(t *testing.T) {
 		},
 		{
 			name:      "the sample at the end of the first third is kept",
-			points:    []point{{at: 99 * time.Second}, {at: 100 * time.Second}, {at: 101 * time.Second}},
+			points:    []Point{{At: 99 * time.Second}, {At: 100 * time.Second}, {At: 101 * time.Second}},
 			wantCount: 2,
 			wantFirst: 100 * time.Second,
 		},
 		{
 			name:      "samples of the first third only",
-			points:    []point{{at: 0}, {at: 50 * time.Second}},
+			points:    []Point{{At: 0}, {At: 50 * time.Second}},
 			wantCount: 0,
 		},
 		{
@@ -208,12 +208,12 @@ func TestLastTwoThirds(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := lastTwoThirds(tt.points, run)
+			got := LastTwoThirds(tt.points, run)
 			if len(got) != tt.wantCount {
 				t.Fatalf("lastTwoThirds kept %d points, want %d", len(got), tt.wantCount)
 			}
-			if len(got) > 0 && got[0].at != tt.wantFirst {
-				t.Errorf("first kept point is at %s, want %s", got[0].at, tt.wantFirst)
+			if len(got) > 0 && got[0].At != tt.wantFirst {
+				t.Errorf("first kept point is at %s, want %s", got[0].At, tt.wantFirst)
 			}
 		})
 	}
@@ -277,18 +277,18 @@ func TestGoroutineFloor(t *testing.T) {
 	want := []float64{70, 86, 86, 86, 92}
 	for _, late := range []time.Duration{0, 3 * time.Millisecond} {
 		t.Run(fmt.Sprint("sample at 105 s late by ", late), func(t *testing.T) {
-			points := []point{
-				{at: 90 * time.Second, value: 70},
-				{at: 95 * time.Second, value: 88},
-				{at: 100 * time.Second, value: 90},
-				{at: 105*time.Second + late, value: 86},
-				{at: 110 * time.Second, value: 92},
-				{at: 115 * time.Second, value: 95},
-				{at: 120 * time.Second, value: 94},
+			points := []Point{
+				{At: 90 * time.Second, Value: 70},
+				{At: 95 * time.Second, Value: 88},
+				{At: 100 * time.Second, Value: 90},
+				{At: 105*time.Second + late, Value: 86},
+				{At: 110 * time.Second, Value: 92},
+				{At: 115 * time.Second, Value: 95},
+				{At: 120 * time.Second, Value: 94},
 			}
 			var got []float64
-			for _, p := range goroutineFloor(points, run) {
-				got = append(got, p.value)
+			for _, p := range GoroutineFloor(points, run) {
+				got = append(got, p.Value)
 			}
 			if !slices.Equal(got, want) {
 				t.Fatalf("the floor is %v, want %v", got, want)
@@ -309,7 +309,7 @@ func TestGoroutineSlope_requestsInFlight(t *testing.T) {
 		}
 		return 85 + 1 + float64(int(10*at/run))
 	})
-	if raw, _ := theilSen(lastTwoThirds(flat, run)); raw <= 1 {
+	if raw, _ := TheilSen(LastTwoThirds(flat, run)); raw <= 1 {
 		t.Fatalf("the samples climb %.2f a minute, want above 1 for the test to mean something", raw)
 	}
 	if got, _, err := goroutineSlope(flat, run); err != nil || got != 0 {
@@ -367,9 +367,9 @@ func TestGoroutineSlope_leak(t *testing.T) {
 func TestGoroutineFloor_stopsWithTheRun(t *testing.T) {
 	run := 5 * time.Minute
 	leak := samplesOf(func(at time.Duration, _ int) float64 { return 85 + 2*at.Minutes() })
-	leak = append(leak, point{at: run + 7*time.Second, value: 30})
-	floor := goroutineFloor(leak, run)
-	if len(floor) != 40 || slices.ContainsFunc(floor, func(p point) bool { return p.at >= run }) {
+	leak = append(leak, Point{At: run + 7*time.Second, Value: 30})
+	floor := GoroutineFloor(leak, run)
+	if len(floor) != 40 || slices.ContainsFunc(floor, func(p Point) bool { return p.At >= run }) {
 		t.Fatalf("the floor is %v: want the 40 samples from 100 s to 295 s", floor)
 	}
 	if got, _, err := goroutineSlope(leak, run); err != nil || got < 1.9 || got > 2.1 {
@@ -384,14 +384,14 @@ func TestGoroutineSlope_stoppedSamples(t *testing.T) {
 	run := 5 * time.Minute
 	tests := []struct {
 		name    string
-		missing func(point) bool
+		missing func(Point) bool
 		wantErr bool
 	}{
-		{name: "none after 2m30s", missing: func(p point) bool { return p.at >= 150*time.Second }, wantErr: true},
-		{name: "none from 160 s to 180 s", missing: func(p point) bool { return p.at >= 160*time.Second && p.at <= 180*time.Second }, wantErr: true},
-		{name: "none after 270 s", missing: func(p point) bool { return p.at > 270*time.Second }, wantErr: true},
-		{name: "none from 160 s to 175 s", missing: func(p point) bool { return p.at >= 160*time.Second && p.at <= 175*time.Second }},
-		{name: "none after 275 s", missing: func(p point) bool { return p.at > 275*time.Second }},
+		{name: "none after 2m30s", missing: func(p Point) bool { return p.At >= 150*time.Second }, wantErr: true},
+		{name: "none from 160 s to 180 s", missing: func(p Point) bool { return p.At >= 160*time.Second && p.At <= 180*time.Second }, wantErr: true},
+		{name: "none after 270 s", missing: func(p Point) bool { return p.At > 270*time.Second }, wantErr: true},
+		{name: "none from 160 s to 175 s", missing: func(p Point) bool { return p.At >= 160*time.Second && p.At <= 175*time.Second }},
+		{name: "none after 275 s", missing: func(p Point) bool { return p.At > 275*time.Second }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

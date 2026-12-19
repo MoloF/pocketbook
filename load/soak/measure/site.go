@@ -212,28 +212,28 @@ type V8HeapOutcome struct {
 // v8HeapTrack gathers the heap V8 allocated for the site and the memory
 // judged outside it over the samples of a run.
 type v8HeapTrack struct {
-	total, outside []point
+	total, outside []Point
 	outcome        V8HeapOutcome
 }
 
 func (t *v8HeapTrack) add(at time.Duration, reading memoryReading, site *SiteScraped) {
 	total := site.HeapTotalBytes / MiB
-	t.total = append(t.total, point{at: at, value: total})
+	t.total = append(t.total, Point{At: at, Value: total})
 	t.outcome.HeapTotalPeakMiB = max(t.outcome.HeapTotalPeakMiB, total)
 	t.outcome.NewSpacePeakMiB = max(t.outcome.NewSpacePeakMiB, site.HeapSpaceBytes[NewSpace]/MiB)
 	// The memory judged holds the pages of the heap the process touched,
 	// not all V8 allocated, so those pages are what is taken off it.
 	if judged, ok := reading.judged(); ok {
 		outside := judged - site.HeapPhysicalBytes/MiB
-		t.outside = append(t.outside, point{at: at, value: outside})
+		t.outside = append(t.outside, Point{At: at, Value: outside})
 		t.outcome.OutsideHeapPeakMiB = max(t.outcome.OutsideHeapPeakMiB, outside)
 	}
 }
 
 func (t *v8HeapTrack) result(run time.Duration) V8HeapOutcome {
 	o := t.outcome
-	o.HeapTotalSlopeMiBPerMin, _ = theilSen(lastTwoThirds(t.total, run))
-	o.OutsideHeapSlopeMiBPerMin, _ = theilSen(lastTwoThirds(t.outside, run))
+	o.HeapTotalSlopeMiBPerMin, _ = TheilSen(LastTwoThirds(t.total, run))
+	o.OutsideHeapSlopeMiBPerMin, _ = TheilSen(LastTwoThirds(t.outside, run))
 	return o
 }
 
@@ -247,7 +247,7 @@ func Site(samples []ChainSample, run time.Duration, pages *SitePages) (*SiteOutc
 	var o SiteOutcome
 	var memory memoryTrack
 	var v8Heap v8HeapTrack
-	var proxy, external, malloced, heapUsed []point
+	var proxy, external, malloced, heapUsed []Point
 	var first, last *SiteScraped
 	for _, s := range samples {
 		if s.Site == nil {
@@ -263,16 +263,16 @@ func Site(samples []ChainSample, run time.Duration, pages *SitePages) (*SiteOutc
 		reading := memoryReading{rss: s.Site.RSSBytes, footprint: s.Site.FootprintBytes, heap: s.Site.HeapAfterMajorGCBytes}
 		memory.add(s.At, reading)
 		v8Heap.add(s.At, reading, s.Site)
-		heapUsed = append(heapUsed, point{at: s.At, value: s.Site.HeapUsedBytes / MiB})
+		heapUsed = append(heapUsed, Point{At: s.At, Value: s.Site.HeapUsedBytes / MiB})
 		o.HeapUsedPeakMiB = max(o.HeapUsedPeakMiB, s.Site.HeapUsedBytes/MiB)
-		external = append(external, point{at: s.At, value: s.Site.ExternalBytes / MiB})
-		malloced = append(malloced, point{at: s.At, value: s.Site.MallocedBytes / MiB})
+		external = append(external, Point{At: s.At, Value: s.Site.ExternalBytes / MiB})
+		malloced = append(malloced, Point{At: s.At, Value: s.Site.MallocedBytes / MiB})
 		o.ExternalPeakMiB = max(o.ExternalPeakMiB, s.Site.ExternalBytes/MiB)
 		o.MallocedPeakMiB = max(o.MallocedPeakMiB, s.Site.MallocedBytes/MiB)
 		o.WatchdogStalls = max(o.WatchdogStalls, s.Site.WatchdogStalls)
 		o.CatalogAgeWorstS = max(o.CatalogAgeWorstS, s.Site.CatalogAgeSeconds)
 		if s.Site.ProxyMemoryBytes > 0 {
-			proxy = append(proxy, point{at: s.At, value: s.Site.ProxyMemoryBytes / MiB})
+			proxy = append(proxy, Point{At: s.At, Value: s.Site.ProxyMemoryBytes / MiB})
 			o.ProxyMemoryPeakMiB = max(o.ProxyMemoryPeakMiB, s.Site.ProxyMemoryBytes/MiB)
 		}
 	}
@@ -281,10 +281,10 @@ func Site(samples []ChainSample, run time.Duration, pages *SitePages) (*SiteOutc
 		return nil, fmt.Errorf("%d samples of the memory of the site in a run of %s: too few in its last two thirds to tell a slope", memory.samplesWith(), run)
 	}
 	o.V8HeapOutcome = v8Heap.result(run)
-	o.ProxyMemorySlopeMiBPerMin, _ = theilSen(lastTwoThirds(proxy, run))
-	o.ExternalSlopeMiBPerMin, _ = theilSen(lastTwoThirds(external, run))
-	o.MallocedSlopeMiBPerMin, _ = theilSen(lastTwoThirds(malloced, run))
-	o.HeapUsedSlopeMiBPerMin, _ = theilSen(lastTwoThirds(heapUsed, run))
+	o.ProxyMemorySlopeMiBPerMin, _ = TheilSen(LastTwoThirds(proxy, run))
+	o.ExternalSlopeMiBPerMin, _ = TheilSen(LastTwoThirds(external, run))
+	o.MallocedSlopeMiBPerMin, _ = TheilSen(LastTwoThirds(malloced, run))
+	o.HeapUsedSlopeMiBPerMin, _ = TheilSen(LastTwoThirds(heapUsed, run))
 	if first != nil {
 		o.LoopDelayP99Ms, o.LoopDelayWorstMs = boundsMs(first.LoopDelay, last.LoopDelay, loopBeyondMs)
 		// The worst delay's bucket bounds it within three times. The

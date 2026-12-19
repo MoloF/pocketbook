@@ -160,14 +160,14 @@ type RealtimeOutcome struct {
 // realtime-service: the ones taken while it ran.
 func (o *RealtimeOutcome) fromSamples(samples []ChainSample, run time.Duration) error {
 	memory := memoryTrack{goRuntime: true}
-	var goroutines []point
+	var goroutines []Point
 	for _, s := range samples {
 		r := s.Realtime
 		if r == nil {
 			continue
 		}
 		memory.add(s.At, memoryReading{rss: r.RSSBytes, footprint: r.FootprintBytes, heap: r.HeapInuseBytes, reserve: r.RuntimeReserveBytes})
-		goroutines = append(goroutines, point{at: s.At, value: r.Goroutines - goroutinesPerConnection*r.Connections})
+		goroutines = append(goroutines, Point{At: s.At, Value: r.Goroutines - goroutinesPerConnection*r.Connections})
 		o.GoroutinesPeak = max(o.GoroutinesPeak, r.Goroutines)
 		o.ConnectionsPeak = max(o.ConnectionsPeak, r.Connections)
 		o.ProjectionLagWorstS = max(o.ProjectionLagWorstS, r.ProjectionLag)
@@ -180,7 +180,7 @@ func (o *RealtimeOutcome) fromSamples(samples []ChainSample, run time.Duration) 
 		return fmt.Errorf("%d samples of the memory of realtime-service in a run of %s: too few in its last two thirds to tell a slope", memory.samplesWith(), run)
 	}
 	var err error
-	var floor []point
+	var floor []Point
 	if o.GoroutinesSlopePerMin, floor, err = goroutineSlope(goroutines, run); err != nil {
 		return fmt.Errorf("realtime-service: %w", err)
 	}

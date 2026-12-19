@@ -84,7 +84,7 @@ type memoryTrack struct {
 	goRuntime bool
 	// memory is the memory judged, less the reserve on the track of a Go
 	// process; raw is the memory itself, kept on that track alone.
-	memory, raw, rss, heap []point
+	memory, raw, rss, heap []Point
 	outcome                MemoryOutcome
 }
 
@@ -94,8 +94,8 @@ func (t *memoryTrack) add(at time.Duration, reading memoryReading) {
 	} else {
 		t.outcome.MissingFootprints++
 	}
-	t.rss = append(t.rss, point{at: at, value: reading.rss / MiB})
-	t.heap = append(t.heap, point{at: at, value: reading.heap / MiB})
+	t.rss = append(t.rss, Point{At: at, Value: reading.rss / MiB})
+	t.heap = append(t.heap, Point{At: at, Value: reading.heap / MiB})
 	t.outcome.RSSPeakMiB = max(t.outcome.RSSPeakMiB, reading.rss/MiB)
 	t.outcome.HeapPeakMiB = max(t.outcome.HeapPeakMiB, reading.heap/MiB)
 }
@@ -107,11 +107,11 @@ func (t *memoryTrack) add(at time.Duration, reading memoryReading) {
 func (t *memoryTrack) addJudged(at time.Duration, memory, reserve float64) {
 	t.outcome.MemoryPeakMiB = max(t.outcome.MemoryPeakMiB, memory)
 	if !t.goRuntime {
-		t.memory = append(t.memory, point{at: at, value: memory})
+		t.memory = append(t.memory, Point{At: at, Value: memory})
 		return
 	}
-	t.memory = append(t.memory, point{at: at, value: memory - reserve/MiB})
-	t.raw = append(t.raw, point{at: at, value: memory})
+	t.memory = append(t.memory, Point{At: at, Value: memory - reserve/MiB})
+	t.raw = append(t.raw, Point{At: at, Value: memory})
 }
 
 // result is the memory of the process over a run of the length given;
@@ -120,13 +120,13 @@ func (t *memoryTrack) addJudged(at time.Duration, memory, reserve float64) {
 func (t *memoryTrack) result(run time.Duration) (MemoryOutcome, bool) {
 	o := t.outcome
 	var ok bool
-	o.MemorySlopeMiBPerMin, ok = theilSen(lastTwoThirds(t.memory, run))
+	o.MemorySlopeMiBPerMin, ok = TheilSen(LastTwoThirds(t.memory, run))
 	if t.goRuntime {
-		raw, _ := theilSen(lastTwoThirds(t.raw, run))
+		raw, _ := TheilSen(LastTwoThirds(t.raw, run))
 		o.RawMemorySlopeMiBPerMin = &raw
 	}
-	o.RSSSlopeMiBPerMin, _ = theilSen(lastTwoThirds(t.rss, run))
-	o.HeapSlopeMiBPerMin, _ = theilSen(lastTwoThirds(t.heap, run))
+	o.RSSSlopeMiBPerMin, _ = TheilSen(LastTwoThirds(t.rss, run))
+	o.HeapSlopeMiBPerMin, _ = TheilSen(LastTwoThirds(t.heap, run))
 	return o, ok
 }
 

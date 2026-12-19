@@ -201,14 +201,14 @@ func (o *SettlementOutcome) fromSamples(samples []ChainSample, ofService []Sampl
 	o.ConsumerLagWorst = map[string]float64{SettlementResultsGroup: 0, SettlementBetsGroup: 0, WalletSettlementGroup: 0}
 	o.DeadLetters = map[string]float64{SettlementResultsGroup: 0, SettlementBetsGroup: 0}
 	memory := memoryTrack{goRuntime: true}
-	var goroutines []point
+	var goroutines []Point
 	for _, s := range samples {
 		st := s.Settlement
 		if st == nil {
 			continue
 		}
 		memory.add(s.At, memoryReading{rss: st.RSSBytes, footprint: st.FootprintBytes, heap: st.HeapInuseBytes, reserve: st.RuntimeReserveBytes})
-		goroutines = append(goroutines, point{at: s.At, value: st.Goroutines})
+		goroutines = append(goroutines, Point{At: s.At, Value: st.Goroutines})
 		o.GoroutinesPeak = max(o.GoroutinesPeak, st.Goroutines)
 		o.WatchdogStalls = max(o.WatchdogStalls, st.WatchdogStalls)
 		o.OutboxAgeWorstS = max(o.OutboxAgeWorstS, st.OutboxAge)

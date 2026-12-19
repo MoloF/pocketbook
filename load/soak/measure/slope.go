@@ -6,19 +6,19 @@ import (
 	"time"
 )
 
-// point is one observation of a series: a value at a moment of the run.
-type point struct {
-	at    time.Duration
-	value float64
+// Point is one observation of a series: a value at a moment of the run.
+type Point struct {
+	At    time.Duration
+	Value float64
 }
 
-// lastTwoThirds returns the points observed after the first third of a run of
+// LastTwoThirds returns the points observed after the first third of a run of
 // the given length. The first third is left to the warm-up: a process that
 // has just started still allocates what it will then keep.
-func lastTwoThirds(points []point, run time.Duration) []point {
-	var kept []point
+func LastTwoThirds(points []Point, run time.Duration) []Point {
+	var kept []Point
 	for _, p := range points {
-		if p.at >= run/3 {
+		if p.At >= run/3 {
 			kept = append(kept, p)
 		}
 	}
@@ -42,7 +42,7 @@ const goroutineGap = 30 * time.Second
 const minGoroutineSpan = 90 * time.Second
 
 // goroutineSlope returns the growth of a process's goroutines per minute:
-// the Theil-Sen slope of their floor (goroutineFloor) over the run's last
+// the Theil-Sen slope of their floor (GoroutineFloor) over the run's last
 // two thirds. A request in flight holds goroutines for the moment it is
 // served and lifts a sample, never the floor. A connection held for a minute
 // or so lifts the floor by its goroutines for that time only: the pairs of
@@ -57,36 +57,36 @@ const minGoroutineSpan = 90 * time.Second
 // last two thirds are shorter than minGoroutineSpan, the 30 s smoke, has no
 // slope and no error: no budget of such a profile judges the goroutines,
 // and over so short a part one step of two goroutines reads as growth.
-func goroutineSlope(points []point, run time.Duration) (slope float64, floor []point, err error) {
+func goroutineSlope(points []Point, run time.Duration) (slope float64, floor []Point, err error) {
 	if run-run/3 < minGoroutineSpan {
 		return 0, nil, nil
 	}
-	floor = goroutineFloor(points, run)
+	floor = GoroutineFloor(points, run)
 	if from, to, found := sampleGap(floor, run); found {
 		return 0, nil, fmt.Errorf("no sample of the goroutines from %s to %s of a run of %s: the samples stopped, the slope is unknown", from, to, run)
 	}
-	slope, _ = theilSen(floor)
+	slope, _ = TheilSen(floor)
 	return slope, floor, nil
 }
 
-// goroutineFloor returns the series goroutineSlope takes the slope of: every
+// GoroutineFloor returns the series goroutineSlope takes the slope of: every
 // sample of the run's last two thirds, the run's end left out, lowered to the
 // lowest of the last three samples, itself and the two before it, those of
 // the first third included. A sample after the load, its clients gone, is
 // not in it.
-func goroutineFloor(points []point, run time.Duration) []point {
-	var floor []point
+func GoroutineFloor(points []Point, run time.Duration) []Point {
+	var floor []Point
 	for _, p := range points {
-		if p.at < run/3 || p.at >= run {
+		if p.At < run/3 || p.At >= run {
 			continue
 		}
-		lowest := p.value
+		lowest := p.Value
 		for _, q := range points {
-			if q.at > p.at-goroutineFloorSpan && q.at < p.at {
-				lowest = min(lowest, q.value)
+			if q.At > p.At-goroutineFloorSpan && q.At < p.At {
+				lowest = min(lowest, q.Value)
 			}
 		}
-		floor = append(floor, point{at: p.at, value: lowest})
+		floor = append(floor, Point{At: p.At, Value: lowest})
 	}
 	return floor
 }
@@ -94,23 +94,23 @@ func goroutineFloor(points []point, run time.Duration) []point {
 // floorEnds returns the first and the last point of a floor, which the
 // report shows beside its slope: a step that holds the floor to the end of
 // the run shows there. A run without a floor has 0 at both.
-func floorEnds(floor []point) (start, end float64) {
+func floorEnds(floor []Point) (start, end float64) {
 	if len(floor) == 0 {
 		return 0, 0
 	}
-	return floor[0].value, floor[len(floor)-1].value
+	return floor[0].Value, floor[len(floor)-1].Value
 }
 
 // sampleGap finds the first stretch of goroutineGap or more without a point
 // in the run's last two thirds: from their start or a point to the next
 // point or the run's end. The points are in the order they were taken.
-func sampleGap(points []point, run time.Duration) (from, to time.Duration, found bool) {
+func sampleGap(points []Point, run time.Duration) (from, to time.Duration, found bool) {
 	from = run / 3
 	for _, p := range points {
-		if p.at-from >= goroutineGap {
-			return from, p.at, true
+		if p.At-from >= goroutineGap {
+			return from, p.At, true
 		}
-		from = p.at
+		from = p.At
 	}
 	if run-from >= goroutineGap {
 		return from, run, true
@@ -118,7 +118,7 @@ func sampleGap(points []point, run time.Duration) (from, to time.Duration, found
 	return 0, 0, false
 }
 
-// theilSen returns the growth of a series per minute: the median of the
+// TheilSen returns the growth of a series per minute: the median of the
 // slopes between all pairs of its points (the Theil-Sen estimator).
 //
 // The median is what makes the verdict repeatable. One brief dip or spike
@@ -128,15 +128,15 @@ func sampleGap(points []point, run time.Duration) (from, to time.Duration, found
 // between two runs of the same build.
 //
 // ok is false when no two points are apart in time, so there is no slope.
-func theilSen(points []point) (perMinute float64, ok bool) {
+func TheilSen(points []Point) (perMinute float64, ok bool) {
 	var slopes []float64
 	for i := range points {
 		for j := i + 1; j < len(points); j++ {
-			elapsed := points[j].at - points[i].at
+			elapsed := points[j].At - points[i].At
 			if elapsed == 0 {
 				continue
 			}
-			slopes = append(slopes, (points[j].value-points[i].value)/elapsed.Minutes())
+			slopes = append(slopes, (points[j].Value-points[i].Value)/elapsed.Minutes())
 		}
 	}
 	if len(slopes) == 0 {
