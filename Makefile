@@ -132,7 +132,7 @@ ifeq ($(shell uname -s),Linux)
 BFF_TRUSTED_PROXIES := $(WEB_PROXY_ADDR)/32
 endif
 
-.PHONY: test lint style proto migrate up down load e2e demo dlq infra-up infra-down docker-ready gen-ready web-ready
+.PHONY: test lint style proto migrate up down load e2e demo dlq infra-up infra-down infra-images docker-ready gen-tools gen-ready web-ready
 
 # ---------------------------------------------------------------- checks ---
 
@@ -152,10 +152,15 @@ endif
 #
 # The generation is written here and nowhere else: `make test`, `make lint`,
 # `make proto` and `make load` all start with this step, so the tests that
-# read the generated code prove it for all four. The step itself checks
-# nothing beyond what the generators check, and needs neither a database nor
-# a branch main.
-gen-ready: $(BUF_STAMP) $(PROTOC_GEN_GO_STAMP) $(PROTOC_GEN_GO_GRPC_STAMP) $(SQLC_STAMP)
+# read the generated code prove it for all four, and the Dockerfile runs it
+# too. The step itself checks nothing beyond what the generators check, and
+# needs neither a database nor a branch main.
+#
+# gen-tools installs the generators alone: the Dockerfile keeps them in a
+# layer of their own, which a change of the code does not rebuild.
+gen-tools: $(BUF_STAMP) $(PROTOC_GEN_GO_STAMP) $(PROTOC_GEN_GO_GRPC_STAMP) $(SQLC_STAMP)
+
+gen-ready: gen-tools
 	$(BUF) generate
 	$(SQLC) generate --file internal/wallet/sqlc.yaml
 	$(SQLC) generate --file internal/settlement/sqlc.yaml
@@ -988,6 +993,27 @@ dlq: gen-ready
 
 # ----------------------------------------------------------------- infra ---
 
+# The images of the kind stand, from the Dockerfile: one per Go service, the
+# server of the site, and web-proxy with the build of the back-office. Their
+# tag is the commit, and with changes not committed a hash of the tree as
+# well (infra/image-tag.sh), so an image of uncommitted code never passes for
+# the commit's. kind load puts them on the node: the cluster pulls nothing
+# of its own.
+INFRA_GO_SERVICES := bff feed-simulator line player realtime settlement wallet
+INFRA_IMAGES      := $(INFRA_GO_SERVICES) site web-proxy
+
+infra-images: docker-ready $(KIND_STAMP)
+	@tag=$$(infra/image-tag.sh) || exit 1; \
+	for service in $(INFRA_GO_SERVICES); do \
+		docker build --target service --build-arg SERVICE=$$service --tag pocketbook/$$service:$$tag . || exit 1; \
+	done; \
+	for target in site web-proxy; do \
+		docker build --target $$target --tag pocketbook/$$target:$$tag . || exit 1; \
+	done; \
+	for image in $(INFRA_IMAGES); do \
+		$(KIND) load docker-image --name $(KIND_CLUSTER) pocketbook/$$image:$$tag || exit 1; \
+	done
+
 # Terraform takes the values of .env: the ports the stand publishes and the
 # accounts of PostgreSQL, the same the compose stand runs with, so one set of
 # connection strings reaches either stand. The passwords reach Terraform in
@@ -1024,6 +1050,12 @@ infra-up: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 	fi
 	@clusters=$$($(KIND) get clusters) || exit 1; \
 	if ! printf '%s\n' "$$clusters" | grep -qxF '$(KIND_CLUSTER)'; then \
+		if [ -f $(INFRA_PLATFORM_LAYER)/terraform.tfstate ] && \
+			[ -n "$$($(TERRAFORM) -chdir=$(INFRA_PLATFORM_LAYER) state list)" ]; then \
+			echo "infra-up: the state of $(INFRA_PLATFORM_LAYER) records a cluster $(KIND_CLUSTER) that kind does not list"; \
+			echo "Clear it with make infra-down, then run the command again"; \
+			exit 1; \
+		fi; \
 		for port in $(INFRA_HOST_PORTS); do \
 			if nc -z -w 1 127.0.0.1 $$port >/dev/null 2>&1; then \
 				echo "infra-up: something already listens on 127.0.0.1:$$port, a port the stand publishes"; \
@@ -1050,12 +1082,6 @@ infra-up: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 		echo "infra-up: kind does not list the cluster $(KIND_CLUSTER)"; \
 		exit 1; \
 	fi
-		if [ -f $(INFRA_PLATFORM_LAYER)/terraform.tfstate ] && \
-			[ -n "$$($(TERRAFORM) -chdir=$(INFRA_PLATFORM_LAYER) state list)" ]; then \
-			echo "infra-up: the state of $(INFRA_PLATFORM_LAYER) records a cluster $(KIND_CLUSTER) that kind does not list"; \
-			echo "Clear it with make infra-down, then run the command again"; \
-			exit 1; \
-		fi; \
 	docker exec $(KIND_CLUSTER)-control-plane kubectl --kubeconfig=/etc/kubernetes/admin.conf \
 		wait --for=condition=Ready node --all --timeout=60s
 	@echo "infra-up: the cluster $(KIND_CLUSTER) is up and its node is ready"
@@ -1087,6 +1113,10 @@ infra-down: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 	for layer in $(INFRA_LAYERS); do layers="$$layer $$layers"; done; \
 	set -f; \
 	for layer in $$layers; do \
+		if [ ! -f "$$layer/terraform.tfstate" ]; then \
+			echo "infra-down: $$layer was never applied"; \
+			continue; \
+		fi; \
 		echo "infra-down: $$layer"; \
 		$(TERRAFORM) -chdir=$$layer init -input=false || exit 1; \
 		resources=$$($(TERRAFORM) -chdir=$$layer state list) || exit 1; \
@@ -1095,6 +1125,7 @@ infra-down: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 			if [ -n "$$inside" ]; then \
 				echo "infra-down: no cluster $(KIND_CLUSTER), what $$layer made in it is gone with it"; \
 				$(TERRAFORM) -chdir=$$layer state rm $$inside || exit 1; \
+				find "$$layer" -maxdepth 1 -name 'terraform.tfstate.*.backup' -delete; \
 			fi; \
 			resources=$$(printf '%s\n' "$$resources" | grep -F '$(INFRA_CLUSTER_ADDRESS)'); \
 		fi; \
@@ -1113,10 +1144,6 @@ infra-down: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 # ----------------------------------------------------------------- tools ---
 
 $(GOLANGCI_LINT_STAMP):
-		if [ ! -f "$$layer/terraform.tfstate" ]; then \
-			echo "infra-down: $$layer was never applied"; \
-			continue; \
-		fi; \
 	GOBIN="$(CURDIR)/$(BIN)" go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 	@rm -f $(BIN)/.golangci-lint-*
 	@touch $@
@@ -1125,7 +1152,6 @@ $(BUF_STAMP):
 	GOBIN="$(CURDIR)/$(BIN)" go install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
 	@rm -f $(BIN)/.buf-*
 	@touch $@
-				find "$$layer" -maxdepth 1 -name 'terraform.tfstate.*.backup' -delete; \
 
 # The stamps of protoc-gen-go are removed by `-v*`: a plain `-*` would match
 # the stamp of protoc-gen-go-grpc as well.
