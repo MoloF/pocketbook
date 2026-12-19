@@ -32,9 +32,12 @@ resource "helm_release" "kube_prometheus_stack" {
     defaultRules = { create = false }
 
     # One node in Docker: its metrics are the host's, which the stand does
-    # not judge. The control plane of kind listens on 127.0.0.1 inside the
-    # node and cannot be scraped; the kubelet, with the containers' cAdvisor,
-    # can.
+    # not judge. etcd, the scheduler, the controller manager and kube-proxy
+    # of kind listen on 127.0.0.1 inside the node and cannot be scraped. The
+    # API server and CoreDNS could be, but no rule or dashboard of the stand
+    # reads them, and the API server alone brings tens of thousands of
+    # series into a Prometheus held to its limit. The kubelet, with the
+    # containers' cAdvisor, is scraped.
     nodeExporter          = { enabled = false }
     kubeEtcd              = { enabled = false }
     kubeControllerManager = { enabled = false }
@@ -43,11 +46,14 @@ resource "helm_release" "kube_prometheus_stack" {
     kubeApiServer         = { enabled = false }
     coreDns               = { enabled = false }
 
-    # Without webhooks the operator needs no certificate made by a job.
+    # Without webhooks the operator needs no certificate made by a job. It
+    # puts a reloader of the configuration beside Prometheus and beside
+    # Alertmanager, a row of the table of its own.
     prometheusOperator = {
-      admissionWebhooks = { enabled = false }
-      tls               = { enabled = false }
-      resources         = var.resources["prometheus-operator"]
+      admissionWebhooks        = { enabled = false }
+      tls                      = { enabled = false }
+      resources                = var.resources["prometheus-operator"]
+      prometheusConfigReloader = { resources = var.resources["config-reloader"] }
     }
 
     prometheus = {
@@ -90,6 +96,7 @@ resource "helm_release" "kube_prometheus_stack" {
       # The data sources of the compose stand, from its file: Prometheus,
       # Tempo and Loki at the names the Services here give them.
       sidecar = {
+        resources = var.resources["grafana-sidecar"]
         datasources = {
           defaultDatasourceEnabled = false
           alertmanager             = { enabled = false }
@@ -182,7 +189,8 @@ module "tempo" {
 
 # The services send every span here. Tail sampling keeps the errors, the
 # slow traces and a share of the rest for Tempo; the pipeline of the canary
-# writes every span to /spans.
+# writes every span to /spans. A limiter of memory, laid over the file of
+# the compose stand, keeps the process under its limit.
 module "otel_collector" {
   source = "../compose-service"
 
@@ -190,8 +198,10 @@ module "otel_collector" {
   namespace = var.namespace
   image     = var.images.otel_collector
   files = {
-    "/etc/otelcol-contrib/config.yaml" = file("${local.compose}/otel-collector.yaml")
+    "/etc/otelcol-contrib/config.yaml"         = file("${local.compose}/otel-collector.yaml")
+    "/etc/otelcol-contrib/memory-limiter.yaml" = file("${path.module}/../../../deploy/kind/otel-collector/memory-limiter.yaml")
   }
+  args = ["--config=/etc/otelcol-contrib/config.yaml", "--config=/etc/otelcol-contrib/memory-limiter.yaml"]
   env = {
     TRACE_SAMPLING_DECISION_WAIT     = var.trace_sampling.decision_wait
     TRACE_SAMPLING_SLOW_THRESHOLD_MS = var.trace_sampling.slow_threshold_ms

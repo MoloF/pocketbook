@@ -27,6 +27,9 @@ const (
 	serviceChartDir = "../../deploy/helm/service"
 	commandsDir     = "../../cmd"
 	standNamespace  = "pocketbook"
+	kafkaModuleFile = "../../infra/modules/kafka/main.tf"
+	collectorFile   = "../../deploy/compose/otel-collector.yaml"
+	limiterFile     = "../../deploy/kind/otel-collector/memory-limiter.yaml"
 )
 
 // stand is infra/stand.yaml.
@@ -69,11 +72,15 @@ type workload struct {
 	Limits     resources      `yaml:"limits"`
 	GoMemLimit string         `yaml:"gomemlimit"`
 	Replicas   int            `yaml:"replicas"`
+	Containers int            `yaml:"containers"`
+	Pod        string         `yaml:"pod"`
+	Rolls      bool           `yaml:"rolls"`
 	Ports      map[string]int `yaml:"ports"`
 }
 
-func (w workload) replicas() int {
-	return max(w.Replicas, 1)
+// count is how many containers of the row the namespace runs at most.
+func (w workload) count() int {
+	return max(w.Replicas, 1) * max(w.Containers, 1)
 }
 
 type kafkaUser struct {
@@ -148,6 +155,24 @@ func TestStand_kindKafkaUsers(t *testing.T) {
 	}
 }
 
+// A service's user names only topics the code of that service names, a
+// dead-letter topic by the topic it holds the letters of: a topic of
+// another service is refused to it.
+func TestStand_kindKafkaUsersOwnTopics(t *testing.T) {
+	kafka := readStand(t).Kafka
+	for name, user := range kafka.Users {
+		if name == "stand" {
+			continue
+		}
+		own := topicsInCode(t, name, kafka.Topics)
+		for _, topic := range slices.Concat(user.Read, user.Write) {
+			if !slices.Contains(own, strings.TrimSuffix(topic, ".dlq")) {
+				t.Errorf("the user %s names %s, which the code of its service does not: it names %v", name, topic, own)
+			}
+		}
+	}
+}
+
 // A Go service runs with GOMEMLIMIT below the memory limit of its
 // container, and every Go service of cmd/ is a release of the stand.
 func TestStand_kindGoMemLimit(t *testing.T) {
@@ -180,28 +205,38 @@ func TestStand_kindGoMemLimit(t *testing.T) {
 func TestStand_kindQuotas(t *testing.T) {
 	s := readStand(t)
 	for namespace, budget := range s.Namespaces {
-		var requestsCPU, limitsCPU, requestsMemory, limitsMemory int
-		for name, w := range s.Workloads[namespace] {
-			n := w.replicas()
-			requestsCPU += n * milliCPU(t, w.Requests.CPU)
-			limitsCPU += n * milliCPU(t, w.Limits.CPU)
-			requestsMemory += n * mebibytes(t, w.Requests.Memory)
-			limitsMemory += n * mebibytes(t, w.Limits.Memory)
+		rows := s.Workloads[namespace]
+		var total, surge [4]int
+		for name, w := range rows {
+			total = add(total, w.count(), quantities(t, w))
 			if milliCPU(t, w.Limits.CPU) > milliCPU(t, budget.ContainerMax.CPU) || mebibytes(t, w.Limits.Memory) > mebibytes(t, budget.ContainerMax.Memory) {
 				t.Errorf("%s/%s states %v, more than a container of the namespace may, %+v", namespace, name, w.Limits, budget.ContainerMax)
 			}
+			if _, found := rows[w.Pod]; w.Pod != "" && !found {
+				t.Errorf("%s/%s names the pod of %q, which the namespace has no row for", namespace, name, w.Pod)
+			}
+			if !w.Rolls {
+				continue
+			}
+			// The pod a rolling Deployment starts beside its old one: the
+			// row and the rows that name it as their pod.
+			pod := quantities(t, w)
+			for _, other := range rows {
+				if other.Pod == name {
+					pod = add(pod, max(other.Containers, 1), quantities(t, other))
+				}
+			}
+			for i := range surge {
+				surge[i] = max(surge[i], pod[i])
+			}
 		}
-		for _, sum := range []struct {
-			what       string
-			got, quota int
-		}{
-			{"requests of CPU, millicores", requestsCPU, milliCPU(t, budget.Quota.RequestsCPU)},
-			{"limits of CPU, millicores", limitsCPU, milliCPU(t, budget.Quota.LimitsCPU)},
-			{"requests of memory, MiB", requestsMemory, mebibytes(t, budget.Quota.RequestsMemory)},
-			{"limits of memory, MiB", limitsMemory, mebibytes(t, budget.Quota.LimitsMemory)},
+		total = add(total, 1, surge)
+		for i, quota := range []int{
+			milliCPU(t, budget.Quota.RequestsCPU), milliCPU(t, budget.Quota.LimitsCPU),
+			mebibytes(t, budget.Quota.RequestsMemory), mebibytes(t, budget.Quota.LimitsMemory),
 		} {
-			if sum.got > sum.quota {
-				t.Errorf("%s: the %s come to %d, the quota is %d", namespace, sum.what, sum.got, sum.quota)
+			if total[i] > quota {
+				t.Errorf("%s: the %s come to %d with one more pod that rolls, the quota is %d", namespace, quantityNames[i], total[i], quota)
 			}
 		}
 	}
@@ -279,7 +314,16 @@ func TestStand_dockerfileVersions(t *testing.T) {
 // a secret or a token as a value: they come from .env. Nor does any of them
 // hold a value .env.example gives a secret.
 func TestStand_kindNoSecrets(t *testing.T) {
-	assigned := regexp.MustCompile(`(?i)\b(password|secret|token)\s*[:=]\s*"[^"$]`)
+	// A secret as a value: WALLET_POSTGRES_PASSWORD = "…", a client_secret:
+	// "…", a default that is not empty on a variable named after a secret, a
+	// variable of a container named after a secret with a value of its own,
+	// or the same in YAML without quotes.
+	assigned := regexp.MustCompile(`(?i)(password|secret|token|_key|_dsn)"?\s*[:=]\s*"[^"$]`)
+	defaulted := regexp.MustCompile(`(?is)variable "\w*(password|secret|key|token)\w*" \{[^}]*\bdefault\s*=\s*(?:"[^"]|\{\s*[^}\s]|\[\s*[^\]\s])`)
+	containerEnv := regexp.MustCompile(`(?i)name:\s*"?[A-Z_]*(PASSWORD|SECRET|_KEY|_DSN|TOKEN)"?\s*\n\s*value:\s*\S`)
+	// An unquoted value of YAML of eight signs or more, so that
+	// automountServiceAccountToken: false stays out.
+	unquoted := regexp.MustCompile(`(?im)^[ \t-]*\w*(password|secret|token|_key|_dsn):[ \t]+[^\s"'{$|>&*#][^\s#]{7,}`)
 	// A value of .env.example as a whole token: pgbouncer_stats is a
 	// password there and a part of the name pgbouncer_stats_password here.
 	var secrets []*regexp.Regexp
@@ -294,8 +338,10 @@ func TestStand_kindNoSecrets(t *testing.T) {
 				return err
 			}
 			content := readFile(t, path)
-			if match := assigned.FindString(content); match != "" {
-				t.Errorf("%s writes a secret as a value: %s", path, match)
+			for _, pattern := range []*regexp.Regexp{assigned, defaulted, containerEnv, unquoted} {
+				if match := pattern.FindString(content); match != "" {
+					t.Errorf("%s writes a secret as a value: %s", path, match)
+				}
 			}
 			for _, secret := range secrets {
 				if secret.MatchString(content) {
@@ -308,6 +354,25 @@ func TestStand_kindNoSecrets(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// quantityNames name the four sums of a quota, in the order quantities
+// gives them.
+var quantityNames = [4]string{"requests of CPU, millicores", "limits of CPU, millicores", "requests of memory, MiB", "limits of memory, MiB"}
+
+// quantities returns what one container of the row states: the requests and
+// limits of CPU in millicores, then those of memory in MiB.
+func quantities(t *testing.T, w workload) [4]int {
+	t.Helper()
+	return [4]int{milliCPU(t, w.Requests.CPU), milliCPU(t, w.Limits.CPU), mebibytes(t, w.Requests.Memory), mebibytes(t, w.Limits.Memory)}
+}
+
+// add returns sum with n times each of the quantities q.
+func add(sum [4]int, n int, q [4]int) [4]int {
+	for i := range sum {
+		sum[i] += n * q[i]
+	}
+	return sum
 }
 
 // milliCPU reads a quantity of CPU, "250m" or "2", in millicores.
@@ -339,4 +404,71 @@ func atoi(t *testing.T, number string) int {
 		t.Fatalf("%q is no whole number", number)
 	}
 	return n
+}
+
+// The broker of the kind stand keeps its records as long as the compose
+// stand's, and rolls its segments as often.
+func TestStand_kindKafkaRetention(t *testing.T) {
+	compose := readCompose(t)
+	module := readFile(t, kafkaModuleFile)
+	for variable, setting := range map[string]string{"KAFKA_LOG_RETENTION_MS": "log.retention.ms", "KAFKA_LOG_ROLL_MS": "log.roll.ms"} {
+		want := regexp.MustCompile(variable + `: (\d+)`).FindStringSubmatch(compose)
+		got := regexp.MustCompile(`"` + regexp.QuoteMeta(setting) + `"\s*=\s*(\d+)`).FindStringSubmatch(module)
+		if want == nil || got == nil || got[1] != want[1] {
+			t.Errorf("%s of the kind broker is %v, compose sets %s to %v", setting, got, variable, want)
+		}
+	}
+}
+
+// topicsInCode returns the topics of the table whose names the code of the
+// service writes as literals, its tests aside: the topics it reads and
+// writes.
+func topicsInCode(t *testing.T, service string, table map[string]map[string]string) []string {
+	t.Helper()
+	dir := "../../internal/" + strings.ReplaceAll(service, "feed-simulator", "feedsim")
+	literal := regexp.MustCompile(`"([a-z]+\.[a-z]+(?:\.dlq)?)"`)
+	var topics []string
+	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		for _, match := range literal.FindAllStringSubmatch(readFile(t, path), -1) {
+			if _, known := table[match[1]]; known && !slices.Contains(topics, match[1]) {
+				topics = append(topics, match[1])
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return topics
+}
+
+// The limiter of memory the kind stand lays over the Collector's file comes
+// first in every pipeline, before the processors of the compose stand,
+// which the overlay names again because a list of it replaces the other.
+func TestStand_kindCollectorLimiter(t *testing.T) {
+	type config struct {
+		Service struct {
+			Pipelines map[string]struct {
+				Processors []string `yaml:"processors"`
+			} `yaml:"pipelines"`
+		} `yaml:"service"`
+	}
+	var compose, overlay config
+	for file, into := range map[string]*config{collectorFile: &compose, limiterFile: &overlay} {
+		if err := yaml.Unmarshal([]byte(readFile(t, file)), into); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+	}
+	if len(overlay.Service.Pipelines) != len(compose.Service.Pipelines) {
+		t.Errorf("%s has %d pipelines, the compose stand %d", limiterFile, len(overlay.Service.Pipelines), len(compose.Service.Pipelines))
+	}
+	for name, pipeline := range compose.Service.Pipelines {
+		want := slices.Concat([]string{"memory_limiter"}, pipeline.Processors)
+		if got := overlay.Service.Pipelines[name].Processors; !slices.Equal(got, want) {
+			t.Errorf("the pipeline %s on kind runs %v, want %v", name, got, want)
+		}
+	}
 }

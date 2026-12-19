@@ -1,0 +1,23 @@
+# Laid over deploy/compose/otel-collector.yaml on the kind stand, where the
+# Collector has a memory limit of its own: tail sampling holds every span of
+# a trace until its decision, and a burst of load would grow the process
+# past the limit. The limiter refuses spans at 80 % of the limit instead,
+# and a service drops what it could not send.
+#
+# The Collector merges the two files; a list of the second replaces the one
+# of the first, so each pipeline names all its processors again, the
+# limiter first. A test of pkg/standtest holds them to those of the compose
+# file.
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 20
+
+service:
+  pipelines:
+    traces:
+      processors: [memory_limiter, attributes/pii, tail_sampling]
+    traces/canary:
+      processors: [memory_limiter, attributes/pii]

@@ -95,9 +95,16 @@ resource "kubernetes_manifest" "user" {
       authorization = {
         type = "simple"
         acls = concat(
-          try(each.value.read_all, false) ? [
-            { resource = { type = "topic", name = "*", patternType = "literal" }, operations = local.read_operations },
-          ] : [],
+          # The account of the stand reads every topic of the table, each by
+          # its name, with its settings, and sees the groups of the other
+          # users, by their names and prefixes: the check of the stand
+          # compares the topics with the table and asks whether each group
+          # is stable.
+          try(each.value.read_all, false) ? concat(
+            [for topic in keys(var.topics) : { resource = { type = "topic", name = topic, patternType = "literal" }, operations = concat(local.read_operations, ["DescribeConfigs"]) }],
+            flatten([for name, user in var.users : [for group in try(user.groups, []) : { resource = { type = "group", name = group, patternType = "literal" }, operations = ["Describe"] }] if name != each.key]),
+            flatten([for name, user in var.users : [for prefix in try(user.group_prefixes, []) : { resource = { type = "group", name = prefix, patternType = "prefix" }, operations = ["Describe"] }] if name != each.key]),
+          ) : [],
           [for acl in local.acls[each.key] : {
             resource   = { type = "topic", name = acl.topic, patternType = "literal" }
             operations = acl.operations

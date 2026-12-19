@@ -13,8 +13,8 @@ variable "wallet_replicas" {
   default     = 1
 
   validation {
-    condition     = var.wallet_replicas >= 1 && var.wallet_replicas <= 4
-    error_message = "wallet-service runs 1 to 4 replicas: PgBouncer and the quota of the namespace have room for 4."
+    condition     = var.wallet_replicas >= 1 && var.wallet_replicas <= yamldecode(file("${path.module}/../../../stand.yaml")).workloads.pocketbook.wallet.replicas
+    error_message = "wallet-service runs from 1 to the replicas of infra/stand.yaml: PgBouncer and the quota of the namespace have room for no more."
   }
 }
 
