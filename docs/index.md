@@ -52,6 +52,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [docs/spec/pocketbook.md](spec/pocketbook.md) Pocketbook ·  · tier 2
 - [docs/spec/practices/engineering/code-style.md](spec/practices/engineering/code-style.md) Разработка: стиль кода · practices · tier 2
 - [docs/spec/practices/engineering/soak-budgets.md](spec/practices/engineering/soak-budgets.md) Разработка: бюджеты выдержки · practices · tier 2
+- [docs/spec/practices/engineering/soak-numbers-goroutines.md](spec/practices/engineering/soak-numbers-goroutines.md) Разработка: откуда числа наклона горутин · practices · tier 2
 - [docs/spec/practices/engineering/soak-numbers.md](spec/practices/engineering/soak-numbers.md) Разработка: откуда числа выдержки · practices · tier 2
 - [docs/spec/practices/engineering/soak-scenario.md](spec/practices/engineering/soak-scenario.md) Разработка: сценарий выдержки · practices · tier 2
 - [docs/spec/practices/engineering/stability.md](spec/practices/engineering/stability.md) Разработка: стабильность и выдержка · practices · tier 2
