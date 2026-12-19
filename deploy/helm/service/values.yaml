@@ -19,6 +19,10 @@ rolls: true
 ports: {}
 nodePorts: {}
 
+# The ports a headless Service <release>-pods publishes besides, one address
+# per pod: for a client that balances its calls over the pods itself.
+headless: []
+
 # Variables of the process that hold no secret.
 env: {}
 

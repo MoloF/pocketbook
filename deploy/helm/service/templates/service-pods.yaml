@@ -1,0 +1,23 @@
+{{- if .Values.headless }}
+# One address per ready pod, for a client that spreads its calls over the
+# pods itself: BFF's gRPC client resolves this name and calls each address
+# in turn. The Service of the release has one virtual address, and a
+# connection to it stays on the one pod it reached. Only the ports named in
+# headless: Prometheus scrapes the pods through the Service of the release.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-pods
+  labels:
+    {{- include "service.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "service.labels" . | nindent 4 }}
+  ports:
+    {{- range .Values.headless }}
+    - name: {{ . }}
+      port: {{ required (printf "headless names %s, which ports has not" .) (index $.Values.ports .) }}
+      targetPort: {{ . }}
+    {{- end }}
+{{- end }}

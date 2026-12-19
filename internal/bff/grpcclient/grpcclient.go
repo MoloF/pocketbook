@@ -22,13 +22,25 @@ import (
 	"github.com/MoloF/pocketbook/pkg/obs"
 )
 
+// roundRobin hands the calls to every address the name of the service
+// resolves to, in turn. In the cluster the name is a headless Service, one
+// address per replica; one connection to a virtual address would have put
+// every call on the one replica the connection landed on. On the compose
+// stand the name is one address, and the calls go as they did.
+const roundRobin = `{"loadBalancingConfig": [{"round_robin": {}}]}`
+
 // New returns the connection to the service at addr; each call through it
 // ends at timeout. The connection is opened on the first call.
+//
+// The addresses of addr are resolved again when a connection to one of them
+// breaks, not while all hold: a replica added later takes calls once BFF
+// connects anew.
 func New(addr string, timeout time.Duration, tracer trace.Tracer) (*grpc.ClientConn, error) {
 	return grpc.NewClient(addr,
 		// The stand's network: BFF and the service on one host, and in the
 		// cluster a NetworkPolicy that lets only BFF in.
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultServiceConfig(roundRobin),
 		grpc.WithChainUnaryInterceptor(interceptor(timeout, tracer)),
 	)
 }
