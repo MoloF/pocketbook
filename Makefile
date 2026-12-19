@@ -13,6 +13,7 @@ K6_VERSION            := v2.4.0
 KIND_VERSION          := v0.33.0
 TFLINT_VERSION        := v0.66.0
 TERRAFORM_VERSION     := 1.17.3
+HELM_VERSION          := v4.3.3
 DUPL_VERSION          := v1.1.0
 
 # The two plugins buf generates the Go code with. protoc-gen-go is released
@@ -32,6 +33,15 @@ TERRAFORM_SHA256_DARWIN_AMD64 := f5dc415ff9368b0856f3c97c90191bf4715f9f9cfcbd6e9
 TERRAFORM_SHA256_LINUX_ARM64  := f776c79bfd8ab9c2ddef36a2a2c27b8b44f9cd0ab56f7e6ce1e39e5884a985db
 TERRAFORM_SHA256_LINUX_AMD64  := c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510
 
+# Helm is downloaded the same way, from get.helm.sh, against the lines of
+# its helm-<version>-<platform>.tar.gz.sha256sum files. make lint checks the
+# chart of the services with it; Terraform installs the charts with the Helm
+# of its own provider.
+HELM_SHA256_DARWIN_ARM64 := f9159afca8952e25e7fd4f9b74b07cb402b11a6c38c5366f930cfd2ef27f5462
+HELM_SHA256_DARWIN_AMD64 := 5507653dc84c6df03802241446486777b421737ea15cf16f5bc59db8b31244fe
+HELM_SHA256_LINUX_ARM64  := 4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637
+HELM_SHA256_LINUX_AMD64  := 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
+
 BIN := bin
 
 GOLANGCI_LINT := $(BIN)/golangci-lint
@@ -42,6 +52,7 @@ K6            := $(BIN)/k6
 KIND          := $(BIN)/kind
 TFLINT        := $(BIN)/tflint
 TERRAFORM     := $(BIN)/terraform
+HELM          := $(BIN)/helm
 DUPL          := $(BIN)/dupl
 
 # A stamp file carries the version in its name: changing a version above makes
@@ -54,6 +65,7 @@ K6_STAMP            := $(BIN)/.k6-$(K6_VERSION)
 KIND_STAMP          := $(BIN)/.kind-$(KIND_VERSION)
 TFLINT_STAMP        := $(BIN)/.tflint-$(TFLINT_VERSION)
 TERRAFORM_STAMP     := $(BIN)/.terraform-$(TERRAFORM_VERSION)
+HELM_STAMP          := $(BIN)/.helm-$(HELM_VERSION)
 DUPL_STAMP          := $(BIN)/.dupl-$(DUPL_VERSION)
 
 # make never calls the plugins itself: buf does, by the paths in buf.gen.yaml.
@@ -102,8 +114,10 @@ INFRA_DATA_LAYER      := infra/envs/local/02-data
 INFRA_WORKLOADS_LAYER := infra/envs/local/03-workloads
 INFRA_LAYERS          := $(INFRA_PLATFORM_LAYER) $(INFRA_DATA_LAYER) $(INFRA_WORKLOADS_LAYER)
 
-# Applies the layer of $(1): its providers first, then its resources.
-infra_apply = $(TERRAFORM) -chdir=$(1) init -input=false && $(TERRAFORM) -chdir=$(1) apply -input=false -auto-approve
+# Applies the layer of $(1): its providers first, then its resources. Two
+# commands, not one chain: under set -e a failure on the left of && would
+# not stop the recipe.
+infra_apply = $(TERRAFORM) -chdir=$(1) init -input=false; $(TERRAFORM) -chdir=$(1) apply -input=false -auto-approve
 
 # Name of the kind cluster: the default of `cluster_name` in the first layer.
 # The checks of infra-up and infra-down look for the cluster by this name.
@@ -138,7 +152,7 @@ ifeq ($(shell uname -s),Linux)
 BFF_TRUSTED_PROXIES := $(WEB_PROXY_ADDR)/32
 endif
 
-.PHONY: test lint style proto migrate up down load e2e demo dlq infra-up infra-down infra-images docker-ready gen-tools gen-ready web-ready
+.PHONY: test lint style proto migrate up down load e2e demo dlq infra-up infra-down infra-images infra-smoke docker-ready gen-tools gen-ready web-ready
 
 # ---------------------------------------------------------------- checks ---
 
@@ -295,9 +309,11 @@ test: docker-ready gen-ready web-ready $(BUF_STAMP)
 # build says it. A type turned into an alias of uuid.UUID takes the bare
 # UUID and fails the step.
 #
-# The last three steps check the Terraform code: its format, each layer as a
-# whole (`validate` needs the providers, so `init` downloads them first) and
-# the tflint rules in every directory under infra/.
+# The last four steps check the code of the kind stand: the format of the
+# Terraform, each layer as a whole (`validate` needs the providers, so
+# `init` downloads them first), the tflint rules in every directory under
+# infra/, and the chart of the services, rendered with the values a release
+# must give.
 BOUNDARY_FIXTURE_RULES   := pkg-no-internal ledger-no-betting domain-no-clients transport-no-database line-own-internal-only feed-simulator-own-internal-only bff-no-kafka bff-no-postgres realtime-own-internal-only realtime-no-redis-postgres-grpc settlement-own-internal-only settlement-no-redis-grpc player-own-internal-only player-no-redis bff-transport-no-redis internal-in-services-and-e2e-tests-only
 BOUNDARY_FIXTURE_IMPORTS := 75
 FLOAT_FIXTURE_CALLS      := 7
@@ -315,7 +331,7 @@ TYPED_FIXTURE_ERRORS        := 20
 # rejected exactly as many times as they break it (web/lint/fixtures.ts):
 # a client of PostgreSQL, Kafka, Redis or gRPC, money as a float, a colour
 # outside the tokens (MEC-WEB).
-lint: gen-ready web-ready style $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP)
+lint: gen-ready web-ready style $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP) $(HELM_STAMP)
 	$(GOLANGCI_LINT) run ./...
 	pnpm --dir web run lint
 	@out=$$($(GOLANGCI_LINT) run --enable-only depguard ./testdata/boundaries/... 2>&1); code=$$?; \
@@ -409,6 +425,7 @@ lint: gen-ready web-ready style $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLI
 		$(TERRAFORM) -chdir=$$layer validate || exit 1; \
 	done
 	cd infra && "$(CURDIR)/$(TFLINT)" --recursive
+	$(HELM) lint --strict deploy/helm/service --set image=pocketbook/lint:lint --set probe.port=http
 
 # ------------------------------------------------------------ code style ---
 
@@ -1019,9 +1036,8 @@ dlq: gen-ready
 # well (infra/image-tag.sh), so an image of uncommitted code never passes for
 # the commit's. kind load puts them on the node: the cluster pulls nothing
 # of its own. Every edit of the tree makes nine new images, a few hundred
-# megabytes: the images of the stand with another tag go, from Docker and
-# from the node. Only those: a prune of the node would take the images just
-# loaded as well, which no container runs yet.
+# megabytes: once the third layer runs the new ones, infra-up takes the
+# images of the stand with another tag away (infra_prune_images).
 INFRA_GO_SERVICES := bff feed-simulator line player realtime settlement wallet
 INFRA_IMAGES      := $(INFRA_GO_SERVICES) site web-proxy
 
@@ -1040,12 +1056,25 @@ infra-images: docker-ready $(KIND_STAMP)
 	done; \
 	for image in $(INFRA_IMAGES); do \
 		$(KIND) load docker-image --name $(KIND_CLUSTER) pocketbook/$$image:$$tag || exit 1; \
-	done; \
-	old=$$(docker images --format '{{.Repository}}:{{.Tag}}' 'pocketbook/*' | grep -v ":$$tag$$"); \
-	if [ -n "$$old" ]; then docker rmi $$old >/dev/null || exit 1; fi; \
-	old=$$(docker exec $(KIND_CLUSTER)-control-plane crictl images | \
-		awk -v tag="$$tag" '$$1 ~ /^docker\.io\/pocketbook\// && $$2 != tag { print $$1 ":" $$2 }'); \
-	if [ -n "$$old" ]; then docker exec $(KIND_CLUSTER)-control-plane crictl rmi $$old >/dev/null || exit 1; fi
+	done
+
+# Takes away the images of the stand whose tag is not $$tag, from Docker and
+# from the node, for infra-up once the third layer runs the new ones: until
+# then a pod that restarts needs its old image, and a failed layer or
+# migration must not leave it without one. Only those images: a prune of the
+# node would take the ones just loaded as well, if no container ran them yet.
+define infra_prune_images
+old=$$(docker images --format '{{.Repository}}:{{.Tag}}' 'pocketbook/*' | grep -v ":$$tag$$" || true); \
+if [ -n "$$old" ]; then docker rmi $$old >/dev/null; fi; \
+old=$$(docker exec $(KIND_CLUSTER)-control-plane crictl images | \
+	awk -v tag="$$tag" '$$1 ~ /^docker\.io\/pocketbook\// && $$2 != tag { print $$1 ":" $$2 }'); \
+if [ -n "$$old" ]; then docker exec $(KIND_CLUSTER)-control-plane crictl rmi $$old >/dev/null; fi
+endef
+
+# A minute of k6 through web-proxy of the kind stand (infra/smoke.js): the
+# pages of the brands and the back-office, with no failed request allowed.
+infra-smoke: $(K6_STAMP)
+	$(K6) run --quiet --env PROXY_PORT=$(WEB_PROXY_PORT) infra/smoke.js
 
 # Terraform takes the values of .env: the ports the stand publishes, the
 # accounts of PostgreSQL, Redis, Keycloak and Grafana and the keys of the
@@ -1150,7 +1179,8 @@ infra-up: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 	$(MAKE) --no-print-directory migrate MIGRATE_STAND=kind; \
 	echo "infra-up: $(INFRA_WORKLOADS_LAYER)"; \
 	export TF_VAR_image_tag=$$tag; \
-	$(call infra_apply,$(INFRA_WORKLOADS_LAYER))
+	$(call infra_apply,$(INFRA_WORKLOADS_LAYER)); \
+	$(infra_prune_images)
 	@clusters=$$($(KIND) get clusters) || exit 1; \
 	if ! printf '%s\n' "$$clusters" | grep -qxF '$(KIND_CLUSTER)'; then \
 		echo "infra-up: kind does not list the cluster $(KIND_CLUSTER)"; \
@@ -1159,6 +1189,7 @@ infra-up: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 	docker exec $(KIND_CLUSTER)-control-plane kubectl --kubeconfig=/etc/kubernetes/admin.conf \
 		wait --for=condition=Ready node --all --timeout=60s
 	@echo "infra-up: the cluster $(KIND_CLUSTER) is up and its node is ready"
+	infra/check.sh $(KIND_CLUSTER) $(WEB_PROXY_PORT)
 
 # Takes the stand away, the layers in reverse order, and returns 0 only when
 # kind no longer lists the cluster; with no cluster there is nothing to
@@ -1170,9 +1201,9 @@ infra-up: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 # Taken down resource by resource, the stand would wait on operators removed
 # before their own resources: Helm removes the operator of Prometheus
 # together with the Prometheus, whose finalizer only that operator lifts.
-# `state rm` keeps a copy of the state it changed, passwords of the stand
-# included, and the copy describes a cluster that is gone: the command
-# deletes it.
+# `state rm`, apply and destroy keep copies of the state they changed,
+# passwords of the stand included, and the copies describe a cluster that is
+# gone: the command deletes them.
 #
 # -refresh=false: the provider cannot read a cluster that is gone and fails
 # the refresh, while removing a missing cluster succeeds. A cluster removed
@@ -1206,11 +1237,11 @@ infra-down: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 		inside=$$(printf '%s\n' "$$resources" | grep -vF '$(INFRA_CLUSTER_ADDRESS)'); \
 		if [ -n "$$inside" ]; then \
 			$(TERRAFORM) -chdir=$$layer state rm $$inside >/dev/null || exit 1; \
-			find "$$layer" -maxdepth 1 -name 'terraform.tfstate.*.backup' -delete; \
 		fi; \
 		if printf '%s\n' "$$resources" | grep -qF '$(INFRA_CLUSTER_ADDRESS)'; then \
 			$(TERRAFORM) -chdir=$$layer destroy -input=false -auto-approve -refresh=false || exit 1; \
 		fi; \
+		find "$$layer" -maxdepth 1 -name 'terraform.tfstate*.backup' -delete; \
 	done
 	@clusters=$$($(KIND) get clusters) || exit 1; \
 	if printf '%s\n' "$$clusters" | grep -qxF '$(KIND_CLUSTER)'; then \
@@ -1276,6 +1307,40 @@ $(DUPL_STAMP):
 	GOBIN="$(CURDIR)/$(BIN)" go install github.com/mibk/dupl@$(DUPL_VERSION)
 	@rm -f $(BIN)/.dupl-*
 	@touch $@
+
+# Helm, as Terraform: the archive is checked before its binary reaches ./bin.
+$(HELM_STAMP):
+	@set -e; \
+	platform="$$(go env GOHOSTOS)-$$(go env GOHOSTARCH)"; \
+	case "$$platform" in \
+		darwin-arm64) recorded=$(HELM_SHA256_DARWIN_ARM64) ;; \
+		darwin-amd64) recorded=$(HELM_SHA256_DARWIN_AMD64) ;; \
+		linux-arm64)  recorded=$(HELM_SHA256_LINUX_ARM64) ;; \
+		linux-amd64)  recorded=$(HELM_SHA256_LINUX_AMD64) ;; \
+		*) echo "helm: no checksum is recorded for $$platform"; exit 1 ;; \
+	esac; \
+	url="https://get.helm.sh/helm-$(HELM_VERSION)-$$platform.tar.gz"; \
+	tmp=$$(mktemp -d); \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	echo "helm: downloading $$url"; \
+	curl --fail --silent --show-error --location --output "$$tmp/helm.tar.gz" "$$url"; \
+	if command -v sha256sum >/dev/null 2>&1; then \
+		actual=$$(sha256sum "$$tmp/helm.tar.gz" | cut -d ' ' -f 1); \
+	else \
+		actual=$$(shasum -a 256 "$$tmp/helm.tar.gz" | cut -d ' ' -f 1); \
+	fi; \
+	if [ "$$actual" != "$$recorded" ]; then \
+		echo "helm: the checksum of the downloaded archive does not match the recorded one"; \
+		echo "  recorded in the Makefile: $$recorded"; \
+		echo "  downloaded archive:       $$actual"; \
+		echo "helm: nothing was installed"; \
+		exit 1; \
+	fi; \
+	tar -xzf "$$tmp/helm.tar.gz" -C "$$tmp" "$$platform/helm"; \
+	mkdir -p $(BIN); \
+	mv "$$tmp/$$platform/helm" $(HELM); \
+	rm -f $(BIN)/.helm-*; \
+	touch $@
 
 # The archive goes to a temporary directory and the binary reaches ./bin only
 # after its checksum matched the recorded one.
