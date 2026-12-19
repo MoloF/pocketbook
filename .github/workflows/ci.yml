@@ -176,8 +176,8 @@ jobs:
 
       - run: make down
 
-  # The local stand with its topics and its migrations, the two load profiles,
-  # the kind cluster through Terraform.
+  # The local stand with its topics and its migrations, the two load
+  # profiles. The kind stand has a job of its own, kind.
   #
   # A load profile drives the chain feed-simulator, line-service,
   # wallet-service, player-service, BFF, settlement-service and
@@ -662,9 +662,69 @@ jobs:
             exit 1
           fi
 
-      # Each command twice: the second call must change nothing and succeed.
+      - name: The commands left the working tree clean
+        run: |
+          status=$(git status --porcelain)
+          if [ -n "$status" ]; then
+            echo "files the commands created or changed:"
+            echo "$status"
+            exit 1
+          fi
+
+  # The full stand in kind (DEC-100155): the three layers of Terraform with
+  # the operators, the data, the observability and the nine processes, then
+  # infra/check.sh, which infra-up runs as its last step, and a minute of k6
+  # through web-proxy. Each command twice: the second infra-up must change
+  # nothing and pass the check again, the second infra-down must succeed
+  # with nothing left to remove.
+  #
+  # The images of the stand and of the operators take about 6 GB, and the
+  # runner's preinstalled SDKs make room for them. The limits of infra-up are
+  # those of the budgets of the stand: 25 minutes on a runner.
+  kind:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Make room on the disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      # The model of the CPU: runners differ several times in speed, and a
+      # slow run is read against it.
+      - name: Host
+        run: |
+          echo "Host: $(grep -m 1 'model name' /proc/cpuinfo | cut -d ':' -f 2 | sed 's/^ //'), $(nproc) CPUs, $(free -g | awk '/^Mem:/ { print $2 }') GiB"
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            bin
+            ~/.cache/go-build
+          key: kind-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Makefile') }}
+
       - run: make infra-up
+        timeout-minutes: 25
       - run: make infra-up
+        timeout-minutes: 10
+      - run: make infra-smoke
+        timeout-minutes: 10
+
+      - name: The pods and the events of the stand
+        if: failure()
+        run: |
+          docker exec pocketbook-control-plane kubectl --kubeconfig=/etc/kubernetes/admin.conf get pods --all-namespaces -o wide || true
+          docker exec pocketbook-control-plane kubectl --kubeconfig=/etc/kubernetes/admin.conf get events --all-namespaces --sort-by=.lastTimestamp | tail -60 || true
+
       - run: make infra-down
       - run: make infra-down
 

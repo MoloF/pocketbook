@@ -347,7 +347,7 @@ its acceptance criteria. Stage 13 keeps its old file name,
   realtime-service never gets its 1013 or its 1008;
 - the code style held by `make style`, the first step of `make lint`, and the layers of
   every service held by depguard (see [Layers inside a service](#layers-inside-a-service));
-- a kind cluster created through Terraform, the first layer of the full stand;
+- the full stand in kind through Terraform, three layers checked by `infra/check.sh`;
 - CI that runs all of the above on every pull request.
 
 ## What you need
@@ -362,10 +362,11 @@ its acceptance criteria. Stage 13 keeps its old file name,
   of Playwright once: `pnpm --dir web/e2e exec playwright install chromium`.
 
 Nothing else is installed by hand. The linters, buf with its two Go plugins, sqlc, goose,
-k6, kind, tflint, dupl and Terraform are pinned in the `Makefile`; `make` puts them into `./bin`
+k6, kind, tflint, dupl, Terraform and Helm are pinned in the `Makefile`; `make` puts them into `./bin`
 the first time a command needs them and calls them only from there. The first run of a
 command is therefore slow: the tools are built from source, sqlc alone for a few minutes,
-and the images are pulled (about 4 GB for the stand, 1 GB for the kind node).
+and the images are pulled (about 4 GB for the compose stand, about 6 GB for the kind stand
+with its node).
 
 ## Quick start
 
@@ -442,8 +443,9 @@ after `make down`. The logs are in `load/reports/demo-*`.
 | `make e2e` | The end-to-end tests of the web layer in Chromium through `web-proxy` of the stand (`web/e2e`), as the profile `e2e` of the soak program, `make load PROFILE=e2e`: the harness starts the chain, the services and the server of the site (`web/site`) on the host, runs a light load beside them, starts Playwright as its child and waits for it, then checks the ledger and searches for the canary. The site shows each brand by its host without scripts and without odds, the same page with and without the cookies of a session, the odds of a guest after hydration; a player signs up, tops up, bets from the slip and sees a bet won; changed odds are refused with the money untouched; axe finds nothing serious on any screen in either palette, and every target is 44 × 44. The tests of stage 11a stay: cookies a script cannot read, CSRF, the sign-in of the staff with PKCE, the proxy that replaces `X-Forwarded-For`. The back-office (`web/backoffice`, served by `web-proxy` at `bo.localhost`): the staff signs in from its screen by a code with PKCE, the realm refuses a password to the staff client and a player gets 403; the bets of the brand filter by status and period; finance settles a bet by hand and voids one from its card, whose latches show it and whose entries add up to the bet's total; support has no such button and gets 403; the staff of one brand sees nothing of another; no response the back-office gets carries a player's name or email; axe finds nothing serious on any screen. Root signs in with PKCE, reads no brand route before it picks a brand, sees in each brand that brand's bets alone, settles and voids there, reads its entries and players and saves its settings, while `pocketbook-dev` gives it no token for a password; the staff naming a brand, its own or another, gets 403. Last, a check reads the log of the proxy: every route of BFF but `POST /signin` and `POST /token/refresh` was called (`internal/bff/testdata/routes.txt`, which a Go test holds equal to the route table). The output of Playwright is `load/reports/e2e-*-e2e.log`. Needs `make up`. |
 | `make demo` | Runs the whole system for a person to try by hand (see [Try it by hand](#try-it-by-hand)): every service, the feed at 10 updates a second with matches of 16 minutes, the site and the back-office behind `web-proxy`. No load, no budgets; it runs until Ctrl+C and then stops everything it started. Needs `make up`. |
 | `make dlq` | Builds `bin/dlq`, which lists a dead-letter topic and sends its messages back to their topic (see [Settlement](#settlement)). |
-| `make infra-up` | Creates the kind cluster `pocketbook` through Terraform and returns 0 only when its node is Ready. |
-| `make infra-down` | Removes the cluster. |
+| `make infra-up` | Builds the full stand in kind through Terraform and returns 0 only when `infra/check.sh` passes (see [kind through Terraform](#kind-through-terraform-the-full-stand)). |
+| `make infra-smoke` | A minute of k6 through `web-proxy` of the kind stand, with no failed request allowed. |
+| `make infra-down` | Removes the cluster and clears the states of the layers. |
 
 `make up`, `make infra-up` and `make infra-down` can be run again at any time: the second
 call changes nothing and returns 0. These three, `make down` and `make test` first check
@@ -657,36 +659,61 @@ asks the running server once more.
 
 ### kind through Terraform: the full stand
 
-The full stand will run everything, the services included, in a local Kubernetes cluster
-built by Terraform in three layers. Stage 1 has the beginning of the first layer:
+The full stand runs everything, the services included, in a local Kubernetes cluster of
+one node, built by Terraform in three layers. It runs the files of the compose stand,
+and one table, `infra/stand.yaml`, holds its namespaces and quotas, the requests and
+limits of every container, the topics and users of Kafka and the connections of
+PostgreSQL.
 
-| Path | What |
+| Layer | What it creates |
 | --- | --- |
-| `infra/modules/cluster/` | One resource: a kind cluster of one node, with the node image pinned by tag and digest. |
-| `infra/envs/local/01-platform/` | The layer `make infra-up` applies: it calls the module and pins Terraform and the provider. |
-
-The operators, Kafka, PostgreSQL, the observability stack and the services join in
-stage 13.
+| `infra/envs/local/01-platform/` | The kind cluster with the ports of the host on 127.0.0.1; the namespaces `operators`, `data`, `observability` and `pocketbook`, each with a quota and a limit range; the operators Strimzi and CloudNativePG. |
+| `infra/envs/local/02-data/` | Kafka in KRaft with SCRAM-SHA-512; PostgreSQL 19 with `fsync=off` and the roles of the services; PgBouncer, Redis and Keycloak with the files of `deploy/compose`; Prometheus, Alertmanager and Grafana (kube-prometheus-stack), Loki, Tempo and the Collector. |
+| `infra/envs/local/03-workloads/` | The topics, a Kafka user per service with ACLs and quotas, and the seven services, the server of the site and `web-proxy`, a release each of `deploy/helm/service`, behind NetworkPolicies. |
 
 ```bash
-make infra-up
-KUBECONFIG=infra/envs/local/01-platform/kubeconfig kubectl get nodes
+make infra-up      # images, the three layers, the migrations, then infra/check.sh
 make infra-down
 ```
 
-- The kubeconfig of the cluster is written to `infra/envs/local/01-platform/kubeconfig`.
+- `make infra-up` builds the images of the `Dockerfile`, loads them into the node and
+  applies the layers in order, with `make migrate` between the second and the third.
+  Its last step, `infra/check.sh`, checks the running stand and names every check that
+  failed: pods ready without a restart, requests and limits of its own on every
+  container, quotas, no API token in `pocketbook`, a pod of no process refused at the
+  gRPC of wallet-service and one of wallet-service refused at PostgreSQL itself,
+  `fsync=off` and the connection limits of PostgreSQL, the numbers of PgBouncer and Redis
+  against the compose files, the topics of the table, wallet-service refused on
+  `feed.odds`, every consumer group stable, the pages of both brands and the back-office
+  and a player through the API at 127.0.0.1:8000, the outboxes empty after it.
+- NetworkPolicies of `infra/envs/local/03-workloads/network.tf` allow in `pocketbook` and
+  `data` only what is written there: a process reaches DNS, the processes it calls and
+  the data it uses at their ports, PgBouncer and never PostgreSQL itself; the host
+  reaches PostgreSQL and Keycloak through the published ports.
+- The stand publishes on 127.0.0.1 the ports of the compose stand: `web-proxy` 8000,
+  Keycloak 8080, Grafana 3000, Prometheus 9090, PostgreSQL 5432, and Alertmanager 9093.
+  So **the two stands are never up together**: `make infra-up` refuses while the compose
+  stand runs or one of its ports is taken.
+- Memory: idle, the node takes about 5 GiB; with wallet-service at four replicas the
+  limits come to about 12 GiB. Give OrbStack or Docker 12 GiB at least, 14 is better, and
+  3 GB of free disk, which `make infra-up` checks.
+- The first run takes about 5 minutes with the images built; a second run changes
+  nothing. `make infra-down` deletes the cluster and clears the states of the layers.
+- The kubeconfig is written to `infra/envs/local/01-platform/kubeconfig`;
   `~/.kube/config` is not touched. `kubectl` is not installed by the project; it is only
   needed to look into the cluster.
-- The Terraform state is a local file in the layer directory. The state, `.terraform/` and
-  the kubeconfig are not tracked by git; `.terraform.lock.hcl` is, with the provider
+- The Terraform states are local files in the layer directories, not tracked by git, and
+  hold the passwords of the stand, which come from `.env`; the passwords of the Kafka
+  users are generated. `.terraform.lock.hcl` of each layer is tracked, with the provider
   checksums for macOS and Linux.
 - If the cluster was removed behind Terraform's back (a Docker reset, for one),
-  `make infra-up` fails while reading it. `make infra-down` clears the state, after which
-  `make infra-up` works again.
-- If the state was lost while the cluster is alive, both commands fail and
-  `make infra-down` prints the kind command that removes the cluster.
+  `make infra-up` refuses; `make infra-down` clears the states, after which
+  `make infra-up` works again. `make infra-down` deletes the cluster with kind before it
+  clears the states, so it removes the cluster even when the states were lost.
 - kind keeps its Docker network, `kind`, after the cluster is gone: all kind clusters on
   the machine share it.
+- CI runs the stand in the job `kind`: `make infra-up` twice, a minute of k6 through
+  `web-proxy` (`make infra-smoke`), `make infra-down` twice.
 
 ## Configuration and ports
 
@@ -957,6 +984,10 @@ it takes the values of `.env.example`.
 | Terraform | 1.17.3 | `Makefile`, with the SHA-256 of the archive for macOS and Linux, arm64 and amd64 |
 | Terraform provider `tehcyx/kind` | 0.13.0 | `infra/envs/local/01-platform/versions.tf` and `.terraform.lock.hcl` |
 | kind node image | `kindest/node:v1.37.0`, by digest | `infra/envs/local/01-platform/variables.tf` |
+| Helm (`make lint` of the chart) | v4.3.3 | `Makefile`, with the SHA-256 of the archive for macOS and Linux, arm64 and amd64 |
+| Terraform providers `hashicorp/kubernetes`, `hashicorp/helm`, `hashicorp/random` | 3.6.0, 3.3.0, 3.9.1 | `versions.tf` and `.terraform.lock.hcl` of each layer |
+| Charts Strimzi, CloudNativePG, kube-prometheus-stack | 1.4.0, 0.30.0, 96.8.2 | `infra/envs/local/01-platform/operators.tf`, `infra/envs/local/02-data/main.tf` |
+| Images of the kind stand | Go 1.27.5, Node 26.15.0, nginx 1.30.9, distroless static, PostgreSQL 19.0 of CloudNativePG, by digest | `Dockerfile`, `infra/envs/local/02-data/main.tf` |
 | PostgreSQL | 19.0 | `deploy/compose/compose.yaml`; the tests take the same image, and a test fails when the two differ |
 | Kafka | 4.4.0 | `deploy/compose/compose.yaml`; the tests take the same image, as with PostgreSQL |
 | Redis | 8.12.2 | `deploy/compose/compose.yaml` |
@@ -968,10 +999,10 @@ it takes the values of `.env.example`.
 | Tempo | 3.1.1 | `deploy/compose/compose.yaml` |
 | GitHub Actions and the runner image | by commit; `ubuntu-26.04` | `.github/workflows/ci.yml` |
 
-All tools but Terraform are built with `go install <package>@<version>`. Terraform cannot
+All tools but Terraform and Helm are built with `go install <package>@<version>`. Terraform cannot
 be built that way, so `make` downloads the official archive from
 `releases.hashicorp.com` and installs it only when its SHA-256 equals the one recorded in
-the `Makefile`.
+the `Makefile`; Helm the same way, from `get.helm.sh`.
 
 To move to another version:
 
