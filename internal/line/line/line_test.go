@@ -429,6 +429,57 @@ func TestOnResult_retriedStaysClosed(t *testing.T) {
 	}
 }
 
+// A result of a match the line has no odds of is kept as a closed market
+// until removeAfter: odds and results travel on two topics, and first odds
+// the result beat to the line would open their selection after the match
+// was over. The market writes nothing, is offered and named nowhere, and
+// leaves with its pause; another market of the match opens with its odds.
+func TestOnResult_matchNotInLine(t *testing.T) {
+	tests := []struct {
+		name string
+		// market is the one whose first odds come after the result of
+		// market 1, sent with it.
+		market int
+		// wantOpen: the odds open their selection; wantKept: the match is
+		// still in the line removeAfter after the result.
+		wantOpen, wantKept bool
+	}{
+		{name: "first odds of its market stay out", market: 1},
+		{name: "first odds of another market open it", market: 0, wantOpen: true, wantKept: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := linetest.NewMatch()
+			l := newTestLine()
+			describe(t, l, m.Description(1, prematch, 0, 0, start), start)
+			c, err := l.OnResult(m.Result(1))
+			if writes := applied(t, l, c, err, start); len(writes) != 0 {
+				t.Fatalf("the result writes %+v, want nothing", writes)
+			}
+			if changes := l.TakeChanges(false); len(changes.Offered) != 0 || len(changes.MatchNames)+len(changes.SelectionNames) != 0 {
+				t.Errorf("after the result the line offers %v and names %+v, want nothing", changes.Offered, changes)
+			}
+
+			late := start.Add(time.Millisecond)
+			c, err = l.OnOdds(m.Odds(tt.market, 0, "2.00", 1, start), late)
+			writes := applied(t, l, c, err, late)
+			opened := len(writes) == 1 && stateIn(t, writes[0]).Status == Open
+			if opened != tt.wantOpen || c.Stale == tt.wantOpen {
+				t.Errorf("the first odds of market %d write %+v, stale %t; want open %t", tt.market, writes, c.Stale, tt.wantOpen)
+			}
+
+			due := start.Add(testRemoveAfter)
+			applied(t, l, l.Due(due), nil, due)
+			l.mu.Lock()
+			_, kept := l.events[m.Event]
+			l.mu.Unlock()
+			if kept != tt.wantKept {
+				t.Errorf("removeAfter after the result the line holds the match: %t, want %t", kept, tt.wantKept)
+			}
+		})
+	}
+}
+
 // writesOf counts a pass's tombstones and suspensions.
 func writesOf(c Change) (tombstones, suspensions int) {
 	for _, w := range c.Writes {

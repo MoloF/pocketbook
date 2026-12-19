@@ -1385,7 +1385,7 @@ of a match silences its odds, not its descriptions.
 | Odds of a version of the feed greater than the one the line has | The odds with the margin, `raw / (1 + LINE_MARGIN)` rounded down to two places and 1.01 at the least; the selection is `OPEN`. |
 | Odds of a version not greater, a repeat included | Nothing: no state, no message to `line.odds` (`line_stale_updates_total`). |
 | The feed silent about a match for `LINE_SUSPEND_AFTER` | Every open selection of it is `SUSPENDED`; a selection opens again with its next odds. |
-| `ResultReported` of a market | Its selections are `CLOSED`, for good: later odds change nothing. |
+| `ResultReported` of a market | Its selections are `CLOSED`, for good: later odds change nothing. A result of a match the line does not have keeps its market closed, with no selection, until `LINE_REMOVE_AFTER`: odds and results travel on two topics, and first odds the result beat to the line stay out; such a match is neither offered nor named. |
 | `LINE_REMOVE_AFTER` after the result | A tombstone for every selection of the market, which leaves the line and the catalog; the match leaves with its last market. |
 | The feed silent about a match for `LINE_FORGET_AFTER` | The match is forgotten the same way, whatever its markets: a match the feed dropped or never got the result of would stay suspended for ever (DEC-100118). Fresh odds bring it back. |
 | Odds of a selection the line does not know, sent more than `LINE_REMOVE_AFTER` ago | Nothing: the feed sends no odds of a market after its result, so they belong to a market the line has forgotten (`line_late_updates_total`). |

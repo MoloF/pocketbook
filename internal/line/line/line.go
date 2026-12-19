@@ -95,7 +95,9 @@ type selection struct {
 }
 
 type event struct {
-	// heardAt is when the line last had the match's odds from the feed.
+	// heardAt is when the line last had the match's odds from the feed; a
+	// match that came into the line with a result is heard of when the
+	// result came.
 	heardAt time.Time
 	markets map[ids.MarketID]*market
 	named   bool
@@ -151,9 +153,12 @@ func (l *Line) isClosed(eventID ids.MatchID, marketID ids.MarketID) bool {
 }
 
 // close marks the market closed at the time now and puts it at the end of
-// closing, once. The caller holds mu, and the match is in the line.
+// closing, once. A match the line has no odds of comes in with the closed
+// market alone: odds and results travel on two topics, and the market keeps
+// out the first odds its result beat to the line until it is forgotten. The
+// caller holds mu.
 func (l *Line) close(key marketKey, now time.Time) {
-	m := l.events[key.event].marketOf(key.market)
+	m := l.eventOf(key.event, now).marketOf(key.market)
 	if !m.closedAt.IsZero() {
 		return
 	}
@@ -169,12 +174,7 @@ func (l *Line) put(next State, now time.Time) {
 	if current == nil {
 		current = &selection{}
 		l.selections[next.Selection] = current
-		ev := l.events[next.Event]
-		if ev == nil {
-			ev = &event{heardAt: now, markets: map[ids.MarketID]*market{}}
-			l.events[next.Event] = ev
-		}
-		ev.marketOf(next.Market).selections[next.Selection] = true
+		l.eventOf(next.Event, now).marketOf(next.Market).selections[next.Selection] = true
 		l.changed[next.Event] = true
 	}
 	if current.state.Status != next.Status {
@@ -213,6 +213,17 @@ func (l *Line) forget(key marketKey) {
 		delete(l.descriptions, key.event)
 	}
 	l.changed[key.event] = true
+}
+
+// eventOf returns the match, which comes into the line heard of at the time
+// now when the line does not have it. The caller holds mu.
+func (l *Line) eventOf(id ids.MatchID, now time.Time) *event {
+	ev := l.events[id]
+	if ev == nil {
+		ev = &event{heardAt: now, markets: map[ids.MarketID]*market{}}
+		l.events[id] = ev
+	}
+	return ev
 }
 
 // marketOf returns the match's market, made empty when the match has none
