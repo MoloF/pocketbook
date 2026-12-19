@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -130,4 +131,24 @@ func TestProfiler_stopAtDeadline(t *testing.T) {
 		t.Errorf("stop took %v, want it to return at its %v deadline", elapsed, deadline)
 	}
 	goleak.VerifyNone(t, startedBefore)
+}
+
+// The rates of the profiles of locks and blocking hold while the profiler
+// runs and are taken back when it stops: a service without Pyroscope pays
+// nothing for them.
+func TestProfiler_samplingRates(t *testing.T) {
+	pyroscope := newFakePyroscope(t)
+	p, err := startProfiler("obs-test", pyroscope.server.URL, &errorHandler{logger: newLogger(io.Discard)})
+	if err != nil {
+		t.Fatalf("startProfiler: %v", err)
+	}
+	if got := runtime.SetMutexProfileFraction(-1); got != mutexFraction {
+		t.Errorf("the mutex fraction while profiling = %d, want %d", got, mutexFraction)
+	}
+	if err := p.stop(context.Background()); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if got := runtime.SetMutexProfileFraction(-1); got != 0 {
+		t.Errorf("the mutex fraction after the stop = %d, want 0", got)
+	}
 }

@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"runtime"
 	"runtime/debug"
+	"time"
 
 	"github.com/grafana/pyroscope-go"
 )
@@ -16,11 +18,24 @@ import (
 // leaves it empty and the build's own record of its commit is read instead.
 var version string
 
+// The rates the runtime samples locks and blocking at for their profiles:
+// one contended mutex in mutexFraction, and one blocking event per
+// blockRate spent blocked, every longer one. The runtime pays for them on
+// every lock and every block, the hot path's too, so they are set only
+// while Pyroscope is given and taken back when it stops; the soaks with and
+// without profiles measure what they cost.
+const (
+	mutexFraction = 5
+	blockRate     = int(time.Millisecond)
+)
+
 // profiler pushes a process's profiles to Pyroscope, and cancels the upload
 // in flight when it stops.
 type profiler struct {
 	pyroscope *pyroscope.Profiler
 	cancel    context.CancelFunc
+	// mutexFraction is the runtime's before the profiler set its own.
+	mutexFraction int
 }
 
 // startProfiler starts pushing the process's profiles to the Pyroscope at
@@ -41,17 +56,19 @@ func startProfiler(service, address string, failures *errorHandler) (*profiler, 
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	previousFraction := runtime.SetMutexProfileFraction(mutexFraction)
+	runtime.SetBlockProfileRate(blockRate)
 	started, err := pyroscope.Start(pyroscope.Config{
 		ApplicationName: service,
 		ServerAddress:   address,
 		Tags:            map[string]string{"service": service, "version": codeVersion()},
-		// CPU and memory only. The profiles of mutexes and blocking need
-		// sampling rates the runtime then pays for on every lock, the hot
-		// path's too.
 		ProfileTypes: []pyroscope.ProfileType{
 			pyroscope.ProfileCPU,
 			pyroscope.ProfileAllocObjects, pyroscope.ProfileAllocSpace,
 			pyroscope.ProfileInuseObjects, pyroscope.ProfileInuseSpace,
+			pyroscope.ProfileGoroutines,
+			pyroscope.ProfileMutexCount, pyroscope.ProfileMutexDuration,
+			pyroscope.ProfileBlockCount, pyroscope.ProfileBlockDuration,
 		},
 		// The profiles of the heap would force a collection at every
 		// upload, which the heap a soak judges would show.
@@ -67,9 +84,11 @@ func startProfiler(service, address string, failures *errorHandler) (*profiler, 
 	})
 	if err != nil {
 		cancel()
+		runtime.SetMutexProfileFraction(previousFraction)
+		runtime.SetBlockProfileRate(0)
 		return nil, fmt.Errorf("start the profiler: %w", err)
 	}
-	return &profiler{pyroscope: started, cancel: cancel}, nil
+	return &profiler{pyroscope: started, cancel: cancel, mutexFraction: previousFraction}, nil
 }
 
 // stop stops the profiling and returns when ctx is done at the latest: the
@@ -79,6 +98,10 @@ func (p *profiler) stop(ctx context.Context) error {
 	if p == nil {
 		return nil
 	}
+	defer func() {
+		runtime.SetMutexProfileFraction(p.mutexFraction)
+		runtime.SetBlockProfileRate(0)
+	}()
 	stopped := make(chan struct{})
 	go func() {
 		_ = p.pyroscope.Stop()
