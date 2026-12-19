@@ -77,6 +77,9 @@ RUN pnpm install --frozen-lockfile --prod --filter '@pocketbook/site...'
 # TypeScript of server/ as it is, with the modules of app/ and of the ui
 # package it imports, and the pages come from the build.
 FROM ${NODE_IMAGE} AS site
+# React and React Router run their production builds: the development ones
+# check and warn on every render and are several times slower.
+ENV NODE_ENV=production
 WORKDIR /srv/web
 COPY --from=site-deps /src/web/node_modules node_modules
 COPY --from=site-deps /src/web/ui ui
