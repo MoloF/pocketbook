@@ -45,18 +45,45 @@ func (c ledgerCounts) added(before ledgerCounts) ledgerCounts {
 	return grew
 }
 
+// ledgerCase is a run of operations on a player of its own with 100 USD,
+// and what the ledger's metrics gain by it.
+type ledgerCase struct {
+	name      string
+	act       func(t *testing.T, f *fixture, settler *app.Settler, player uuid.UUID)
+	wantKinds map[string]float64
+	wantHolds uint64
+}
+
+func checkLedgerMetrics(t *testing.T, cases []ledgerCase) {
+	t.Helper()
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			settler := f.newSettler()
+			player := uuid.Must(uuid.NewV7())
+			f.setPlayer(player, 1, playerv1.PlayerStatus_PLAYER_STATUS_ACTIVE, "", false)
+			f.deposit(player, "USD", "100")
+
+			before := f.ledgerCounts()
+			tt.act(t, f, settler, player)
+			got := f.ledgerCounts().added(before)
+
+			if !maps.Equal(got.byKind, tt.wantKinds) {
+				t.Errorf("ledger_tx_total grew by %v, want %v", got.byKind, tt.wantKinds)
+			}
+			if got.holds != tt.wantHolds {
+				t.Errorf("wallet_hold_duration_seconds observed %d holds, want %d", got.holds, tt.wantHolds)
+			}
+		})
+	}
+}
+
 // The ledger's operations are counted once their transaction commits, by
 // kind, and a repeat is not counted again; a transaction cut short counts
-// nothing. A release, a loss or a win observes how long the stake was held.
+// nothing.
 func TestLedgerMetrics_committed(t *testing.T) {
 	cut := errors.New("the transaction is cut")
-	tests := []struct {
-		name string
-		// act does the operations on a player of its own with 100 USD.
-		act       func(t *testing.T, f *fixture, settler *app.Settler, player uuid.UUID)
-		wantKinds map[string]float64
-		wantHolds uint64
-	}{
+	checkLedgerMetrics(t, []ledgerCase{
 		{
 			name: "a deposit",
 			act: func(_ *testing.T, f *fixture, _ *app.Settler, player uuid.UUID) {
@@ -96,6 +123,28 @@ func TestLedgerMetrics_committed(t *testing.T) {
 			wantKinds: map[string]float64{},
 		},
 		{
+			name: "a deposit repeated under its key",
+			act: func(t *testing.T, f *fixture, _ *app.Settler, player uuid.UUID) {
+				deposit := &walletv1.DepositRequest{
+					BrandId: f.brand.String(), PlayerId: player.String(),
+					IdempotencyKey: uuid.Must(uuid.NewV7()).String(), Amount: "5", Currency: "USD",
+				}
+				for range 2 {
+					if _, err := f.client.Deposit(f.ctx, deposit); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+			wantKinds: map[string]float64{"deposit": 1},
+		},
+	})
+}
+
+// A release, a loss or a win, by the feed or by hand, observes how long the
+// stake was held, once; a resettlement holds nothing.
+func TestLedgerMetrics_closesHold(t *testing.T) {
+	checkLedgerMetrics(t, []ledgerCase{
+		{
 			name: "a lost bet",
 			act: func(t *testing.T, f *fixture, settler *app.Settler, player uuid.UUID) {
 				bet := f.placeAt(player, "10", "2.5")
@@ -121,36 +170,44 @@ func TestLedgerMetrics_committed(t *testing.T) {
 			wantHolds: 1,
 		},
 		{
-			name: "a voided bet",
+			name: "a voided bet and its repeat",
 			act: func(t *testing.T, f *fixture, _ *app.Settler, player uuid.UUID) {
 				bet := f.placeAt(player, "10", "2.5")
-				if _, err := f.client.VoidBet(f.ctx, &walletv1.VoidBetRequest{BrandId: f.brand.String(), BetId: bet.String()}); err != nil {
-					t.Fatal(err)
+				for range 2 {
+					if _, err := f.client.VoidBet(f.ctx, &walletv1.VoidBetRequest{BrandId: f.brand.String(), BetId: bet.String()}); err != nil {
+						t.Fatal(err)
+					}
 				}
 			},
 			wantKinds: map[string]float64{"hold": 1, "release": 1},
 			wantHolds: 1,
 		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newFixture(t)
-			settler := f.newSettler()
-			player := uuid.Must(uuid.NewV7())
-			f.setPlayer(player, 1, playerv1.PlayerStatus_PLAYER_STATUS_ACTIVE, "", false)
-			f.deposit(player, "USD", "100")
-
-			before := f.ledgerCounts()
-			tt.act(t, f, settler, player)
-			got := f.ledgerCounts().added(before)
-
-			if !maps.Equal(got.byKind, tt.wantKinds) {
-				t.Errorf("ledger_tx_total grew by %v, want %v", got.byKind, tt.wantKinds)
-			}
-			if got.holds != tt.wantHolds {
-				t.Errorf("wallet_hold_duration_seconds observed %d holds, want %d", got.holds, tt.wantHolds)
-			}
-		})
-	}
+		{
+			name: "a bet settled by hand, and again",
+			act: func(t *testing.T, f *fixture, _ *app.Settler, player uuid.UUID) {
+				bet := f.placeAt(player, "10", "2.5")
+				for range 2 {
+					if _, err := f.settleByHand(bet, commonv1.Outcome_OUTCOME_WIN); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+			wantKinds: map[string]float64{"hold": 1, "win": 1},
+			wantHolds: 1,
+		},
+		{
+			name: "a settled bet settled by hand",
+			act: func(t *testing.T, f *fixture, settler *app.Settler, player uuid.UUID) {
+				bet := f.placeAt(player, "10", "2.5")
+				if err := settler.Apply(f.ctx, f.settledEvent(bet, player, 1, commonv1.Outcome_OUTCOME_LOSE, "0")); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.settleByHand(bet, commonv1.Outcome_OUTCOME_WIN); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantKinds: map[string]float64{"hold": 1, "loss": 1, "resettlement": 1},
+			wantHolds: 1,
+		},
+	})
 }
