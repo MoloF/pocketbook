@@ -16,7 +16,7 @@ func limitReport() report {
 			"wallet_bets_per_s wallet-1": 60, "wallet_bets_per_s wallet-2": 40, "pgbouncer_wait_s_per_s wallet": 0.2, "wal_mib_per_s": 1.5,
 		}},
 		{
-			Rate: 200, Sent: 12000, Accepted: 11980, Errors: 20, Failures: map[string]float64{"status_5xx": 5, "LINE_STALE": 15},
+			Rate: 200, Sent: 12000, Accepted: 11980, Errors: 20, Failures: map[string]float64{"bet_5xx": 5, "LINE_STALE": 15},
 			P99Ms: 260, RateShare: 1, Broken: "20 bets failed, at most 0", Signals: map[string]float64{
 				"cpu_cores pocketbook/wallet": 1, "cpu_throttled_share pocketbook/wallet": 0.6, "bets_accepted_per_s": 199,
 			},
@@ -49,7 +49,7 @@ func TestReport_markdown(t *testing.T) {
 		"from 100 to 300 a second by 100, 1m0s a step",
 		"**Limit: 100 bets a second**; 200 broke it: p99 260 ms, at most 200",
 		"| 100 | 6000 | 1 | 5990 | 10 | 0 | - | 0 | 0 | 40 | 0 | yes |",
-		"| 200 | 12000 | 1 | 11980 | 0 | 20 | LINE_STALE 15, status_5xx 5 | 0 | 0 | 260 | 0 | no: 20 bets failed, at most 0 |",
+		"| 200 | 12000 | 1 | 11980 | 0 | 20 | LINE_STALE 15, bet_5xx 5 | 0 | 0 | 260 | 0 | no: 20 bets failed, at most 0 |",
 		"| 300 | 0 | 0 | 0 | 0 | 0 | - | 0 | 0 | 0 | 0 | not reached |",
 		"| 100 | 100 | wallet-1 60, wallet-2 40 | - | 0 | pocketbook/wallet 0.4 | - | - | wallet 0.2 | 0 | 0 | 0 | 1.5 | 0 |",
 		"| 200 | 199 | - | - | 0 | pocketbook/wallet 1 | pocketbook/wallet 0.6 |",
@@ -77,6 +77,7 @@ func TestReport_markdownScale(t *testing.T) {
 	second.WalletReplicas, second.Limit = 2, &limit{Rate: 300, AtLeast: true}
 	third := r.Runs[0]
 	third.WalletReplicas, third.Limit = 3, &limit{BrokenAt: 100, Why: "p99 300 ms, at most 200"}
+	third.Failure = third.Limit.failure()
 	r.Runs = append(r.Runs, second, third)
 	text := r.markdown()
 	for _, want := range []string{
@@ -86,6 +87,7 @@ func TestReport_markdownScale(t *testing.T) {
 		`x-axis "Replicas" [1, 2, 3]`,
 		"line [100, 300, 0]",
 		"## 2 replicas of wallet-service",
+		"- **The run measured nothing: no step held: the first, 100 bets a second, broke: p99 300 ms, at most 200**",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the report lacks %q:\n%s", want, text)

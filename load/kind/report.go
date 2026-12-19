@@ -49,6 +49,9 @@ type runResult struct {
 	Alerts         []firedAlert `json:"alerts"`
 	Money          moneyOutcome `json:"money"`
 	DiskGrowthGiB  float64      `json:"disk_growth_gib"`
+	// Failure is why the run measured nothing it could be judged by: in
+	// limit and scale, that no step held.
+	Failure string `json:"failure,omitempty"`
 	// Pages is what the pages of the site beside the bets got: shown, not
 	// judged.
 	Pages    *pageStats `json:"pages,omitempty"`
@@ -70,6 +73,12 @@ func (r report) write(dir string) (string, error) {
 		return "", err
 	}
 	return base + ".md", os.WriteFile(base+".md", []byte(r.markdown()), 0o644)
+}
+
+// passed tells whether the run measured what it was asked to and held
+// every budget.
+func (r runResult) passed() bool {
+	return r.Failure == "" && len(r.Breaches) == 0
 }
 
 func (r report) verdict() string {
@@ -163,6 +172,9 @@ func runSection(b *strings.Builder, run runResult, titled bool) {
 	}
 	if run.Pages != nil {
 		fmt.Fprintf(b, "- Pages of the site: p99 %s ms, %.0f failed, not judged\n", measure.Format(run.Pages.P99Ms), run.Pages.Failed)
+	}
+	if run.Failure != "" {
+		fmt.Fprintf(b, "- **The run measured nothing: %s**\n", run.Failure)
 	}
 	stepsTable(b, run.Steps)
 	bottleneckTable(b, run.Steps)

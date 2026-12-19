@@ -38,6 +38,10 @@ const (
 	proxyURL  = "http://web-proxy:8000"
 )
 
+// signInPhase is how long every VU has to sign its player in and read the
+// catalog before the bets, after the warm-up of the site.
+const signInPhase = 30 * time.Second
+
 // summaryPrefix starts the line bets.js prints its summary on, and
 // unansweredPrefix each line with the key of a bet that failed and may still
 // be placed.
@@ -94,6 +98,7 @@ func jobEnv(p Profile, run, password string, abortOnError bool) map[string]strin
 		"MAX_VUS":             strconv.Itoa(p.MaxVUs),
 		"SITE_RATE":           strconv.Itoa(p.SiteRate),
 		"SITE_WARMUP_SECONDS": strconv.Itoa(int(time.Duration(p.SiteWarmup).Seconds())),
+		"SIGNIN_SECONDS":      strconv.Itoa(int(signInPhase.Seconds())),
 		"ABORT_ON_ERROR":      strconv.FormatBool(abortOnError),
 	}
 }

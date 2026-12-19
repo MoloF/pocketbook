@@ -5,20 +5,21 @@
 //
 // setup signs the players of the run up in one brand, signs each in once and
 // tops it up. Each VU then plays one of them: it signs in, renews its token
-// before it runs out, reads the open selections of the catalog, those of the
-// matches not yet started, and bets 1 in the currency of the brand at the
-// lowest odds the line gives, so that the odds never refuse a bet. The pages, when SITE_RATE asks for them, warm the
-// server of the site up for SITE_WARMUP_SECONDS first and go on beside the
-// bets.
+// before it runs out, reads the open selections of the catalog with it,
+// those of the matches not yet started, and bets 1 in the currency of the
+// brand at the lowest odds the line gives, so that the odds never refuse a
+// bet. The pages, when SITE_RATE asks for them, warm the server of the site
+// up for SITE_WARMUP_SECONDS first and go on beside the bets.
 //
 // The bets go in STEPS steps of STEP_SECONDS each, from START_RATE bets a
 // second up by RATE_STEP. A bet is counted in the step it started in, by its
 // answer: accepted, refused for its market (MARKET_SUSPENDED, the market
 // closed since the catalog was read, and the VU drops the selection), or
 // failed: a refusal of any other code, LINE_STALE of a copy of the line that
-// falls behind among them, any other status, or no answer. The time of a bet
-// is that of the accepted ones. With ABORT_ON_ERROR=true the first failure
-// ends the run: the step it fell in is past the limit.
+// falls behind among them, any other status, no answer, or a sign-in or a
+// read of the catalog before the bet that failed. The time of a bet is that
+// of the accepted ones. With ABORT_ON_ERROR=true the first failure ends the
+// run: the step it fell in is past the limit.
 //
 // The key of every bet starts with RUN-bet-, so the program finds the run's
 // bets in the database. A bet that failed may still be placed, and its key is
@@ -28,6 +29,7 @@
 // log of the Job.
 
 import http from 'k6/http';
+import { sleep } from 'k6';
 import exec from 'k6/execution';
 import { Counter, Trend } from 'k6/metrics';
 
@@ -53,25 +55,43 @@ const stepSeconds = number('STEP_SECONDS');
 const maxVUs = number('MAX_VUS');
 const siteRate = number('SITE_RATE');
 const warmupSeconds = number('SITE_WARMUP_SECONDS');
+const signInSeconds = number('SIGNIN_SECONDS');
 const abortOnError = __ENV.ABORT_ON_ERROR === 'true';
 
 // The lowest odds the line writes: a bet at them passes at any odds of an
 // open market and is fixed at them.
 const lowestOdds = '1.01';
-// A token is renewed at this share of its life, well before it runs out.
-const renewAt = 0.7;
+// A token is renewed at a share of its life drawn between these, well
+// before it runs out: the players sign in together, and renewing together
+// would be a burst of requests without a token every few minutes.
+const renewFrom = 0.5;
+const renewTo = 0.8;
 // The selections a VU bets on are read again this often, and at once when it
-// has dropped every one.
+// has dropped every one. A read that failed, or found nothing, is not tried
+// again before catalogRetryMs: the VU must not hammer the catalog.
 const selectionsMaxAgeMs = 60 * 1000;
+const catalogRetryMs = 5 * 1000;
+// BFF serves at most 32 requests without a token at once
+// (BFF_OPEN_MAX_IN_FLIGHT) and refuses the next with 503. Every VU signs its
+// player in before the bets, a burst of as many sign-ins as players no site
+// sees, so such a refusal is waited out and the request sent again,
+// openTries times at most, twice as late each time up to openBackoffMax.
+const openTries = 8;
+const openBackoffSeconds = 0.25;
+const openBackoffMax = 4;
 // What setup tops every player up with: more than any run stakes.
 const topUp = '1000000';
 
-// The answers a bet is counted by: accepted, a refusal by its code, a class
-// of status, or none at all. Each has its count of each step in the
+// The answers a bet is counted by: accepted, a refusal by its code, or, for
+// the bet, the sign-in of its player and the read of the catalog before it,
+// a class of status or no answer at all; no_selection is a catalog read
+// that found nothing open to bet on. Each has its count of each step in the
 // summary, which the program reads.
+const statusClasses = ['401', '429', '4xx', '5xx', 'no_answer'];
 const answers = [
   'accepted', 'MARKET_SUSPENDED', 'ODDS_CHANGED', 'LINE_STALE', 'INSUFFICIENT_FUNDS', 'LIMIT_EXCEEDED', 'PLAYER_BLOCKED',
-  'other_refusal', 'status_401', 'status_429', 'status_4xx', 'status_5xx', 'no_answer', 'no_selection',
+  'other_refusal', 'no_selection',
+  ...['bet', 'signin', 'catalog'].flatMap((what) => statusClasses.map((status) => `${what}_${status}`)),
 ];
 
 const betDuration = new Trend('bet_duration', true);
@@ -111,13 +131,26 @@ function thresholds() {
   return t;
 }
 
+// Before the bets every VU signs its player in and reads the catalog once,
+// for SIGNIN_SECONDS after the warm-up of the site: done in the first step
+// of the bets, the burst of sign-ins would take its VUs and its share of
+// the rate. The VUs of the bets are the same, and keep what they read.
 const scenarios = {
+  players: {
+    executor: 'per-vu-iterations',
+    exec: 'signIn',
+    vus: Math.min(maxVUs, players),
+    iterations: 1,
+    startTime: `${warmupSeconds}s`,
+    maxDuration: `${signInSeconds}s`,
+    gracefulStop: '0s',
+  },
   bets: {
     executor: 'ramping-arrival-rate',
     exec: 'bet',
     startRate,
     timeUnit: '1s',
-    startTime: `${warmupSeconds}s`,
+    startTime: `${warmupSeconds + signInSeconds}s`,
     stages: betStages(),
     // A VU plays one player, so as many VUs as players from the start: with
     // fewer, a few players would place every bet and reach BFF's limit of
@@ -132,7 +165,7 @@ if (siteRate > 0) {
     exec: 'page',
     rate: siteRate,
     timeUnit: '1s',
-    duration: `${warmupSeconds + loadSeconds}s`,
+    duration: `${warmupSeconds + signInSeconds + loadSeconds}s`,
     preAllocatedVUs: 10,
     maxVUs: 50,
   };
@@ -171,7 +204,20 @@ function mustOK(response, what) {
   return response.body ? JSON.parse(response.body) : {};
 }
 
-// setup signs every player up, signs it in and tops it up, a batch at a time.
+// batchOpen sends requests of routes without a token at once, and each
+// BFF refused for its load again on its own.
+function batchOpen(requests) {
+  return http.batch(requests).map((response, i) => {
+    if (response.status !== 503 && response.status !== 429) {
+      return response;
+    }
+    const [method, url, body, params] = requests[i];
+    return openRetried(() => http.request(method, url, body, params));
+  });
+}
+
+// setup signs every player up, signs it in and tops it up, a batch at a
+// time: fewer than BFF serves without a token at once.
 export function setup() {
   const batch = 20;
   for (let first = 0; first < players; first += batch) {
@@ -179,11 +225,11 @@ export function setup() {
     for (let n = first; n < Math.min(players, first + batch); n++) {
       ns.push(n);
     }
-    const signUps = http.batch(ns.map((n) => ['POST', `${proxy}/api/signup`, JSON.stringify({
+    const signUps = batchOpen(ns.map((n) => ['POST', `${proxy}/api/signup`, JSON.stringify({
       brand_id: brandID, full_name: `Kind Player ${n}`, email: emailOf(n), currency, password,
     }), { headers: { ...headers(), 'Idempotency-Key': `${run}-signup-${n}` }, responseType: 'text', tags: { name: 'POST /signup' } }]));
     signUps.forEach((r, i) => mustOK(r, `POST /signup of player ${ns[i]}`));
-    const signIns = http.batch(ns.map((n) => ['POST', `${proxy}/api/signin`, JSON.stringify({
+    const signIns = batchOpen(ns.map((n) => ['POST', `${proxy}/api/signin`, JSON.stringify({
       brand_id: brandID, email: emailOf(n), password,
     }), { headers: headers(), responseType: 'text', tags: { name: 'POST /signin' } }]));
     const tokens = signIns.map((r, i) => mustOK(r, `POST /signin of player ${ns[i]}`).access_token);
@@ -194,47 +240,98 @@ export function setup() {
   return { setupEnd: Date.now() };
 }
 
-// The player of this VU and the selections it bets on.
+// The player of this VU, the selections it bets on, and why the last read
+// of the catalog gave none.
 let me = null;
 let selections = [];
 let selectionsAt = 0;
+let catalogFailure = null;
 
+// statusOf names the class of a status that is not the one wanted.
+function statusOf(response) {
+  switch (true) {
+    case response.status === 0:
+      return 'no_answer';
+    case response.status === 401 || response.status === 429:
+      return String(response.status);
+    case response.status >= 500:
+      return '5xx';
+  }
+  return '4xx';
+}
+
+// openRetried sends a request of a route without a token, and again while
+// BFF refuses it for its load.
+function openRetried(send) {
+  let response = send();
+  for (let attempt = 1; attempt < openTries && (response.status === 503 || response.status === 429); attempt++) {
+    sleep(Math.min(openBackoffMax, openBackoffSeconds * 2 ** (attempt - 1)) * (0.5 + Math.random()));
+    response = send();
+  }
+  return response;
+}
+
+// signedIn returns the token of this VU's player, signing it in or renewing
+// its token when it is due, or the answer that kept it from one.
 function signedIn() {
   const now = Date.now();
   if (me !== null && now < me.renewAt) {
-    return me.access;
+    return { token: me.access };
   }
-  let answer = null;
+  let response = null;
   if (me !== null) {
-    const renewed = post('/token/refresh', { refresh_token: me.refresh }, null, null, 'POST /token/refresh');
-    if (renewed.status === 200) {
-      answer = JSON.parse(renewed.body);
-    }
+    response = openRetried(() => post('/token/refresh', { refresh_token: me.refresh }, null, null, 'POST /token/refresh'));
   }
-  if (answer === null) {
+  if (response === null || response.status !== 200) {
     const n = (exec.vu.idInTest - 1) % players;
-    answer = mustOK(post('/signin', { brand_id: brandID, email: emailOf(n), password }, null, null, 'POST /signin'), 'POST /signin');
+    response = openRetried(() => post('/signin', { brand_id: brandID, email: emailOf(n), password }, null, null, 'POST /signin'));
   }
-  me = { access: answer.access_token, refresh: answer.refresh_token, renewAt: now + answer.expires_in * 1000 * renewAt };
-  return me.access;
+  if (response.status !== 200) {
+    me = null;
+    return { failed: `signin_${statusOf(response)}` };
+  }
+  const tokens = JSON.parse(response.body);
+  const renewAt = renewFrom + Math.random() * (renewTo - renewFrom);
+  me = { access: tokens.access_token, refresh: tokens.refresh_token, renewAt: now + tokens.expires_in * 1000 * renewAt };
+  return { token: me.access };
 }
 
-function openSelections() {
+// signIn readies this VU before the bets: its player signed in, and the
+// selections it bets on read. What fails here is tried again by its first
+// bet, and counted there.
+export function signIn() {
+  const player = signedIn();
+  if (player.token) {
+    openSelections(player.token);
+  }
+}
+
+// openSelections returns the selections this VU bets on, read again from
+// the catalog with the player's token when the list is old or used up, or
+// the answer that kept it from any. A list that cannot be read again is
+// kept while it lasts.
+function openSelections(token) {
   const now = Date.now();
   if (selections.length > 0 && now - selectionsAt < selectionsMaxAgeMs) {
-    return selections;
+    return { list: selections };
   }
-  const response = http.get(`${proxy}/api/catalog/events`, { headers: headers(), responseType: 'text', tags: { name: 'GET /catalog/events' } });
+  if (selections.length === 0 && catalogFailure !== null && now - selectionsAt < catalogRetryMs) {
+    return { failed: catalogFailure };
+  }
+  selectionsAt = now;
+  const response = http.get(`${proxy}/api/catalog/events`, { headers: headers(token), responseType: 'text', tags: { name: 'GET /catalog/events' } });
+  if (response.status !== 200) {
+    catalogFailure = `catalog_${statusOf(response)}`;
+    return selections.length > 0 ? { list: selections } : { failed: catalogFailure };
+  }
   const prematch = [];
   const live = [];
-  if (response.status === 200) {
-    for (const event of JSON.parse(response.body).events || []) {
-      const found = event.state === undefined || event.state === 'EVENT_STATE_PREMATCH' ? prematch : live;
-      for (const market of event.markets || []) {
-        if (market.status === undefined || market.status === 'MARKET_STATUS_OPEN') {
-          for (const selection of market.selections || []) {
-            found.push(selection.selection_id);
-          }
+  for (const event of JSON.parse(response.body).events || []) {
+    const found = event.state === undefined || event.state === 'EVENT_STATE_PREMATCH' ? prematch : live;
+    for (const market of event.markets || []) {
+      if (market.status === undefined || market.status === 'MARKET_STATUS_OPEN') {
+        for (const selection of market.selections || []) {
+          found.push(selection.selection_id);
         }
       }
     }
@@ -243,8 +340,8 @@ function openSelections() {
   // match the line suspends and opens again by the second, faster than the
   // catalog follows, and a bet on one of them is refused a time in five.
   selections = prematch.length > 0 ? prematch : live;
-  selectionsAt = now;
-  return selections;
+  catalogFailure = selections.length > 0 ? null : 'no_selection';
+  return selections.length > 0 ? { list: selections } : { failed: catalogFailure };
 }
 
 // stepNow is the step of the bets a bet that starts now falls in.
@@ -255,40 +352,35 @@ function stepNow() {
 
 // answerOf names the answer to a bet, one of answers.
 function answerOf(response) {
-  switch (true) {
-    case response.status === 201:
+  switch (response.status) {
+    case 201:
       return 'accepted';
-    case response.status === 422: {
+    case 422: {
       const code = JSON.parse(response.body).code;
       return answers.includes(code) ? code : 'other_refusal';
     }
-    case response.status === 0:
-      return 'no_answer';
-    case response.status === 401 || response.status === 429:
-      return `status_${response.status}`;
-    case response.status >= 500:
-      return 'status_5xx';
   }
-  return 'status_4xx';
+  return `bet_${statusOf(response)}`;
 }
 
 export function bet() {
-  const token = signedIn();
-  const open = openSelections();
   const step = stepNow();
   betsSent.add(1, { step });
-  if (open.length === 0) {
-    betAnswers.add(1, { step, answer: 'no_selection' });
+  const player = signedIn();
+  const open = player.token ? openSelections(player.token) : {};
+  const failed = player.failed || open.failed;
+  if (failed) {
+    betAnswers.add(1, { step, answer: failed });
     betErrors.add(1);
     return;
   }
-  const selection = open[Math.floor(Math.random() * open.length)];
+  const selection = open.list[Math.floor(Math.random() * open.list.length)];
   const key = `${run}-bet-${exec.vu.idInTest}-${exec.scenario.iterationInTest}`;
   const response = post('/bets', {
     selections: [{ selection_id: selection, odds: lowestOdds, odds_version: 1 }],
     stake: '1',
     currency,
-  }, token, key, 'POST /bets');
+  }, player.token, key, 'POST /bets');
   const answer = answerOf(response);
   betAnswers.add(1, { step, answer });
   switch (answer) {
@@ -297,6 +389,9 @@ export function bet() {
       break;
     case 'MARKET_SUSPENDED':
       selections = selections.filter((id) => id !== selection);
+      if (selections.length === 0) {
+        selectionsAt = 0;
+      }
       break;
     default:
       betErrors.add(1);

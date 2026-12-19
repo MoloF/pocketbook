@@ -56,9 +56,10 @@ func TestSummary_steps(t *testing.T) {
 		"bet_answers{step:0,answer:LINE_STALE}": {"values": {"count": 0}},
 		"bet_duration{step:0}": {"values": {"p(50)": 20, "p(95)": 60, "p(99)": 90, "max": 300}},
 		"bets_sent{step:1}": {"values": {"count": 10800}},
-		"bet_answers{step:1,answer:accepted}": {"values": {"count": 10790}},
+		"bet_answers{step:1,answer:accepted}": {"values": {"count": 10788}},
 		"bet_answers{step:1,answer:LINE_STALE}": {"values": {"count": 7}},
-		"bet_answers{step:1,answer:status_5xx}": {"values": {"count": 3}},
+		"bet_answers{step:1,answer:bet_5xx}": {"values": {"count": 3}},
+		"bet_answers{step:1,answer:catalog_5xx}": {"values": {"count": 2}},
 		"bet_duration{step:1}": {"values": {"p(99)": 240}},
 		"bets_sent{step:2}": {"values": {"count": 40}},
 		"bet_answers{step:2,answer:accepted}": {"values": {"count": 36}}
@@ -69,8 +70,8 @@ func TestSummary_steps(t *testing.T) {
 	steps := s.steps([]int{100, 200, 300}, time.Minute)
 	want := []step{
 		{Rate: 100, Sent: 6000, Accepted: 5990, Refused: 10, P50Ms: 20, P95Ms: 60, P99Ms: 90, MaxMs: 300, RateShare: 1},
-		{Rate: 200, Sent: 10800, Accepted: 10790, Errors: 10, P99Ms: 240, RateShare: 0.9,
-			Failures: map[string]float64{"LINE_STALE": 7, "status_5xx": 3}},
+		{Rate: 200, Sent: 10800, Accepted: 10788, Errors: 12, P99Ms: 240, RateShare: 0.9,
+			Failures: map[string]float64{"LINE_STALE": 7, "bet_5xx": 3, "catalog_5xx": 2}},
 		// The run ended under four bets of its last step.
 		{Rate: 300, Sent: 40, Accepted: 36, Interrupted: 4, RateShare: 40.0 / 18000},
 	}
@@ -158,7 +159,7 @@ func TestJobEnv(t *testing.T) {
 	env := jobEnv(p, "run-1", "secret", true)
 	want := map[string]string{
 		"START_RATE": "100", "RATE_STEP": "50", "STEPS": "3", "STEP_SECONDS": "60", "PLAYERS": "20", "MAX_VUS": "40",
-		"SITE_RATE": "5", "SITE_WARMUP_SECONDS": "120", "ABORT_ON_ERROR": "true", "RUN": "run-1", "PLAYER_PASSWORD": "secret",
+		"SITE_RATE": "5", "SITE_WARMUP_SECONDS": "120", "SIGNIN_SECONDS": "30", "ABORT_ON_ERROR": "true", "RUN": "run-1", "PLAYER_PASSWORD": "secret",
 		"BRAND_ID": brandID, "BRAND_HOST": brandHost, "PROXY_URL": proxyURL, "CURRENCY": currency,
 	}
 	for name, value := range want {
