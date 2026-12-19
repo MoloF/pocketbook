@@ -55,6 +55,7 @@ var lineEventType = string((&linev1.LineUpdated{}).ProtoReflect().Descriptor().F
 // reader does not know, and a transaction's control record, is passed by.
 type LineReader struct {
 	brokers  []string
+	sasl     kafkax.SASL
 	topic    string
 	line     *betting.Line
 	logger   *slog.Logger
@@ -66,12 +67,15 @@ type LineReader struct {
 }
 
 // NewLineReader returns the reader of the topic into the copy.
-func NewLineReader(brokers []string, topic string, line *betting.Line, logger *slog.Logger, watchdog *obs.Watchdog) (*LineReader, error) {
+func NewLineReader(
+	brokers []string, sasl kafkax.SASL, topic string, line *betting.Line, logger *slog.Logger, watchdog *obs.Watchdog,
+) (*LineReader, error) {
 	if len(brokers) == 0 || topic == "" {
 		return nil, errors.New("the reader of the line needs the brokers and its topic")
 	}
 	return &LineReader{
 		brokers:  brokers,
+		sasl:     sasl,
 		topic:    topic,
 		line:     line,
 		logger:   logger,
@@ -108,6 +112,7 @@ func (r *LineReader) Collectors() []prometheus.Collector {
 func (r *LineReader) Run(ctx context.Context) {
 	reader, err := kafkax.NewReader(kafkax.ReaderConfig{
 		Brokers:      r.brokers,
+		SASL:         r.sasl,
 		Topics:       []string{r.topic},
 		GroupPrefix:  lineGroupPrefix,
 		From:         kafkax.FromStart,

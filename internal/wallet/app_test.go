@@ -417,6 +417,8 @@ func TestServe_serverFails(t *testing.T) {
 // the value was set by.
 func TestValidate(t *testing.T) {
 	valid := withDefaults(Config{ShutdownTimeout: 10 * time.Second, ReconcileInterval: time.Minute, ReconcileTimeout: 30 * time.Second, PostgresPoolMaxConns: 10})
+	const walletSASLError = "WALLET_KAFKA_SASL_USERNAME, WALLET_KAFKA_SASL_PASSWORD: " +
+		"kafka sasl: the username and the password go together, and one of them is empty"
 
 	tests := []struct {
 		name string
@@ -444,6 +446,9 @@ func TestValidate(t *testing.T) {
 		{name: "a pool of the settlements with no connection to keep free", change: func(cfg *Config) { cfg.SettlementPostgresPoolMaxConns = 1 }, wantErr: "WALLET_SETTLEMENT_POSTGRES_POOL_MAX_CONNS: must be at least 2"},
 		{name: "a pool of the settlements of two", change: func(cfg *Config) { cfg.SettlementPostgresPoolMaxConns = 2 }},
 		{name: "no Kafka", change: func(cfg *Config) { cfg.KafkaBrokers = nil }, wantErr: "WALLET_KAFKA_BROKERS: at least one address is needed"},
+		{name: "a Kafka user without a password", change: func(cfg *Config) { cfg.KafkaSASLUsername = "wallet" }, wantErr: walletSASLError},
+		{name: "a Kafka password without a user", change: func(cfg *Config) { cfg.KafkaSASLPassword = "secret" }, wantErr: walletSASLError},
+		{name: "a Kafka account", change: func(cfg *Config) { cfg.KafkaSASLUsername, cfg.KafkaSASLPassword = "wallet", "secret" }},
 		{name: "zero line staleness", change: func(cfg *Config) { cfg.LineStaleAfter = 0 }, wantErr: "WALLET_LINE_STALE_AFTER: must be positive"},
 		{name: "no currency", change: func(cfg *Config) { cfg.Currencies = nil }, wantErr: "WALLET_CURRENCIES, WALLET_STAKE_MIN, WALLET_STAKE_MAX, WALLET_IDEMPOTENCY_TTL or WALLET_IDEMPOTENCY_WAIT: currencies: at least one is needed"},
 		{name: "a stake bound that is no number", change: func(cfg *Config) { cfg.StakeMax = "a lot" }, wantErr: `WALLET_STAKE_MAX: money: "a lot" is not a decimal number`},

@@ -407,6 +407,8 @@ func TestValidate(t *testing.T) {
 		{name: "no time to stop", change: func(c *Config) { c.ShutdownTimeout = 0 }, want: "SETTLEMENT_SHUTDOWN_TIMEOUT"},
 		{name: "a pool of no connection", change: func(c *Config) { c.PostgresPoolMaxConns = 0 }, want: "SETTLEMENT_POSTGRES_POOL_MAX_CONNS"},
 		{name: "no broker", change: func(c *Config) { c.KafkaBrokers = nil }, want: "SETTLEMENT_KAFKA_BROKERS"},
+		{name: "a Kafka user without a password", change: func(c *Config) { c.KafkaSASLUsername = "settlement" }, want: "SETTLEMENT_KAFKA_SASL_PASSWORD"},
+		{name: "a Kafka password without a user", change: func(c *Config) { c.KafkaSASLPassword = "secret" }, want: "SETTLEMENT_KAFKA_SASL_USERNAME"},
 		{name: "an empty page", change: func(c *Config) { c.BatchSize = 0 }, want: "SETTLEMENT_BATCH_SIZE"},
 		{name: "no handler of the results", change: func(c *Config) { c.ResultHandlers = 0 }, want: "SETTLEMENT_RESULT_HANDLERS"},
 		{name: "no handler of the bets", change: func(c *Config) { c.BetHandlers = 0 }, want: "SETTLEMENT_BET_HANDLERS"},

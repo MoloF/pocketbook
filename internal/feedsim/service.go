@@ -76,6 +76,11 @@ type Config struct {
 	// KafkaBrokers are the addresses Kafka's client first connects to,
 	// separated by commas.
 	KafkaBrokers []string `env:"FEED_KAFKA_BROKERS" envDefault:"localhost:9092"`
+	// KafkaSASLUsername and KafkaSASLPassword are the account Kafka's
+	// client signs in with, by SCRAM-SHA-512: both or neither. Without them
+	// the client speaks PLAINTEXT, as to the broker of the compose stand.
+	KafkaSASLUsername string `env:"FEED_KAFKA_SASL_USERNAME"`
+	KafkaSASLPassword string `env:"FEED_KAFKA_SASL_PASSWORD"`
 	// HTTPAddr is where /healthz and /metrics are served.
 	HTTPAddr string `env:"FEED_HTTP_ADDR" envDefault:"127.0.0.1:8083"`
 	// ShutdownTimeout is the time the service has to stop: to finish the
@@ -120,8 +125,16 @@ func (c Config) Validate() error {
 	if len(c.KafkaBrokers) == 0 {
 		return errors.New("FEED_KAFKA_BROKERS: at least one address is needed")
 	}
+	if err := c.kafkaSASL().Validate(); err != nil {
+		return fmt.Errorf("FEED_KAFKA_SASL_USERNAME, FEED_KAFKA_SASL_PASSWORD: %w", err)
+	}
 	_, err := c.params()
 	return err
+}
+
+// kafkaSASL is the account of Kafka's client.
+func (c Config) kafkaSASL() kafkax.SASL {
+	return kafkax.SASL{Username: c.KafkaSASLUsername, Password: c.KafkaSASLPassword}
 }
 
 // params turns the configuration into the scenario's parameters, with every
@@ -228,7 +241,7 @@ func open(cfg Config, telemetry *obs.Telemetry) (*feed, error) {
 	if err != nil {
 		return nil, err
 	}
-	producer, err := kafkax.NewProducer(kafkax.ProducerConfig{Brokers: cfg.KafkaBrokers})
+	producer, err := kafkax.NewProducer(kafkax.ProducerConfig{Brokers: cfg.KafkaBrokers, SASL: cfg.kafkaSASL()})
 	if err != nil {
 		return nil, err
 	}

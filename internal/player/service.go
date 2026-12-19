@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/MoloF/pocketbook/internal/player/app"
+	"github.com/MoloF/pocketbook/pkg/kafkax"
 	"github.com/MoloF/pocketbook/pkg/money"
 	"github.com/MoloF/pocketbook/pkg/obs"
 	"github.com/MoloF/pocketbook/pkg/pii"
@@ -62,6 +63,11 @@ type Config struct {
 	// KafkaBrokers are the addresses the relay's producer first connects to,
 	// separated by commas.
 	KafkaBrokers []string `env:"PLAYER_KAFKA_BROKERS" envDefault:"localhost:9092"`
+	// KafkaSASLUsername and KafkaSASLPassword are the account the producer
+	// signs in with, by SCRAM-SHA-512: both or neither. Without them it
+	// speaks PLAINTEXT, as to the broker of the compose stand.
+	KafkaSASLUsername string `env:"PLAYER_KAFKA_SASL_USERNAME"`
+	KafkaSASLPassword string `env:"PLAYER_KAFKA_SASL_PASSWORD"`
 
 	// GRPCDefaultTimeout is the deadline of a call whose caller set none.
 	GRPCDefaultTimeout time.Duration `env:"PLAYER_GRPC_DEFAULT_TIMEOUT" envDefault:"5s"`
@@ -138,7 +144,7 @@ func (c Config) validateServing() error {
 	return nil
 }
 
-// validateClients checks the PostgreSQL pool and the Kafka brokers.
+// validateClients checks the PostgreSQL pool and the Kafka brokers and account.
 func (c Config) validateClients() error {
 	switch {
 	// The driver would take a size of zero or less for "not set" and pick
@@ -157,7 +163,15 @@ func (c Config) validateClients() error {
 	case len(c.KafkaBrokers) == 0:
 		return errors.New("PLAYER_KAFKA_BROKERS: at least one address is needed")
 	}
+	if err := c.kafkaSASL().Validate(); err != nil {
+		return fmt.Errorf("PLAYER_KAFKA_SASL_USERNAME, PLAYER_KAFKA_SASL_PASSWORD: %w", err)
+	}
 	return nil
+}
+
+// kafkaSASL is the account of the producer.
+func (c Config) kafkaSASL() kafkax.SASL {
+	return kafkax.SASL{Username: c.KafkaSASLUsername, Password: c.KafkaSASLPassword}
 }
 
 func (c Config) validateGRPC() error {

@@ -59,7 +59,7 @@ func TestNewFeedConsumer_offsetAfterBroker(t *testing.T) {
 	away.failing.Store(true)
 	logger, watchdog := discard(t)
 	l := line.New(decimal.RequireFromString("0.05"), time.Hour, 7*time.Second, 2*time.Hour)
-	consumer, err := NewFeedConsumer(theStand.KafkaBrokers(t), group, feed, app.NewWriter(l, away, lineTopic, logger, watchdog), logger, watchdog)
+	consumer, err := NewFeedConsumer(theStand.KafkaBrokers(t), kafkax.SASL{}, group, feed, app.NewWriter(l, away, lineTopic, logger, watchdog), logger, watchdog)
 	if err != nil {
 		t.Fatal(err)
 	}

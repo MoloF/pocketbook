@@ -40,7 +40,7 @@ func startLineReader(t *testing.T, topic string) (*betting.Line, *LineReader) {
 		t.Fatal(err)
 	}
 	line := betting.NewLine(5*time.Second, time.Now)
-	reader, err := NewLineReader(theStand.KafkaBrokers(t), topic, line, logger, watchdog)
+	reader, err := NewLineReader(theStand.KafkaBrokers(t), kafkax.SASL{}, topic, line, logger, watchdog)
 	if err != nil {
 		t.Fatal(err)
 	}

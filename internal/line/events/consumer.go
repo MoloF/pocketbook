@@ -26,10 +26,10 @@ import (
 // two brings the message again, and the line finds it not newer than what
 // it has.
 func NewFeedConsumer(
-	brokers []string, group string, topics []string, writer *app.Writer, logger *slog.Logger, watchdog *obs.Watchdog,
+	brokers []string, sasl kafkax.SASL, group string, topics []string, writer *app.Writer, logger *slog.Logger, watchdog *obs.Watchdog,
 ) (*kafkax.Consumer, error) {
 	cfg := kafkax.DefaultConsumerConfig()
-	cfg.Brokers, cfg.Group, cfg.Topics = brokers, group, topics
+	cfg.Brokers, cfg.SASL, cfg.Group, cfg.Topics = brokers, sasl, group, topics
 	consumer, err := kafkax.NewConsumer(cfg, logger, watchdog)
 	if err != nil {
 		return nil, err

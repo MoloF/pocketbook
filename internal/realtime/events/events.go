@@ -22,6 +22,8 @@ import (
 // groups at the stop.
 type Config struct {
 	Brokers []string
+	// SASL is the account the readers sign in with; none speaks PLAINTEXT.
+	SASL kafkax.SASL
 	// LineTopic is line.odds; BetTopic and WalletTopic are bet.events and
 	// wallet.events.
 	LineTopic, BetTopic, WalletTopic string
