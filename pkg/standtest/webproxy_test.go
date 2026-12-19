@@ -3,14 +3,21 @@ package standtest
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 )
 
-// nginxFile is the stand's proxy, from this package's directory.
-const nginxFile = "../../deploy/compose/web-proxy/nginx.conf"
+// nginxFile is the stand's proxy, from this package's directory, and the
+// upstreams it includes on the compose stand and on the kind stand.
+const (
+	nginxFile            = "../../deploy/compose/web-proxy/nginx.conf"
+	composeUpstreamsFile = "../../deploy/compose/web-proxy/upstreams.conf"
+	kindUpstreamsFile    = "../../deploy/kind/web-proxy/upstreams.conf"
+)
 
 // checkProxyConfig returns every web-proxy configuration rule broken, or
 // nil: X-Forwarded-For is set to the connection's address wherever a header
@@ -115,5 +122,68 @@ func TestStand_webProxy(t *testing.T) {
 				t.Errorf("checkProxyConfig = %v, want it to say %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// upstream is one upstream block: where its server is, and its other
+// settings in their order.
+type upstream struct {
+	host, port string
+	settings   []string
+}
+
+// upstreamsIn reads the upstream blocks of a file by their names.
+func upstreamsIn(conf string) map[string]upstream {
+	blocks := map[string]upstream{}
+	for _, block := range regexp.MustCompile(`(?s)upstream (\w+) \{(.*?)\}`).FindAllStringSubmatch(conf, -1) {
+		var u upstream
+		for _, line := range strings.Split(block[2], "\n") {
+			line = strings.TrimSpace(line)
+			if server, found := strings.CutPrefix(line, "server "); found {
+				u.host, u.port, _ = strings.Cut(strings.TrimSuffix(server, ";"), ":")
+			} else if line != "" {
+				u.settings = append(u.settings, line)
+			}
+		}
+		blocks[block[1]] = u
+	}
+	return blocks
+}
+
+// The two stands run one nginx.conf and differ only in where the upstreams
+// are: the compose stand's on the host, the kind stand's in the cluster.
+// Every upstream nginx.conf proxies to is in both files, with the same port
+// and settings.
+func TestStand_webProxyUpstreams(t *testing.T) {
+	conf := readFile(t, nginxFile)
+	if len(upstreamsIn(conf)) > 0 || !strings.Contains(conf, "include /etc/nginx/upstreams.conf;") {
+		t.Errorf("%s declares upstreams of its own or does not include /etc/nginx/upstreams.conf", nginxFile)
+	}
+	var proxied []string
+	for _, pass := range regexp.MustCompile(`proxy_pass http://(\w+)`).FindAllStringSubmatch(conf, -1) {
+		if !slices.Contains(proxied, pass[1]) {
+			proxied = append(proxied, pass[1])
+		}
+	}
+	slices.Sort(proxied)
+
+	compose := upstreamsIn(readFile(t, composeUpstreamsFile))
+	kind := upstreamsIn(readFile(t, kindUpstreamsFile))
+	for file, blocks := range map[string]map[string]upstream{composeUpstreamsFile: compose, kindUpstreamsFile: kind} {
+		if names := slices.Sorted(maps.Keys(blocks)); !slices.Equal(names, proxied) {
+			t.Errorf("%s declares %v, nginx.conf proxies to %v", file, names, proxied)
+		}
+	}
+	for name, c := range compose {
+		k := kind[name]
+		if c.host != "host.docker.internal" {
+			t.Errorf("compose: %s is at %s, want host.docker.internal: the services run on the host", name, c.host)
+		}
+		if k.host == "" || k.host == "host.docker.internal" {
+			t.Errorf("kind: %s is at %q, want the Service of the service", name, k.host)
+		}
+		if c.port != k.port || !slices.Equal(c.settings, k.settings) {
+			t.Errorf("%s: compose has port %s and %v, kind port %s and %v; want them alike", name, c.port, c.settings, k.port, k.settings)
+		}
 	}
 }
