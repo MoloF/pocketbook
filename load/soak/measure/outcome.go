@@ -217,10 +217,10 @@ func outcomeOfK6(summary K6Summary, bets *BetsOutcome, chain *ChainOutcome, sett
 // its goroutines over the run, the worst of every gauge, and its pools.
 func (o *Outcome) fromSamples(samples []Sample, run time.Duration) error {
 	memory := memoryTrack{goRuntime: true}
-	goroutines := make([]point, 0, len(samples))
+	goroutines := make([]Point, 0, len(samples))
 	for _, s := range samples {
 		memory.add(s.At, memoryReading{rss: s.RSSBytes, footprint: s.FootprintBytes, heap: s.HeapInuseBytes, reserve: s.RuntimeReserveBytes})
-		goroutines = append(goroutines, point{at: s.At, value: s.Goroutines})
+		goroutines = append(goroutines, Point{At: s.At, Value: s.Goroutines})
 		o.GoroutinesPeak = max(o.GoroutinesPeak, s.Goroutines)
 		o.InvariantViolations = max(o.InvariantViolations, s.Violations)
 		o.ReconcileAgeWorstS = max(o.ReconcileAgeWorstS, s.ReconcileAge.Seconds())

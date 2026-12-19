@@ -48,7 +48,7 @@ type BFFOutcome struct {
 func measureBFF(samples []ChainSample, run time.Duration) (*BFFOutcome, error) {
 	var b BFFOutcome
 	memory := memoryTrack{goRuntime: true}
-	var goroutines []point
+	var goroutines []Point
 	var first, last *BFFScraped
 	for _, s := range samples {
 		if s.BFF == nil {
@@ -62,7 +62,7 @@ func measureBFF(samples []ChainSample, run time.Duration) (*BFFOutcome, error) {
 		// Every request BFF is serving holds goroutines while it is
 		// served: they are taken off before the floor, as the owner
 		// decided.
-		goroutines = append(goroutines, point{at: s.At, value: s.BFF.Goroutines - s.BFF.RequestsInFlight})
+		goroutines = append(goroutines, Point{At: s.At, Value: s.BFF.Goroutines - s.BFF.RequestsInFlight})
 		b.GoroutinesPeak = max(b.GoroutinesPeak, s.BFF.Goroutines)
 		b.WatchdogStalls = max(b.WatchdogStalls, s.BFF.WatchdogStalls)
 		b.RateLimitFailures = max(b.RateLimitFailures, s.BFF.RateLimitFailures)
@@ -79,7 +79,7 @@ func measureBFF(samples []ChainSample, run time.Duration) (*BFFOutcome, error) {
 		return nil, fmt.Errorf("%d samples of the memory of BFF in a run of %s: too few in its last two thirds to tell a slope", memory.samplesWith(), run)
 	}
 	var err error
-	var floor []point
+	var floor []Point
 	if b.GoroutinesSlopePerMin, floor, err = goroutineSlope(goroutines, run); err != nil {
 		return nil, fmt.Errorf("BFF: %w", err)
 	}

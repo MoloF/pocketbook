@@ -73,14 +73,14 @@ func TestRealtimeOutcome_goroutines(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			jitter := noise(2)
 			var samples []ChainSample
-			var raw []point
+			var raw []Point
 			for at := time.Duration(0); at < run; at += 5 * time.Second {
 				connections := tt.connections(at) + jitter()
 				goroutines := 29 + tt.leak*at.Minutes() + goroutinesPerConnection*connections
 				samples = append(samples, ChainSample{At: at, Realtime: &RealtimeScraped{
 					RSSBytes: 30 * MiB, HeapInuseBytes: 8 * MiB, Goroutines: goroutines, Connections: connections,
 				}})
-				raw = append(raw, point{at: at, value: goroutines})
+				raw = append(raw, Point{At: at, Value: goroutines})
 			}
 			if rawSlope, _, _ := goroutineSlope(raw, run); tt.rawAbove && rawSlope <= 1 {
 				t.Fatalf("the goroutines themselves have the slope %.2f, want above 1 for the test to mean something", rawSlope)

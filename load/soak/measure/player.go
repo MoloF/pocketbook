@@ -142,7 +142,7 @@ type PlayerOutcome struct {
 // FromSamples fills in what the samples of the chain say of player-service.
 func (o *PlayerOutcome) FromSamples(samples []ChainSample, run time.Duration) error {
 	memory := memoryTrack{goRuntime: true}
-	var goroutines []point
+	var goroutines []Point
 	first, last := -1.0, 0.0
 	for _, s := range samples {
 		p := s.Player
@@ -150,7 +150,7 @@ func (o *PlayerOutcome) FromSamples(samples []ChainSample, run time.Duration) er
 			continue
 		}
 		memory.add(s.At, memoryReading{rss: p.RSSBytes, footprint: p.FootprintBytes, heap: p.HeapInuseBytes, reserve: p.RuntimeReserveBytes})
-		goroutines = append(goroutines, point{at: s.At, value: p.Goroutines})
+		goroutines = append(goroutines, Point{At: s.At, Value: p.Goroutines})
 		o.GoroutinesPeak = max(o.GoroutinesPeak, p.Goroutines)
 		o.WatchdogStalls = max(o.WatchdogStalls, p.WatchdogStalls)
 		o.OutboxAgeWorstS = max(o.OutboxAgeWorstS, p.OutboxAge)

@@ -94,13 +94,13 @@ func SelectionsOfTheRun(records []LineRecord) LineSelection {
 func (c *ChainOutcome) fromSamples(samples []ChainSample, selectionsOfTheService float64, run time.Duration) error {
 	c.LineSelectionsPeak = map[string]float64{WalletProcess: selectionsOfTheService}
 	lineMemory, feedMemory := memoryTrack{goRuntime: true}, memoryTrack{goRuntime: true}
-	lineGoroutines := make([]point, 0, len(samples))
-	feedGoroutines := make([]point, 0, len(samples))
+	lineGoroutines := make([]Point, 0, len(samples))
+	feedGoroutines := make([]Point, 0, len(samples))
 	for _, s := range samples {
 		lineMemory.add(s.At, memoryReading{rss: s.Line.RSSBytes, footprint: s.Line.FootprintBytes, heap: s.Line.HeapInuseBytes, reserve: s.Line.RuntimeReserveBytes})
-		lineGoroutines = append(lineGoroutines, point{at: s.At, value: s.Line.Goroutines})
+		lineGoroutines = append(lineGoroutines, Point{At: s.At, Value: s.Line.Goroutines})
 		feedMemory.add(s.At, memoryReading{rss: s.Feed.RSSBytes, footprint: s.Feed.FootprintBytes, heap: s.Feed.HeapInuseBytes, reserve: s.Feed.RuntimeReserveBytes})
-		feedGoroutines = append(feedGoroutines, point{at: s.At, value: s.Feed.Goroutines})
+		feedGoroutines = append(feedGoroutines, Point{At: s.At, Value: s.Feed.Goroutines})
 		c.LineGoroutinesPeak = max(c.LineGoroutinesPeak, s.Line.Goroutines)
 		c.FeedGoroutinesPeak = max(c.FeedGoroutinesPeak, s.Feed.Goroutines)
 		c.LineSelectionsPeak[LineProcess] = max(c.LineSelectionsPeak[LineProcess], s.Line.Selections)
