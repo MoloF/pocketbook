@@ -302,6 +302,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100214](records/DEC/DEC-100214.md) Счёт самой Kafka и занятое место, 1 ГиБ · docs · accepted
 - [DEC-100215](records/DEC/DEC-100215.md) Прогреть сайт до судимого окна · docs · accepted
 - [DEC-100216](records/DEC/DEC-100216.md) /metrics сайта добавляет три ряда: site_heap_total_bytes — выделенная куча V8 (process.m… · docs · accepted
+- [DEC-100217](records/DEC/DEC-100217.md) Вычитать запас рантайма Go · docs · accepted
 
 ## Specs
 
