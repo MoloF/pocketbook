@@ -15,41 +15,9 @@ locals {
     postgres     = 30432
   }
 
-  # The budget of a namespace is the sum of the requests and limits of the
-  # pods the stand puts there, with room for one more of its largest pod
-  # while a Deployment rolls; no container may state more than the largest
-  # container there. In comments: CPU and memory, requests/limits.
-  namespaces = {
-    # Strimzi 100m/500m, 384/384Mi; CloudNativePG 50m/250m, 128/256Mi.
-    operators = {
-      quota         = { requests_cpu = "500m", requests_memory = "1Gi", limits_cpu = "2", limits_memory = "1536Mi" }
-      container_max = { cpu = "500m", memory = "384Mi" }
-    }
-    # Kafka 500m/2, 1Gi/1536Mi; its entity operator 100m/500m, 512/768Mi;
-    # PostgreSQL 500m/2, 768Mi/1Gi; PgBouncer 50m/500m, 32/64Mi; Redis
-    # 50m/250m, 96/128Mi; Keycloak 250m/1, 768Mi/1Gi.
-    data = {
-      quota         = { requests_cpu = "2", requests_memory = "4Gi", limits_cpu = "8", limits_memory = "6Gi" }
-      container_max = { cpu = "2", memory = "1536Mi" }
-    }
-    # Prometheus with its operator 300m/1200m, 576/1152Mi; Alertmanager and
-    # kube-state-metrics 20m/100m, 64/128Mi each; Grafana 100m/500m,
-    # 192/256Mi; Loki, Tempo and Pyroscope 100m/500m, 256/512Mi each; the
-    # Collector 200m/1, 256/512Mi.
-    observability = {
-      quota         = { requests_cpu = "1500m", requests_memory = "3Gi", limits_cpu = "6", limits_memory = "5Gi" }
-      container_max = { cpu = "1200m", memory = "1152Mi" }
-    }
-    # wallet-service at 4 replicas 250m/1, 160/320Mi each; BFF 250m/1,
-    # 128/256Mi; line-service, realtime-service, settlement-service and
-    # player-service 100m/500m, 80/160Mi each; feed-simulator 100m/500m,
-    # 64/128Mi; the site 250m/1, 384/768Mi; web-proxy 50m/250m, 32/64Mi; the
-    # k6 job 1/2, 256/512Mi.
-    pocketbook = {
-      quota         = { requests_cpu = "4", requests_memory = "3Gi", limits_cpu = "12", limits_memory = "5Gi" }
-      container_max = { cpu = "2", memory = "768Mi" }
-    }
-  }
+  # The namespaces, their budgets and the resources of the operators are
+  # rows of the table of the stand.
+  stand = yamldecode(file("${path.module}/../../../stand.yaml"))
 }
 
 module "cluster" {
@@ -73,7 +41,7 @@ module "cluster" {
 
 module "namespace" {
   source   = "../../../modules/namespace"
-  for_each = local.namespaces
+  for_each = local.stand.namespaces
 
   name          = each.key
   quota         = each.value.quota

@@ -1,0 +1,16 @@
+{{- if .Values.metricsPort }}
+# Prometheus scrapes /metrics at the interval of the stand.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "service.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "service.labels" . | nindent 6 }}
+  endpoints:
+    - port: {{ .Values.metricsPort }}
+      path: /metrics
+{{- end }}

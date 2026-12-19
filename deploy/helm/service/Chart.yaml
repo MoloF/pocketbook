@@ -1,0 +1,5 @@
+apiVersion: v2
+name: service
+description: One process of Pocketbook in the kind stand, a release each - the seven Go services, the server of the site and web-proxy.
+type: application
+version: 1.0.0

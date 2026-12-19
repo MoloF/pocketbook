@@ -12,3 +12,9 @@ data "terraform_remote_state" "platform" {
 provider "kubernetes" {
   config_path = data.terraform_remote_state.platform.outputs.kubeconfig_path
 }
+
+provider "helm" {
+  kubernetes = {
+    config_path = data.terraform_remote_state.platform.outputs.kubeconfig_path
+  }
+}

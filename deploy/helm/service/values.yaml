@@ -1,0 +1,48 @@
+# One process of the stand. The release is named after it: its Deployment,
+# Service, ServiceAccount and the label app.kubernetes.io/name all carry the
+# name of the release. Terraform (infra/envs/local/03-workloads) fills these
+# values in for every release.
+
+# The image the Dockerfile builds and kind load puts on the node:
+# pocketbook/<process>:<tag>. The node never pulls it.
+image: ""
+
+replicas: 1
+
+# The ports the process listens on, by name. The Service publishes each at
+# the same number; a port named in nodePorts is published on the node too.
+ports: {}
+nodePorts: {}
+
+# Variables of the process that hold no secret.
+env: {}
+
+# Variables read from secretName, each from the key of its own name. The
+# Secret is not part of the release: Terraform makes it from .env.
+secretName: ""
+secretEnv: []
+
+# The hash of the Secret: a changed secret rolls the pods, which read it
+# only when they start.
+secretChecksum: ""
+
+# Requests and limits of the container, a row of infra/stand.yaml.
+resources: {}
+
+# The user the process runs as; null keeps the image's, which then must be
+# numeric.
+runAsUser: null
+
+# Directories the process writes to, each an empty directory of the pod:
+# the root of the container is read-only.
+writableDirs: []
+
+# Where the process tells it is ready. A process that is not ready gets no
+# traffic; one whose port is closed is restarted.
+probe:
+  path: /healthz
+  port: ""
+
+# The port of /metrics, which a ServiceMonitor has Prometheus scrape; none
+# when empty.
+metricsPort: ""
