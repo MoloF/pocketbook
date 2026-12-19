@@ -175,6 +175,22 @@ groups:
           runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/ServiceDown.md
           dashboard: pocketbook-runtime
 
+      # web-proxy has no /metrics and so no `up`: its Deployment tells
+      # whether a pod is ready, and a deleted Deployment has no series.
+      # Without it no request reaches the stand, and no alert of a request
+      # can fire.
+      - alert: WebProxyDown
+        expr: |
+          max by (namespace, deployment) (kube_deployment_status_replicas_available{namespace="pocketbook", deployment="web-proxy"}) == 0
+          or absent(kube_deployment_status_replicas_available{namespace="pocketbook", deployment="web-proxy"})
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: web-proxy has no ready pod, so no page, API call or WebSocket reaches the stand.
+          runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/WebProxyDown.md
+          dashboard: pocketbook-runtime
+
       # A pool is starved when its callers wait, not when it is full.
       - alert: ConnectionPoolWaiting
         expr: increase(db_pool_acquire_wait_seconds_total[5m]) > 1

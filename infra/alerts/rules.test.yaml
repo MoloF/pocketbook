@@ -400,6 +400,58 @@ tests:
           - exp_labels: {severity: warning, namespace: pocketbook, job: site, pod: site-a}
             exp_annotations: *edge-down
 
+  # The pod of web-proxy goes at 2m and none comes ready; BFF, which another
+  # alert watches, has none ready either.
+  - name: web-proxy with no ready pod
+    interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="pocketbook", deployment="web-proxy", job="kube-state-metrics"}'
+        values: '1 1 0 0 0'
+      - series: 'kube_deployment_status_replicas_available{namespace="pocketbook", deployment="bff", job="kube-state-metrics"}'
+        values: '0x4'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: WebProxyDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: WebProxyDown
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: pocketbook, deployment: web-proxy}
+            exp_annotations: &proxy-down
+              summary: web-proxy has no ready pod, so no page, API call or WebSocket reaches the stand.
+              runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/WebProxyDown.md
+              dashboard: pocketbook-runtime
+
+  # The Deployment of web-proxy is deleted at 1m: its series goes with it.
+  - name: web-proxy deleted
+    interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="pocketbook", deployment="web-proxy", job="kube-state-metrics"}'
+        values: '1 stale'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: WebProxyDown
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: WebProxyDown
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: pocketbook, deployment: web-proxy}
+            exp_annotations: *proxy-down
+
+  # A pod of web-proxy replaced within the minute.
+  - name: web-proxy replaced
+    interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="pocketbook", deployment="web-proxy", job="kube-state-metrics"}'
+        values: '1 0 1 1 1'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: WebProxyDown
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: WebProxyDown
+        exp_alerts: []
+
   # The requests pool of wallet-service waits 0.25 s a minute: 1 s in all
   # at 4m, 1.25 s in five minutes later on. Its worker pool waits 0.18 s a
   # minute, 0.9 s in five.
