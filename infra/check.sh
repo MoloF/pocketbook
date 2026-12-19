@@ -344,22 +344,49 @@ done
 # the API; the tokens come in the body and go back as a bearer. A new one
 # each run: its sign-up writes the events whose way out of the outboxes
 # the next check watches.
+#
+# On a slow machine the first calls of BFF to the realm and to
+# player-service, just after the start, can run over their deadlines, and
+# BFF answers 503 and asks for a repeat. The steps are repeated, the
+# sign-up with the same Idempotency-Key as BFF asks, for two minutes at
+# most; a failure names the last answer of each step, with the code of
+# BFF's refusal.
+name="a player through the API"
 brand=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
 email="check-$(date +%s)@example.com"
 secret="check-$(date +%s)-password"
+key=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 site="http://brand-a.localhost:$proxy_port"
 api() { curl --silent --max-time 10 --header "Origin: $site" --header 'Content-Type: application/json' \
-	--resolve "brand-a.localhost:$proxy_port:127.0.0.1" "$@"; }
-signup=$(api --output /dev/null --write-out '%{http_code}' --header "Idempotency-Key: $(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" \
-	--data "{\"brand_id\":\"$brand\",\"full_name\":\"Check Of The Stand\",\"email\":\"$email\",\"currency\":\"EUR\",\"password\":\"$secret\"}" \
-	"$site/api/signup")
-token=$(api --data "{\"brand_id\":\"$brand\",\"email\":\"$email\",\"password\":\"$secret\"}" "$site/api/signin" |
-	sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
-balance=$(api --output /dev/null --write-out '%{http_code}' --header "Authorization: Bearer $token" "$site/api/balance")
-if [ "$signup" = 201 ] && [ -n "$token" ] && [ "$balance" = 200 ]; then
-	ok "a player through the API"
+	--resolve "brand-a.localhost:$proxy_port:127.0.0.1" --write-out ' %{http_code}' "$@"; }
+# An answer of api is its body, a space and its status, 000 when none came
+# within 10 s; said names the status and the code of a refusal, never the
+# body, which holds the tokens.
+said() {
+	if [ "${1##* }" = 000 ]; then echo "no answer within 10 s"; return; fi
+	echo "HTTP ${1##* }$(echo "$1" | sed -n 's/.*"code":"\([A-Z_]*\)".*/ \1/p')"
+}
+deadline=$(($(date +%s) + 120))
+while :; do
+	signin="" balance=""
+	signup=$(api --header "Idempotency-Key: $key" \
+		--data "{\"brand_id\":\"$brand\",\"full_name\":\"Check Of The Stand\",\"email\":\"$email\",\"currency\":\"EUR\",\"password\":\"$secret\"}" \
+		"$site/api/signup")
+	if [ "${signup##* }" = 201 ]; then
+		signin=$(api --data "{\"brand_id\":\"$brand\",\"email\":\"$email\",\"password\":\"$secret\"}" "$site/api/signin")
+		token=$(echo "$signin" | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
+		if [ -n "$token" ]; then
+			balance=$(api --header "Authorization: Bearer $token" "$site/api/balance")
+			[ "${balance##* }" = 200 ] && break
+		fi
+	fi
+	[ "$(date +%s)" -ge "$deadline" ] && break
+	sleep 5
+done
+if [ "${balance##* }" = 200 ]; then
+	ok "$name"
 else
-	fail "a player through the API" "sign-up HTTP $signup, sign-in token ${token:+given}${token:-missing}, balance HTTP $balance"
+	fail "$name" "after 120 s, sign-up $(said "$signup")${signin:+, sign-in $(said "$signin")}${balance:+, balance $(said "$balance")}"
 fi
 
 # What the smoke wrote leaves the outboxes within half a minute. The answer

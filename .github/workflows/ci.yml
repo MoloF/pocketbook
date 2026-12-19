@@ -721,7 +721,9 @@ jobs:
 
       # Every pod that is not running and ready, or has restarted, with its
       # description and the logs of its containers, those of the run before
-      # the last restart too.
+      # the last restart too. Then the logs of every process of the stand
+      # and of Keycloak, which a failed check of the API leads to, each in
+      # a group of its own.
       - name: The pods and the events of the stand
         if: failure()
         run: |
@@ -731,12 +733,20 @@ jobs:
           $k get pods --all-namespaces --no-headers |
             awk '{ split($3, ready, "/") } $4 == "Completed" { next } $4 != "Running" || ready[1] != ready[2] || $5 != "0" { print $1, $2 }' |
             while read -r namespace pod; do
-              echo "::group::$namespace/$pod"
+              echo "::group::$namespace/$pod, not ready"
               $k describe pod "$pod" -n "$namespace" || true
               $k logs "$pod" -n "$namespace" --all-containers --previous --tail=200 || true
               $k logs "$pod" -n "$namespace" --all-containers --tail=200 || true
               echo "::endgroup::"
             done
+          {
+            $k get pods -n pocketbook --no-headers -o custom-columns=NAME:.metadata.name | sed 's|^|pocketbook |'
+            $k get pods -n data -l app.kubernetes.io/name=keycloak --no-headers -o custom-columns=NAME:.metadata.name | sed 's|^|data |'
+          } | while read -r namespace pod; do
+            echo "::group::$namespace/$pod, logs"
+            $k logs "$pod" -n "$namespace" --all-containers --tail=200 || true
+            echo "::endgroup::"
+          done
 
       - run: make infra-down
       - run: make infra-down
