@@ -1,0 +1,633 @@
+# The tests of rules.yaml, run by make lint with promtool. Each alert fires
+# where it must and stays silent where it must not: before its `for` has
+# passed, at its threshold, and on the series it does not read. A test of
+# pkg/standtest wants both kinds for every alert.
+#
+# promtool compares the annotations as well, so each alert's are written out
+# once, at their first use, and named.
+
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # --------------------------------------------------------------- money ---
+
+  - name: an invariant of the ledger broken
+    interval: 1m
+    input_series:
+      - series: 'ledger_invariant_violations{namespace="pocketbook", job="wallet", pod="wallet-a"}'
+        values: '0 0 0 1 1'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: LedgerInvariantViolated
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: LedgerInvariantViolated
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: pocketbook, job: wallet}
+            exp_annotations: &ledger-invariant
+              summary: The reconciliation found entries that break an invariant of the ledger.
+              runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/LedgerInvariantViolated.md
+              dashboard: pocketbook-money
+
+  # wallet-a finishes a pass every minute; wallet-b's last pass ended at
+  # 1m: three intervals later, at 4m, it is not stale yet, at 5m it is, and
+  # it fires a minute after that.
+  - name: the reconciliation of the ledger stalled
+    interval: 1m
+    input_series:
+      - series: 'ledger_reconcile_last_success_timestamp_seconds{namespace="pocketbook", job="wallet", pod="wallet-a"}'
+        values: '0+60x10'
+      - series: 'ledger_reconcile_last_success_timestamp_seconds{namespace="pocketbook", job="wallet", pod="wallet-b"}'
+        values: '0 60x9'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LedgerReconcileStale
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: LedgerReconcileStale
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: pocketbook, job: wallet, pod: wallet-b}
+            exp_annotations: &ledger-stale
+              summary: The reconciliation of the ledger has not finished a pass for three intervals.
+              runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/LedgerReconcileStale.md
+              dashboard: pocketbook-money
+
+  # ---------------------------------------------------------------- bets ---
+
+  # 15 of 1015 bets a minute answered 5xx, 1.48%, over the hour.
+  - name: the error budget of the bets burns
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{namespace="pocketbook", job="bff", route="POST /bets", status="201"}'
+        values: '0+1000x70'
+      - series: 'http_requests_total{namespace="pocketbook", job="bff", route="POST /bets", status="503"}'
+        values: '0+15x70'
+      - series: 'http_requests_total{namespace="pocketbook", job="bff", route="GET /bets", status="500"}'
+        values: '0+1000x70'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: BetErrorBudgetBurn
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: pocketbook, job: bff}
+            exp_annotations: &bet-budget
+              summary: POST /bets answers 5xx fast enough to spend the error budget of 30 days in about two days.
+              runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/BetErrorBudgetBurn.md
+              dashboard: pocketbook-bets
+
+  # 14 of 1014, 1.38%: below the burn rate.
+  - name: the error budget of the bets below the burn rate
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{namespace="pocketbook", job="bff", route="POST /bets", status="201"}'
+        values: '0+1000x70'
+      - series: 'http_requests_total{namespace="pocketbook", job="bff", route="POST /bets", status="503"}'
+        values: '0+14x70'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: BetErrorBudgetBurn
+        exp_alerts: []
+
+  # Five minutes of 100 errors a minute after an hour of 6: the short
+  # window burns, the hour, at 1.38%, does not.
+  - name: a burst of errors of the bets
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{namespace="pocketbook", job="bff", route="POST /bets", status="201"}'
+        values: '0+1000x70'
+      - series: 'http_requests_total{namespace="pocketbook", job="bff", route="POST /bets", status="503"}'
+        values: '0+6x60 460+100x9'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: BetErrorBudgetBurn
+        exp_alerts: []
+
+  # 30 errors a minute for most of the hour, 14 for the last ten minutes:
+  # the hour burns, the short window, at 1.38%, does not.
+  - name: errors of the bets that have eased
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{namespace="pocketbook", job="bff", route="POST /bets", status="201"}'
+        values: '0+1000x70'
+      - series: 'http_requests_total{namespace="pocketbook", job="bff", route="POST /bets", status="503"}'
+        values: '0+30x55 1664+14x14'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: BetErrorBudgetBurn
+        exp_alerts: []
+
+  # Of 1000 bets a minute 969 within 0.1 s and all within 0.25 s: the 99th
+  # percentile reads 0.1 + 0.15 × 21/31, 0.2016 s.
+  - name: slow bets
+    interval: 1m
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{namespace="pocketbook", job="bff", route="POST /bets", le="0.05"}'
+        values: '0+900x20'
+      - series: 'http_request_duration_seconds_bucket{namespace="pocketbook", job="bff", route="POST /bets", le="0.1"}'
+        values: '0+969x20'
+      - series: 'http_request_duration_seconds_bucket{namespace="pocketbook", job="bff", route="POST /bets", le="0.25"}'
+        values: '0+1000x20'
+      - series: 'http_request_duration_seconds_bucket{namespace="pocketbook", job="bff", route="POST /bets", le="+Inf"}'
+        values: '0+1000x20'
+      - series: 'http_request_duration_seconds_bucket{namespace="pocketbook", job="bff", route="GET /bets", le="0.1"}'
+        values: '0x20'
+      - series: 'http_request_duration_seconds_bucket{namespace="pocketbook", job="bff", route="GET /bets", le="+Inf"}'
+        values: '0+1000x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SlowBetPlacement
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: SlowBetPlacement
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: pocketbook, job: bff}
+            exp_annotations: &slow-bets
+              summary: The 99th percentile of POST /bets has been above 200 ms for 10 minutes.
+              runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/SlowBetPlacement.md
+              dashboard: pocketbook-bets
+
+  # 971 within 0.1 s: 0.1 + 0.15 × 19/29, 0.1983 s.
+  - name: bets just under the slow threshold
+    interval: 1m
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{namespace="pocketbook", job="bff", route="POST /bets", le="0.1"}'
+        values: '0+971x20'
+      - series: 'http_request_duration_seconds_bucket{namespace="pocketbook", job="bff", route="POST /bets", le="0.25"}'
+        values: '0+1000x20'
+      - series: 'http_request_duration_seconds_bucket{namespace="pocketbook", job="bff", route="POST /bets", le="+Inf"}'
+        values: '0+1000x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: SlowBetPlacement
+        exp_alerts: []
+
+  # -------------------------------------------------------------- events ---
+
+  # The relay of wallet-service stops at 1m; the outbox of settlement-service
+  # holds an event of exactly 30 s.
+  - name: an outbox that does not publish
+    interval: 1m
+    input_series:
+      - series: 'outbox_oldest_age_seconds{namespace="pocketbook", job="wallet", pod="wallet-a"}'
+        values: '0 0 60 120 180 240 300'
+      - series: 'outbox_oldest_age_seconds{namespace="pocketbook", job="wallet", pod="wallet-b"}'
+        values: '0 0 60 120 180 240 300'
+      - series: 'outbox_oldest_age_seconds{namespace="pocketbook", job="settlement", pod="settlement-a"}'
+        values: '30x6'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: OutboxNotPublishing
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: OutboxNotPublishing
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: pocketbook, job: wallet}
+            exp_annotations: &outbox
+              summary: The oldest unpublished event of an outbox is older than 30 seconds.
+              runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/OutboxNotPublishing.md
+              dashboard: pocketbook-events
+
+  # The first dead letter of wallet-line is the birth of its series, at
+  # 10m; settlement-bets, counting from the start, sends another at 10m.
+  - name: dead letters
+    interval: 1m
+    input_series:
+      - series: 'dlq_messages_total{namespace="pocketbook", job="wallet", pod="wallet-a", group="wallet-line", topic="line.odds"}'
+        values: '_x10 1x10'
+      - series: 'dlq_messages_total{namespace="pocketbook", job="settlement", pod="settlement-a", group="settlement-bets", topic="bet.events"}'
+        values: '1x9 2x11'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: DeadLetters
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: DeadLetters
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: pocketbook, job: wallet, pod: wallet-a, group: wallet-line, topic: line.odds}
+            exp_annotations: &dead-letters
+              summary: A consumer sent messages to a dead-letter topic.
+              runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/DeadLetters.md
+              dashboard: pocketbook-events
+          - exp_labels: {severity: critical, namespace: pocketbook, job: settlement, pod: settlement-a, group: settlement-bets, topic: bet.events}
+            exp_annotations: *dead-letters
+      - eval_time: 18m
+        alertname: DeadLetters
+        exp_alerts: []
+
+  # wallet-settlement falls behind by 100 messages a minute from the start;
+  # settlement-bets holds a steady lag, settlement-results wobbles.
+  - name: a consumer lag that grows
+    interval: 1m
+    input_series:
+      - series: 'kafka_consumer_lag{namespace="pocketbook", job="wallet", pod="wallet-a", group="wallet-settlement", topic="settlement.events", partition="0"}'
+        values: '0+100x10'
+      - series: 'kafka_consumer_lag{namespace="pocketbook", job="settlement", pod="settlement-a", group="settlement-bets", topic="bet.events", partition="0"}'
+        values: '500x10'
+      - series: 'kafka_consumer_lag{namespace="pocketbook", job="settlement", pod="settlement-a", group="settlement-results", topic="feed.results", partition="0"}'
+        values: '0 5 10 15 0 5 10 15 0 5 10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ConsumerLagGrowing
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ConsumerLagGrowing
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: pocketbook, job: wallet, group: wallet-settlement}
+            exp_annotations: &consumer-lag
+              summary: The lag of a consumer group has grown for five minutes in a row.
+              runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/ConsumerLagGrowing.md
+              dashboard: pocketbook-events
+
+  # The copy of wallet-a falls behind at 2m; wallet-b stays at 10 s, and the
+  # copy of realtime-service, which no alert of this kind watches, far
+  # behind.
+  - name: the copy of the line lags
+    interval: 1m
+    input_series:
+      - series: 'projection_lag_seconds{namespace="pocketbook", job="wallet", pod="wallet-a", projection="line"}'
+        values: '0 0 15 20 25 30'
+      - series: 'projection_lag_seconds{namespace="pocketbook", job="wallet", pod="wallet-b", projection="line"}'
+        values: '10x5'
+      - series: 'projection_lag_seconds{namespace="pocketbook", job="realtime", pod="realtime-a", projection="line"}'
+        values: '60x5'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: LineProjectionLagging
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: LineProjectionLagging
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: pocketbook, job: wallet, pod: wallet-a, projection: line}
+            exp_annotations: &line-lag
+              summary: The copy of the line in wallet-service has been more than 10 seconds behind for a minute.
+              runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/LineProjectionLagging.md
+              dashboard: pocketbook-line
+
+  - name: realtime-service skips messages
+    interval: 1m
+    input_series:
+      - series: 'realtime_messages_skipped_total{namespace="pocketbook", job="realtime", pod="realtime-a", topic="line.odds", reason="undecodable"}'
+        values: '_x10 1x10'
+      - series: 'realtime_messages_skipped_total{namespace="pocketbook", job="realtime", pod="realtime-a", topic="bet.events", reason="invalid"}'
+        values: '1x9 2x11'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: RealtimeSkippingMessages
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: RealtimeSkippingMessages
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: pocketbook, job: realtime, pod: realtime-a, topic: line.odds, reason: undecodable}
+            exp_annotations: &realtime-skipped
+              summary: realtime-service skipped Kafka messages it could not use.
+              runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/RealtimeSkippingMessages.md
+              dashboard: pocketbook-line
+          - exp_labels: {severity: critical, namespace: pocketbook, job: realtime, pod: realtime-a, topic: bet.events, reason: invalid}
+            exp_annotations: *realtime-skipped
+      - eval_time: 18m
+        alertname: RealtimeSkippingMessages
+        exp_alerts: []
+
+  # ------------------------------------------------------------ services ---
+
+  # wallet-service goes to zero replicas at 3m: its only target goes away,
+  # and no `up` of wallet is left to be 0.
+  - name: a service of the core with no pod
+    interval: 1m
+    input_series:
+      - series: 'up{namespace="pocketbook", job="wallet", pod="wallet-a"}'
+        values: '1 1 1 stale'
+      - series: 'up{namespace="pocketbook", job="bff", pod="bff-a"}'
+        values: '1x6'
+      - series: 'up{namespace="pocketbook", job="settlement", pod="settlement-a"}'
+        values: '1x6'
+      - series: 'up{namespace="pocketbook", job="line", pod="line-a"}'
+        values: '1x6'
+      - series: 'up{namespace="pocketbook", job="player", pod="player-a"}'
+        values: '1x6'
+      - series: 'up{namespace="pocketbook", job="feed-simulator", pod="feed-simulator-a"}'
+        values: '1x6'
+      - series: 'up{namespace="pocketbook", job="realtime", pod="realtime-a"}'
+        values: '1x6'
+      - series: 'up{namespace="pocketbook", job="site", pod="site-a"}'
+        values: '1x6'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ServiceDown
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: pocketbook, job: wallet}
+            exp_annotations: &core-down
+              summary: A service of the core does not answer its scrape, or has no pod to scrape.
+              runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/ServiceDown.md
+              dashboard: pocketbook-runtime
+
+  # BFF stops answering at 1m; a pod of wallet-service is replaced within
+  # the minute, its target gone for one scrape.
+  - name: a service of the core that does not answer
+    interval: 1m
+    input_series:
+      - series: 'up{namespace="pocketbook", job="bff", pod="bff-a"}'
+        values: '1 0 0 0'
+      - series: 'up{namespace="pocketbook", job="wallet", pod="wallet-a"}'
+        values: '1 stale'
+      - series: 'up{namespace="pocketbook", job="wallet", pod="wallet-b"}'
+        values: '_ _ 1 1'
+      - series: 'up{namespace="pocketbook", job="settlement", pod="settlement-a"}'
+        values: '1x3'
+      - series: 'up{namespace="pocketbook", job="line", pod="line-a"}'
+        values: '1x3'
+      - series: 'up{namespace="pocketbook", job="player", pod="player-a"}'
+        values: '1x3'
+      - series: 'up{namespace="pocketbook", job="feed-simulator", pod="feed-simulator-a"}'
+        values: '1x3'
+      - series: 'up{namespace="pocketbook", job="realtime", pod="realtime-a"}'
+        values: '1x3'
+      - series: 'up{namespace="pocketbook", job="site", pod="site-a"}'
+        values: '1x3'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ServiceDown
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: pocketbook, job: bff, pod: bff-a}
+            exp_annotations: *core-down
+      - eval_time: 3m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: pocketbook, job: bff, pod: bff-a}
+            exp_annotations: *core-down
+
+  # realtime-service goes to zero replicas at 1m, the server of the site
+  # stops answering at 2m.
+  - name: realtime-service and the site down
+    interval: 1m
+    input_series:
+      - series: 'up{namespace="pocketbook", job="realtime", pod="realtime-a"}'
+        values: '1 stale'
+      - series: 'up{namespace="pocketbook", job="site", pod="site-a"}'
+        values: '1 1 0 0 0'
+      - series: 'up{namespace="pocketbook", job="bff", pod="bff-a"}'
+        values: '1x4'
+      - series: 'up{namespace="pocketbook", job="wallet", pod="wallet-a"}'
+        values: '1x4'
+      - series: 'up{namespace="pocketbook", job="settlement", pod="settlement-a"}'
+        values: '1x4'
+      - series: 'up{namespace="pocketbook", job="line", pod="line-a"}'
+        values: '1x4'
+      - series: 'up{namespace="pocketbook", job="player", pod="player-a"}'
+        values: '1x4'
+      - series: 'up{namespace="pocketbook", job="feed-simulator", pod="feed-simulator-a"}'
+        values: '1x4'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ServiceDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: pocketbook, job: realtime}
+            exp_annotations: &edge-down
+              summary: realtime-service or the server of the site does not answer its scrape, or has no pod to scrape.
+              runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/ServiceDown.md
+              dashboard: pocketbook-runtime
+          - exp_labels: {severity: warning, namespace: pocketbook, job: site, pod: site-a}
+            exp_annotations: *edge-down
+
+  # The requests pool of wallet-service waits 0.25 s a minute: 1 s in all
+  # at 4m, 1.25 s in five minutes later on. Its worker pool waits 0.18 s a
+  # minute, 0.9 s in five.
+  - name: a connection pool that waits
+    interval: 1m
+    input_series:
+      - series: 'db_pool_acquire_wait_seconds_total{namespace="pocketbook", job="wallet", pod="wallet-a", pool="requests"}'
+        values: '0+0.25x10'
+      - series: 'db_pool_acquire_wait_seconds_total{namespace="pocketbook", job="wallet", pod="wallet-a", pool="worker"}'
+        values: '0+0.18x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ConnectionPoolWaiting
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: ConnectionPoolWaiting
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: pocketbook, job: wallet, pod: wallet-a, pool: requests}
+            exp_annotations: &pool
+              summary: The callers of a connection pool waited more than a second in all over five minutes.
+              runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/ConnectionPoolWaiting.md
+              dashboard: pocketbook-runtime
+
+  # The relay of wallet-service stalls at 5m, the event loop of the site at
+  # 10m.
+  - name: a watchdog catches a stall
+    interval: 1m
+    input_series:
+      - series: 'watchdog_stalls_total{namespace="pocketbook", job="wallet", pod="wallet-a", loop="outbox-relay"}'
+        values: '0x4 1x10'
+      - series: 'web_watchdog_stalls_total{namespace="pocketbook", job="site", pod="site-a"}'
+        values: '0x9 1x5'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: WatchdogStall
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: WatchdogStall
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: pocketbook, job: wallet, pod: wallet-a, loop: outbox-relay}
+            exp_annotations: &watchdog
+              summary: A watchdog caught a loop that stalled; it wrote a stack dump.
+              runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/WatchdogStall.md
+              dashboard: pocketbook-runtime
+      - eval_time: 12m
+        alertname: WatchdogStall
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: pocketbook, job: site, pod: site-a}
+            exp_annotations: *watchdog
+
+  # ----------------------------------------------------------- resources ---
+
+  # wallet grows by 2 MiB a minute from its start; line by 0.9 MiB; bff by
+  # 2 MiB too, but started at 30m; the pod's own cgroup, container "",
+  # grows as well and is not a container.
+  - name: memory that grows
+    interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{namespace="pocketbook", pod="wallet-a", container="wallet"}'
+        values: '50000000+2097152x60'
+      - series: 'container_start_time_seconds{namespace="pocketbook", pod="wallet-a", container="wallet"}'
+        values: '0x60'
+      - series: 'container_memory_working_set_bytes{namespace="pocketbook", pod="wallet-a", container=""}'
+        values: '50000000+2097152x60'
+      - series: 'container_start_time_seconds{namespace="pocketbook", pod="wallet-a", container=""}'
+        values: '0x60'
+      - series: 'container_memory_working_set_bytes{namespace="pocketbook", pod="line-a", container="line"}'
+        values: '50000000+943718x60'
+      - series: 'container_start_time_seconds{namespace="pocketbook", pod="line-a", container="line"}'
+        values: '0x60'
+      - series: 'container_memory_working_set_bytes{namespace="pocketbook", pod="bff-a", container="bff"}'
+        values: '_x30 50000000+2097152x30'
+      - series: 'container_start_time_seconds{namespace="pocketbook", pod="bff-a", container="bff"}'
+        values: '_x30 1800x30'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: MemoryGrowing
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: MemoryGrowing
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: pocketbook, pod: wallet-a, container: wallet}
+            exp_annotations: &memory
+              summary: The memory of a container has grown by more than 1 MiB a minute for half an hour.
+              runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/MemoryGrowing.md
+              dashboard: pocketbook-runtime
+
+  # bff-a leaks two goroutines a minute; bff-b gains one a minute with its
+  # requests in flight, realtime-a two with every connection, which are not
+  # leaks; player-a started too late to be judged.
+  - name: goroutines that grow
+    interval: 1m
+    input_series:
+      - series: 'go_goroutines{namespace="pocketbook", job="bff", pod="bff-a"}'
+        values: '20+2x60'
+      - series: 'process_start_time_seconds{namespace="pocketbook", job="bff", pod="bff-a"}'
+        values: '0x60'
+      - series: 'bff_requests_in_flight{namespace="pocketbook", job="bff", pod="bff-a"}'
+        values: '0x60'
+      - series: 'go_goroutines{namespace="pocketbook", job="bff", pod="bff-b"}'
+        values: '20+1x60'
+      - series: 'process_start_time_seconds{namespace="pocketbook", job="bff", pod="bff-b"}'
+        values: '0x60'
+      - series: 'bff_requests_in_flight{namespace="pocketbook", job="bff", pod="bff-b"}'
+        values: '0+1x60'
+      - series: 'go_goroutines{namespace="pocketbook", job="realtime", pod="realtime-a"}'
+        values: '20+4x60'
+      - series: 'process_start_time_seconds{namespace="pocketbook", job="realtime", pod="realtime-a"}'
+        values: '0x60'
+      - series: 'realtime_connections{namespace="pocketbook", job="realtime", pod="realtime-a", kind="player"}'
+        values: '0+1x60'
+      - series: 'realtime_connections{namespace="pocketbook", job="realtime", pod="realtime-a", kind="guest"}'
+        values: '0+1x60'
+      - series: 'go_goroutines{namespace="pocketbook", job="player", pod="player-a"}'
+        values: '_x30 20+2x30'
+      - series: 'process_start_time_seconds{namespace="pocketbook", job="player", pod="player-a"}'
+        values: '_x30 1800x30'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: GoroutinesGrowing
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: GoroutinesGrowing
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: pocketbook, job: bff, pod: bff-a}
+            exp_annotations: &goroutines
+              summary: The goroutines of a service have grown by more than one a minute for half an hour.
+              runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/GoroutinesGrowing.md
+              dashboard: pocketbook-runtime
+
+  # Kafka at 1000 of 1100, 91%; PostgreSQL at exactly 90%; a pod of
+  # kube-system, which is not the stand's, at 99%.
+  - name: a container near its memory limit
+    interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{namespace="data", pod="kafka-0", container="kafka"}'
+        values: '1000x10'
+      - series: 'kube_pod_container_resource_limits{namespace="data", pod="kafka-0", container="kafka", resource="memory", unit="byte"}'
+        values: '1100x10'
+      - series: 'kube_pod_container_resource_limits{namespace="data", pod="kafka-0", container="kafka", resource="cpu", unit="core"}'
+        values: '2x10'
+      - series: 'container_memory_working_set_bytes{namespace="data", pod="postgres-1", container="postgres"}'
+        values: '900x10'
+      - series: 'kube_pod_container_resource_limits{namespace="data", pod="postgres-1", container="postgres", resource="memory", unit="byte"}'
+        values: '1000x10'
+      - series: 'container_memory_working_set_bytes{namespace="kube-system", pod="coredns-a", container="coredns"}'
+        values: '990x10'
+      - series: 'kube_pod_container_resource_limits{namespace="kube-system", pod="coredns-a", container="coredns", resource="memory", unit="byte"}'
+        values: '1000x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ContainerNearMemoryLimit
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ContainerNearMemoryLimit
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: data, pod: kafka-0, container: kafka}
+            exp_annotations: &near-limit
+              summary: A container has used more than 90% of its memory limit for five minutes.
+              runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/ContainerNearMemoryLimit.md
+              dashboard: pocketbook-runtime
+
+  # wallet restarts at 5m; the container of a job is killed for its memory
+  # at 3m and stays down; a pod of kube-system restarts too, not the
+  # stand's; another container ended its work.
+  - name: a container restarts or is killed
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_container_status_restarts_total{namespace="pocketbook", pod="wallet-a", container="wallet"}'
+        values: '0x4 1x10'
+      - series: 'kube_pod_container_status_restarts_total{namespace="kube-system", pod="kube-scheduler", container="kube-scheduler"}'
+        values: '0x4 1x10'
+      - series: 'kube_pod_container_status_terminated_reason{namespace="pocketbook", pod="k6-a", container="k6", reason="OOMKilled"}'
+        values: '0x2 1x12'
+      - series: 'kube_pod_container_status_terminated_reason{namespace="data", pod="postgres-1-initdb", container="initdb", reason="Completed"}'
+        values: '1x14'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ContainerRestarted
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ContainerRestarted
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: pocketbook, pod: wallet-a, container: wallet}
+            exp_annotations: &restarted
+              summary: A container of the stand restarted or was killed for its memory.
+              runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/ContainerRestarted.md
+              dashboard: pocketbook-runtime
+          - exp_labels: {severity: critical, namespace: pocketbook, pod: k6-a, container: k6}
+            exp_annotations: *restarted
+      - eval_time: 12m
+        alertname: ContainerRestarted
+        exp_alerts:
+          - exp_labels: {severity: critical, namespace: pocketbook, pod: k6-a, container: k6}
+            exp_annotations: *restarted
+
+  # ---------------------------------------------------------------- site ---
+
+  # 10 of 110 pages a minute answered 503, 9%.
+  - name: the site answers 5xx
+    interval: 1m
+    input_series:
+      - series: 'site_request_duration_seconds_count{namespace="pocketbook", job="site", pod="site-a", route="/", status="200"}'
+        values: '0+100x10'
+      - series: 'site_request_duration_seconds_count{namespace="pocketbook", job="site", pod="site-a", route="/", status="503"}'
+        values: '0+10x10'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: SiteServerErrors
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: SiteServerErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: pocketbook, job: site}
+            exp_annotations: &site-errors
+              summary: More than 5% of the pages of the site have been answered with a 5xx for two minutes.
+              runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/SiteServerErrors.md
+              dashboard: pocketbook-line
+
+  # 5 of 105, 4.8%.
+  - name: the site just under its share of 5xx
+    interval: 1m
+    input_series:
+      - series: 'site_request_duration_seconds_count{namespace="pocketbook", job="site", pod="site-a", route="/", status="200"}'
+        values: '0+100x10'
+      - series: 'site_request_duration_seconds_count{namespace="pocketbook", job="site", pod="site-a", route="/", status="503"}'
+        values: '0+5x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: SiteServerErrors
+        exp_alerts: []

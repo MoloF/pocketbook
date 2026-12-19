@@ -142,6 +142,17 @@ variable "grafana_admin_password" {
   sensitive   = true
 }
 
+variable "telegram_bot_token" {
+  description = "Token of the bot of Telegram Alertmanager sends the alerts with (TELEGRAM_BOT_TOKEN); empty sends them to no one."
+  type        = string
+  sensitive   = true
+}
+
+variable "telegram_chat_id" {
+  description = "Chat of Telegram the alerts go to (TELEGRAM_CHAT_ID); empty without a bot."
+  type        = string
+}
+
 variable "trace_sampling_decision_wait" {
   description = "How long the Collector waits for the spans of a trace (TRACE_SAMPLING_DECISION_WAIT)."
   type        = string

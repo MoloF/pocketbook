@@ -180,8 +180,8 @@ locals {
       admin      = "http"
       env        = {}
       secrets    = []
-      # nginx writes its temporary files and its pid.
-      writable_dirs = ["/var/cache/nginx", "/tmp"]
+      # nginx writes its temporary files there, and its pid to /tmp.
+      writable_dirs = ["/var/cache/nginx"]
       metrics       = false
     }
   }
@@ -238,7 +238,9 @@ locals {
         limits   = local.stand.workloads.pocketbook[name].limits
       }
 
-      writableDirs = try(process.writable_dirs, [])
+      # The root of a container is read-only; the watchdogs write their
+      # stack dumps to /tmp.
+      writableDirs = concat(["/tmp"], try(process.writable_dirs, []))
       probe        = { path = "/healthz", port = process.admin }
       metricsPort  = try(process.metrics, true) ? process.admin : ""
     })
@@ -268,4 +270,38 @@ resource "helm_release" "web_proxy" {
   values    = [local.values["web-proxy"]]
 
   depends_on = [helm_release.release]
+}
+
+# The alerts and the dashboards of the stand. The rules come once the
+# processes run: a rule loaded before them would find no target and fire.
+module "alerting" {
+  source = "../../../modules/alerting"
+
+  namespace      = local.platform.namespaces.observability
+  rules_file     = "${path.module}/../../../alerts/rules.yaml"
+  dashboards_dir = "${path.module}/../../../dashboards"
+
+  depends_on = [helm_release.release, helm_release.web_proxy]
+}
+
+# Prometheus scrapes the instance of PostgreSQL at the port of metrics
+# CloudNativePG gives it: its connections and transactions, on the
+# dashboard of the services.
+resource "kubernetes_manifest" "postgres_metrics" {
+  manifest = {
+    apiVersion = "monitoring.coreos.com/v1"
+    kind       = "PodMonitor"
+
+    metadata = {
+      name      = "postgres"
+      namespace = local.platform.namespaces.data
+    }
+
+    spec = {
+      selector = {
+        matchLabels = { "cnpg.io/podRole" = "instance" }
+      }
+      podMetricsEndpoints = [{ port = "metrics" }]
+    }
+  }
 }

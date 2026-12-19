@@ -2,7 +2,8 @@
 #
 # Tools are pinned below, installed into ./bin and called only from there, so
 # the owner's machine and CI run the same versions and nothing is installed
-# globally. All of them are built with `go install` except Terraform.
+# globally. All of them are built with `go install` except Terraform, Helm
+# and promtool, which are downloaded and checked against their checksums.
 
 # Tool versions: one variable per tool, always an exact release.
 GOLANGCI_LINT_VERSION := v2.15.0
@@ -15,6 +16,10 @@ TFLINT_VERSION        := v0.66.0
 TERRAFORM_VERSION     := 1.17.3
 HELM_VERSION          := v4.3.3
 DUPL_VERSION          := v1.1.0
+# promtool comes with Prometheus, of the version kube-prometheus-stack runs
+# in the kind stand (infra/envs/local/02-data/main.tf): the rules are tested
+# by the Prometheus that evaluates them.
+PROMTOOL_VERSION      := 3.17.0
 
 # The two plugins buf generates the Go code with. protoc-gen-go is released
 # together with the library google.golang.org/protobuf: its version here is
@@ -42,6 +47,13 @@ HELM_SHA256_DARWIN_AMD64 := 5507653dc84c6df03802241446486777b421737ea15cf16f5bc5
 HELM_SHA256_LINUX_ARM64  := 4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637
 HELM_SHA256_LINUX_AMD64  := 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
 
+# promtool the same way, from the release archive of Prometheus on GitHub,
+# against the lines of its sha256sums.txt.
+PROMTOOL_SHA256_DARWIN_ARM64 := 9b104a44c145964e774e03a846a81a7021afc2647410a8d486119ca72e8523df
+PROMTOOL_SHA256_DARWIN_AMD64 := 4828ff9547ed628178fb21aa53f7325669cb131eeca77fda502e38b806578948
+PROMTOOL_SHA256_LINUX_ARM64  := 149efa3659ecb9b656f49ed1c3f6527e5d069730a0f7f54e072afa8f2377ae04
+PROMTOOL_SHA256_LINUX_AMD64  := 9a73a05033c76ccec9dba2285eabdd897d347186908fa79417356f915fdb9427
+
 BIN := bin
 
 GOLANGCI_LINT := $(BIN)/golangci-lint
@@ -54,6 +66,7 @@ TFLINT        := $(BIN)/tflint
 TERRAFORM     := $(BIN)/terraform
 HELM          := $(BIN)/helm
 DUPL          := $(BIN)/dupl
+PROMTOOL      := $(BIN)/promtool
 
 # A stamp file carries the version in its name: changing a version above makes
 # the stamp a new target, and the tool is installed again.
@@ -67,6 +80,7 @@ TFLINT_STAMP        := $(BIN)/.tflint-$(TFLINT_VERSION)
 TERRAFORM_STAMP     := $(BIN)/.terraform-$(TERRAFORM_VERSION)
 HELM_STAMP          := $(BIN)/.helm-$(HELM_VERSION)
 DUPL_STAMP          := $(BIN)/.dupl-$(DUPL_VERSION)
+PROMTOOL_STAMP      := $(BIN)/.promtool-$(PROMTOOL_VERSION)
 
 # make never calls the plugins itself: buf does, by the paths in buf.gen.yaml.
 PROTOC_GEN_GO_STAMP      := $(BIN)/.protoc-gen-go-$(PROTOC_GEN_GO_VERSION)
@@ -309,11 +323,12 @@ test: docker-ready gen-ready web-ready $(BUF_STAMP)
 # build says it. A type turned into an alias of uuid.UUID takes the bare
 # UUID and fails the step.
 #
-# The last four steps check the code of the kind stand: the format of the
+# The last six steps check the code of the kind stand: the format of the
 # Terraform, each layer as a whole (`validate` needs the providers, so
 # `init` downloads them first), the tflint rules in every directory under
-# infra/, and the chart of the services, rendered with the values a release
-# must give.
+# infra/, the chart of the services, rendered with the values a release
+# must give, and the rules of the alerts, by promtool: their syntax, then
+# their tests, in which every alert fires and keeps silent.
 BOUNDARY_FIXTURE_RULES   := pkg-no-internal ledger-no-betting domain-no-clients transport-no-database line-own-internal-only feed-simulator-own-internal-only bff-no-kafka bff-no-postgres realtime-own-internal-only realtime-no-redis-postgres-grpc settlement-own-internal-only settlement-no-redis-grpc player-own-internal-only player-no-redis bff-transport-no-redis internal-in-services-and-e2e-tests-only
 BOUNDARY_FIXTURE_IMPORTS := 75
 FLOAT_FIXTURE_CALLS      := 7
@@ -331,7 +346,7 @@ TYPED_FIXTURE_ERRORS        := 20
 # rejected exactly as many times as they break it (web/lint/fixtures.ts):
 # a client of PostgreSQL, Kafka, Redis or gRPC, money as a float, a colour
 # outside the tokens (MEC-WEB).
-lint: gen-ready web-ready style $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP) $(HELM_STAMP)
+lint: gen-ready web-ready style $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLINT_STAMP) $(HELM_STAMP) $(PROMTOOL_STAMP)
 	$(GOLANGCI_LINT) run ./...
 	pnpm --dir web run lint
 	@out=$$($(GOLANGCI_LINT) run --enable-only depguard ./testdata/boundaries/... 2>&1); code=$$?; \
@@ -426,6 +441,8 @@ lint: gen-ready web-ready style $(GOLANGCI_LINT_STAMP) $(TERRAFORM_STAMP) $(TFLI
 	done
 	cd infra && "$(CURDIR)/$(TFLINT)" --recursive
 	$(HELM) lint --strict deploy/helm/service --set image=pocketbook/lint:lint --set probe.port=http
+	$(PROMTOOL) check rules infra/alerts/rules.yaml
+	cd infra/alerts && "$(CURDIR)/$(PROMTOOL)" test rules rules.test.yaml
 
 # ------------------------------------------------------------ code style ---
 
@@ -1107,6 +1124,8 @@ infra-up infra-down: export TF_VAR_keycloak_player_refresh_idle := $(KEYCLOAK_PL
 infra-up infra-down: export TF_VAR_keycloak_player_refresh_max := $(KEYCLOAK_PLAYER_REFRESH_MAX)
 infra-up infra-down: export TF_VAR_grafana_admin_user := $(GRAFANA_ADMIN_USER)
 infra-up infra-down: export TF_VAR_grafana_admin_password := $(GRAFANA_ADMIN_PASSWORD)
+infra-up infra-down: export TF_VAR_telegram_bot_token := $(TELEGRAM_BOT_TOKEN)
+infra-up infra-down: export TF_VAR_telegram_chat_id := $(TELEGRAM_CHAT_ID)
 infra-up infra-down: export TF_VAR_trace_sampling_decision_wait := $(TRACE_SAMPLING_DECISION_WAIT)
 infra-up infra-down: export TF_VAR_trace_sampling_slow_threshold_ms := $(TRACE_SAMPLING_SLOW_THRESHOLD_MS)
 infra-up infra-down: export TF_VAR_trace_sampling_rest_percent := $(TRACE_SAMPLING_REST_PERCENT)
@@ -1189,7 +1208,7 @@ infra-up: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 	docker exec $(KIND_CLUSTER)-control-plane kubectl --kubeconfig=/etc/kubernetes/admin.conf \
 		wait --for=condition=Ready node --all --timeout=60s
 	@echo "infra-up: the cluster $(KIND_CLUSTER) is up and its node is ready"
-	infra/check.sh $(KIND_CLUSTER) $(WEB_PROXY_PORT)
+	infra/check.sh $(KIND_CLUSTER) $(WEB_PROXY_PORT) $(GRAFANA_PORT) $(PROMETHEUS_PORT) $(ALERTMANAGER_PORT)
 
 # Takes the stand away, the layers in reverse order, and returns 0 only when
 # kind no longer lists the cluster; with no cluster there is nothing to
@@ -1340,6 +1359,41 @@ $(HELM_STAMP):
 	mkdir -p $(BIN); \
 	mv "$$tmp/$$platform/helm" $(HELM); \
 	rm -f $(BIN)/.helm-*; \
+	touch $@
+
+# promtool, as Helm: out of the archive of Prometheus, once it is checked.
+$(PROMTOOL_STAMP):
+	@set -e; \
+	platform="$$(go env GOHOSTOS)-$$(go env GOHOSTARCH)"; \
+	case "$$platform" in \
+		darwin-arm64) recorded=$(PROMTOOL_SHA256_DARWIN_ARM64) ;; \
+		darwin-amd64) recorded=$(PROMTOOL_SHA256_DARWIN_AMD64) ;; \
+		linux-arm64)  recorded=$(PROMTOOL_SHA256_LINUX_ARM64) ;; \
+		linux-amd64)  recorded=$(PROMTOOL_SHA256_LINUX_AMD64) ;; \
+		*) echo "promtool: no checksum is recorded for $$platform"; exit 1 ;; \
+	esac; \
+	name="prometheus-$(PROMTOOL_VERSION).$$platform"; \
+	url="https://github.com/prometheus/prometheus/releases/download/v$(PROMTOOL_VERSION)/$$name.tar.gz"; \
+	tmp=$$(mktemp -d); \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	echo "promtool: downloading $$url"; \
+	curl --fail --silent --show-error --location --output "$$tmp/prometheus.tar.gz" "$$url"; \
+	if command -v sha256sum >/dev/null 2>&1; then \
+		actual=$$(sha256sum "$$tmp/prometheus.tar.gz" | cut -d ' ' -f 1); \
+	else \
+		actual=$$(shasum -a 256 "$$tmp/prometheus.tar.gz" | cut -d ' ' -f 1); \
+	fi; \
+	if [ "$$actual" != "$$recorded" ]; then \
+		echo "promtool: the checksum of the downloaded archive does not match the recorded one"; \
+		echo "  recorded in the Makefile: $$recorded"; \
+		echo "  downloaded archive:       $$actual"; \
+		echo "promtool: nothing was installed"; \
+		exit 1; \
+	fi; \
+	tar -xzf "$$tmp/prometheus.tar.gz" -C "$$tmp" "$$name/promtool"; \
+	mkdir -p $(BIN); \
+	mv "$$tmp/$$name/promtool" $(PROMTOOL); \
+	rm -f $(BIN)/.promtool-*; \
 	touch $@
 
 # The archive goes to a temporary directory and the binary reaches ./bin only

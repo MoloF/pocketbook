@@ -9,12 +9,15 @@
 # node is ready: the machine needs no kubectl of its own. The tools of Kafka
 # and of PostgreSQL run in their pods.
 #
-# Usage: infra/check.sh [cluster] [port of web-proxy on the host], from the
-# root of the repository.
+# Usage: infra/check.sh [cluster] [ports on the host of web-proxy, Grafana,
+# Prometheus and Alertmanager], from the root of the repository.
 set -u
 
 cluster=${1:-pocketbook}
 proxy_port=${2:-8000}
+grafana_port=${3:-3000}
+prometheus_port=${4:-9090}
+alertmanager_port=${5:-9093}
 node="$cluster-control-plane"
 table=infra/stand.yaml
 failed=0
@@ -408,6 +411,81 @@ elif [ -n "$pending" ]; then
 	fail "$name" "unpublished after 30 s: ${pending#* }"
 else
 	fail "$name" "the outboxes could not be read"
+fi
+
+# --- alerts and dashboards ---------------------------------------------------
+
+# Grafana serves every dashboard of infra/dashboards by its UID, in the
+# folder of the stand. Its sidecar loads them a few seconds after the third
+# layer makes their ConfigMaps. The account comes from its Secret, and goes
+# to curl on its standard input, not on the command line.
+grafana_user=$(k get secret grafana-admin -n observability -o jsonpath='{.data.admin-user}' | base64 -d)
+grafana_password=$(k get secret grafana-admin -n observability -o jsonpath='{.data.admin-password}' | base64 -d)
+grafana() {
+	printf 'user = "%s:%s"\n' "$grafana_user" "$grafana_password" |
+		curl --silent --max-time 10 --config - "http://127.0.0.1:$grafana_port$1"
+}
+uids=$(sed -n 's/^  "uid": "\(.*\)",$/\1/p' infra/dashboards/*.json)
+for attempt in $(seq 30); do
+	missing=""
+	for uid in $uids; do
+		grafana "/api/dashboards/uid/$uid" | grep -q '"folderUid":"pocketbook"' || missing="$missing $uid"
+	done
+	[ -z "$missing" ] && break
+	sleep 2
+done
+if [ -z "$(echo $uids)" ]; then
+	fail "the five dashboards in Grafana" "infra/dashboards names no UID"
+elif [ -n "$missing" ]; then
+	fail "the five dashboards in Grafana" "not served in the folder Pocketbook:$missing"
+else
+	ok "the five dashboards in Grafana"
+fi
+
+# Prometheus evaluates every rule of infra/alerts/rules.yaml, each with the
+# health ok. The operator hands a new rule to Prometheus through a mounted
+# file, which the kubelet refreshes within a minute or two: a rule not yet
+# loaded or not yet evaluated is waited for.
+prometheus() { curl --silent --max-time 10 "http://127.0.0.1:$prometheus_port$1"; }
+want_rules=$(grep -c '^      - alert: ' infra/alerts/rules.yaml)
+rules_ok=0
+rules_all=0
+for attempt in $(seq 60); do
+	health=$(prometheus '/api/v1/rules?type=alert' | grep -o '"health":"[a-z]*"')
+	rules_all=$(echo "$health" | grep -c .)
+	rules_ok=$(echo "$health" | grep -c '"ok"')
+	[ "$rules_all" -eq "$want_rules" ] && [ "$rules_ok" -eq "$want_rules" ] && break
+	sleep 3
+done
+if [ "$want_rules" -gt 0 ] && [ "$rules_all" -eq "$want_rules" ] && [ "$rules_ok" -eq "$want_rules" ]; then
+	ok "every rule of the alerts loaded with the health ok"
+else
+	fail "every rule of the alerts loaded with the health ok" "$rules_ok ok of $rules_all loaded, want $want_rules"
+fi
+
+if prometheus '/api/v1/alertmanagers' | grep -q '"activeAlertmanagers":\[{'; then
+	ok "Prometheus sends its alerts to Alertmanager"
+else
+	fail "Prometheus sends its alerts to Alertmanager" "Prometheus knows no active Alertmanager"
+fi
+
+# A test alert, marked with this run, is taken and routed. It has no
+# severity, so it goes to the receiver null and never to Telegram; it ends
+# by itself when Alertmanager hears nothing more of it.
+run="check-$(date +%s)"
+alert="[{\"labels\":{\"alertname\":\"StandCheck\",\"run\":\"$run\"},\"annotations\":{\"summary\":\"The test alert of infra/check.sh.\"}}]"
+posted=$(curl --silent --max-time 10 --output /dev/null --write-out '%{http_code}' --header 'Content-Type: application/json' \
+	--data "$alert" "http://127.0.0.1:$alertmanager_port/api/v2/alerts")
+received=""
+for attempt in $(seq 10); do
+	received=$(curl --silent --max-time 10 "http://127.0.0.1:$alertmanager_port/api/v2/alerts?filter=run%3D%22$run%22")
+	echo "$received" | grep -q "\"$run\"" && break
+	sleep 1
+done
+if [ "$posted" = 200 ] && echo "$received" | grep -q "\"$run\"" && echo "$received" | grep -q '"receivers":\[{"name":"null"}\]'; then
+	ok "a test alert reaches Alertmanager"
+else
+	fail "a test alert reaches Alertmanager" "POST HTTP $posted; listed: ${received:-nothing}"
 fi
 
 if [ "$failed" -ne 0 ]; then
