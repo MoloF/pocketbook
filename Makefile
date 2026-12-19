@@ -141,6 +141,12 @@ KIND_CLUSTER := pocketbook
 # an older .env.example has no line for it.
 ALERTMANAGER_PORT ?= 9093
 
+# Pyroscope of the compose stand answers on this port of the host. A .env
+# made from an older .env.example has no line for it, and compose, which
+# reads the variable from the environment too, needs one.
+PYROSCOPE_PORT ?= 4040
+export PYROSCOPE_PORT
+
 # The ports of 127.0.0.1 the kind stand publishes: those of the compose
 # stand, which never runs at the same time, plus Alertmanager.
 INFRA_HOST_PORTS := $(WEB_PROXY_PORT) $(KEYCLOAK_PORT) $(GRAFANA_PORT) $(PROMETHEUS_PORT) $(ALERTMANAGER_PORT) $(POSTGRES_PORT)
@@ -151,6 +157,20 @@ INFRA_HOST_PORTS := $(WEB_PROXY_PORT) $(KEYCLOAK_PORT) $(GRAFANA_PORT) $(PROMETH
 # one of the Docker VM on macOS, so a container reads it.
 INFRA_MIN_FREE_GIB := 3
 DISK_PROBE_IMAGE   := alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+
+# Stops the recipe, named $(1) in the message, while the disk of Docker has
+# less than INFRA_MIN_FREE_GIB free.
+define docker_disk_check
+free=$$(docker run --rm $(DISK_PROBE_IMAGE) df -Pk / | awk 'NR == 2 { print $$4 }'); \
+if [ -z "$$free" ]; then \
+	echo "$(1): the free space on the disk of Docker could not be read"; \
+	exit 1; \
+fi; \
+if [ "$$free" -lt $$(( $(INFRA_MIN_FREE_GIB) * 1024 * 1024 )) ]; then \
+	echo "$(1): the disk of Docker has $$(( free / 1024 / 1024 )) GiB free, the stand needs $(INFRA_MIN_FREE_GIB) GiB"; \
+	exit 1; \
+fi
+endef
 
 # Terraform asks its vendor for newer versions on every command and keeps the
 # answer in the home directory. The version is pinned here, so it does not.
@@ -166,7 +186,7 @@ ifeq ($(shell uname -s),Linux)
 BFF_TRUSTED_PROXIES := $(WEB_PROXY_ADDR)/32
 endif
 
-.PHONY: test lint style proto migrate up down load e2e demo dlq infra-up infra-down infra-images infra-smoke docker-ready gen-tools gen-ready web-ready
+.PHONY: test lint style proto migrate up down load e2e demo dlq infra-up infra-down infra-images infra-smoke kind-load docker-ready gen-tools gen-ready web-ready
 
 # ---------------------------------------------------------------- checks ---
 
@@ -826,10 +846,10 @@ web-ready:
 # and not to the root of Docker, which would make a missing one.
 SPANS_DIR := load/reports/spans
 
-# Returns 0 only when all eleven containers are ready, the topics are declared
+# Returns 0 only when all twelve containers are ready, the topics are declared
 # and the migrations are applied. Ten containers have a healthcheck and
-# compose waits for them; the Collector is asked from the host, because its
-# image has no shell to run a check in.
+# compose waits for them; the Collector and Pyroscope are asked from the
+# host, because their images have no shell to run a check in.
 #
 # The topics come next: the broker creates none by itself, and the script
 # deploy/compose/kafka/topics.sh, run inside the container of the broker,
@@ -848,6 +868,15 @@ up: docker-ready
 		waited=$$((waited + 1)); \
 		if [ $$waited -ge $(UP_TIMEOUT) ]; then \
 			echo "up: the Collector is not ready after $(UP_TIMEOUT) s"; \
+			exit 1; \
+		fi; \
+		sleep 1; \
+	done
+	@waited=0; \
+	until curl --silent --fail --max-time 2 --output /dev/null "http://127.0.0.1:$(PYROSCOPE_PORT)/ready"; do \
+		waited=$$((waited + 1)); \
+		if [ $$waited -ge $(UP_TIMEOUT) ]; then \
+			echo "up: Pyroscope is not ready after $(UP_TIMEOUT) s"; \
 			exit 1; \
 		fi; \
 		sleep 1; \
@@ -933,6 +962,10 @@ down: docker-ready
 # keeps them, six hours, and not the thirty days of the code (DEC-100174).
 # An .env older than the variable stops the command before anything runs,
 # and so does the harness.
+#
+# Every Go service is given PYROSCOPE_SERVER_ADDRESS of .env, empty by
+# default: set, it pushes its profiles to the Pyroscope of the stand, and a
+# soak with it and one without tell what profiling costs.
 load: export WALLET_POSTGRES_DSN := $(WALLET_POSTGRES_DSN)
 load: export WALLET_WORKER_POSTGRES_DSN := $(WALLET_WORKER_POSTGRES_DSN)
 load: export WALLET_SETTLEMENT_POSTGRES_DSN := $(WALLET_SETTLEMENT_POSTGRES_DSN)
@@ -955,6 +988,7 @@ load: export PLAYER_BLIND_INDEX_KEY := $(PLAYER_BLIND_INDEX_KEY)
 load: export CANARY_POSTGRES_DSN := $(CANARY_POSTGRES_DSN)
 load: export KEYCLOAK_TEST_USER_PASSWORD := $(KEYCLOAK_TEST_USER_PASSWORD)
 load: export WEB_PROXY_PORT := $(WEB_PROXY_PORT)
+load: export PYROSCOPE_SERVER_ADDRESS := $(PYROSCOPE_SERVER_ADDRESS)
 load: gen-ready web-ready $(K6_STAMP)
 	@if [ -z "$(LINE_NAMES_TTL)" ]; then \
 		echo "load: LINE_NAMES_TTL is not set in .env: line-service would keep the names of every run thirty days in the Redis of the stand."; \
@@ -1066,7 +1100,7 @@ infra-images: docker-ready $(KIND_STAMP)
 	@tag="$(INFRA_IMAGE_TAG)"; \
 	if [ -z "$$tag" ]; then tag=$$(infra/image-tag.sh) || exit 1; fi; \
 	for service in $(INFRA_GO_SERVICES); do \
-		docker build --target service --build-arg SERVICE=$$service --tag pocketbook/$$service:$$tag . || exit 1; \
+		docker build --target service --build-arg SERVICE=$$service --build-arg VERSION=$$tag --tag pocketbook/$$service:$$tag . || exit 1; \
 	done; \
 	for target in site web-proxy; do \
 		docker build --target $$target --tag pocketbook/$$target:$$tag . || exit 1; \
@@ -1099,41 +1133,42 @@ infra-smoke: $(K6_STAMP)
 # strings reaches either stand. The passwords reach Terraform in the
 # environment of the command, never on its command line. destroy needs them
 # as well: Terraform asks for every variable without a default, whatever the
-# command.
-infra-up infra-down: export TF_VAR_host_ports := {web_proxy=$(WEB_PROXY_PORT),keycloak=$(KEYCLOAK_PORT),grafana=$(GRAFANA_PORT),prometheus=$(PROMETHEUS_PORT),alertmanager=$(ALERTMANAGER_PORT),postgres=$(POSTGRES_PORT)}
-infra-up infra-down: export TF_VAR_postgres_database := $(POSTGRES_DB)
-infra-up infra-down: export TF_VAR_stand_postgres_user := $(POSTGRES_USER)
-infra-up infra-down: export TF_VAR_stand_postgres_password := $(POSTGRES_PASSWORD)
-infra-up infra-down: export TF_VAR_wallet_postgres_password := $(WALLET_POSTGRES_PASSWORD)
-infra-up infra-down: export TF_VAR_settlement_postgres_password := $(SETTLEMENT_POSTGRES_PASSWORD)
-infra-up infra-down: export TF_VAR_player_postgres_password := $(PLAYER_POSTGRES_PASSWORD)
-infra-up infra-down: export TF_VAR_pgbouncer_stats_password := $(PGBOUNCER_STATS_PASSWORD)
-infra-up infra-down: export TF_VAR_line_redis_password := $(LINE_REDIS_PASSWORD)
-infra-up infra-down: export TF_VAR_line_load_redis_password := $(LINE_LOAD_REDIS_PASSWORD)
-infra-up infra-down: export TF_VAR_bff_redis_password := $(BFF_REDIS_PASSWORD)
-infra-up infra-down: export TF_VAR_admin_redis_password := $(ADMIN_REDIS_PASSWORD)
-infra-up infra-down: export TF_VAR_keycloak_admin_user := $(KEYCLOAK_ADMIN_USER)
-infra-up infra-down: export TF_VAR_keycloak_admin_password := $(KEYCLOAK_ADMIN_PASSWORD)
-infra-up infra-down: export TF_VAR_keycloak_test_user_password := $(KEYCLOAK_TEST_USER_PASSWORD)
-infra-up infra-down: export TF_VAR_keycloak_load_client_secret := $(KEYCLOAK_LOAD_CLIENT_SECRET)
-infra-up infra-down: export TF_VAR_keycloak_bff_admin_client_secret := $(KEYCLOAK_BFF_ADMIN_CLIENT_SECRET)
-infra-up infra-down: export TF_VAR_keycloak_bff_signin_client_secret := $(KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET)
-infra-up infra-down: export TF_VAR_keycloak_bff_staff_client_secret := $(KEYCLOAK_BFF_STAFF_CLIENT_SECRET)
-infra-up infra-down: export TF_VAR_keycloak_player_access_token_lifespan := $(KEYCLOAK_PLAYER_ACCESS_TOKEN_LIFESPAN)
-infra-up infra-down: export TF_VAR_keycloak_player_refresh_idle := $(KEYCLOAK_PLAYER_REFRESH_IDLE)
-infra-up infra-down: export TF_VAR_keycloak_player_refresh_max := $(KEYCLOAK_PLAYER_REFRESH_MAX)
-infra-up infra-down: export TF_VAR_grafana_admin_user := $(GRAFANA_ADMIN_USER)
-infra-up infra-down: export TF_VAR_grafana_admin_password := $(GRAFANA_ADMIN_PASSWORD)
-infra-up infra-down: export TF_VAR_telegram_bot_token := $(TELEGRAM_BOT_TOKEN)
-infra-up infra-down: export TF_VAR_telegram_chat_id := $(TELEGRAM_CHAT_ID)
-infra-up infra-down: export TF_VAR_trace_sampling_decision_wait := $(TRACE_SAMPLING_DECISION_WAIT)
-infra-up infra-down: export TF_VAR_trace_sampling_slow_threshold_ms := $(TRACE_SAMPLING_SLOW_THRESHOLD_MS)
-infra-up infra-down: export TF_VAR_trace_sampling_rest_percent := $(TRACE_SAMPLING_REST_PERCENT)
-infra-up infra-down: export TF_VAR_feed_seed := $(FEED_SEED)
-infra-up infra-down: export TF_VAR_realtime_allowed_origins := $(REALTIME_ALLOWED_ORIGINS)
-infra-up infra-down: export TF_VAR_player_master_key := $(PLAYER_MASTER_KEY)
-infra-up infra-down: export TF_VAR_player_blind_index_key := $(PLAYER_BLIND_INDEX_KEY)
-infra-up infra-down: export TF_VAR_realtime_ticket_key := $(REALTIME_TICKET_KEY)
+# command; and kind-load, whose profile scale applies the third layer again
+# with other replicas of wallet-service.
+infra-up infra-down kind-load: export TF_VAR_host_ports := {web_proxy=$(WEB_PROXY_PORT),keycloak=$(KEYCLOAK_PORT),grafana=$(GRAFANA_PORT),prometheus=$(PROMETHEUS_PORT),alertmanager=$(ALERTMANAGER_PORT),postgres=$(POSTGRES_PORT)}
+infra-up infra-down kind-load: export TF_VAR_postgres_database := $(POSTGRES_DB)
+infra-up infra-down kind-load: export TF_VAR_stand_postgres_user := $(POSTGRES_USER)
+infra-up infra-down kind-load: export TF_VAR_stand_postgres_password := $(POSTGRES_PASSWORD)
+infra-up infra-down kind-load: export TF_VAR_wallet_postgres_password := $(WALLET_POSTGRES_PASSWORD)
+infra-up infra-down kind-load: export TF_VAR_settlement_postgres_password := $(SETTLEMENT_POSTGRES_PASSWORD)
+infra-up infra-down kind-load: export TF_VAR_player_postgres_password := $(PLAYER_POSTGRES_PASSWORD)
+infra-up infra-down kind-load: export TF_VAR_pgbouncer_stats_password := $(PGBOUNCER_STATS_PASSWORD)
+infra-up infra-down kind-load: export TF_VAR_line_redis_password := $(LINE_REDIS_PASSWORD)
+infra-up infra-down kind-load: export TF_VAR_line_load_redis_password := $(LINE_LOAD_REDIS_PASSWORD)
+infra-up infra-down kind-load: export TF_VAR_bff_redis_password := $(BFF_REDIS_PASSWORD)
+infra-up infra-down kind-load: export TF_VAR_admin_redis_password := $(ADMIN_REDIS_PASSWORD)
+infra-up infra-down kind-load: export TF_VAR_keycloak_admin_user := $(KEYCLOAK_ADMIN_USER)
+infra-up infra-down kind-load: export TF_VAR_keycloak_admin_password := $(KEYCLOAK_ADMIN_PASSWORD)
+infra-up infra-down kind-load: export TF_VAR_keycloak_test_user_password := $(KEYCLOAK_TEST_USER_PASSWORD)
+infra-up infra-down kind-load: export TF_VAR_keycloak_load_client_secret := $(KEYCLOAK_LOAD_CLIENT_SECRET)
+infra-up infra-down kind-load: export TF_VAR_keycloak_bff_admin_client_secret := $(KEYCLOAK_BFF_ADMIN_CLIENT_SECRET)
+infra-up infra-down kind-load: export TF_VAR_keycloak_bff_signin_client_secret := $(KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET)
+infra-up infra-down kind-load: export TF_VAR_keycloak_bff_staff_client_secret := $(KEYCLOAK_BFF_STAFF_CLIENT_SECRET)
+infra-up infra-down kind-load: export TF_VAR_keycloak_player_access_token_lifespan := $(KEYCLOAK_PLAYER_ACCESS_TOKEN_LIFESPAN)
+infra-up infra-down kind-load: export TF_VAR_keycloak_player_refresh_idle := $(KEYCLOAK_PLAYER_REFRESH_IDLE)
+infra-up infra-down kind-load: export TF_VAR_keycloak_player_refresh_max := $(KEYCLOAK_PLAYER_REFRESH_MAX)
+infra-up infra-down kind-load: export TF_VAR_grafana_admin_user := $(GRAFANA_ADMIN_USER)
+infra-up infra-down kind-load: export TF_VAR_grafana_admin_password := $(GRAFANA_ADMIN_PASSWORD)
+infra-up infra-down kind-load: export TF_VAR_telegram_bot_token := $(TELEGRAM_BOT_TOKEN)
+infra-up infra-down kind-load: export TF_VAR_telegram_chat_id := $(TELEGRAM_CHAT_ID)
+infra-up infra-down kind-load: export TF_VAR_trace_sampling_decision_wait := $(TRACE_SAMPLING_DECISION_WAIT)
+infra-up infra-down kind-load: export TF_VAR_trace_sampling_slow_threshold_ms := $(TRACE_SAMPLING_SLOW_THRESHOLD_MS)
+infra-up infra-down kind-load: export TF_VAR_trace_sampling_rest_percent := $(TRACE_SAMPLING_REST_PERCENT)
+infra-up infra-down kind-load: export TF_VAR_feed_seed := $(FEED_SEED)
+infra-up infra-down kind-load: export TF_VAR_realtime_allowed_origins := $(REALTIME_ALLOWED_ORIGINS)
+infra-up infra-down kind-load: export TF_VAR_player_master_key := $(PLAYER_MASTER_KEY)
+infra-up infra-down kind-load: export TF_VAR_player_blind_index_key := $(PLAYER_BLIND_INDEX_KEY)
+infra-up infra-down kind-load: export TF_VAR_realtime_ticket_key := $(REALTIME_TICKET_KEY)
 
 # Builds the kind stand, and returns 0 only when every layer is applied, kind
 # lists the cluster and its node is Ready. In order: the cluster with its
@@ -1178,15 +1213,7 @@ infra-up: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 			fi; \
 		done; \
 	fi
-	@free=$$(docker run --rm $(DISK_PROBE_IMAGE) df -Pk / | awk 'NR == 2 { print $$4 }'); \
-	if [ -z "$$free" ]; then \
-		echo "infra-up: the free space on the disk of Docker could not be read"; \
-		exit 1; \
-	fi; \
-	if [ "$$free" -lt $$(( $(INFRA_MIN_FREE_GIB) * 1024 * 1024 )) ]; then \
-		echo "infra-up: the disk of Docker has $$(( free / 1024 / 1024 )) GiB free, the stand needs $(INFRA_MIN_FREE_GIB) GiB"; \
-		exit 1; \
-	fi
+	@$(call docker_disk_check,infra-up)
 	@set -e; \
 	tag=$$(infra/image-tag.sh); \
 	echo "infra-up: $(INFRA_PLATFORM_LAYER)"; \
@@ -1269,6 +1296,38 @@ infra-down: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 		exit 1; \
 	fi
 	@echo "infra-down: the cluster $(KIND_CLUSTER) is gone"
+
+# `make kind-load PROFILE=<profile>` loads the kind stand of make infra-up
+# through web-proxy and judges the run against the profile of
+# load/kind.budgets.json (load/kind): steady holds one rate for long and
+# judges memory, goroutines, restarts, alerts and money; limit raises the
+# rate of bets step by step to the last step the stand keeps; scale finds
+# the limit at each count of wallet-service's replicas, applying the third
+# layer again for each, and sets the count back; scenario, with NAME, breaks
+# a part of the stand under a load. k6 runs as a Job in the cluster, with
+# bets.js; the program reads Prometheus, Alertmanager and the database as
+# the account of the stand, CANARY_POSTGRES_DSN of .env, which reaches it in
+# the environment, never on a command line. The report goes to
+# load/reports/kind-*, the exit code is 0 only when every budget held.
+# KIND_BUDGETS runs a profile of another file, a short one to try the
+# plumbing.
+KIND_BUDGETS ?= load/kind.budgets.json
+NAME ?=
+
+kind-load: export STAND_POSTGRES_DSN := $(CANARY_POSTGRES_DSN)
+kind-load: docker-ready gen-ready $(TERRAFORM_STAMP)
+	@$(call docker_disk_check,kind-load)
+	go build -o $(BIN)/kind-load ./load/kind
+	$(BIN)/kind-load \
+		-profile "$(PROFILE)" \
+		-budgets "$(KIND_BUDGETS)" \
+		-name "$(NAME)" \
+		-cluster $(KIND_CLUSTER) \
+		-prometheus "http://127.0.0.1:$(PROMETHEUS_PORT)" \
+		-alertmanager "http://127.0.0.1:$(ALERTMANAGER_PORT)" \
+		-disk-probe-image $(DISK_PROBE_IMAGE) \
+		-terraform $(TERRAFORM) \
+		-workloads-layer $(INFRA_WORKLOADS_LAYER)
 
 # ----------------------------------------------------------------- tools ---
 

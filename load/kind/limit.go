@@ -1,0 +1,93 @@
+package main
+
+import (
+	"fmt"
+
+	"github.com/MoloF/pocketbook/load/soak/measure"
+)
+
+// step is one step of the bets: its target rate, what k6 counted of the
+// bets that started in it, and the stand's signals over it.
+type step struct {
+	// Rate is the target, bets a second.
+	Rate     int     `json:"rate"`
+	Sent     float64 `json:"sent"`
+	Accepted float64 `json:"accepted"`
+	Refused  float64 `json:"refused"`
+	Errors   float64 `json:"errors"`
+	// The time of POST /bets through web-proxy, as k6 saw it.
+	P50Ms float64 `json:"p50_ms"`
+	P95Ms float64 `json:"p95_ms"`
+	P99Ms float64 `json:"p99_ms"`
+	MaxMs float64 `json:"max_ms"`
+	// RateShare is the bets sent over the target of the whole step: k6
+	// drops the bets it has no free VU for.
+	RateShare float64 `json:"rate_share"`
+	// Held tells whether the step held the rule of a step; Broken names
+	// the part it broke, empty when it held. A step the run never reached
+	// is neither held nor broken.
+	Held    bool               `json:"held"`
+	Broken  string             `json:"broken,omitempty"`
+	Signals map[string]float64 `json:"signals,omitempty"`
+}
+
+// ran tells whether the run reached the step.
+func (s step) ran() bool {
+	return s.Sent > 0
+}
+
+// judgeStep judges a step by the rule of a step: the 99th percentile of
+// the bets at most BetP99Ms, at most BetErrors failed, and at least
+// RateShare of the target rate sent. It returns the step with Held and
+// Broken set.
+func judgeStep(s step, b Budgets) step {
+	s.Held, s.Broken = false, ""
+	switch {
+	case !s.ran():
+		return s
+	case s.Errors > *b.BetErrors:
+		s.Broken = fmt.Sprintf("%v bets failed, at most %v", s.Errors, *b.BetErrors)
+	case s.P99Ms > *b.BetP99Ms:
+		s.Broken = fmt.Sprintf("p99 %s ms, at most %v", measure.Format(s.P99Ms), *b.BetP99Ms)
+	case s.RateShare < *b.RateShare:
+		s.Broken = fmt.Sprintf("%.3f of the rate, at least %v", s.RateShare, *b.RateShare)
+	default:
+		s.Held = true
+	}
+	return s
+}
+
+// limit is what the search of the limit found.
+type limit struct {
+	// Rate is the rate of the last step held before the first one broken,
+	// 0 when the first step broke.
+	Rate int `json:"rate"`
+	// AtLeast is true when no step broke: the stand keeps more than the
+	// last step asked, and Rate is the most the search tried.
+	AtLeast bool `json:"at_least"`
+	// BrokenAt is the rate of the first step broken, and Why what it broke.
+	BrokenAt int    `json:"broken_at,omitempty"`
+	Why      string `json:"why,omitempty"`
+}
+
+// findLimit judges the steps in order, and the limit is the last one held
+// before the first broken: the steps after a broken one say nothing more,
+// and the run stops at the first failed bet anyway.
+func findLimit(steps []step, b Budgets) ([]step, limit) {
+	judgedSteps := make([]step, len(steps))
+	found := limit{}
+	broken := false
+	for i, s := range steps {
+		judgedSteps[i] = judgeStep(s, b)
+		switch {
+		case broken || !judgedSteps[i].ran():
+		case judgedSteps[i].Held:
+			found.Rate = s.Rate
+		default:
+			broken = true
+			found.BrokenAt, found.Why = s.Rate, judgedSteps[i].Broken
+		}
+	}
+	found.AtLeast = !broken && found.Rate == steps[len(steps)-1].Rate
+	return judgedSteps, found
+}

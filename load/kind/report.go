@@ -1,0 +1,265 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/MoloF/pocketbook/load/soak/measure"
+	soakreport "github.com/MoloF/pocketbook/load/soak/report"
+)
+
+// The targets of the stand's load: what the report measures against, not
+// what it guarantees.
+const (
+	targetBetsPerSecond        = 1000
+	targetFeedUpdatesPerSecond = 10000
+)
+
+// report is a run of the kind stand: what it was asked to do, what it
+// measured and how it was judged. scale has a run for each count of
+// wallet-service's replicas, the others one.
+type report struct {
+	Profile string          `json:"profile"`
+	Run     string          `json:"run"`
+	Host    soakreport.Host `json:"host"`
+	Started time.Time       `json:"started"`
+	// Asked is the profile the run was given.
+	Asked  Profile     `json:"asked"`
+	Runs   []runResult `json:"runs"`
+	Passed bool        `json:"passed"`
+	// Failure is why a run could not be made or judged at all.
+	Failure string `json:"failure,omitempty"`
+}
+
+// runResult is one run of bets.js and what the stand did under it.
+type runResult struct {
+	WalletReplicas int          `json:"wallet_replicas"`
+	LoadStart      time.Time    `json:"load_start"`
+	LoadEnd        time.Time    `json:"load_end"`
+	Steps          []step       `json:"steps"`
+	Limit          *limit       `json:"limit,omitempty"`
+	Stand          standOutcome `json:"stand"`
+	Alerts         []firedAlert `json:"alerts"`
+	Money          moneyOutcome `json:"money"`
+	DiskGrowthGiB  float64      `json:"disk_growth_gib"`
+	// Pages is what the pages of the site beside the bets got: shown, not
+	// judged.
+	Pages    *pageStats `json:"pages,omitempty"`
+	Breaches []breach   `json:"breaches"`
+}
+
+// write writes the report as JSON and as Markdown, side by side under dir,
+// and returns the path of the Markdown.
+func (r report) write(dir string) (string, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	base := filepath.Join(dir, "kind-"+r.Run+"-"+r.Profile)
+	data, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(base+".json", append(data, '\n'), 0o644); err != nil {
+		return "", err
+	}
+	return base + ".md", os.WriteFile(base+".md", []byte(r.markdown()), 0o644)
+}
+
+func (r report) verdict() string {
+	if r.Passed {
+		return "passed"
+	}
+	return "failed"
+}
+
+// markdown is the report a person reads.
+func (r report) markdown() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Load of the kind stand: %s, %s\n\n", r.Profile, r.verdict())
+	fmt.Fprintf(&b, "- Run: %s, started %s\n", r.Run, r.Started.Format(time.RFC3339))
+	fmt.Fprintf(&b, "- Host: %s/%s, %d CPUs, %s\n", r.Host.OS, r.Host.Arch, r.Host.CPUs, r.Host.CPUModel)
+	fmt.Fprintf(&b, "- Bets: %s through web-proxy, %d players of one brand, at most %d in flight\n", r.Asked.rates(), r.Asked.Players, r.Asked.MaxVUs)
+	if r.Asked.SiteRate > 0 {
+		fmt.Fprintf(&b, "- Pages of the site: %d a second", r.Asked.SiteRate)
+		if r.Asked.SiteWarmup > 0 {
+			fmt.Fprintf(&b, ", after a warm-up of %s", time.Duration(r.Asked.SiteWarmup))
+		}
+		b.WriteString("\n")
+	}
+	fmt.Fprintf(&b, "- Targets: %d bets a second and %d updates of the feed a second\n", targetBetsPerSecond, targetFeedUpdatesPerSecond)
+	if r.Failure != "" {
+		fmt.Fprintf(&b, "\n**The run could not be judged:** %s\n", r.Failure)
+	}
+	if len(r.Runs) > 1 {
+		scaleSection(&b, r.Runs)
+	}
+	for _, run := range r.Runs {
+		runSection(&b, run, len(r.Runs) > 1)
+	}
+	return b.String()
+}
+
+// rates describes the steps the profile asks for.
+func (p Profile) rates() string {
+	if p.StartRate == 0 {
+		return fmt.Sprintf("%d a second for %s", p.BetRate, time.Duration(p.Duration))
+	}
+	return fmt.Sprintf("from %d to %d a second by %d, %s a step", p.StartRate, p.MaxRate, p.RateStep, time.Duration(p.StepDuration))
+}
+
+// scaleSection is the limit at each count of replicas, as a table and a
+// chart.
+func scaleSection(b *strings.Builder, runs []runResult) {
+	b.WriteString("\n## Limit by replicas of wallet-service\n\n| Replicas | Limit, bets/s | Broken at | Why |\n| --- | --- | --- | --- |\n")
+	var replicas, limits []string
+	for _, run := range runs {
+		if run.Limit == nil {
+			continue
+		}
+		fmt.Fprintf(b, "| %d | %s | %s | %s |\n", run.WalletReplicas, run.Limit.text(), rateText(run.Limit.BrokenAt), run.Limit.Why)
+		replicas = append(replicas, fmt.Sprint(run.WalletReplicas))
+		limits = append(limits, fmt.Sprint(run.Limit.Rate))
+	}
+	b.WriteString("\n```mermaid\nxychart-beta\n    title \"Limit by replicas of wallet-service\"\n")
+	fmt.Fprintf(b, "    x-axis \"Replicas\" [%s]\n    y-axis \"Bets a second\"\n    line [%s]\n```\n", strings.Join(replicas, ", "), strings.Join(limits, ", "))
+}
+
+func (l limit) text() string {
+	switch {
+	case l.AtLeast:
+		return fmt.Sprintf("%d or more", l.Rate)
+	case l.Rate == 0 && l.BrokenAt > 0:
+		return fmt.Sprintf("below %d", l.BrokenAt)
+	}
+	return fmt.Sprint(l.Rate)
+}
+
+func rateText(rate int) string {
+	if rate == 0 {
+		return "-"
+	}
+	return fmt.Sprint(rate)
+}
+
+// runSection is one run: its steps, the limit, the stand and the verdict.
+func runSection(b *strings.Builder, run runResult, titled bool) {
+	if titled {
+		fmt.Fprintf(b, "\n## %d replicas of wallet-service\n", run.WalletReplicas)
+	}
+	fmt.Fprintf(b, "\n- Load: %s to %s, %d replicas of wallet-service\n", run.LoadStart.Format(time.RFC3339), run.LoadEnd.Format(time.RFC3339), run.WalletReplicas)
+	if run.Limit != nil {
+		fmt.Fprintf(b, "- **Limit: %s bets a second**", run.Limit.text())
+		if run.Limit.BrokenAt > 0 {
+			fmt.Fprintf(b, "; %d broke it: %s", run.Limit.BrokenAt, run.Limit.Why)
+		}
+		b.WriteString("\n")
+	}
+	if run.Pages != nil {
+		fmt.Fprintf(b, "- Pages of the site: p99 %s ms, %.0f failed, not judged\n", measure.Format(run.Pages.P99Ms), run.Pages.Failed)
+	}
+	stepsTable(b, run.Steps)
+	bottleneckTable(b, run.Steps)
+	memoryTable(b, run.Stand.Memory)
+	goroutinesTable(b, run.Stand.Goroutines)
+	fmt.Fprintf(b, "\n### Money\n\n- Bets accepted in the database: %d; lost: %d\n- Operations of the ledger that do not sum to zero: %d\n",
+		run.Money.BetsInDatabase, run.Money.BetsLost, run.Money.UnbalancedOperations)
+	fmt.Fprintf(b, "- Highest ledger_invariant_violations: %s; messages to a dead-letter topic: %s\n",
+		measure.Format(run.Stand.InvariantViolations), measure.Format(run.Stand.DeadLetters))
+	fmt.Fprintf(b, "- Disk of the Docker VM filled by %s GiB\n", measure.Format(run.DiskGrowthGiB))
+	b.WriteString("\n### Restarts and alerts\n\n")
+	if len(run.Stand.Restarts) == 0 && len(run.Alerts) == 0 {
+		b.WriteString("No container restarted, no alert fired.\n")
+	}
+	for _, r := range run.Stand.Restarts {
+		fmt.Fprintf(b, "- %s restarted %d times%s\n", r.Container, r.Restarts, map[bool]string{true: ", killed for memory", false: ""}[r.OOMKilled])
+	}
+	for _, a := range run.Alerts {
+		fmt.Fprintf(b, "- Alert %s (%s) from %s: %s\n", a.Name, a.Severity, a.StartsAt.Format(time.RFC3339), a.Labels)
+	}
+	b.WriteString("\n### Budgets\n\n")
+	if len(run.Breaches) == 0 {
+		b.WriteString("Every budget held.\n")
+	}
+	for _, breach := range run.Breaches {
+		fmt.Fprintf(b, "- **%s**\n", breach)
+	}
+}
+
+func stepsTable(b *strings.Builder, steps []step) {
+	b.WriteString("\n### Steps\n\n| Rate | Sent | Share | Accepted | Refused | Failed | p50, ms | p95, ms | p99, ms | Max, ms | Held |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	for _, s := range steps {
+		held := "not reached"
+		switch {
+		case s.Held:
+			held = "yes"
+		case s.Broken != "":
+			held = "no: " + s.Broken
+		}
+		fmt.Fprintf(b, "| %d | %.0f | %s | %.0f | %.0f | %.0f | %s | %s | %s | %s | %s |\n", s.Rate, s.Sent, measure.Format(s.RateShare),
+			s.Accepted, s.Refused, s.Errors, measure.Format(s.P50Ms), measure.Format(s.P95Ms), measure.Format(s.P99Ms), measure.Format(s.MaxMs), held)
+	}
+}
+
+// bottleneckTable shows, step by step, where the stand spent its time:
+// the bets it accepted and their time in BFF, the three busiest
+// containers, the throttled ones, the waits of the pools, the outbox, the
+// consumers, PostgreSQL and the feed.
+func bottleneckTable(b *strings.Builder, steps []step) {
+	b.WriteString("\n### The stand by step\n\n")
+	b.WriteString("| Rate | Accepted/s | BFF p99, ms | Busiest CPU, cores | Throttled share | Pool waits, s/s | Outbox age, s | Lag | Commits/s | Feed/s |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	for _, s := range steps {
+		if !s.ran() {
+			continue
+		}
+		v := s.Signals
+		fmt.Fprintf(b, "| %d | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", s.Rate,
+			measure.Format(v["bets_accepted_per_s"]), measure.Format(v["bff_bet_p99_ms"]),
+			listed(v, topSignals(v, "cpu_cores", 3), 0), listed(v, topSignals(v, "cpu_throttled_share", 3), 0.1),
+			listed(v, topSignals(v, "pool_wait_s_per_s", 2), 0.01), measure.Format(v["outbox_age_s"]), measure.Format(v["consumer_lag"]),
+			measure.Format(v["postgres_commits_per_s"]), measure.Format(v["feed_odds_per_s"]))
+	}
+}
+
+// listed writes the named values from at, without the signal's name.
+func listed(values map[string]float64, names []string, from float64) string {
+	var parts []string
+	for _, name := range names {
+		if values[name] >= from {
+			_, what, _ := strings.Cut(name, " ")
+			parts = append(parts, what+" "+measure.Format(values[name]))
+		}
+	}
+	if len(parts) == 0 {
+		return "-"
+	}
+	return strings.Join(parts, ", ")
+}
+
+func memoryTable(b *strings.Builder, memory []containerMemory) {
+	b.WriteString("\n### Memory\n\nThe working set of each container: its peak over the load, its limit and the Theil-Sen slope " +
+		"of its samples over the last two thirds of the load.\n\n")
+	b.WriteString("| Container | Peak, MiB | Limit, MiB | Share | Slope, MiB/min |\n| --- | --- | --- | --- | --- |\n")
+	for _, c := range memory {
+		share := "-"
+		if c.LimitMiB > 0 {
+			share = measure.Format(c.PeakMiB / c.LimitMiB)
+		}
+		fmt.Fprintf(b, "| %s/%s/%s | %s | %s | %s | %s |\n", c.Namespace, c.Pod, c.Container,
+			measure.Format(c.PeakMiB), measure.Format(c.LimitMiB), share, measure.Format(c.SlopeMiBPerMin))
+	}
+}
+
+func goroutinesTable(b *strings.Builder, goroutines []processGoroutines) {
+	b.WriteString("\n### Goroutines\n\nThe floor of each Go process, every sample lowered to the lowest of the last three, " +
+		"at the start and the end of the last two thirds of the load, and its slope.\n\n")
+	b.WriteString("| Pod | Floor at start | Floor at end | Slope, /min |\n| --- | --- | --- | --- |\n")
+	for _, g := range goroutines {
+		fmt.Fprintf(b, "| %s | %s | %s | %s |\n", g.Pod, measure.Format(g.FloorStart), measure.Format(g.FloorEnd), measure.Format(g.SlopePerMin))
+	}
+}

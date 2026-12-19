@@ -1,0 +1,111 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func limitReport() report {
+	p := Profile{Name: profileLimit, StartRate: 100, RateStep: 100, MaxRate: 300, StepDuration: durationOf(time.Minute), Players: 30, MaxVUs: 60}
+	steps := []step{
+		{Rate: 100, Sent: 6000, Accepted: 6000, P99Ms: 40, RateShare: 1, Held: true, Signals: map[string]float64{
+			"cpu_cores pocketbook/wallet": 0.4, "cpu_throttled_share pocketbook/wallet": 0.05, "bets_accepted_per_s": 100,
+		}},
+		{Rate: 200, Sent: 12000, Accepted: 11990, Errors: 0, P99Ms: 260, RateShare: 1, Broken: "p99 260 ms, at most 200", Signals: map[string]float64{
+			"cpu_cores pocketbook/wallet": 1, "cpu_throttled_share pocketbook/wallet": 0.6, "bets_accepted_per_s": 199,
+		}},
+		{Rate: 300},
+	}
+	return report{
+		Profile: profileLimit, Run: "20261219-150405", Started: time.Date(2026, 12, 19, 15, 4, 5, 0, time.UTC), Asked: p,
+		Runs: []runResult{{
+			WalletReplicas: 1, Steps: steps, Limit: &limit{Rate: 100, BrokenAt: 200, Why: "p99 260 ms, at most 200"},
+			Pages: &pageStats{P99Ms: 35, Failed: 2},
+			Stand: standOutcome{
+				Memory:     []containerMemory{{Namespace: "pocketbook", Pod: "wallet-1", Container: "wallet", PeakMiB: 150, LimitMiB: 320, SlopeMiBPerMin: 0.2}},
+				Goroutines: []processGoroutines{{Pod: "wallet-1", FloorStart: 60, FloorEnd: 61, SlopePerMin: 0.1}},
+				Restarts:   []restart{{Container: "data/redis-1/redis", Restarts: 1, OOMKilled: true}},
+			},
+			Alerts:   []firedAlert{{Name: "SlowBets", Severity: "warning", Labels: "route=POST /bets"}},
+			Breaches: []breach{{Budget: "restarts", Limit: 0, Value: 1, Where: "data/redis-1/redis"}},
+		}},
+	}
+}
+
+// The Markdown tells the limit and what broke it, every step with the
+// stand beside it, and the memory, goroutines, money, restarts, alerts and
+// budgets of the run.
+func TestReport_markdown(t *testing.T) {
+	text := limitReport().markdown()
+	for _, want := range []string{
+		"# Load of the kind stand: limit, failed",
+		"from 100 to 300 a second by 100, 1m0s a step",
+		"**Limit: 100 bets a second**; 200 broke it: p99 260 ms, at most 200",
+		"| 100 | 6000 | 1 | 6000 | 0 | 0 | 0 | 0 | 40 | 0 | yes |",
+		"| 200 | 12000 | 1 | 11990 | 0 | 0 | 0 | 0 | 260 | 0 | no: p99 260 ms, at most 200 |",
+		"| 300 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | not reached |",
+		"| 200 | 199 | 0 | pocketbook/wallet 1 | pocketbook/wallet 0.6 |",
+		"| pocketbook/wallet-1/wallet | 150 | 320 | 0.469 | 0.2 |",
+		"| wallet-1 | 60 | 61 | 0.1 |",
+		"data/redis-1/redis restarted 1 times, killed for memory",
+		"Alert SlowBets (warning)",
+		"**restarts: 1, budget 0 (data/redis-1/redis)**",
+		"- Pages of the site: p99 35 ms, 2 failed, not judged",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the report lacks %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "| 300 | - |") {
+		t.Error("the stand is shown for a step the run never reached")
+	}
+}
+
+// scale shows the limit at each count of replicas, as a table and a chart.
+func TestReport_markdownScale(t *testing.T) {
+	r := limitReport()
+	r.Profile = profileScale
+	second := r.Runs[0]
+	second.WalletReplicas, second.Limit = 2, &limit{Rate: 300, AtLeast: true}
+	third := r.Runs[0]
+	third.WalletReplicas, third.Limit = 3, &limit{BrokenAt: 100, Why: "p99 300 ms, at most 200"}
+	r.Runs = append(r.Runs, second, third)
+	text := r.markdown()
+	for _, want := range []string{
+		"| 1 | 100 | 200 | p99 260 ms, at most 200 |",
+		"| 2 | 300 or more | - |  |",
+		"| 3 | below 100 | 100 | p99 300 ms, at most 200 |",
+		`x-axis "Replicas" [1, 2, 3]`,
+		"line [100, 300, 0]",
+		"## 2 replicas of wallet-service",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the report lacks %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestReport_write(t *testing.T) {
+	dir := t.TempDir()
+	path, err := limitReport().write(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(path, "kind-20261219-150405-limit.md") {
+		t.Errorf("the report is %s", path)
+	}
+	data, err := os.ReadFile(strings.TrimSuffix(path, ".md") + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back report
+	if err := json.Unmarshal(data, &back); err != nil {
+		t.Fatal(err)
+	}
+	if back.Runs[0].Limit.Rate != 100 || back.Asked.StartRate != 100 || len(back.Runs[0].Steps) != 3 {
+		t.Errorf("the JSON reads back as %+v", back)
+	}
+}
