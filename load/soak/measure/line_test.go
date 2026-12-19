@@ -28,7 +28,7 @@ func TestParseLineMetrics(t *testing.T) {
 			name: "every gauge",
 			text: lineMetricsText,
 			want: LineScraped{
-				RSSBytes: 40 * MiB, HeapInuseBytes: 8 * MiB, Goroutines: 44, Selections: 500,
+				RSSBytes: 40 * MiB, HeapInuseBytes: 8 * MiB, RuntimeReserveBytes: 3.5 * MiB, Goroutines: 44, Selections: 500,
 				WatchdogStalls: 3, ConsumerLag: 7, CatalogSynced: 1.7965e+09,
 			},
 		},
@@ -39,7 +39,7 @@ func TestParseLineMetrics(t *testing.T) {
 			text: strings.Replace(
 				withoutIn(withoutIn(lineMetricsText, "kafka_consumer_lag"), "watchdog_stalls_total"),
 				"catalog_synced_timestamp_seconds 1.7965e+09", "catalog_synced_timestamp_seconds 0", 1),
-			want: LineScraped{RSSBytes: 40 * MiB, HeapInuseBytes: 8 * MiB, Goroutines: 44, Selections: 500},
+			want: LineScraped{RSSBytes: 40 * MiB, HeapInuseBytes: 8 * MiB, RuntimeReserveBytes: 3.5 * MiB, Goroutines: 44, Selections: 500},
 		},
 		{
 			// The consumer of the feed counts what it sent to the dead-letter
@@ -49,12 +49,13 @@ func TestParseLineMetrics(t *testing.T) {
 				"dlq_messages_total{group=\"line\",topic=\"feed.odds\"} 2\n" +
 				"dlq_messages_total{group=\"line\",topic=\"feed.results\"} 1\n",
 			want: LineScraped{
-				RSSBytes: 40 * MiB, HeapInuseBytes: 8 * MiB, Goroutines: 44, Selections: 500,
+				RSSBytes: 40 * MiB, HeapInuseBytes: 8 * MiB, RuntimeReserveBytes: 3.5 * MiB, Goroutines: 44, Selections: 500,
 				WatchdogStalls: 3, ConsumerLag: 7, CatalogSynced: 1.7965e+09, DeadLetters: 3,
 			},
 		},
 		{name: "no resident memory", text: withoutIn(lineMetricsText, "process_resident_memory_bytes"), wantErr: true},
 		{name: "no goroutines", text: withoutIn(lineMetricsText, "go_goroutines"), wantErr: true},
+		{name: "no free heap", text: withoutIn(lineMetricsText, "go_memstats_heap_idle_bytes"), wantErr: true},
 		{name: "no selections", text: withoutIn(lineMetricsText, "line_selections"), wantErr: true},
 		{name: "no sync of the catalog", text: withoutIn(lineMetricsText, "catalog_synced_timestamp_seconds"), wantErr: true},
 		{name: "not the Prometheus text format", text: "<html>busy</html>", wantErr: true},

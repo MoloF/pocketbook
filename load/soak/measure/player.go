@@ -32,7 +32,10 @@ type PlayerScraped struct {
 	// not objects the service keeps.
 	HeapInuseBytes float64
 	HeapAllocBytes float64
-	WatchdogStalls float64
+	// RuntimeReserveBytes is the reserve of its Go runtime: the free heap it
+	// keeps and the stacks of its goroutines (runtimeReserve).
+	RuntimeReserveBytes float64
+	WatchdogStalls      float64
 	// OutboxAge is outbox_oldest_age_seconds of its relay.
 	OutboxAge float64
 	// The one pool of the service: in use, its size, and how long its
@@ -73,6 +76,9 @@ func parsePlayerMetrics(body io.Reader) (PlayerScraped, error) {
 		if *read.into, err = gauge(families, read.name); err != nil {
 			return PlayerScraped{}, err
 		}
+	}
+	if state.RuntimeReserveBytes, err = runtimeReserve(families); err != nil {
+		return PlayerScraped{}, err
 	}
 	if state.PoolAcquired, err = labeledGauge(families, "db_pool_acquired_connections", "pool", PlayerPool); err != nil {
 		return PlayerScraped{}, err
@@ -135,7 +141,7 @@ type PlayerOutcome struct {
 
 // FromSamples fills in what the samples of the chain say of player-service.
 func (o *PlayerOutcome) FromSamples(samples []ChainSample, run time.Duration) error {
-	var memory memoryTrack
+	memory := memoryTrack{goRuntime: true}
 	var goroutines []point
 	first, last := -1.0, 0.0
 	for _, s := range samples {
@@ -143,7 +149,7 @@ func (o *PlayerOutcome) FromSamples(samples []ChainSample, run time.Duration) er
 		if p == nil {
 			continue
 		}
-		memory.add(s.At, memoryReading{rss: p.RSSBytes, footprint: p.FootprintBytes, heap: p.HeapInuseBytes})
+		memory.add(s.At, memoryReading{rss: p.RSSBytes, footprint: p.FootprintBytes, heap: p.HeapInuseBytes, reserve: p.RuntimeReserveBytes})
 		goroutines = append(goroutines, point{at: s.At, value: p.Goroutines})
 		o.GoroutinesPeak = max(o.GoroutinesPeak, p.Goroutines)
 		o.WatchdogStalls = max(o.WatchdogStalls, p.WatchdogStalls)

@@ -1,5 +1,16 @@
 package soaktest
 
+// RuntimeReserveText is what a Go process says of the reserve of its
+// runtime: 3 MiB of free heap, 1 MiB of it given back to the OS, and
+// 1.5 MiB of goroutine stacks, a reserve of 3.5 MiB.
+const RuntimeReserveText = `# TYPE go_memstats_heap_idle_bytes gauge
+go_memstats_heap_idle_bytes 3.145728e+06
+# TYPE go_memstats_heap_released_bytes gauge
+go_memstats_heap_released_bytes 1.048576e+06
+# TYPE go_memstats_stack_inuse_bytes gauge
+go_memstats_stack_inuse_bytes 1.572864e+06
+`
+
 // ProcessMetricsText is what the service says of its process, and one of
 // its counters, which the harness does not read.
 const ProcessMetricsText = `# HELP go_goroutines Number of goroutines that currently exist.
@@ -13,7 +24,7 @@ http_requests_total{route="GET /healthz",status="200"} 30001
 process_resident_memory_bytes 2.9360128e+07
 # TYPE go_memstats_heap_inuse_bytes gauge
 go_memstats_heap_inuse_bytes 8.388608e+06
-`
+` + RuntimeReserveText
 
 // LedgerMetricsFormat is what the service says of its ledger, its pools, its
 // outbox and its copy of the line; the three verbs are the violation count,
@@ -72,7 +83,7 @@ kafka_consumer_lag{group="line",partition="0",topic="feed.results"} 0
 # TYPE watchdog_stalls_total counter
 watchdog_stalls_total{loop="catalog-sync"} 1
 watchdog_stalls_total{loop="line-pass"} 2
-`
+` + RuntimeReserveText
 
 // FeedMetricsText is a whole /metrics of a feed-simulator that is well.
 const FeedMetricsText = `# TYPE go_goroutines gauge
@@ -84,4 +95,4 @@ go_memstats_heap_inuse_bytes 8.388608e+06
 # TYPE feed_published_total counter
 feed_published_total{topic="feed.odds"} 30000
 feed_published_total{topic="feed.results"} 120
-`
+` + RuntimeReserveText

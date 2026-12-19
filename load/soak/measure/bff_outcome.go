@@ -47,7 +47,7 @@ type BFFOutcome struct {
 // taken while it ran.
 func measureBFF(samples []ChainSample, run time.Duration) (*BFFOutcome, error) {
 	var b BFFOutcome
-	var memory memoryTrack
+	memory := memoryTrack{goRuntime: true}
 	var goroutines []point
 	var first, last *BFFScraped
 	for _, s := range samples {
@@ -58,7 +58,7 @@ func measureBFF(samples []ChainSample, run time.Duration) (*BFFOutcome, error) {
 			first = s.BFF
 		}
 		last = s.BFF
-		memory.add(s.At, memoryReading{rss: s.BFF.RSSBytes, footprint: s.BFF.FootprintBytes, heap: s.BFF.HeapInuseBytes})
+		memory.add(s.At, memoryReading{rss: s.BFF.RSSBytes, footprint: s.BFF.FootprintBytes, heap: s.BFF.HeapInuseBytes, reserve: s.BFF.RuntimeReserveBytes})
 		// Every request BFF is serving holds goroutines while it is
 		// served: they are taken off before the floor, as the owner
 		// decided.

@@ -2884,6 +2884,22 @@ settlement-service had no footprint yet when it was taken, which the report coun
 
 **The sign-in is measured under the load.** Every player-type user of a run signs up and
 in through BFF, as above, and at the rate of the players one signs in again by its email;
+**The memory slope of a Go process is taken less its runtime's reserve** (DEC-100217).
+Every sample reads the reserve from the same `/metrics` as the RSS: the free heap the Go
+runtime keeps without giving it back to the OS, `go_memstats_heap_idle_bytes` less
+`go_memstats_heap_released_bytes`, and the stacks of its goroutines,
+`go_memstats_stack_inuse_bytes`. The budget, 1 MiB/min as before, judges the slope of the
+memory less that reserve. When the load arrives the runtime grows its stacks and keeps the
+heap it freed for the next allocations, a step of a few MiB that then stands, and one step
+inside the last two thirds of a five-minute run reads as growth with no leak. A leak of the
+heap or of native memory still lifts what is left; a leak of goroutines is judged by their
+own slope. The peak stays on the memory itself, the report shows the raw slope beside the
+judged one without a budget, and every sample carries the reserve, so a later step can be
+placed in it or outside it. The site, which is not Go, is judged on its memory as before.
+In reports from before this change, `memory_slope_mib_per_min` of a Go process is the raw
+slope, now `raw_memory_slope_mib_per_min`: old and new reports are not compared on that
+field.
+
 its latency is judged at its 99th percentile, 1000 ms at the most until runs of CI set
 it, and a failure of a sign-in or of a renewal is an error of the run.
 

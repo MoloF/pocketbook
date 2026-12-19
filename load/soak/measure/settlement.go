@@ -43,8 +43,11 @@ type SettlementScraped struct {
 	// HeapInuseBytes is go_memstats_heap_inuse_bytes: the spans of the heap
 	// of the Go runtime in use.
 	HeapInuseBytes float64
-	Goroutines     float64
-	WatchdogStalls float64
+	// RuntimeReserveBytes is the reserve of its Go runtime: the free heap it
+	// keeps and the stacks of its goroutines (runtimeReserve).
+	RuntimeReserveBytes float64
+	Goroutines          float64
+	WatchdogStalls      float64
 	// OutboxAge is outbox_oldest_age_seconds of its relay.
 	OutboxAge float64
 	// ConsumerLag and DeadLetters are by consumer group: the results and
@@ -87,6 +90,9 @@ func parseSettlementMetrics(body io.Reader) (SettlementScraped, error) {
 		if *read.into, err = gauge(families, read.name); err != nil {
 			return SettlementScraped{}, err
 		}
+	}
+	if state.RuntimeReserveBytes, err = runtimeReserve(families); err != nil {
+		return SettlementScraped{}, err
 	}
 	if state.PoolAcquired, err = labeledGauge(families, "db_pool_acquired_connections", "pool", "settlement"); err != nil {
 		return SettlementScraped{}, err
@@ -194,14 +200,14 @@ type SettlementOutcome struct {
 func (o *SettlementOutcome) fromSamples(samples []ChainSample, ofService []Sample, run time.Duration) error {
 	o.ConsumerLagWorst = map[string]float64{SettlementResultsGroup: 0, SettlementBetsGroup: 0, WalletSettlementGroup: 0}
 	o.DeadLetters = map[string]float64{SettlementResultsGroup: 0, SettlementBetsGroup: 0}
-	var memory memoryTrack
+	memory := memoryTrack{goRuntime: true}
 	var goroutines []point
 	for _, s := range samples {
 		st := s.Settlement
 		if st == nil {
 			continue
 		}
-		memory.add(s.At, memoryReading{rss: st.RSSBytes, footprint: st.FootprintBytes, heap: st.HeapInuseBytes})
+		memory.add(s.At, memoryReading{rss: st.RSSBytes, footprint: st.FootprintBytes, heap: st.HeapInuseBytes, reserve: st.RuntimeReserveBytes})
 		goroutines = append(goroutines, point{at: s.At, value: st.Goroutines})
 		o.GoroutinesPeak = max(o.GoroutinesPeak, st.Goroutines)
 		o.WatchdogStalls = max(o.WatchdogStalls, st.WatchdogStalls)

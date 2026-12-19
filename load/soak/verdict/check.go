@@ -47,8 +47,9 @@ func (l *checklist) shareAtLeast(name string, share float64, budget *float64) {
 }
 
 // memory adds a process's three memory budgets. Its memory is the physical
-// footprint on macOS and the RSS on Linux; its heap is the heap in use of its
-// Go runtime.
+// footprint on macOS and the RSS on Linux, its slope for a Go process taken
+// less the reserve of its runtime; its heap is the heap in use of its Go
+// runtime.
 func (l *checklist) memory(process string, m measure.MemoryOutcome, slope, peak, heap *float64) {
 	l.atMost(process+"memory slope", "MiB/min", m.MemorySlopeMiBPerMin, slope)
 	l.atMost(process+"memory peak", "MiB", m.MemoryPeakMiB, peak)

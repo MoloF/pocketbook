@@ -93,13 +93,13 @@ func SelectionsOfTheRun(records []LineRecord) LineSelection {
 // peak: one budget judges both line copies, each on its own.
 func (c *ChainOutcome) fromSamples(samples []ChainSample, selectionsOfTheService float64, run time.Duration) error {
 	c.LineSelectionsPeak = map[string]float64{WalletProcess: selectionsOfTheService}
-	var lineMemory, feedMemory memoryTrack
+	lineMemory, feedMemory := memoryTrack{goRuntime: true}, memoryTrack{goRuntime: true}
 	lineGoroutines := make([]point, 0, len(samples))
 	feedGoroutines := make([]point, 0, len(samples))
 	for _, s := range samples {
-		lineMemory.add(s.At, memoryReading{rss: s.Line.RSSBytes, footprint: s.Line.FootprintBytes, heap: s.Line.HeapInuseBytes})
+		lineMemory.add(s.At, memoryReading{rss: s.Line.RSSBytes, footprint: s.Line.FootprintBytes, heap: s.Line.HeapInuseBytes, reserve: s.Line.RuntimeReserveBytes})
 		lineGoroutines = append(lineGoroutines, point{at: s.At, value: s.Line.Goroutines})
-		feedMemory.add(s.At, memoryReading{rss: s.Feed.RSSBytes, footprint: s.Feed.FootprintBytes, heap: s.Feed.HeapInuseBytes})
+		feedMemory.add(s.At, memoryReading{rss: s.Feed.RSSBytes, footprint: s.Feed.FootprintBytes, heap: s.Feed.HeapInuseBytes, reserve: s.Feed.RuntimeReserveBytes})
 		feedGoroutines = append(feedGoroutines, point{at: s.At, value: s.Feed.Goroutines})
 		c.LineGoroutinesPeak = max(c.LineGoroutinesPeak, s.Line.Goroutines)
 		c.FeedGoroutinesPeak = max(c.FeedGoroutinesPeak, s.Feed.Goroutines)

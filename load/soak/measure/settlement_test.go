@@ -60,7 +60,7 @@ func TestParseSettlementMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := SettlementScraped{
-		RSSBytes: 28 * MiB, HeapInuseBytes: 8 * MiB, Goroutines: 61, WatchdogStalls: 2, OutboxAge: 0.3,
+		RSSBytes: 28 * MiB, HeapInuseBytes: 8 * MiB, RuntimeReserveBytes: 3.5 * MiB, Goroutines: 61, WatchdogStalls: 2, OutboxAge: 0.3,
 		ConsumerLag:  map[string]float64{SettlementResultsGroup: 3, SettlementBetsGroup: 5},
 		DeadLetters:  map[string]float64{SettlementBetsGroup: 1},
 		PoolAcquired: 2, PoolMax: 10,
@@ -69,7 +69,7 @@ func TestParseSettlementMetrics(t *testing.T) {
 		t.Errorf("parseSettlementMetrics = %+v, want %+v", got, want)
 	}
 	// A gauge that is gone would pass its budget.
-	for _, missing := range []string{"outbox_oldest_age_seconds 0.3", `db_pool_max_connections{pool="settlement"} 10`} {
+	for _, missing := range []string{"outbox_oldest_age_seconds 0.3", `db_pool_max_connections{pool="settlement"} 10`, "go_memstats_stack_inuse_bytes 1.572864e+06"} {
 		if _, err := parseSettlementMetrics(strings.NewReader(strings.Replace(settlementMetricsText, missing, "", 1))); err == nil {
 			t.Errorf("without %q: no error", missing)
 		}

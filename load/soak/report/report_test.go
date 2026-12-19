@@ -205,6 +205,7 @@ func fieldsOfTheRun(t *testing.T, document map[string]any) {
 		{path: "outcome.bets.rate_limited", want: 600.0},
 		{path: "outcome.bets.rate_limited_unexpected", want: 0.0},
 		{path: "outcome.bff.memory_peak_mib", want: 30.0},
+		{path: "outcome.bff.raw_memory_slope_mib_per_min", want: 0.0},
 		{path: "outcome.bff.goroutines_peak", want: 25.0},
 		{path: "outcome.bff.watchdog_stalls", want: 0.0},
 		{path: "outcome.bff.redis_pool_peak_share", want: 0.25},
@@ -233,12 +234,19 @@ func fieldsOfTheRun(t *testing.T, document map[string]any) {
 	}
 }
 
-// memorySlope checks the slope of the memory of the service.
+// memorySlope checks the slope of the memory of the service, less the
+// reserve of its runtime, and the raw slope beside it; the site, which is
+// not Go, has none.
 func memorySlope(t *testing.T, document map[string]any) {
-	got, _ := field(document, "outcome.memory_slope_mib_per_min")
-	slope, isNumber := got.(float64)
-	if !isNumber || !measuretest.Near(slope, 0.5) {
-		t.Errorf("outcome.memory_slope_mib_per_min = %v, want 0.5", got)
+	for _, path := range []string{"outcome.memory_slope_mib_per_min", "outcome.raw_memory_slope_mib_per_min"} {
+		got, _ := field(document, path)
+		slope, isNumber := got.(float64)
+		if !isNumber || !measuretest.Near(slope, 0.5) {
+			t.Errorf("%s = %v, want 0.5", path, got)
+		}
+	}
+	if got, present := field(document, "outcome.site.raw_memory_slope_mib_per_min"); present {
+		t.Errorf("outcome.site.raw_memory_slope_mib_per_min = %v, want none", got)
 	}
 }
 
@@ -276,7 +284,7 @@ func samplesOfTheService(t *testing.T, document map[string]any) {
 	}
 	last, _ := samples[len(samples)-1].(map[string]any)
 	want := map[string]any{
-		"at_seconds": 300.0, "rss_mib": 102.5, "heap_inuse_mib": 0.0, "goroutines": 60.0,
+		"at_seconds": 300.0, "rss_mib": 102.5, "heap_inuse_mib": 0.0, "runtime_reserve_mib": 3.0, "goroutines": 60.0,
 		"ledger_invariant_violations": 0.0, "reconcile_age_seconds": 2.0, "watchdog_stalls": 0.0,
 		"outbox_pending_rows": 0.0, "outbox_oldest_age_seconds": 0.0, "consumer_lag": 0.0, "projection_lag_seconds": 0.0,
 		"line_selections": 500.0, "settlement_consumer_lag": 0.0,
@@ -303,16 +311,16 @@ func samplesOfTheChain(t *testing.T, document map[string]any) {
 	}
 	last, _ := samples[len(samples)-1].(map[string]any)
 	want := map[string]any{
-		"at_seconds": 300.0, "line_rss_mib": 41.0, "line_heap_inuse_mib": 0.0, "line_goroutines": 40.0, "line_selections": 500.0,
+		"at_seconds": 300.0, "line_rss_mib": 41.0, "line_heap_inuse_mib": 0.0, "line_runtime_reserve_mib": 2.0, "line_goroutines": 40.0, "line_selections": 500.0,
 		"line_watchdog_stalls": 0.0, "line_consumer_lag": 2.0, "catalog_age_seconds": 1.0,
-		"feed_rss_mib": 20.0, "feed_heap_inuse_mib": 0.0, "feed_goroutines": 20.0, "feed_watchdog_stalls": 0.0,
+		"feed_rss_mib": 20.0, "feed_heap_inuse_mib": 0.0, "feed_runtime_reserve_mib": 1.5, "feed_goroutines": 20.0, "feed_watchdog_stalls": 0.0,
 		"redis_used_memory_mib": 4.0,
-		"bff_rss_mib":           30.0, "bff_heap_inuse_mib": 0.0, "bff_goroutines": 25.0, "bff_watchdog_stalls": 0.0, "bff_redis_in_use": 2.0,
+		"bff_rss_mib":           30.0, "bff_heap_inuse_mib": 0.0, "bff_runtime_reserve_mib": 3.0, "bff_goroutines": 25.0, "bff_watchdog_stalls": 0.0, "bff_redis_in_use": 2.0,
 		"bff_rate_limit_failures": 0.0, "bff_redis_pool_timeouts": 0.0, "bff_redis_pool_wait_seconds": 0.0, "bff_requests_in_flight": 0.0,
-		"realtime_rss_mib": 25.0, "realtime_heap_inuse_mib": 0.0, "realtime_goroutines": 230.0, "realtime_connections": 101.0,
+		"realtime_rss_mib": 25.0, "realtime_heap_inuse_mib": 0.0, "realtime_runtime_reserve_mib": 2.5, "realtime_goroutines": 230.0, "realtime_connections": 101.0,
 		"realtime_line_selections": 500.0, "realtime_projection_lag_seconds": 0.0,
 		"realtime_messages_skipped": 0.0, "realtime_watchdog_stalls": 0.0,
-		"settlement_rss_mib": 30.0, "settlement_heap_inuse_mib": 0.0, "settlement_goroutines": 150.0, "settlement_outbox_oldest_age_seconds": 0.2,
+		"settlement_rss_mib": 30.0, "settlement_heap_inuse_mib": 0.0, "settlement_runtime_reserve_mib": 2.0, "settlement_goroutines": 150.0, "settlement_outbox_oldest_age_seconds": 0.2,
 		"settlement_pool_in_use": 3.0, "settlement_watchdog_stalls": 0.0,
 	}
 	if lags, _ := field(last, "settlement_consumer_lag.settlement-bets"); lags != 4.0 {

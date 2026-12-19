@@ -54,7 +54,10 @@ type WalletScraped struct {
 	// HeapInuseBytes is go_memstats_heap_inuse_bytes: the spans of the heap
 	// of the Go runtime in use.
 	HeapInuseBytes float64
-	Goroutines     float64
+	// RuntimeReserveBytes is the reserve of its Go runtime: the free heap it
+	// keeps and the stacks of its goroutines (runtimeReserve).
+	RuntimeReserveBytes float64
+	Goroutines          float64
 	// Violations is ledger_invariant_violations.
 	Violations float64
 	// LastReconcile is ledger_reconcile_last_success_timestamp_seconds:
@@ -124,6 +127,9 @@ func parseMetrics(body io.Reader) (WalletScraped, error) {
 			return WalletScraped{}, err
 		}
 	}
+	if state.RuntimeReserveBytes, err = runtimeReserve(families); err != nil {
+		return WalletScraped{}, err
+	}
 	if state.Pools, err = servicePoolUse(families); err != nil {
 		return WalletScraped{}, err
 	}
@@ -177,22 +183,23 @@ func TakeSample(ctx context.Context, client *http.Client, metricsURL, program st
 		return Sample{}, err
 	}
 	return Sample{
-		At:             at,
-		RSSBytes:       state.RSSBytes,
-		FootprintBytes: ProcessFootprints.Of(program),
-		HeapInuseBytes: state.HeapInuseBytes,
-		Goroutines:     state.Goroutines,
-		Violations:     state.Violations,
-		ReconcileAge:   ReconcileAge(time.Now(), state.LastReconcile, serviceStarted),
-		Pools:          state.Pools,
-		WatchdogStalls: state.WatchdogStalls,
-		OutboxPending:  state.OutboxPending,
-		OutboxAge:      seconds(state.OutboxAge),
-		ConsumerLag:    state.ConsumerLag,
-		SettlementLag:  state.SettlementLag,
-		ProjectionLag:  seconds(state.ProjectionLag),
-		LineSelections: state.LineSelections,
-		DeadLetters:    state.DeadLetters,
+		At:                  at,
+		RSSBytes:            state.RSSBytes,
+		FootprintBytes:      ProcessFootprints.Of(program),
+		HeapInuseBytes:      state.HeapInuseBytes,
+		RuntimeReserveBytes: state.RuntimeReserveBytes,
+		Goroutines:          state.Goroutines,
+		Violations:          state.Violations,
+		ReconcileAge:        ReconcileAge(time.Now(), state.LastReconcile, serviceStarted),
+		Pools:               state.Pools,
+		WatchdogStalls:      state.WatchdogStalls,
+		OutboxPending:       state.OutboxPending,
+		OutboxAge:           seconds(state.OutboxAge),
+		ConsumerLag:         state.ConsumerLag,
+		SettlementLag:       state.SettlementLag,
+		ProjectionLag:       seconds(state.ProjectionLag),
+		LineSelections:      state.LineSelections,
+		DeadLetters:         state.DeadLetters,
 	}, nil
 }
 
