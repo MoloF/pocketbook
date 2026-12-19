@@ -114,12 +114,13 @@ type Run struct {
 	// What the catalog comparison at the end found.
 	mismatches []string
 	settling   int
-	// The two topics' records, taken when the reading stopped.
-	feedRecords  []measure.FeedRecord
-	lineRecords  []measure.LineRecord
-	undecodable  int
-	readUntil    time.Time
-	recordsTaken bool
+	// The chain's records, taken when the reading stopped.
+	feedRecords   []measure.FeedRecord
+	resultRecords []measure.ResultRecord
+	lineRecords   []measure.LineRecord
+	undecodable   int
+	readUntil     time.Time
+	recordsTaken  bool
 }
 
 // Start starts line-service, waits for it to read its line back, begins
@@ -219,6 +220,7 @@ func (c *Run) Halt() {
 	}
 	if c.watch != nil && !c.recordsTaken {
 		c.feedRecords, c.lineRecords, c.undecodable = c.watch.Records()
+		c.resultRecords = c.watch.ResultsSoFar()
 		c.readUntil, c.recordsTaken = time.Now(), true
 		c.watch.Stop()
 	}
@@ -237,7 +239,7 @@ func (c *Run) Halt() {
 // topics are all in then. restoreOfTheService is how long wallet-service
 // took to open to bets.
 func (c *Run) Measured(p profile.Profile, load measure.Window, restoreOfTheService time.Duration) *measure.ChainOutcome {
-	measured := measure.Chain(c.feedRecords, c.lineRecords, load, p.FeedRate, c.readUntil)
+	measured := measure.Chain(c.feedRecords, c.resultRecords, c.lineRecords, load, p.FeedRate, c.readUntil)
 	if c.undecodable > 0 && measured.FirstProblem == "" {
 		measured.FirstProblem = fmt.Sprintf("%d messages of %s and %s that are no event", c.undecodable, measure.FeedTopic, measure.LineTopic)
 	}

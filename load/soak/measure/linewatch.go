@@ -99,6 +99,7 @@ func (w *LineWatch) note(record *kgo.Record, at time.Time) {
 		}
 		w.feed = append(w.feed, FeedRecord{
 			At:          record.Timestamp,
+			Market:      event.GetMarketId(),
 			Selection:   event.GetSelectionId(),
 			FeedVersion: event.GetEnvelope().GetEntityVersion(),
 		})

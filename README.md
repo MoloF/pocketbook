@@ -2519,8 +2519,10 @@ player-service, and the harness writes nothing to `player.events` (DEC-100143):
   `LineUpdated` carrying that version (`feed_version`). An update of a new version with
   no such state within 30 s is lost, unless the market of its selection closed less than
   5 s after it was sent: the line drops the odds of a closed market, and odds and results
-  travel on two topics. A state whose version of the line is not above the one before it
-  is a regression; a tombstone forgets the selection;
+  travel on two topics. The close is a `CLOSED` state of the selection or the first
+  result of its market in `feed.results`: a first update that lost the race to its
+  result leaves its selection with no state at all. A state whose version of the line is
+  not above the one before it is a regression; a tombstone forgets the selection;
 - at the end the harness stops feed-simulator, which publishes the results of every
   match still live, waits until no selection it read is open or suspended, and compares
   the catalog in Redis, read as `line_load`, with the line, match by match and market by
