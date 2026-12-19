@@ -324,6 +324,17 @@ services:
       start_period: 60s
       start_interval: 1s
 
+  # The profiles of the services, which they push when
+  # PYROSCOPE_SERVER_ADDRESS names it (.env.example). The image has no shell
+  # to run a check in: `make up` asks its /ready from the host, as the
+  # Collector's health.
+  pyroscope:
+    image: grafana/pyroscope:2.5.1
+    volumes:
+      - ./pyroscope.yaml:/etc/pyroscope/config.yaml:ro
+    ports:
+      - "127.0.0.1:${PYROSCOPE_PORT:?}:4040"
+
   # One origin for every brand and for the back-office (MEC-WEB, DEC-100162):
   # brand-a.localhost, brand-b.localhost and bo.localhost at WEB_PROXY_PORT,
   # which the browser takes as a secure context. /api/ goes to BFF without

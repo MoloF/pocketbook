@@ -89,6 +89,9 @@ type Config struct {
 	// TracesEndpoint is the URL of the Collector's OTLP/HTTP traces
 	// receiver.
 	TracesEndpoint string `env:"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" envDefault:"http://localhost:4318/v1/traces"`
+	// ProfilesAddress is the URL of Pyroscope, where the service pushes its
+	// profiles; empty, the default, profiles nothing.
+	ProfilesAddress string `env:"PYROSCOPE_SERVER_ADDRESS"`
 
 	// topics are the stand's when the zero value; a test puts its own here.
 	// No variable sets them.
@@ -259,8 +262,9 @@ func open(cfg Config, telemetry *obs.Telemetry) (*feed, error) {
 // test listens on a free port and knows its number.
 func serve(ctx context.Context, cfg Config, listener net.Listener) error {
 	telemetry, stopTelemetry, err := obs.Setup(ctx, obs.Config{
-		ServiceName:    serviceName,
-		TracesEndpoint: cfg.TracesEndpoint,
+		ServiceName:     serviceName,
+		TracesEndpoint:  cfg.TracesEndpoint,
+		ProfilesAddress: cfg.ProfilesAddress,
 	})
 	if err != nil {
 		_ = listener.Close()

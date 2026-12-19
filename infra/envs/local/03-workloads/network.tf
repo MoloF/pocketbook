@@ -7,8 +7,9 @@
 #   - web-proxy: from anywhere, the port of the host leads there;
 #   - the ports of /healthz and /metrics: from Prometheus only;
 #   - out of a process: DNS, the processes it calls, the data it uses at
-#     their ports (PgBouncer, never PostgreSQL itself), and the Collector if
-#     it sends spans; k6 goes to web-proxy and nowhere else;
+#     their ports (PgBouncer, never PostgreSQL itself), and the Collector and
+#     Pyroscope if it sends spans and profiles; k6 goes to web-proxy and
+#     nowhere else;
 #   - into the data: the same processes at the same ports; the pods of the
 #     data among themselves, the operators and Prometheus; from the host,
 #     through the ports kind publishes, PostgreSQL for the migrations and
@@ -233,9 +234,15 @@ resource "kubernetes_network_policy_v1" "egress" {
       }
     }
 
-    # A Go service sends its spans to the Collector.
+    # A Go service sends its spans to the Collector and its profiles to
+    # Pyroscope.
     dynamic "egress" {
-      for_each = contains(keys(try(local.processes[each.key].env, {})), "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") ? [local.collector_port] : []
+      for_each = {
+        for name, telemetry in {
+          otel-collector = { variable = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", port = local.collector_port }
+          pyroscope      = { variable = "PYROSCOPE_SERVER_ADDRESS", port = local.pyroscope_port }
+        } : name => telemetry.port if contains(keys(try(local.processes[each.key].env, {})), telemetry.variable)
+      }
 
       content {
         to {
@@ -243,7 +250,7 @@ resource "kubernetes_network_policy_v1" "egress" {
             match_labels = { (local.namespace_label) = local.platform.namespaces.observability }
           }
           pod_selector {
-            match_labels = { (local.name_label) = "otel-collector" }
+            match_labels = { (local.name_label) = egress.key }
           }
         }
         ports {

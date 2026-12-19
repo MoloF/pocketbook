@@ -17,6 +17,7 @@ locals {
   data_ports     = { for name in ["pgbouncer", "kafka", "redis", "keycloak"] : name => local.data.ports[name] }
   postgres_port  = local.data.ports.postgres
   collector_port = local.data.ports.collector
+  pyroscope_port = local.data.ports.pyroscope
 
   kafka     = local.data.kafka_bootstrap_servers
   pgbouncer = "${local.data.pgbouncer_host}:${local.data_ports.pgbouncer}"
@@ -63,9 +64,12 @@ locals {
     REALTIME_TICKET_KEY               = var.realtime_ticket_key
   }
 
-  # A Go service exports its spans to the Collector and keeps its heap
-  # under GOMEMLIMIT of infra/stand.yaml.
-  traces = { OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = local.data.traces_endpoint }
+  # A Go service exports its spans to the Collector, pushes its profiles to
+  # Pyroscope and keeps its heap under GOMEMLIMIT of infra/stand.yaml.
+  telemetry = {
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = local.data.traces_endpoint
+    PYROSCOPE_SERVER_ADDRESS           = local.data.profiles_address
+  }
 
   # The ports of the processes, from the table.
   ports = { for name, workload in local.stand.workloads.pocketbook : name => try(workload.ports, {}) }
@@ -77,7 +81,7 @@ locals {
     wallet = {
       admin    = "http"
       replicas = var.wallet_replicas
-      env = merge(local.traces, {
+      env = merge(local.telemetry, {
         WALLET_HTTP_ADDR           = "0.0.0.0:${local.ports.wallet.http}"
         WALLET_GRPC_ADDR           = "0.0.0.0:${local.ports.wallet.grpc}"
         WALLET_KAFKA_BROKERS       = local.kafka
@@ -87,7 +91,7 @@ locals {
     }
     settlement = {
       admin = "admin"
-      env = merge(local.traces, {
+      env = merge(local.telemetry, {
         SETTLEMENT_ADMIN_ADDR          = "0.0.0.0:${local.ports.settlement.admin}"
         SETTLEMENT_KAFKA_BROKERS       = local.kafka
         SETTLEMENT_KAFKA_SASL_USERNAME = "settlement"
@@ -96,7 +100,7 @@ locals {
     }
     line = {
       admin = "http"
-      env = merge(local.traces, {
+      env = merge(local.telemetry, {
         LINE_HTTP_ADDR           = "0.0.0.0:${local.ports.line.http}"
         LINE_KAFKA_BROKERS       = local.kafka
         LINE_KAFKA_SASL_USERNAME = "line"
@@ -109,7 +113,7 @@ locals {
     }
     feed-simulator = {
       admin = "http"
-      env = merge(local.traces, {
+      env = merge(local.telemetry, {
         FEED_HTTP_ADDR           = "0.0.0.0:${local.ports["feed-simulator"].http}"
         FEED_SEED                = var.feed_seed
         FEED_KAFKA_BROKERS       = local.kafka
@@ -119,7 +123,7 @@ locals {
     }
     player = {
       admin = "admin"
-      env = merge(local.traces, {
+      env = merge(local.telemetry, {
         PLAYER_ADMIN_ADDR          = "0.0.0.0:${local.ports.player.admin}"
         PLAYER_GRPC_ADDR           = "0.0.0.0:${local.ports.player.grpc}"
         PLAYER_KAFKA_BROKERS       = local.kafka
@@ -129,7 +133,7 @@ locals {
     }
     realtime = {
       admin = "admin"
-      env = merge(local.traces, {
+      env = merge(local.telemetry, {
         REALTIME_HTTP_ADDR           = "0.0.0.0:${local.ports.realtime.http}"
         REALTIME_ADMIN_ADDR          = "0.0.0.0:${local.ports.realtime.admin}"
         REALTIME_KAFKA_BROKERS       = local.kafka
@@ -140,7 +144,7 @@ locals {
     }
     bff = {
       admin = "admin"
-      env = merge(local.traces, {
+      env = merge(local.telemetry, {
         BFF_HTTP_ADDR           = "0.0.0.0:${local.ports.bff.http}"
         BFF_ADMIN_ADDR          = "0.0.0.0:${local.ports.bff.admin}"
         BFF_PROFILE             = "dev"

@@ -42,6 +42,9 @@ type Config struct {
 	GRPCAddr string `env:"PLAYER_GRPC_ADDR" envDefault:"127.0.0.1:9089"`
 	// TracesEndpoint is the URL of the Collector's OTLP/HTTP traces receiver.
 	TracesEndpoint string `env:"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" envDefault:"http://localhost:4318/v1/traces"`
+	// ProfilesAddress is the URL of Pyroscope, where the service pushes its
+	// profiles; empty, the default, profiles nothing.
+	ProfilesAddress string `env:"PYROSCOPE_SERVER_ADDRESS"`
 	// ShutdownTimeout is the time the service has to stop: to finish the
 	// calls in flight and to export the spans still queued.
 	ShutdownTimeout time.Duration `env:"PLAYER_SHUTDOWN_TIMEOUT" envDefault:"10s"`
@@ -233,7 +236,11 @@ func serve(ctx context.Context, cfg Config, admin, grpcListener net.Listener) er
 		_ = admin.Close()
 		_ = grpcListener.Close()
 	}
-	telemetry, stopTelemetry, err := obs.Setup(ctx, obs.Config{ServiceName: serviceName, TracesEndpoint: cfg.TracesEndpoint})
+	telemetry, stopTelemetry, err := obs.Setup(ctx, obs.Config{
+		ServiceName:     serviceName,
+		TracesEndpoint:  cfg.TracesEndpoint,
+		ProfilesAddress: cfg.ProfilesAddress,
+	})
 	if err != nil {
 		closeListeners()
 		return fmt.Errorf("set up telemetry: %w", err)
