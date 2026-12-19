@@ -94,10 +94,16 @@ BUDGETS ?= load/healthz.budgets.json
 SITE ?= on
 
 # The full stand is built in kind by Terraform, layer by layer, in this order:
-# the cluster with its operators, then the data. A layer plans only once the
-# one before it is applied, and infra-down takes them away in reverse.
-INFRA_PLATFORM_LAYER := infra/envs/local/01-platform
-INFRA_LAYERS         := $(INFRA_PLATFORM_LAYER) infra/envs/local/02-data
+# the cluster with its operators, the data and what watches it, the topics,
+# users and processes. A layer plans only once the one before it is applied,
+# and infra-down takes them away in reverse.
+INFRA_PLATFORM_LAYER  := infra/envs/local/01-platform
+INFRA_DATA_LAYER      := infra/envs/local/02-data
+INFRA_WORKLOADS_LAYER := infra/envs/local/03-workloads
+INFRA_LAYERS          := $(INFRA_PLATFORM_LAYER) $(INFRA_DATA_LAYER) $(INFRA_WORKLOADS_LAYER)
+
+# Applies the layer of $(1): its providers first, then its resources.
+infra_apply = $(TERRAFORM) -chdir=$(1) init -input=false && $(TERRAFORM) -chdir=$(1) apply -input=false -auto-approve
 
 # Name of the kind cluster: the default of `cluster_name` in the first layer.
 # The checks of infra-up and infra-down look for the cluster by this name.
@@ -694,6 +700,14 @@ proto: gen-ready $(BUF_STAMP)
 # applies the seed. A seed that fails fails the command.
 MIGRATIONS_ROOT ?= .
 
+# The stand the migrations go to: compose, or kind when infra-up runs them
+# between its second and third layers. The kind stand publishes PostgreSQL
+# at the same port of the host, so the connection strings are the same; the
+# seed of the brands runs psql in the pod of the instance as its superuser,
+# on the local socket, with the rights of the role wallet (SET ROLE): no
+# password of the stand reaches a command line.
+MIGRATE_STAND ?= compose
+
 migrate: export WALLET_POSTGRES_MIGRATE_DSN := $(WALLET_POSTGRES_MIGRATE_DSN)
 migrate: export SETTLEMENT_POSTGRES_MIGRATE_DSN := $(SETTLEMENT_POSTGRES_MIGRATE_DSN)
 migrate: export PLAYER_POSTGRES_MIGRATE_DSN := $(PLAYER_POSTGRES_MIGRATE_DSN)
@@ -732,7 +746,13 @@ migrate: $(GOOSE_STAMP)
 	if [ $$found -eq 0 ]; then \
 		echo "migrate: no migrations under $(MIGRATIONS_ROOT)/internal"; \
 	fi
-	@if [ "$(MIGRATIONS_ROOT)" = "." ]; then \
+	@if [ "$(MIGRATIONS_ROOT)" = "." ] && [ "$(MIGRATE_STAND)" = kind ]; then \
+		echo "migrate: the settings of the brands of the stand, in kind"; \
+		docker exec --interactive $(KIND_CLUSTER)-control-plane kubectl --kubeconfig=/etc/kubernetes/admin.conf \
+			exec --stdin --namespace data svc/postgres -- \
+			psql --set ON_ERROR_STOP=1 --quiet --username postgres --dbname "$(POSTGRES_DB)" --single-transaction \
+			--command 'SET ROLE wallet' --file - < deploy/compose/wallet/brands.sql; \
+	elif [ "$(MIGRATIONS_ROOT)" = "." ]; then \
 		echo "migrate: the settings of the brands of the stand"; \
 		$(COMPOSE) exec --no-TTY postgres sh -c 'PGPASSWORD="$$WALLET_POSTGRES_PASSWORD" psql --set ON_ERROR_STOP=1 --quiet --host 127.0.0.1 --username wallet --dbname "$$POSTGRES_DB" --single-transaction' < deploy/compose/wallet/brands.sql; \
 	else \
@@ -998,12 +1018,20 @@ dlq: gen-ready
 # tag is the commit, and with changes not committed a hash of the tree as
 # well (infra/image-tag.sh), so an image of uncommitted code never passes for
 # the commit's. kind load puts them on the node: the cluster pulls nothing
-# of its own.
+# of its own. Every edit of the tree makes nine new images, a few hundred
+# megabytes: the images of the stand with another tag go, from Docker and
+# from the node. Only those: a prune of the node would take the images just
+# loaded as well, which no container runs yet.
 INFRA_GO_SERVICES := bff feed-simulator line player realtime settlement wallet
 INFRA_IMAGES      := $(INFRA_GO_SERVICES) site web-proxy
 
+# infra-up passes the tag it gives the third layer; a plain call takes the
+# tree's.
+INFRA_IMAGE_TAG ?=
+
 infra-images: docker-ready $(KIND_STAMP)
-	@tag=$$(infra/image-tag.sh) || exit 1; \
+	@tag="$(INFRA_IMAGE_TAG)"; \
+	if [ -z "$$tag" ]; then tag=$$(infra/image-tag.sh) || exit 1; fi; \
 	for service in $(INFRA_GO_SERVICES); do \
 		docker build --target service --build-arg SERVICE=$$service --tag pocketbook/$$service:$$tag . || exit 1; \
 	done; \
@@ -1012,14 +1040,20 @@ infra-images: docker-ready $(KIND_STAMP)
 	done; \
 	for image in $(INFRA_IMAGES); do \
 		$(KIND) load docker-image --name $(KIND_CLUSTER) pocketbook/$$image:$$tag || exit 1; \
-	done
+	done; \
+	old=$$(docker images --format '{{.Repository}}:{{.Tag}}' 'pocketbook/*' | grep -v ":$$tag$$"); \
+	if [ -n "$$old" ]; then docker rmi $$old >/dev/null || exit 1; fi; \
+	old=$$(docker exec $(KIND_CLUSTER)-control-plane crictl images | \
+		awk -v tag="$$tag" '$$1 ~ /^docker\.io\/pocketbook\// && $$2 != tag { print $$1 ":" $$2 }'); \
+	if [ -n "$$old" ]; then docker exec $(KIND_CLUSTER)-control-plane crictl rmi $$old >/dev/null || exit 1; fi
 
-# Terraform takes the values of .env: the ports the stand publishes and the
-# accounts of PostgreSQL, the same the compose stand runs with, so one set of
-# connection strings reaches either stand. The passwords reach Terraform in
-# the environment of the command, never on its command line. destroy needs
-# them as well: Terraform asks for every variable without a default, whatever
-# the command.
+# Terraform takes the values of .env: the ports the stand publishes, the
+# accounts of PostgreSQL, Redis, Keycloak and Grafana and the keys of the
+# services, the same the compose stand runs with, so one set of connection
+# strings reaches either stand. The passwords reach Terraform in the
+# environment of the command, never on its command line. destroy needs them
+# as well: Terraform asks for every variable without a default, whatever the
+# command.
 infra-up infra-down: export TF_VAR_host_ports := {web_proxy=$(WEB_PROXY_PORT),keycloak=$(KEYCLOAK_PORT),grafana=$(GRAFANA_PORT),prometheus=$(PROMETHEUS_PORT),alertmanager=$(ALERTMANAGER_PORT),postgres=$(POSTGRES_PORT)}
 infra-up infra-down: export TF_VAR_postgres_database := $(POSTGRES_DB)
 infra-up infra-down: export TF_VAR_stand_postgres_user := $(POSTGRES_USER)
@@ -1027,9 +1061,39 @@ infra-up infra-down: export TF_VAR_stand_postgres_password := $(POSTGRES_PASSWOR
 infra-up infra-down: export TF_VAR_wallet_postgres_password := $(WALLET_POSTGRES_PASSWORD)
 infra-up infra-down: export TF_VAR_settlement_postgres_password := $(SETTLEMENT_POSTGRES_PASSWORD)
 infra-up infra-down: export TF_VAR_player_postgres_password := $(PLAYER_POSTGRES_PASSWORD)
+infra-up infra-down: export TF_VAR_pgbouncer_stats_password := $(PGBOUNCER_STATS_PASSWORD)
+infra-up infra-down: export TF_VAR_line_redis_password := $(LINE_REDIS_PASSWORD)
+infra-up infra-down: export TF_VAR_line_load_redis_password := $(LINE_LOAD_REDIS_PASSWORD)
+infra-up infra-down: export TF_VAR_bff_redis_password := $(BFF_REDIS_PASSWORD)
+infra-up infra-down: export TF_VAR_admin_redis_password := $(ADMIN_REDIS_PASSWORD)
+infra-up infra-down: export TF_VAR_keycloak_admin_user := $(KEYCLOAK_ADMIN_USER)
+infra-up infra-down: export TF_VAR_keycloak_admin_password := $(KEYCLOAK_ADMIN_PASSWORD)
+infra-up infra-down: export TF_VAR_keycloak_test_user_password := $(KEYCLOAK_TEST_USER_PASSWORD)
+infra-up infra-down: export TF_VAR_keycloak_load_client_secret := $(KEYCLOAK_LOAD_CLIENT_SECRET)
+infra-up infra-down: export TF_VAR_keycloak_bff_admin_client_secret := $(KEYCLOAK_BFF_ADMIN_CLIENT_SECRET)
+infra-up infra-down: export TF_VAR_keycloak_bff_signin_client_secret := $(KEYCLOAK_BFF_SIGNIN_CLIENT_SECRET)
+infra-up infra-down: export TF_VAR_keycloak_bff_staff_client_secret := $(KEYCLOAK_BFF_STAFF_CLIENT_SECRET)
+infra-up infra-down: export TF_VAR_keycloak_player_access_token_lifespan := $(KEYCLOAK_PLAYER_ACCESS_TOKEN_LIFESPAN)
+infra-up infra-down: export TF_VAR_keycloak_player_refresh_idle := $(KEYCLOAK_PLAYER_REFRESH_IDLE)
+infra-up infra-down: export TF_VAR_keycloak_player_refresh_max := $(KEYCLOAK_PLAYER_REFRESH_MAX)
+infra-up infra-down: export TF_VAR_grafana_admin_user := $(GRAFANA_ADMIN_USER)
+infra-up infra-down: export TF_VAR_grafana_admin_password := $(GRAFANA_ADMIN_PASSWORD)
+infra-up infra-down: export TF_VAR_trace_sampling_decision_wait := $(TRACE_SAMPLING_DECISION_WAIT)
+infra-up infra-down: export TF_VAR_trace_sampling_slow_threshold_ms := $(TRACE_SAMPLING_SLOW_THRESHOLD_MS)
+infra-up infra-down: export TF_VAR_trace_sampling_rest_percent := $(TRACE_SAMPLING_REST_PERCENT)
+infra-up infra-down: export TF_VAR_feed_seed := $(FEED_SEED)
+infra-up infra-down: export TF_VAR_realtime_allowed_origins := $(REALTIME_ALLOWED_ORIGINS)
+infra-up infra-down: export TF_VAR_player_master_key := $(PLAYER_MASTER_KEY)
+infra-up infra-down: export TF_VAR_player_blind_index_key := $(PLAYER_BLIND_INDEX_KEY)
+infra-up infra-down: export TF_VAR_realtime_ticket_key := $(REALTIME_TICKET_KEY)
 
-# Builds the kind stand through Terraform, layer by layer, and returns 0 only
-# when every layer is applied, kind lists the cluster and its node is Ready.
+# Builds the kind stand, and returns 0 only when every layer is applied, kind
+# lists the cluster and its node is Ready. In order: the cluster with its
+# operators; the images, built and loaded into the node; the data and what
+# watches it; the migrations, through the port of PostgreSQL on the host as
+# on the compose stand; the topics, users and processes, which run the
+# images by their tag.
+#
 # The provider waits for the node too, but kind only warns when the wait
 # runs out and Terraform still succeeds; so the node is asked once more,
 # with the kubectl inside it.
@@ -1050,8 +1114,11 @@ infra-up: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 	fi
 	@clusters=$$($(KIND) get clusters) || exit 1; \
 	if ! printf '%s\n' "$$clusters" | grep -qxF '$(KIND_CLUSTER)'; then \
-		if [ -f $(INFRA_PLATFORM_LAYER)/terraform.tfstate ] && \
-			[ -n "$$($(TERRAFORM) -chdir=$(INFRA_PLATFORM_LAYER) state list)" ]; then \
+		recorded=; \
+		if [ -f $(INFRA_PLATFORM_LAYER)/terraform.tfstate ]; then \
+			recorded=$$($(TERRAFORM) -chdir=$(INFRA_PLATFORM_LAYER) state list) || exit 1; \
+		fi; \
+		if [ -n "$$recorded" ]; then \
 			echo "infra-up: the state of $(INFRA_PLATFORM_LAYER) records a cluster $(KIND_CLUSTER) that kind does not list"; \
 			echo "Clear it with make infra-down, then run the command again"; \
 			exit 1; \
@@ -1072,11 +1139,18 @@ infra-up: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 		echo "infra-up: the disk of Docker has $$(( free / 1024 / 1024 )) GiB free, the stand needs $(INFRA_MIN_FREE_GIB) GiB"; \
 		exit 1; \
 	fi
-	@for layer in $(INFRA_LAYERS); do \
-		echo "infra-up: $$layer"; \
-		$(TERRAFORM) -chdir=$$layer init -input=false && \
-		$(TERRAFORM) -chdir=$$layer apply -input=false -auto-approve || exit 1; \
-	done
+	@set -e; \
+	tag=$$(infra/image-tag.sh); \
+	echo "infra-up: $(INFRA_PLATFORM_LAYER)"; \
+	$(call infra_apply,$(INFRA_PLATFORM_LAYER)); \
+	echo "infra-up: the images $$tag"; \
+	$(MAKE) --no-print-directory infra-images INFRA_IMAGE_TAG=$$tag; \
+	echo "infra-up: $(INFRA_DATA_LAYER)"; \
+	$(call infra_apply,$(INFRA_DATA_LAYER)); \
+	$(MAKE) --no-print-directory migrate MIGRATE_STAND=kind; \
+	echo "infra-up: $(INFRA_WORKLOADS_LAYER)"; \
+	export TF_VAR_image_tag=$$tag; \
+	$(call infra_apply,$(INFRA_WORKLOADS_LAYER))
 	@clusters=$$($(KIND) get clusters) || exit 1; \
 	if ! printf '%s\n' "$$clusters" | grep -qxF '$(KIND_CLUSTER)'; then \
 		echo "infra-up: kind does not list the cluster $(KIND_CLUSTER)"; \
@@ -1090,27 +1164,36 @@ infra-up: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 # kind no longer lists the cluster; with no cluster there is nothing to
 # remove and the command returns 0 as well.
 #
-# -refresh=false: the providers cannot read a cluster that was removed behind
-# Terraform's back (a Docker reset, for one) and fail the refresh, while
-# removing a missing cluster succeeds. Everything else the layers made lived
-# in the cluster and went with it; with no API left to delete it through,
-# the command drops it from their state and destroys only the record of the
-# cluster, INFRA_CLUSTER_ADDRESS. `state rm` keeps a copy of the state it
-# changed, passwords of the stand included, and the copy describes a cluster
-# that is gone: the command deletes it.
+# Everything the layers made lives in the cluster, so the command deletes the
+# cluster with kind first, then drops what lived in it from the states of
+# the layers and destroys the record of the cluster, INFRA_CLUSTER_ADDRESS.
+# Taken down resource by resource, the stand would wait on operators removed
+# before their own resources: Helm removes the operator of Prometheus
+# together with the Prometheus, whose finalizer only that operator lifts.
+# `state rm` keeps a copy of the state it changed, passwords of the stand
+# included, and the copy describes a cluster that is gone: the command
+# deletes it.
+#
+# -refresh=false: the provider cannot read a cluster that is gone and fails
+# the refresh, while removing a missing cluster succeeds. A cluster removed
+# behind Terraform's back, by a Docker reset, is taken down the same way.
 #
 # A layer that was never applied has no state file, and one with nothing in
 # its state is left alone: infra-up that failed halfway, and a fresh clone,
 # are taken down as well. `set -f`: the addresses of the state hold
-# brackets, which the shell would take for a pattern.
+# brackets, which the shell would take for a pattern. The third layer asks
+# for the tag of its images even to destroy them; no image plays a part
+# then.
 INFRA_CLUSTER_ADDRESS := module.cluster.
 
 infra-down: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 	@clusters=$$($(KIND) get clusters) || exit 1; \
-	cluster=; \
-	if printf '%s\n' "$$clusters" | grep -qxF '$(KIND_CLUSTER)'; then cluster=up; fi; \
+	if printf '%s\n' "$$clusters" | grep -qxF '$(KIND_CLUSTER)'; then \
+		$(KIND) delete cluster --name $(KIND_CLUSTER) --kubeconfig $(INFRA_PLATFORM_LAYER)/kubeconfig || exit 1; \
+	fi; \
 	layers=; \
 	for layer in $(INFRA_LAYERS); do layers="$$layer $$layers"; done; \
+	export TF_VAR_image_tag=none; \
 	set -f; \
 	for layer in $$layers; do \
 		if [ ! -f "$$layer/terraform.tfstate" ]; then \
@@ -1120,16 +1203,12 @@ infra-down: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 		echo "infra-down: $$layer"; \
 		$(TERRAFORM) -chdir=$$layer init -input=false || exit 1; \
 		resources=$$($(TERRAFORM) -chdir=$$layer state list) || exit 1; \
-		if [ -z "$$cluster" ]; then \
-			inside=$$(printf '%s\n' "$$resources" | grep -vF '$(INFRA_CLUSTER_ADDRESS)'); \
-			if [ -n "$$inside" ]; then \
-				echo "infra-down: no cluster $(KIND_CLUSTER), what $$layer made in it is gone with it"; \
-				$(TERRAFORM) -chdir=$$layer state rm $$inside || exit 1; \
-				find "$$layer" -maxdepth 1 -name 'terraform.tfstate.*.backup' -delete; \
-			fi; \
-			resources=$$(printf '%s\n' "$$resources" | grep -F '$(INFRA_CLUSTER_ADDRESS)'); \
+		inside=$$(printf '%s\n' "$$resources" | grep -vF '$(INFRA_CLUSTER_ADDRESS)'); \
+		if [ -n "$$inside" ]; then \
+			$(TERRAFORM) -chdir=$$layer state rm $$inside >/dev/null || exit 1; \
+			find "$$layer" -maxdepth 1 -name 'terraform.tfstate.*.backup' -delete; \
 		fi; \
-		if [ -n "$$resources" ]; then \
+		if printf '%s\n' "$$resources" | grep -qF '$(INFRA_CLUSTER_ADDRESS)'; then \
 			$(TERRAFORM) -chdir=$$layer destroy -input=false -auto-approve -refresh=false || exit 1; \
 		fi; \
 	done

@@ -22,3 +22,8 @@ output "node_ports" {
   description = "Node port each published port of the host leads to, by the same names as host_ports: a NodePort Service of that number answers there."
   value       = local.node_ports
 }
+
+output "host_ports" {
+  description = "Ports of 127.0.0.1 on the host the stand publishes, by what answers there."
+  value       = var.host_ports
+}

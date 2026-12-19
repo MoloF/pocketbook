@@ -1,0 +1,63 @@
+variable "namespace" {
+  description = "Namespace of the observability of the stand."
+  type        = string
+}
+
+variable "chart_version" {
+  description = "Version of the chart kube-prometheus-stack."
+  type        = string
+}
+
+variable "images" {
+  description = "Images of Loki, Tempo and the Collector, those compose.yaml names."
+  type = object({
+    loki           = string
+    tempo          = string
+    otel_collector = string
+  })
+}
+
+variable "retention" {
+  description = "How long Prometheus keeps what it scrapes."
+  type        = string
+}
+
+variable "scrape_interval" {
+  description = "How often Prometheus scrapes its targets and evaluates its rules."
+  type        = string
+}
+
+variable "trace_sampling" {
+  description = "Tail sampling of the Collector, the values of .env: how long it waits for a trace, the threshold of a slow one, and the share of the rest it keeps."
+  type = object({
+    decision_wait     = string
+    slow_threshold_ms = string
+    rest_percent      = string
+  })
+}
+
+variable "grafana_admin" {
+  description = "Account of the administrator of Grafana, the values of .env."
+  type = object({
+    user     = string
+    password = string
+  })
+  sensitive = true
+}
+
+variable "node_ports" {
+  description = "Node ports of Prometheus, Alertmanager and Grafana, which ports of the host lead to."
+  type = object({
+    prometheus   = number
+    alertmanager = number
+    grafana      = number
+  })
+}
+
+variable "resources" {
+  description = "Requests and limits by workload, the rows of infra/stand.yaml for the namespace observability."
+  type = map(object({
+    requests = object({ cpu = string, memory = string })
+    limits   = object({ cpu = string, memory = string })
+  }))
+}

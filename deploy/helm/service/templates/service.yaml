@@ -1,0 +1,22 @@
+# Named after the release: the upstreams of web-proxy in the kind stand
+# (deploy/kind/web-proxy/upstreams.conf) and the addresses of the services
+# name it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "service.labels" . | nindent 4 }}
+spec:
+  type: {{ if .Values.nodePorts }}NodePort{{ else }}ClusterIP{{ end }}
+  selector:
+    {{- include "service.labels" . | nindent 4 }}
+  ports:
+    {{- range $name, $port := .Values.ports }}
+    - name: {{ $name }}
+      port: {{ $port }}
+      targetPort: {{ $name }}
+      {{- with index $.Values.nodePorts $name }}
+      nodePort: {{ . }}
+      {{- end }}
+    {{- end }}

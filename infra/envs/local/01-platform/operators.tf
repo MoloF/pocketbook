@@ -33,10 +33,7 @@ resource "helm_release" "strimzi" {
     # The operator watches its own namespace and the one of the broker.
     watchNamespaces = [module.namespace["data"].name]
 
-    resources = {
-      requests = { cpu = "100m", memory = "384Mi" }
-      limits   = { cpu = "500m", memory = "384Mi" }
-    }
+    resources = local.stand.workloads.operators.strimzi
   })]
 
   depends_on = [module.namespace]
@@ -51,10 +48,7 @@ resource "helm_release" "cloudnative_pg" {
   timeout    = local.operator_install_timeout
 
   values = [yamlencode({
-    resources = {
-      requests = { cpu = "50m", memory = "128Mi" }
-      limits   = { cpu = "250m", memory = "256Mi" }
-    }
+    resources = local.stand.workloads.operators["cloudnative-pg"]
   })]
 
   depends_on = [module.namespace]

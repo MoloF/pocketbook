@@ -1,0 +1,143 @@
+# The table of the kind stand: what every namespace may hold, what every
+# container asks for, the topics of Kafka and who may do what with them.
+# Terraform reads it with yamldecode, and the tests of pkg/standtest check
+# it against the files of the compose stand and against itself, so a number
+# here is written once.
+
+# The budget of a namespace: the requests and limits of its pods together,
+# with room for one more of its largest pod while a Deployment rolls, and
+# the most one container may state.
+namespaces:
+  operators:
+    quota: {requests_cpu: 500m, requests_memory: 1Gi, limits_cpu: "2", limits_memory: 1536Mi}
+    container_max: {cpu: 500m, memory: 384Mi}
+  data:
+    quota: {requests_cpu: "2", requests_memory: 4Gi, limits_cpu: "8", limits_memory: 6Gi}
+    container_max: {cpu: "2", memory: 1536Mi}
+  # The chart's sidecars state nothing and get the defaults of the limit
+  # range, 250m each: Grafana alone has two.
+  observability:
+    quota: {requests_cpu: 1500m, requests_memory: 3Gi, limits_cpu: "8", limits_memory: 5Gi}
+    container_max: {cpu: 1200m, memory: 1152Mi}
+  pocketbook:
+    quota: {requests_cpu: "4", requests_memory: 3Gi, limits_cpu: "12", limits_memory: 5Gi}
+    container_max: {cpu: "2", memory: 768Mi}
+
+# Requests and limits of the main container of every workload, by
+# namespace. replicas is the most the stand runs of it, 1 when absent.
+workloads:
+  operators:
+    strimzi: {requests: {cpu: 100m, memory: 384Mi}, limits: {cpu: 500m, memory: 384Mi}}
+    cloudnative-pg: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: 250m, memory: 256Mi}}
+  data:
+    kafka: {requests: {cpu: 500m, memory: 1Gi}, limits: {cpu: "2", memory: 1536Mi}}
+    topic-operator: {requests: {cpu: 50m, memory: 256Mi}, limits: {cpu: 250m, memory: 384Mi}}
+    user-operator: {requests: {cpu: 50m, memory: 256Mi}, limits: {cpu: 250m, memory: 384Mi}}
+    postgres: {requests: {cpu: 500m, memory: 768Mi}, limits: {cpu: "2", memory: 1Gi}}
+    pgbouncer: {requests: {cpu: 50m, memory: 32Mi}, limits: {cpu: 500m, memory: 64Mi}}
+    redis: {requests: {cpu: 50m, memory: 96Mi}, limits: {cpu: 250m, memory: 128Mi}}
+    keycloak: {requests: {cpu: 250m, memory: 768Mi}, limits: {cpu: "1", memory: 1Gi}}
+  observability:
+    prometheus: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: "1", memory: 1Gi}}
+    prometheus-operator: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 200m, memory: 128Mi}}
+    alertmanager: {requests: {cpu: 20m, memory: 32Mi}, limits: {cpu: 100m, memory: 64Mi}}
+    kube-state-metrics: {requests: {cpu: 20m, memory: 64Mi}, limits: {cpu: 100m, memory: 128Mi}}
+    # At half a core Grafana 13 took longer than its liveness probe allows to
+    # run its first migrations, and was restarted before it ever listened.
+    grafana: {requests: {cpu: 100m, memory: 192Mi}, limits: {cpu: "1", memory: 384Mi}}
+    loki: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: 500m, memory: 512Mi}}
+    tempo: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: 500m, memory: 512Mi}}
+    otel-collector: {requests: {cpu: 200m, memory: 256Mi}, limits: {cpu: "1", memory: 512Mi}}
+  # The releases of deploy/helm/service, with the ports of the process by
+  # name: the Service of a release publishes them at the same numbers, those
+  # of the compose stand, and deploy/kind/web-proxy/upstreams.conf names the
+  # Services. A Go service runs with GOMEMLIMIT below its memory limit: its
+  # collector works harder before the kernel kills it.
+  pocketbook:
+    wallet: {requests: {cpu: 250m, memory: 160Mi}, limits: {cpu: "1", memory: 320Mi}, gomemlimit: 256MiB, replicas: 4, ports: {http: 8081, grpc: 9081}}
+    bff: {requests: {cpu: 250m, memory: 128Mi}, limits: {cpu: "1", memory: 256Mi}, gomemlimit: 204MiB, ports: {http: 8084, admin: 8085}}
+    line: {requests: {cpu: 100m, memory: 80Mi}, limits: {cpu: 500m, memory: 160Mi}, gomemlimit: 128MiB, ports: {http: 8082}}
+    realtime: {requests: {cpu: 100m, memory: 80Mi}, limits: {cpu: 500m, memory: 160Mi}, gomemlimit: 128MiB, ports: {http: 8086, admin: 8087}}
+    settlement: {requests: {cpu: 100m, memory: 80Mi}, limits: {cpu: 500m, memory: 160Mi}, gomemlimit: 128MiB, ports: {admin: 8088}}
+    player: {requests: {cpu: 100m, memory: 80Mi}, limits: {cpu: 500m, memory: 160Mi}, gomemlimit: 128MiB, ports: {admin: 8089, grpc: 9089}}
+    feed-simulator: {requests: {cpu: 100m, memory: 64Mi}, limits: {cpu: 500m, memory: 128Mi}, gomemlimit: 102MiB, ports: {http: 8083}}
+    site: {requests: {cpu: 250m, memory: 384Mi}, limits: {cpu: "1", memory: 768Mi}, ports: {http: 8090, admin: 8091}}
+    web-proxy: {requests: {cpu: 50m, memory: 32Mi}, limits: {cpu: 250m, memory: 64Mi}, ports: {http: 8000}}
+    # The job of k6 that loads the stand through the proxy.
+    k6: {requests: {cpu: "1", memory: 256Mi}, limits: {cpu: "2", memory: 512Mi}}
+
+kafka:
+  # The topics of deploy/compose/kafka/topics.sh, with its partitions and
+  # settings: a test holds the two alike.
+  partitions: 12
+  topics:
+    feed.odds: {cleanup.policy: delete}
+    feed.results: {cleanup.policy: delete}
+    feed.events: {cleanup.policy: compact, segment.ms: "600000", min.cleanable.dirty.ratio: "0.1", delete.retention.ms: "3600000"}
+    line.odds: {cleanup.policy: compact, segment.ms: "600000", min.cleanable.dirty.ratio: "0.1", delete.retention.ms: "3600000"}
+    player.events: {cleanup.policy: compact}
+    bet.events: {cleanup.policy: delete}
+    wallet.events: {cleanup.policy: delete}
+    settlement.events: {cleanup.policy: delete}
+    player.events.dlq: {cleanup.policy: delete}
+    line.odds.dlq: {cleanup.policy: delete}
+    feed.odds.dlq: {cleanup.policy: delete}
+    feed.results.dlq: {cleanup.policy: delete}
+    feed.events.dlq: {cleanup.policy: delete}
+    bet.events.dlq: {cleanup.policy: delete}
+    settlement.events.dlq: {cleanup.policy: delete}
+
+  # A user per service with Kafka, and the user of the stand, which reads
+  # every topic for the checks and the runs. A service writes the topics of
+  # its events and the dead-letter topics of what it reads, and reads its
+  # topics in its own groups, by name or by the prefix of a group made up at
+  # every start.
+  users:
+    feed-simulator:
+      write: [feed.odds, feed.results, feed.events]
+    line:
+      write: [line.odds, feed.odds.dlq, feed.results.dlq, feed.events.dlq]
+      read: [feed.odds, feed.results, feed.events, line.odds]
+      groups: [line]
+      group_prefixes: [line-restore-]
+    wallet:
+      write: [bet.events, wallet.events, line.odds.dlq, player.events.dlq, settlement.events.dlq]
+      read: [line.odds, player.events, settlement.events]
+      groups: [wallet-player, wallet-settlement]
+      group_prefixes: [wallet-line-]
+    settlement:
+      write: [settlement.events, feed.results.dlq, bet.events.dlq]
+      read: [feed.results, bet.events]
+      groups: [settlement-results, settlement-bets]
+    player:
+      write: [player.events]
+    realtime:
+      read: [line.odds, bet.events, wallet.events]
+      group_prefixes: [realtime-line-, realtime-events-]
+    stand:
+      read_all: true
+      group_prefixes: [stand-]
+
+  # The same quota for every user, its bytes a second and its share of the
+  # time of the broker's request threads: one user cannot take the broker
+  # from the others. Start values, well above what a run writes, until a
+  # run at the limit of the stand measures them.
+  quotas:
+    producer_byte_rate: 4194304
+    consumer_byte_rate: 8388608
+    request_percentage: 50
+
+# The connections of PostgreSQL: of the server, kept for the superuser, and
+# the limit and schemas of every role, as deploy/compose/compose.yaml and
+# deploy/compose/postgres/init.sh set them; a test holds them alike. The
+# limit of a role is the server connections PgBouncer may open for it and
+# two for its migrations.
+postgres:
+  max_connections: 100
+  superuser_reserved_connections: 3
+  roles:
+    wallet: {connection_limit: 48, schemas: [wallet, bet]}
+    settlement: {connection_limit: 12, schemas: [settlement]}
+    player: {connection_limit: 7, schemas: [player]}
+  # The account of the stand: the check of the stand and the reads of a run.
+  stand_connection_limit: 2
