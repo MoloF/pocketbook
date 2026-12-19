@@ -109,7 +109,7 @@ func (r runner) run(ctx context.Context) report {
 	}
 	rep.Passed = rep.Failure == ""
 	for _, run := range rep.Runs {
-		rep.Passed = rep.Passed && len(run.Breaches) == 0
+		rep.Passed = rep.Passed && run.passed()
 	}
 	return rep
 }
@@ -161,14 +161,15 @@ func (r runner) load(ctx context.Context, replicas int, name string) (runResult,
 	defer watch.stop()
 
 	rates, d := r.profile.steps(), r.profile.stepDuration()
-	warmup := time.Duration(r.profile.SiteWarmup)
+	// The bets start once the site is warmed up and every VU has signed in.
+	before := time.Duration(r.profile.SiteWarmup) + signInPhase
 	job := k6Job{
 		name:      jobPrefix + name,
 		namespace: appNamespace,
 		script:    r.script,
 		env:       jobEnv(r.profile, name, r.password, len(rates) > 1),
 		resources: r.k6,
-		deadline:  setupDeadline + warmup + time.Duration(len(rates))*d + 2*time.Minute,
+		deadline:  setupDeadline + before + time.Duration(len(rates))*d + 2*time.Minute,
 	}
 	summary, runStart, err := r.runJob(ctx, job)
 	if err != nil {
@@ -188,7 +189,7 @@ func (r runner) load(ctx context.Context, replicas int, name string) (runResult,
 	if reached == 0 {
 		return result, errors.New("k6 sent no bet: no step ran")
 	}
-	w := window{runStart: runStart, loadStart: time.UnixMilli(summary.SetupData.SetupEnd).Add(warmup)}
+	w := window{runStart: runStart, loadStart: time.UnixMilli(summary.SetupData.SetupEnd).Add(before)}
 	w.loadEnd = minTime(w.loadStart.Add(time.Duration(reached)*d), time.Now())
 	result.LoadStart, result.LoadEnd = w.loadStart.UTC(), w.loadEnd.UTC()
 	select {
@@ -200,6 +201,9 @@ func (r runner) load(ctx context.Context, replicas int, name string) (runResult,
 
 	if err := r.read(ctx, &result, w, summary, name, watch); err != nil {
 		return result, err
+	}
+	if result.Failure != "" {
+		r.logger.Printf("%d replicas of wallet-service: %s", replicas, result.Failure)
 	}
 	diskAfter, err := diskUsedGiB(ctx, r.cfg.diskProbeImage)
 	if err != nil {
@@ -256,6 +260,7 @@ func (r runner) read(ctx context.Context, result *runResult, w window, summary k
 	if len(steps) > 1 {
 		judgedSteps, found := findLimit(steps, r.profile.Budgets)
 		steps, result.Limit = judgedSteps, &found
+		result.Failure = found.failure()
 	} else {
 		steps[0] = judgeStep(steps[0], r.profile.Budgets)
 	}

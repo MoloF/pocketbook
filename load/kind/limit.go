@@ -90,6 +90,16 @@ type limit struct {
 	Why      string `json:"why,omitempty"`
 }
 
+// failure says why a search of the limit measured nothing: no step held,
+// and a limit below the first step tells nothing of the stand. Empty when a
+// step held.
+func (l limit) failure() string {
+	if l.Rate > 0 {
+		return ""
+	}
+	return fmt.Sprintf("no step held: the first, %d bets a second, broke: %s", l.BrokenAt, l.Why)
+}
+
 // findLimit judges the steps in order, and the limit is the last one held
 // before the first broken: the steps after a broken one say nothing more,
 // and the run stops at the first failed bet anyway.

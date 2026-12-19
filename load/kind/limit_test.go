@@ -111,3 +111,48 @@ func TestJudgeStep_notReached(t *testing.T) {
 		t.Errorf("a step not reached: held %v, broken %q; want neither", s.Held, s.Broken)
 	}
 }
+
+// A search whose first step broke measured nothing, and its run fails with
+// a line that says so; one where a step held, or that never broke, does not.
+func TestLimit_failure(t *testing.T) {
+	tests := []struct {
+		name  string
+		limit limit
+		want  string
+	}{
+		{name: "a step held", limit: limit{Rate: 200, BrokenAt: 300, Why: "p99 250 ms, at most 200"}},
+		{name: "every step held", limit: limit{Rate: 300, AtLeast: true}},
+		{
+			name:  "the first step broke",
+			limit: limit{BrokenAt: 100, Why: "4 bets failed, at most 0"},
+			want:  "no step held: the first, 100 bets a second, broke: 4 bets failed, at most 0",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.limit.failure(); got != tt.want {
+				t.Errorf("failure = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// A run passes when it measured what it was asked to and every budget held.
+func TestRunResult_passed(t *testing.T) {
+	tests := []struct {
+		name string
+		run  runResult
+		want bool
+	}{
+		{name: "every budget held", run: runResult{}, want: true},
+		{name: "a budget broken", run: runResult{Breaches: []breach{{Budget: "restarts", Value: 1}}}},
+		{name: "no step held", run: runResult{Failure: "no step held: the first, 100 bets a second, broke"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.run.passed(); got != tt.want {
+				t.Errorf("passed = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
