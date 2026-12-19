@@ -76,6 +76,7 @@ workloads:
     loki: {requests: {cpu: 50m, memory: 256Mi}, limits: {cpu: 500m, memory: 512Mi}}
     tempo: {requests: {cpu: 50m, memory: 256Mi}, limits: {cpu: 500m, memory: 512Mi}}
     otel-collector: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: "1", memory: 512Mi}}
+    pyroscope: {requests: {cpu: 50m, memory: 256Mi}, limits: {cpu: 500m, memory: 512Mi}}
   # The releases of deploy/helm/service, with the ports of the process by
   # name: the Service of a release publishes them at the same numbers, those
   # of the compose stand, and deploy/kind/web-proxy/upstreams.conf names the

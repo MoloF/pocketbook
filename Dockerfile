@@ -28,11 +28,14 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
+# The tag of the images, which the services label their profiles with
+# (pkg/obs): the build has no history of the repository to read it from.
+ARG VERSION=unknown
 # Static binaries: the image they run in has no C library.
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg/mod \
     make gen-ready && \
-    CGO_ENABLED=0 go build -trimpath -o /out/ ./cmd/...
+    CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/MoloF/pocketbook/pkg/obs.version=${VERSION}" -o /out/ ./cmd/...
 
 # The binary SERVICE names, or the build stops here: the image below has no
 # shell to say that a name is wrong.

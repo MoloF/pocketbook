@@ -1,7 +1,7 @@
 # Second layer of the full stand: what the services keep and what watches
 # them. Kafka, PostgreSQL behind PgBouncer, Redis and Keycloak in the
-# namespace data; Prometheus, Alertmanager, Grafana, Loki, Tempo and the
-# Collector in the namespace observability.
+# namespace data; Prometheus, Alertmanager, Grafana, Loki, Tempo, the
+# Collector and Pyroscope in the namespace observability.
 
 locals {
   namespaces = data.terraform_remote_state.platform.outputs.namespaces
@@ -25,6 +25,7 @@ locals {
     loki           = "grafana/loki:3.7.11"
     tempo          = "grafana/tempo:3.1.1"
     otel_collector = "otel/opentelemetry-collector-contrib:0.166.0"
+    pyroscope      = "grafana/pyroscope:2.5.1"
   }
 }
 
@@ -204,6 +205,7 @@ module "observability" {
     loki           = local.images.loki
     tempo          = local.images.tempo
     otel_collector = local.images.otel_collector
+    pyroscope      = local.images.pyroscope
   }
 
   # Six hours, as long as the broker of the compose stand keeps its records;

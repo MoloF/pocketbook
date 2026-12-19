@@ -1,14 +1,15 @@
 # The observability of the stand: Prometheus with its operator,
 # Alertmanager, kube-state-metrics and Grafana from kube-prometheus-stack;
-# Loki, Tempo and the OpenTelemetry Collector as the compose stand runs
-# them, with its files.
+# Loki, Tempo, the OpenTelemetry Collector and Pyroscope as the compose
+# stand runs them, with its files.
 
 locals {
   compose = "${path.module}/../../../deploy/compose"
 
   # The OTLP/HTTP receiver of the Collector, where the services send their
-  # spans.
+  # spans, and Pyroscope, where they push their profiles.
   collector_port = 4318
+  pyroscope_port = 4040
 
   # The pods of the chart, by the labels the operator and the chart give
   # them: the Services below lead to them under the names the files of
@@ -142,9 +143,9 @@ resource "helm_release" "kube_prometheus_stack" {
       }
 
       # The data sources of the compose stand, from its file: Prometheus,
-      # Tempo and Loki at the names the Services here give them. The
-      # dashboards come from the ConfigMaps the third layer makes, into one
-      # folder, and are read-only: the files in the repository are them.
+      # Tempo, Loki and Pyroscope at the names the Services here give them.
+      # The dashboards come from the ConfigMaps the third layer makes, into
+      # one folder, and are read-only: the files in the repository are them.
       sidecar = {
         resources = var.resources["grafana-sidecar"]
         datasources = {
@@ -281,4 +282,22 @@ module "otel_collector" {
   writable_dirs = ["/spans"]
 
   depends_on = [module.tempo]
+}
+
+# The profiles of the Go services, which Grafana shows as flame graphs. It
+# keeps them on the disk of its pod, and writes its scratch files to /tmp.
+module "pyroscope" {
+  source = "../compose-service"
+
+  name      = "pyroscope"
+  namespace = var.namespace
+  image     = var.images.pyroscope
+  files = {
+    "/etc/pyroscope/config.yaml" = file("${local.compose}/pyroscope.yaml")
+  }
+  ports         = { http = local.pyroscope_port }
+  probe         = { port = local.pyroscope_port, http_path = "/ready", startup_seconds = 120 }
+  resources     = var.resources.pyroscope
+  run_as_user   = 10001
+  writable_dirs = ["/data", "/tmp"]
 }

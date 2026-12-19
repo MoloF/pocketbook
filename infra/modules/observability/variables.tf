@@ -9,11 +9,12 @@ variable "chart_version" {
 }
 
 variable "images" {
-  description = "Images of Loki, Tempo and the Collector, those compose.yaml names."
+  description = "Images of Loki, Tempo, the Collector and Pyroscope, those compose.yaml names."
   type = object({
     loki           = string
     tempo          = string
     otel_collector = string
+    pyroscope      = string
   })
 }
 

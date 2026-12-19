@@ -33,6 +33,9 @@ type Config struct {
 	AdminAddr string `env:"SETTLEMENT_ADMIN_ADDR" envDefault:"127.0.0.1:8088"`
 	// TracesEndpoint is the URL of the Collector's OTLP/HTTP traces receiver.
 	TracesEndpoint string `env:"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" envDefault:"http://localhost:4318/v1/traces"`
+	// ProfilesAddress is the URL of Pyroscope, where the service pushes its
+	// profiles; empty, the default, profiles nothing.
+	ProfilesAddress string `env:"PYROSCOPE_SERVER_ADDRESS"`
 	// ShutdownTimeout is the time the service has to stop: to let the work
 	// in flight end, commit the offsets and export the spans still queued.
 	ShutdownTimeout time.Duration `env:"SETTLEMENT_SHUTDOWN_TIMEOUT" envDefault:"10s"`
@@ -149,7 +152,11 @@ func Run(ctx context.Context, cfg Config) error {
 // listener before it returns: a test listens on a free port and knows its
 // number.
 func serve(ctx context.Context, cfg Config, admin net.Listener) error {
-	telemetry, stopTelemetry, err := obs.Setup(ctx, obs.Config{ServiceName: serviceName, TracesEndpoint: cfg.TracesEndpoint})
+	telemetry, stopTelemetry, err := obs.Setup(ctx, obs.Config{
+		ServiceName:     serviceName,
+		TracesEndpoint:  cfg.TracesEndpoint,
+		ProfilesAddress: cfg.ProfilesAddress,
+	})
 	if err != nil {
 		_ = admin.Close()
 		return fmt.Errorf("set up telemetry: %w", err)

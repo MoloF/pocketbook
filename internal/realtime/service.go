@@ -41,6 +41,9 @@ type Config struct {
 	AdminAddr string `env:"REALTIME_ADMIN_ADDR" envDefault:"127.0.0.1:8087"`
 	// TracesEndpoint is the URL of the Collector's OTLP/HTTP traces receiver.
 	TracesEndpoint string `env:"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" envDefault:"http://localhost:4318/v1/traces"`
+	// ProfilesAddress is the URL of Pyroscope, where the service pushes its
+	// profiles; empty, the default, profiles nothing.
+	ProfilesAddress string `env:"PYROSCOPE_SERVER_ADDRESS"`
 	// ShutdownTimeout is the time the service has to stop: to close every
 	// connection with 1001, leave its consumer groups and export the spans
 	// still queued.
@@ -224,7 +227,11 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	telemetry, stopTelemetry, err := obs.Setup(ctx, obs.Config{ServiceName: serviceName, TracesEndpoint: cfg.TracesEndpoint})
+	telemetry, stopTelemetry, err := obs.Setup(ctx, obs.Config{
+		ServiceName:     serviceName,
+		TracesEndpoint:  cfg.TracesEndpoint,
+		ProfilesAddress: cfg.ProfilesAddress,
+	})
 	if err != nil {
 		for _, listener := range listeners {
 			_ = listener.Close()

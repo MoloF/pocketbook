@@ -1,10 +1,10 @@
 // Package obs is a service's telemetry: JSON logs that carry the request's
 // trace and mask personal data, Prometheus metrics on the service's own
-// registry, OpenTelemetry traces exported to the Collector, and a watchdog
-// for work that hangs.
+// registry, OpenTelemetry traces exported to the Collector, profiles pushed
+// to Pyroscope when it is given, and a watchdog for work that hangs.
 //
-// A slow or absent Collector costs spans, never memory, request time or a
-// slow stop.
+// A slow or absent Collector or Pyroscope costs spans and profiles, never
+// memory, request time or a slow stop.
 //
 // Shared package (MEC-PACKAGES, MEC-OBSERVABILITY).
 package obs
@@ -30,6 +30,10 @@ type Config struct {
 	// TracesEndpoint is the URL of the Collector's OTLP/HTTP traces receiver,
 	// for example http://localhost:4318/v1/traces.
 	TracesEndpoint string
+	// ProfilesAddress is the URL of Pyroscope, where the profiles of CPU and
+	// memory are pushed, for example http://localhost:4040. Empty profiles
+	// nothing.
+	ProfilesAddress string
 }
 
 // Telemetry is one service process's logger, metrics and tracer.
@@ -65,18 +69,23 @@ func setup(ctx context.Context, cfg Config, w io.Writer) (*Telemetry, func(conte
 	if err != nil {
 		return nil, nil, fmt.Errorf("obs: %w", err)
 	}
-	provider := newTracerProvider(exporter, cfg.ServiceName)
 	logger := newLogger(w)
 
 	// The SDK reports a failed export through this process-wide handler, by
 	// default as plain text on stderr. The service has one log stream, so the
-	// failure becomes a JSON line like any other. A later Setup in the same
-	// process takes the handler over.
+	// failure becomes a JSON line like any other; a failed upload of
+	// profiles too. A later Setup in the same process takes the handler
+	// over.
 	handler := &errorHandler{logger: logger}
+	profiles, err := startProfiler(cfg.ServiceName, cfg.ProfilesAddress, handler)
+	if err != nil {
+		return nil, nil, fmt.Errorf("obs: %w", err)
+	}
+	provider := newTracerProvider(exporter, cfg.ServiceName)
 	otel.SetErrorHandler(handler)
 
 	stop := func(ctx context.Context) error {
-		err := stopTraces(ctx, provider, exporter)
+		err := errors.Join(stopTraces(ctx, provider, exporter), profiles.stop(ctx))
 		// From here on the caller writes its last line, which the log
 		// pipeline reads as the process's end when the service failed. An
 		// export given up on may still report its cancellation after this;

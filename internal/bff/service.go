@@ -27,7 +27,11 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	telemetry, stopTelemetry, err := obs.Setup(ctx, obs.Config{ServiceName: serviceName, TracesEndpoint: cfg.TracesEndpoint})
+	telemetry, stopTelemetry, err := obs.Setup(ctx, obs.Config{
+		ServiceName:     serviceName,
+		TracesEndpoint:  cfg.TracesEndpoint,
+		ProfilesAddress: cfg.ProfilesAddress,
+	})
 	if err != nil {
 		for _, listener := range listeners {
 			_ = listener.Close()

@@ -20,3 +20,9 @@ datasources:
     uid: loki
     access: proxy
     url: http://loki:3100
+
+  - name: Pyroscope
+    type: grafana-pyroscope-datasource
+    uid: pyroscope
+    access: proxy
+    url: http://pyroscope:4040
