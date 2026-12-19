@@ -1,0 +1,128 @@
+package main
+
+import (
+	"fmt"
+	"slices"
+
+	"github.com/MoloF/pocketbook/load/soak/measure"
+)
+
+// measured is a number of a run a budget judges, the worst the run had,
+// and what it was measured on.
+type measured struct {
+	Value float64 `json:"value"`
+	Where string  `json:"where,omitempty"`
+}
+
+// breach is a budget the run did not hold.
+type breach struct {
+	Budget string  `json:"budget"`
+	Limit  float64 `json:"limit"`
+	Value  float64 `json:"value"`
+	Where  string  `json:"where,omitempty"`
+	// Unmeasured is a budget the run has no number for: a budget nobody
+	// checked must not pass for one that held.
+	Unmeasured bool `json:"unmeasured,omitempty"`
+}
+
+func (b breach) String() string {
+	if b.Unmeasured {
+		return fmt.Sprintf("%s: not measured", b.Budget)
+	}
+	text := fmt.Sprintf("%s: %v, budget %v", b.Budget, measure.Round(b.Value), b.Limit)
+	if b.Where != "" {
+		text += " (" + b.Where + ")"
+	}
+	return text
+}
+
+// atLeast are the budgets a run holds by reaching them; every other one it
+// holds by staying at it or under.
+var atLeast = map[string]bool{"rate_share": true}
+
+// stepBudgets judge each step of limit and scale, where breaking them finds
+// the limit: they do not fail the run.
+var stepBudgets = []string{"bet_p99_ms", "bet_errors", "rate_share"}
+
+// judge compares what the run measured with every budget set, but those
+// skipped, and returns the breaches in the order of their names.
+func judge(b Budgets, outcome map[string]measured, skipped []string) []breach {
+	var breaches []breach
+	for _, name := range b.set() {
+		if slices.Contains(skipped, name) {
+			continue
+		}
+		limit := *b.byName()[name]
+		m, found := outcome[name]
+		switch {
+		case !found:
+			breaches = append(breaches, breach{Budget: name, Limit: limit, Unmeasured: true})
+		case atLeast[name] && m.Value < limit, !atLeast[name] && m.Value > limit:
+			breaches = append(breaches, breach{Budget: name, Limit: limit, Value: m.Value, Where: m.Where})
+		}
+	}
+	return breaches
+}
+
+// outcomeOf turns what a run read into the numbers its budgets judge: the
+// worst of each, and where it was.
+func outcomeOf(stand standOutcome, steps []step, alerts []firedAlert, money moneyOutcome, diskGrowthGiB float64) map[string]measured {
+	outcome := map[string]measured{
+		"ledger_invariant_violations": {Value: stand.InvariantViolations},
+		"dlq_messages":                {Value: stand.DeadLetters},
+		"unbalanced_operations":       {Value: float64(money.UnbalancedOperations)},
+		"bets_lost":                   {Value: float64(money.BetsLost)},
+		"disk_growth_gib":             {Value: diskGrowthGiB},
+	}
+	fired := measured{Value: float64(len(alerts))}
+	if len(alerts) > 0 {
+		fired.Where = alerts[0].Name
+	}
+	outcome["alerts"] = fired
+
+	var restarts, killed measured
+	for _, r := range stand.Restarts {
+		restarts.Value += float64(r.Restarts)
+		restarts.Where = r.Container
+		if r.OOMKilled {
+			killed.Value++
+			killed.Where = r.Container
+		}
+	}
+	outcome["restarts"], outcome["oom_kills"] = restarts, killed
+
+	app, stack, share := measured{}, measured{}, measured{}
+	for _, c := range stand.Memory {
+		where := c.Namespace + "/" + c.Pod + "/" + c.Container
+		worst := &stack
+		if c.Namespace == appNamespace {
+			worst = &app
+		}
+		if c.SlopeMiBPerMin > worst.Value || worst.Where == "" {
+			*worst = measured{Value: c.SlopeMiBPerMin, Where: where}
+		}
+		if c.LimitMiB > 0 && c.PeakMiB/c.LimitMiB > share.Value {
+			share = measured{Value: c.PeakMiB / c.LimitMiB, Where: where}
+		}
+	}
+	outcome["memory_slope_mib_per_min"], outcome["stack_memory_slope_mib_per_min"] = app, stack
+	outcome["working_set_share"] = share
+
+	if len(stand.Goroutines) > 0 {
+		goroutines := measured{Value: stand.Goroutines[0].SlopePerMin, Where: stand.Goroutines[0].Pod}
+		for _, g := range stand.Goroutines[1:] {
+			if g.SlopePerMin > goroutines.Value {
+				goroutines = measured{Value: g.SlopePerMin, Where: g.Pod}
+			}
+		}
+		outcome["goroutines_slope_per_min"] = goroutines
+	}
+
+	// A run of one step, steady's and a scenario's, is judged by it.
+	if len(steps) == 1 {
+		outcome["bet_p99_ms"] = measured{Value: steps[0].P99Ms}
+		outcome["bet_errors"] = measured{Value: steps[0].Errors}
+		outcome["rate_share"] = measured{Value: steps[0].RateShare}
+	}
+	return outcome
+}

@@ -1,0 +1,233 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/MoloF/pocketbook/load/soak/measure"
+)
+
+// The namespaces a run judges: Pocketbook's processes, and the stack around
+// them, the operators, the data and what watches them. The cluster's own,
+// kube-system and the storage of kind, are the node's.
+const (
+	appNamespace    = "pocketbook"
+	stackNamespaces = "operators|data|observability"
+	judged          = `namespace=~"` + appNamespace + "|" + stackNamespaces + `", container!="", container!="POD", container!="` + k6Container + `"`
+)
+
+const mib = 1 << 20
+
+// window is the part of a run the stand is read over: the run from the
+// creation of the Job of k6 to its end, the load inside it after the
+// players are signed up and the site warmed up.
+type window struct {
+	runStart, loadStart, loadEnd time.Time
+}
+
+func (w window) load() time.Duration {
+	return w.loadEnd.Sub(w.loadStart)
+}
+
+// containerMemory is a container's working set over the load.
+type containerMemory struct {
+	Namespace string  `json:"namespace"`
+	Pod       string  `json:"pod"`
+	Container string  `json:"container"`
+	PeakMiB   float64 `json:"peak_mib"`
+	// LimitMiB is its memory limit, 0 when it has none.
+	LimitMiB float64 `json:"limit_mib,omitempty"`
+	// SlopeMiBPerMin is the Theil-Sen slope of its raw samples over the last
+	// two thirds of the load.
+	SlopeMiBPerMin float64 `json:"slope_mib_per_min"`
+}
+
+// processGoroutines is a Go process's goroutines over the load, less the
+// requests and connections in flight, as the soak judges them.
+type processGoroutines struct {
+	Pod         string  `json:"pod"`
+	SlopePerMin float64 `json:"slope_per_min"`
+	FloorStart  float64 `json:"floor_start"`
+	FloorEnd    float64 `json:"floor_end"`
+}
+
+// restart is a container that restarted during the run.
+type restart struct {
+	Container string `json:"container"`
+	Restarts  int    `json:"restarts"`
+	OOMKilled bool   `json:"oom_killed"`
+}
+
+// standOutcome is what a run read of the stand in Prometheus.
+type standOutcome struct {
+	Memory              []containerMemory   `json:"memory"`
+	Goroutines          []processGoroutines `json:"goroutines"`
+	Restarts            []restart           `json:"restarts"`
+	InvariantViolations float64             `json:"ledger_invariant_violations"`
+	DeadLetters         float64             `json:"dlq_messages"`
+}
+
+// readStand reads the stand's containers, processes and money over w.
+func readStand(ctx context.Context, p prometheus, w window) (standOutcome, error) {
+	var (
+		o   standOutcome
+		err error
+	)
+	if o.Memory, err = readMemory(ctx, p, w); err != nil {
+		return o, err
+	}
+	if o.Goroutines, err = readGoroutines(ctx, p, w); err != nil {
+		return o, err
+	}
+	if o.Restarts, err = readRestarts(ctx, p, w); err != nil {
+		return o, err
+	}
+	invariants, err := p.queryRange(ctx, `max(ledger_invariant_violations{namespace="`+appNamespace+`"})`, w.runStart, w.loadEnd, w.loadStart)
+	if err != nil {
+		return o, err
+	}
+	o.InvariantViolations = highest(invariants)
+	run := int(math.Ceil(w.loadEnd.Sub(w.runStart).Seconds()))
+	letters, err := p.query(ctx, fmt.Sprintf(`sum(increase(dlq_messages_total{namespace="%s"}[%ds]))`, appNamespace, run), w.loadEnd)
+	if err != nil {
+		return o, err
+	}
+	o.DeadLetters = math.Round(highest(letters))
+	return o, nil
+}
+
+func readMemory(ctx context.Context, p prometheus, w window) ([]containerMemory, error) {
+	sets, err := p.queryRange(ctx, `max by (namespace, pod, container) (container_memory_working_set_bytes{`+judged+`})`, w.loadStart, w.loadEnd, w.loadStart)
+	if err != nil {
+		return nil, err
+	}
+	limits, err := p.query(ctx, `max by (namespace, pod, container) (kube_pod_container_resource_limits{resource="memory", `+judged+`})`, w.loadEnd)
+	if err != nil {
+		return nil, err
+	}
+	limitOf := map[string]float64{}
+	for _, l := range limits {
+		limitOf[containerName(l.labels)] = l.points[0].Value / mib
+	}
+	memory := make([]containerMemory, 0, len(sets))
+	for _, s := range sets {
+		inMiB := make([]measure.Point, len(s.points))
+		for i, point := range s.points {
+			inMiB[i] = measure.Point{At: point.At, Value: point.Value / mib}
+		}
+		slope, _ := measure.TheilSen(measure.LastTwoThirds(inMiB, w.load()))
+		memory = append(memory, containerMemory{
+			Namespace: s.labels["namespace"], Pod: s.labels["pod"], Container: s.labels["container"],
+			PeakMiB:        highest([]series{{points: inMiB}}),
+			LimitMiB:       limitOf[containerName(s.labels)],
+			SlopeMiBPerMin: slope,
+		})
+	}
+	slices.SortFunc(memory, func(a, b containerMemory) int {
+		return strings.Compare(a.Namespace+"/"+a.Pod+"/"+a.Container, b.Namespace+"/"+b.Pod+"/"+b.Container)
+	})
+	return memory, nil
+}
+
+// readGoroutines takes the goroutines of every Go process of Pocketbook,
+// less BFF's requests in flight and two goroutines a connection of
+// realtime-service, its reader and its writer: those come and go with the
+// load, and a leak is what stays.
+func readGoroutines(ctx context.Context, p prometheus, w window) ([]processGoroutines, error) {
+	read := func(query string) (map[string][]measure.Point, error) {
+		found, err := p.queryRange(ctx, query, w.runStart, w.loadEnd, w.loadStart)
+		byPod := map[string][]measure.Point{}
+		for _, s := range found {
+			byPod[s.labels["pod"]] = s.points
+		}
+		return byPod, err
+	}
+	goroutines, err := read(`max by (pod) (go_goroutines{namespace="` + appNamespace + `"})`)
+	if err != nil {
+		return nil, err
+	}
+	inFlight, err := read(`max by (pod) (bff_requests_in_flight{namespace="` + appNamespace + `"})`)
+	if err != nil {
+		return nil, err
+	}
+	connections, err := read(`sum by (pod) (realtime_connections{namespace="` + appNamespace + `"})`)
+	if err != nil {
+		return nil, err
+	}
+	processes := make([]processGoroutines, 0, len(goroutines))
+	for pod, points := range goroutines {
+		own := less(less(points, inFlight[pod], 1), connections[pod], 2)
+		floor := measure.GoroutineFloor(own, w.load())
+		slope, _ := measure.TheilSen(floor)
+		g := processGoroutines{Pod: pod, SlopePerMin: slope}
+		if len(floor) > 0 {
+			g.FloorStart, g.FloorEnd = floor[0].Value, floor[len(floor)-1].Value
+		}
+		processes = append(processes, g)
+	}
+	slices.SortFunc(processes, func(a, b processGoroutines) int { return strings.Compare(a.Pod, b.Pod) })
+	return processes, nil
+}
+
+// less subtracts times the samples of other from those of points taken at
+// the same moment; a moment other has no sample of subtracts nothing.
+func less(points, other []measure.Point, times float64) []measure.Point {
+	at := make(map[time.Duration]float64, len(other))
+	for _, o := range other {
+		at[o.At] = o.Value
+	}
+	own := make([]measure.Point, len(points))
+	for i, p := range points {
+		own[i] = measure.Point{At: p.At, Value: p.Value - times*at[p.At]}
+	}
+	return own
+}
+
+// readRestarts finds the containers that restarted during the run, and of
+// those the ones the kernel last killed for memory.
+func readRestarts(ctx context.Context, p prometheus, w window) ([]restart, error) {
+	query := `max by (namespace, pod, container) (kube_pod_container_status_restarts_total{` + judged + `})`
+	counts, err := p.queryRange(ctx, query, w.runStart, w.loadEnd, w.loadStart)
+	if err != nil {
+		return nil, err
+	}
+	killed, err := p.query(ctx, `max by (namespace, pod, container) (kube_pod_container_status_last_terminated_reason{reason="OOMKilled", `+judged+`})`, w.loadEnd)
+	if err != nil {
+		return nil, err
+	}
+	oom := map[string]bool{}
+	for _, k := range killed {
+		oom[containerName(k.labels)] = k.points[0].Value > 0
+	}
+	var restarts []restart
+	for _, s := range counts {
+		if len(s.points) == 0 {
+			continue
+		}
+		if n := int(s.points[len(s.points)-1].Value - s.points[0].Value); n > 0 {
+			name := containerName(s.labels)
+			restarts = append(restarts, restart{Container: name, Restarts: n, OOMKilled: oom[name]})
+		}
+	}
+	slices.SortFunc(restarts, func(a, b restart) int { return strings.Compare(a.Container, b.Container) })
+	return restarts, nil
+}
+
+func containerName(labels map[string]string) string {
+	return labels["namespace"] + "/" + labels["pod"] + "/" + labels["container"]
+}
+
+// highest is the highest sample of the series, 0 without one.
+func highest(found []series) float64 {
+	top := 0.0
+	for _, s := range found {
+		for _, p := range s.points {
+			top = max(top, p.Value)
+		}
+	}
+	return top
+}

@@ -1,0 +1,107 @@
+package main
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestJudge(t *testing.T) {
+	budgets := Budgets{Restarts: ptr(0), RateShare: ptr(0.95), BetP99Ms: ptr(200), WorkingSetShare: ptr(0.9)}
+	tests := []struct {
+		name    string
+		outcome map[string]measured
+		skipped []string
+		want    []breach
+	}{
+		{
+			name: "every budget held",
+			outcome: map[string]measured{
+				"restarts": {}, "rate_share": {Value: 0.95}, "bet_p99_ms": {Value: 200}, "working_set_share": {Value: 0.5},
+			},
+		},
+		{
+			name: "at most and at least broken",
+			outcome: map[string]measured{
+				"restarts": {Value: 2, Where: "pocketbook/wallet-1/wallet"}, "rate_share": {Value: 0.94},
+				"bet_p99_ms": {Value: 200.5}, "working_set_share": {Value: 0.5},
+			},
+			want: []breach{
+				{Budget: "bet_p99_ms", Limit: 200, Value: 200.5},
+				{Budget: "rate_share", Limit: 0.95, Value: 0.94},
+				{Budget: "restarts", Limit: 0, Value: 2, Where: "pocketbook/wallet-1/wallet"},
+			},
+		},
+		{
+			name:    "a budget not measured",
+			outcome: map[string]measured{"restarts": {}, "rate_share": {Value: 1}, "bet_p99_ms": {Value: 10}},
+			want:    []breach{{Budget: "working_set_share", Limit: 0.9, Unmeasured: true}},
+		},
+		{
+			name:    "the budgets of a step skipped",
+			outcome: map[string]measured{"restarts": {}, "rate_share": {Value: 0.1}, "bet_p99_ms": {Value: 900}, "working_set_share": {Value: 0.2}},
+			skipped: stepBudgets,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := judge(budgets, tt.outcome, tt.skipped); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("judge = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// The outcome is the worst of the run, with where it was: Pocketbook's
+// containers and the stack's apart, the share of the memory limit, the
+// restarts and kills, the goroutines, and the bets of a run of one step.
+func TestOutcomeOf(t *testing.T) {
+	stand := standOutcome{
+		Memory: []containerMemory{
+			{Namespace: "pocketbook", Pod: "wallet-1", Container: "wallet", PeakMiB: 100, LimitMiB: 320, SlopeMiBPerMin: 0.4},
+			{Namespace: "pocketbook", Pod: "site-1", Container: "site", PeakMiB: 700, LimitMiB: 768, SlopeMiBPerMin: 0.9},
+			{Namespace: "data", Pod: "postgres-1", Container: "postgres", PeakMiB: 500, LimitMiB: 1024, SlopeMiBPerMin: 1.5},
+			{Namespace: "observability", Pod: "loki-1", Container: "loki", PeakMiB: 200, SlopeMiBPerMin: -2},
+		},
+		Goroutines: []processGoroutines{{Pod: "bff-1", SlopePerMin: 0.2}, {Pod: "wallet-1", SlopePerMin: 1.4}},
+		Restarts:   []restart{{Container: "pocketbook/bff-1/bff", Restarts: 1}, {Container: "data/redis-1/redis", Restarts: 2, OOMKilled: true}},
+	}
+	steps := []step{{Rate: 100, P99Ms: 120, Errors: 3, RateShare: 0.97}}
+	alerts := []firedAlert{{Name: "SlowBets", Severity: "warning"}}
+	got := outcomeOf(stand, steps, alerts, moneyOutcome{BetsLost: 1}, 0.5)
+
+	want := map[string]measured{
+		"memory_slope_mib_per_min":       {Value: 0.9, Where: "pocketbook/site-1/site"},
+		"stack_memory_slope_mib_per_min": {Value: 1.5, Where: "data/postgres-1/postgres"},
+		"working_set_share":              {Value: 700.0 / 768, Where: "pocketbook/site-1/site"},
+		"goroutines_slope_per_min":       {Value: 1.4, Where: "wallet-1"},
+		"restarts":                       {Value: 3, Where: "data/redis-1/redis"},
+		"oom_kills":                      {Value: 1, Where: "data/redis-1/redis"},
+		"alerts":                         {Value: 1, Where: "SlowBets"},
+		"bets_lost":                      {Value: 1},
+		"bet_p99_ms":                     {Value: 120},
+		"bet_errors":                     {Value: 3},
+		"rate_share":                     {Value: 0.97},
+		"disk_growth_gib":                {Value: 0.5},
+	}
+	for name, w := range want {
+		if got[name] != w {
+			t.Errorf("%s = %+v, want %+v", name, got[name], w)
+		}
+	}
+
+	stepped := outcomeOf(stand, []step{steps[0], steps[0]}, nil, moneyOutcome{}, 0)
+	if _, found := stepped["bet_p99_ms"]; found {
+		t.Error("a run of steps has its p99 in the outcome, want it judged step by step")
+	}
+}
+
+func TestBreach_text(t *testing.T) {
+	text := breach{Budget: "restarts", Limit: 0, Value: 2, Where: "data/redis-1/redis"}.String()
+	if !strings.Contains(text, "restarts: 2, budget 0 (data/redis-1/redis)") {
+		t.Errorf("breach reads %q", text)
+	}
+	if text := (breach{Budget: "alerts", Unmeasured: true}).String(); text != "alerts: not measured" {
+		t.Errorf("an unmeasured breach reads %q", text)
+	}
+}
