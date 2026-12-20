@@ -131,3 +131,17 @@ func TestReport_write(t *testing.T) {
 		t.Errorf("the JSON reads back as %+v", back)
 	}
 }
+
+// A run whose alerts could not be read says so and does not claim that no
+// alert fired.
+func TestReport_alertsUnread(t *testing.T) {
+	var b strings.Builder
+	runSection(&b, runResult{AlertsUnread: "read the alerts of Alertmanager: status 503"}, false)
+	text := b.String()
+	if !strings.Contains(text, "- The alerts could not be read, so the budget alerts is not measured: read the alerts of Alertmanager: status 503") {
+		t.Errorf("the report does not say the alerts were not read:\n%s", text)
+	}
+	if strings.Contains(text, "no alert fired") {
+		t.Errorf("the report claims no alert fired though it read none:\n%s", text)
+	}
+}

@@ -16,6 +16,11 @@ import (
 // shortest rule fires for a minute at least.
 const alertPoll = 10 * time.Second
 
+// lastTries is how many times the read after the run is tried before the
+// alerts are left unread. The tries are a third of alertPoll apart: one
+// failed read costs no more than one poll, as in the loop.
+const lastTries = 3
+
 // firedAlert is an alert with a severity that Alertmanager held during the
 // run.
 type firedAlert struct {
@@ -77,6 +82,8 @@ type alertWatch struct {
 	url    string
 	client *http.Client
 	now    func() time.Time
+	// retry is the pause between the tries of the last read.
+	retry time.Duration
 
 	// done is closed when run returns.
 	done chan struct{}
@@ -90,7 +97,10 @@ type alertWatch struct {
 }
 
 func newAlertWatch(address string) *alertWatch {
-	return &alertWatch{url: address, client: &http.Client{Timeout: 10 * time.Second}, now: time.Now, done: make(chan struct{}), fired: map[string]firedAlert{}}
+	return &alertWatch{
+		url: address, client: &http.Client{Timeout: 10 * time.Second}, now: time.Now, retry: alertPoll / lastTries,
+		done: make(chan struct{}), fired: map[string]firedAlert{},
+	}
 }
 
 // run reads the alerts every alertPoll until ctx ends.
@@ -121,15 +131,26 @@ func (w *alertWatch) run(ctx context.Context) {
 
 // last reads the alerts once more, once run has returned, so that an alert
 // still firing when the load ended is seen after its end: run's last read
-// may have come before it, or been cut off by the stop. A read that fails
-// leaves the alerts unjudged, as run's failures do.
+// may have come before it, or been cut off by the stop. When every one of
+// its tries fails, the alerts are left unread, as a minute of failed reads
+// leaves them in run.
 func (w *alertWatch) last(ctx context.Context) {
 	<-w.done
-	if err := w.read(ctx); err != nil {
-		w.mu.Lock()
-		w.failed = err
-		w.mu.Unlock()
+	var err error
+	for try := range lastTries {
+		if try > 0 {
+			select {
+			case <-ctx.Done():
+			case <-time.After(w.retry):
+			}
+		}
+		if err = w.read(ctx); err == nil {
+			return
+		}
 	}
+	w.mu.Lock()
+	w.failed = err
+	w.mu.Unlock()
 }
 
 // alertmanagerAlert is an alert as /api/v2/alerts answers it.
@@ -177,9 +198,9 @@ func (w *alertWatch) read(ctx context.Context) error {
 	return nil
 }
 
-// alerts returns the alerts seen, the earliest first, or why the alerts
-// could not be read: a run that cannot read them cannot tell there were
-// none.
+// alerts returns the alerts seen, the earliest first, and why the alerts
+// could not be read, if they could not: a run that cannot read them cannot
+// tell there were none.
 func (w *alertWatch) alerts() ([]firedAlert, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

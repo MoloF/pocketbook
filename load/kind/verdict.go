@@ -64,6 +64,18 @@ func judge(b Budgets, outcome map[string]measured, skipped []string) []breach {
 	return breaches
 }
 
+// judgeRun judges what a run read by the budgets, but those skipped. Alerts
+// that could not be read leave their budget unmeasured, a breach like any
+// budget the run has no number for.
+func judgeRun(b Budgets, result runResult, skipped []string) []breach {
+	alerts := judgedAlerts(result.Alerts, result.LoadStart, result.LoadEnd)
+	outcome := outcomeOf(result.Stand, result.Steps, alerts, result.Money, result.DiskGrowthGiB)
+	if result.AlertsUnread != "" {
+		delete(outcome, "alerts")
+	}
+	return judge(b, outcome, skipped)
+}
+
 // outcomeOf turns what a run read into the numbers its budgets judge: the
 // worst of each, and where it was.
 func outcomeOf(stand standOutcome, steps []step, alerts []firedAlert, money moneyOutcome, diskGrowthGiB float64) map[string]measured {

@@ -3650,7 +3650,9 @@ changed since the last one is the next step, not taken here.
 
 ### Runs
 
-Every run of the series, in the order it ran on one stand, on 2026-12-19 and the night after (UTC):
+Every run, in the order it ran, on 2026-12-19 and the night after (UTC): those before the
+acceptance series on one stand that kept its database, the acceptance series on a clean
+stand of its own:
 
 | Start | Profile | Replicas | Bets before it | Limit, bets/s | What broke it, or the verdict |
 | --- | --- | --- | --- | --- | --- |
@@ -3776,8 +3778,9 @@ data layer of kind: `JAVA_OPTS_KC_HEAP` gives the heap, 384 MiB initial and most
 `JAVA_OPTS_APPEND` the caps beside it, metaspace 208 MiB, code 112 MiB and direct memory
 64 MiB, which would otherwise be as large as the heap. Keycloak's `kc.sh` puts the first
 in place of its own heap and adds the second after its defaults, so these caps win over
-its 256 MiB of metaspace; it ignores both when `JAVA_OPTS` is set. `jcmd 1 VM.flags` in
-the pod shows 384, 384, 208, 112 and 64 MiB.
+its 256 MiB of metaspace. A `JAVA_OPTS` set takes the place of its defaults and of the
+first, while the second is added after it all the same. `jcmd 1 VM.flags` in the pod
+shows 384, 384, 208, 112 and 64 MiB.
 
 What the JVM commits, from its Native Memory Tracking, after a run at 100 bets a second:
 

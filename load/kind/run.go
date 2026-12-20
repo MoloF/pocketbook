@@ -219,9 +219,7 @@ func (r runner) load(ctx context.Context, replicas int, name string) (runResult,
 	if result.Limit != nil {
 		skipped = stepBudgets
 	}
-	alerts := judgedAlerts(result.Alerts, result.LoadStart, result.LoadEnd)
-	outcome := outcomeOf(result.Stand, result.Steps, alerts, result.Money, result.DiskGrowthGiB)
-	result.Breaches = judge(r.profile.Budgets, outcome, skipped)
+	result.Breaches = judgeRun(r.profile.Budgets, result, skipped)
 	return result, nil
 }
 
@@ -274,8 +272,12 @@ func (r runner) read(ctx context.Context, result *runResult, w window, summary k
 	if result.Stand, err = readStand(ctx, r.prom, w); err != nil {
 		return err
 	}
-	if result.Alerts, err = watch.alerts.alerts(); err != nil {
-		return err
+	// Alerts that could not be read leave their budget unmeasured and the
+	// run goes on: in scale, so do the runs of more replicas after it.
+	var unread error
+	if result.Alerts, unread = watch.alerts.alerts(); unread != nil {
+		r.logger.Printf("the alerts were not read, so their budget is not measured: %v", unread)
+		result.AlertsUnread = unread.Error()
 	}
 	result.Money, err = readMoney(ctx, r.cfg.postgresDSN, name+"-bet-", w, counted, summary.Unanswered)
 	return err

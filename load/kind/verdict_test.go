@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestJudge(t *testing.T) {
@@ -192,5 +193,30 @@ func TestBreach_text(t *testing.T) {
 	}
 	if text := (breach{Budget: "alerts", Unmeasured: true}).String(); text != "alerts: not measured" {
 		t.Errorf("an unmeasured breach reads %q", text)
+	}
+}
+
+// Alerts that could not be read leave their budget unmeasured, a breach like
+// any other budget without a number; read, none is no breach and one is.
+func TestJudgeRun_alertsUnread(t *testing.T) {
+	budgets := Budgets{Alerts: ptr(0)}
+	loadStart := time.Date(2026, 12, 20, 11, 0, 0, 0, time.UTC)
+	fired := firedAlert{Name: "SlowBets", Severity: "warning", StartsAt: loadStart.Add(time.Minute), LastSeen: loadStart.Add(2 * time.Minute)}
+	tests := []struct {
+		name   string
+		result runResult
+		want   []breach
+	}{
+		{name: "unread", result: runResult{AlertsUnread: "read the alerts of Alertmanager: status 503"}, want: []breach{{Budget: "alerts", Unmeasured: true}}},
+		{name: "read, none", result: runResult{}},
+		{name: "read, one", result: runResult{Alerts: []firedAlert{fired}}, want: []breach{{Budget: "alerts", Value: 1, Where: "SlowBets"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.result.LoadStart, tt.result.LoadEnd = loadStart, loadStart.Add(30*time.Minute)
+			if got := judgeRun(budgets, tt.result, nil); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("breaches = %+v, want %+v", got, tt.want)
+			}
+		})
 	}
 }

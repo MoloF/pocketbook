@@ -5,8 +5,9 @@
 ## What it means
 
 No pass of the reconciliation of the ledger has ended for three minutes, three passes of
-the default `WALLET_RECONCILE_INTERVAL`; the rule counts the minutes, whatever the interval. While it does not run, `ledger_invariant_violations`
-keeps its last value, so a zero there proves nothing.
+the default `WALLET_RECONCILE_INTERVAL`; the rule counts the minutes, whatever the
+interval. While it does not run, `ledger_invariant_violations` keeps its last value, so a
+zero there proves nothing.
 
 ## What to check
 
