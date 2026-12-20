@@ -48,8 +48,11 @@ type containerMemory struct {
 	// LimitMiB is its memory limit, 0 when it has none.
 	LimitMiB float64 `json:"limit_mib,omitempty"`
 	// SlopeMiBPerMin is the Theil-Sen slope of the floor of its working set
-	// over the last two thirds of the load (memoryFloor).
+	// over the last two thirds of the load (memoryFloor). NoSlope is a
+	// container whose floor had too few points for one: a load too short,
+	// or a container made late in it.
 	SlopeMiBPerMin float64 `json:"slope_mib_per_min"`
+	NoSlope        bool    `json:"no_slope,omitempty"`
 }
 
 // judgedMiB is the peak its limit judges: its RSS, or its working set when
@@ -98,8 +101,10 @@ func memoryFloor(points []measure.Point, load time.Duration) []measure.Point {
 type processGoroutines struct {
 	Pod         string  `json:"pod"`
 	SlopePerMin float64 `json:"slope_per_min"`
-	FloorStart  float64 `json:"floor_start"`
-	FloorEnd    float64 `json:"floor_end"`
+	// NoSlope is a process whose floor had too few points for a slope.
+	NoSlope    bool    `json:"no_slope,omitempty"`
+	FloorStart float64 `json:"floor_start"`
+	FloorEnd   float64 `json:"floor_end"`
 }
 
 // restart is a container that restarted during the run, or a pod made anew
@@ -235,7 +240,7 @@ func readMemory(ctx context.Context, p prometheus, w window) ([]containerMemory,
 		for i, point := range s.points {
 			inMiB[i] = measure.Point{At: point.At, Value: point.Value / mib}
 		}
-		slope, _ := measure.TheilSen(memoryFloor(inMiB, w.load()))
+		slope, measured := measure.TheilSen(memoryFloor(inMiB, w.load()))
 		rssPeak, found := rssPeakOf[containerName(s.labels)]
 		memory = append(memory, containerMemory{
 			Namespace: s.labels["namespace"], Pod: s.labels["pod"], Container: s.labels["container"],
@@ -244,6 +249,7 @@ func readMemory(ctx context.Context, p prometheus, w window) ([]containerMemory,
 			NoRSS:          !found,
 			LimitMiB:       limitOf[containerName(s.labels)],
 			SlopeMiBPerMin: slope,
+			NoSlope:        !measured,
 		})
 	}
 	slices.SortFunc(memory, func(a, b containerMemory) int {
@@ -281,8 +287,8 @@ func readGoroutines(ctx context.Context, p prometheus, w window) ([]processGorou
 	for pod, points := range goroutines {
 		own := less(less(points, inFlight[pod], 1), connections[pod], 2)
 		floor := measure.GoroutineFloor(own, w.load())
-		slope, _ := measure.TheilSen(floor)
-		g := processGoroutines{Pod: pod, SlopePerMin: slope}
+		slope, measured := measure.TheilSen(floor)
+		g := processGoroutines{Pod: pod, SlopePerMin: slope, NoSlope: !measured}
 		if len(floor) > 0 {
 			g.FloorStart, g.FloorEnd = floor[0].Value, floor[len(floor)-1].Value
 		}

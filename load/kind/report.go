@@ -162,10 +162,13 @@ func rateText(rate int) string {
 	return fmt.Sprint(rate)
 }
 
-// inherited says of an alert already firing when the load began whether it
-// was still firing at its end, and so is judged; nothing of any other.
+// inherited says why an alert is not the run's own: a growth judged over a
+// window that began before the load, or one already firing when the load
+// began, judged only if still firing at its end; nothing of any other.
 func inherited(a firedAlert, run runResult) string {
 	switch {
+	case a.before(run.LoadStart):
+		return ", a growth over a window that began before the load, not judged"
 	case !a.StartsAt.Before(run.LoadStart):
 		return ""
 	case a.judged(run.LoadStart, run.LoadEnd):
@@ -327,11 +330,12 @@ func listed(values map[string]float64, names []string, from float64) string {
 func memoryTable(b *strings.Builder, memory []containerMemory) {
 	b.WriteString("\n### Memory\n\nThe working set of each container and its RSS: their peaks over the load, its limit, " +
 		"the share of the limit its RSS reached, and the Theil-Sen slope of the floor of its working set over the last two " +
-		"thirds of the load, every sample lowered to the lowest of the five minutes up to it. The limit judges the RSS: the " +
-		"working set counts the cache of files, which the kernel gives back before it kills a container for memory; RSS " +
-		"leaves out shared memory, tmpfs and the kernel's, which the kill of a container shows instead. A container without " +
-		"an RSS, shown -, is judged by its working set. The reserve of a Go runtime, its free heap and its stacks, is not " +
-		"taken off, as the soak takes it off.\n\n")
+		"thirds of the load, every sample lowered to the lowest of the ten minutes up to it, once ten minutes lie behind it. " +
+		"The limit judges the RSS: the working set counts the cache of files, which the kernel gives back before it kills a " +
+		"container for memory; RSS leaves out shared memory, tmpfs and the kernel's, which the kill of a container shows " +
+		"instead. A container without an RSS, shown -, is judged by its working set; a slope shown - had too few points, " +
+		"and a budget no slope could be taken for is unmeasured. The reserve of a Go runtime, its free heap and its stacks, " +
+		"is not taken off, as the soak takes it off.\n\n")
 	b.WriteString("| Container | Working set, MiB | RSS, MiB | Limit, MiB | Share | Slope, MiB/min |\n| --- | --- | --- | --- | --- | --- |\n")
 	for _, c := range memory {
 		share, rss := "-", "-"
@@ -342,15 +346,22 @@ func memoryTable(b *strings.Builder, memory []containerMemory) {
 			rss = measure.Format(c.RSSPeakMiB)
 		}
 		fmt.Fprintf(b, "| %s/%s/%s | %s | %s | %s | %s | %s |\n", c.Namespace, c.Pod, c.Container,
-			measure.Format(c.PeakMiB), rss, measure.Format(c.LimitMiB), share, measure.Format(c.SlopeMiBPerMin))
+			measure.Format(c.PeakMiB), rss, measure.Format(c.LimitMiB), share, slopeText(c.SlopeMiBPerMin, c.NoSlope))
 	}
 }
 
 func goroutinesTable(b *strings.Builder, goroutines []processGoroutines) {
 	b.WriteString("\n### Goroutines\n\nThe floor of each Go process, every sample lowered to the lowest of the last three, " +
-		"at the start and the end of the last two thirds of the load, and its slope.\n\n")
+		"at the start and the end of the last two thirds of the load, and its slope; - when the floor had too few points.\n\n")
 	b.WriteString("| Pod | Floor at start | Floor at end | Slope, /min |\n| --- | --- | --- | --- |\n")
 	for _, g := range goroutines {
-		fmt.Fprintf(b, "| %s | %s | %s | %s |\n", g.Pod, measure.Format(g.FloorStart), measure.Format(g.FloorEnd), measure.Format(g.SlopePerMin))
+		fmt.Fprintf(b, "| %s | %s | %s | %s |\n", g.Pod, measure.Format(g.FloorStart), measure.Format(g.FloorEnd), slopeText(g.SlopePerMin, g.NoSlope))
 	}
+}
+
+func slopeText(slope float64, none bool) string {
+	if none {
+		return "-"
+	}
+	return measure.Format(slope)
 }

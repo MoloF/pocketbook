@@ -28,12 +28,34 @@ type firedAlert struct {
 	Labels string `json:"labels"`
 }
 
+// growthLookback is how far back the rules of growth look from the moment
+// they fire, in infra/alerts/rules.yaml: the slope of half an hour of the
+// minima of five minutes. Such an alert that fired within this of the
+// load's start judged the load before it as well: in steady, the run
+// before, whose load was another. A growth during the load is the floor
+// slopes' to judge, which see the load alone.
+var growthLookback = map[string]time.Duration{
+	"MemoryGrowing":     35 * time.Minute,
+	"GoroutinesGrowing": 35 * time.Minute,
+}
+
+// before tells whether the alert judged a window that began before the
+// load: a rule of growth that fired within its lookback of the load's start.
+func (a firedAlert) before(loadStart time.Time) bool {
+	lookback, growth := growthLookback[a.Name]
+	return growth && a.StartsAt.Add(-lookback).Before(loadStart)
+}
+
 // judged tells whether the alert counts against a run whose load ran from
 // loadStart to loadEnd. One that began to fire once the load began is the
 // run's, the few seconds after its end included: a rule looks back over
 // minutes. One already firing when the load began is the last run's, unless
-// it was still firing when the load ended.
+// it was still firing when the load ended. A rule of growth whose window
+// reached before the load counts in neither case.
 func (a firedAlert) judged(loadStart, loadEnd time.Time) bool {
+	if a.before(loadStart) {
+		return false
+	}
 	return !a.StartsAt.Before(loadStart) || !a.LastSeen.Before(loadEnd)
 }
 

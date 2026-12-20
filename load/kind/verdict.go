@@ -99,15 +99,23 @@ func outcomeOf(stand standOutcome, steps []step, alerts []firedAlert, money mone
 	}
 	outcome["restarts"], outcome["oom_kills"] = restarts, killed
 
-	outcome["memory_slope_mib_per_min"], outcome["stack_memory_slope_mib_per_min"], outcome["working_set_share"] = worstMemory(stand.Memory)
-
-	if len(stand.Goroutines) > 0 {
-		goroutines := measured{Value: stand.Goroutines[0].SlopePerMin, Where: stand.Goroutines[0].Pod}
-		for _, g := range stand.Goroutines[1:] {
-			if g.SlopePerMin > goroutines.Value {
-				goroutines = measured{Value: g.SlopePerMin, Where: g.Pod}
-			}
+	// A slope no container or process had points for is left unmeasured,
+	// which fails where it is budgeted: a load too short proves no slope.
+	app, stack, share := worstMemory(stand.Memory)
+	outcome["working_set_share"] = share
+	if app.Where != "" {
+		outcome["memory_slope_mib_per_min"] = app
+	}
+	if stack.Where != "" {
+		outcome["stack_memory_slope_mib_per_min"] = stack
+	}
+	var goroutines measured
+	for _, g := range stand.Goroutines {
+		if !g.NoSlope && (g.SlopePerMin > goroutines.Value || goroutines.Where == "") {
+			goroutines = measured{Value: g.SlopePerMin, Where: g.Pod}
 		}
+	}
+	if goroutines.Where != "" {
 		outcome["goroutines_slope_per_min"] = goroutines
 	}
 
@@ -133,8 +141,9 @@ func refusedShare(steps []step) float64 {
 }
 
 // worstMemory is the steepest slope of the memory of a container of
-// Pocketbook and of one of the stack, and the highest share of its limit a
-// container's RSS reached.
+// Pocketbook and of one of the stack, of those that have one, with Where
+// empty when none has, and the highest share of its limit a container's RSS
+// reached.
 func worstMemory(memory []containerMemory) (app, stack, share measured) {
 	for _, c := range memory {
 		where := c.Namespace + "/" + c.Pod + "/" + c.Container
@@ -142,7 +151,7 @@ func worstMemory(memory []containerMemory) (app, stack, share measured) {
 		if c.Namespace == appNamespace {
 			worst = &app
 		}
-		if c.SlopeMiBPerMin > worst.Value || worst.Where == "" {
+		if !c.NoSlope && (c.SlopeMiBPerMin > worst.Value || worst.Where == "") {
 			*worst = measured{Value: c.SlopeMiBPerMin, Where: where}
 		}
 		if c.LimitMiB > 0 && c.judgedMiB()/c.LimitMiB > share.Value {
