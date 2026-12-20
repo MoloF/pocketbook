@@ -446,6 +446,7 @@ after `make down`. The logs are in `load/reports/demo-*`.
 | `make infra-up` | Builds the full stand in kind through Terraform and returns 0 only when `infra/check.sh` passes (see [kind through Terraform](#kind-through-terraform-the-full-stand)). |
 | `make infra-smoke` | A minute of k6 through `web-proxy` of the kind stand, with no failed request allowed. |
 | `make infra-down` | Removes the cluster and clears the states of the layers. |
+| `make kind-load PROFILE=<profile>` | Loads the kind stand through `web-proxy` with k6 as a Job of the cluster, `steady`, `limit` or `scale`, and judges the run against its profile of `load/kind.budgets.json` (`KIND_BUDGETS=` names another file); a report in `load/reports/kind-*`, a non-zero exit code when a budget breaks. Needs `make infra-up`. See [Load on the kind stand](#load-on-the-kind-stand). |
 
 `make up`, `make infra-up` and `make infra-down` can be run again at any time: the second
 call changes nothing and returns 0. These three, `make down` and `make test` first check
@@ -3449,8 +3450,14 @@ What a run is, and what it is not:
   slope of 3.68 MiB a minute in one run of 30 minutes and -1.99 in the next, and 0 on the
   floor in both. A leak lifts the floor as fast as the samples.
 - Every series of acceptance runs starts from a clean stand, `make infra-down` then
-  `make infra-up`: every run leaves its bets, the check of the ledger reads them all, and
-  on a database of 2.8 million bets a check took 25.7 of its 30 s at 300 bets a second.
+  `make infra-up` of the tree the series judges, and no other `make infra-up` until it
+  ends. Every run leaves its bets, the check of the ledger reads them all, and on a
+  database of 2.8 million bets a check took 25.7 of its 30 s at 300 bets a second. And a
+  second `make infra-up` restarts feed-simulator, which starts its scenario again from
+  its first step: for a few minutes it sends odds for markets whose results it sent
+  before its restart, and the line and the bets disagree about them. In the run of
+  `limit` of the acceptance series that a restart overlapped, 54 % and 33 % of the bets
+  of two steps were refused for their market, against 0 to 5 % in the run after.
 - The feed runs at about 100 updates a second, the rate of feed-simulator. The target of
   10 000 updates a second is not driven by these runs.
 - PostgreSQL of the stand runs with `fsync=off` (see
@@ -3477,16 +3484,31 @@ What a run is, and what it is not:
   firing then, the last run's, is shown on a line of its own and counts only if it is
   still firing when the load ends: the watch reads the alerts once more after the load,
   so an alert that fired through it is seen past its end.
+- The alerts of growth, `MemoryGrowing` and `GoroutinesGrowing`, take the slope of half
+  an hour of five-minute minima: one that fires looks back 35 minutes. One whose window
+  begins before the load is shown but not counted; the run's own slopes of floors judge
+  a growth during the load. In the first `steady` of the acceptance series both fired,
+  `MemoryGrowing` of the site 2 minutes into the load and `GoroutinesGrowing` of a wallet
+  12 minutes into it: the site had served no page through the runs of `limit` and
+  `scale` before, and the wallet had taken a quarter of the bets in the part of `scale`
+  with four replicas, then all of them. Over the load alone the site's floor had a slope
+  of 0 and the wallet's goroutines stayed at 156. Pods younger than 40 minutes are not
+  judged by these rules at all, so on a fresh stand a `steady` of 30 minutes never sees
+  them.
 
 ### The result
 
-The target of MEC-SCALING is 1000 bets a second. The stand does not reach it:
+The target of MEC-SCALING is 1000 bets a second. The stand does not reach it, and more
+replicas of wallet-service do not bring it closer: the limit stays where one PgBouncer at
+its CPU limit puts it.
 
 | Database before the run | Limit of one replica, bets/s | What breaks it |
 | --- | --- | --- |
+| Clean stand, 0 bets (the acceptance series) | 700 | 800: answers 5xx; at 700 PgBouncer used 0.45 of its 0.5 CPU, throttled 0.98 of the time |
+| 159 thousand bets (the same series, the next run) | 500 | 600: answers 5xx; at 500 PgBouncer used 0.45 CPU, throttled 0.66 |
 | Almost empty, 18 to 187 thousand bets (the first two runs of `limit`) | 600 to 700 | PgBouncer at its 0.5 CPU |
 | 3.4 million bets (`limit` after the fixes below, two runs) | 200 and 400; the second was 100 by the old rule of refusals | the check of the ledger once a minute, then PgBouncer |
-| Clean stand, the acceptance series | _from the series_ | _from the series_ |
+| Clean stand, the series after this one | _from that series_ | _from that series_ |
 
 **The bottleneck is PgBouncer's one thread at its CPU limit, fed by the round trips of
 every bet.** At the limit, 400 bets a second held and 500 failed with 340 answers 5xx,
@@ -3511,23 +3533,40 @@ ended in it, and wallet waited 19 s a second for its requests pool in those seco
 the step of 500 of the second run no check ended at all, one ran out of time. The card
 C-0039 holds the next step: a check that reads only what changed since the last one.
 
-The same limit, by replicas of wallet-service, from two runs of `scale` after the fixes:
+The same limit, by replicas of wallet-service, from the two runs of `scale` of the
+acceptance series, on 252 to 818 thousand bets:
+
+| Run | 1 replica | 2 replicas | 4 replicas |
+| --- | --- | --- | --- |
+| `scale`, the first | 600 | 200 | 400, on the p99 |
+| `scale`, the second | 500 | 500 | 500 |
+| _The series after this one_ | _from it_ | _from it_ | _from it_ |
 
 ```mermaid
 xychart-beta
     title "Limit by replicas of wallet-service, two runs of scale"
     x-axis "Replicas" [1, 2, 4]
     y-axis "Bets a second"
-    line [0, 0, 0]
-    line [0, 0, 0]
+    line [600, 200, 400]
+    line [500, 500, 500]
 ```
 
-_The two lines come from the acceptance series; until then they are zero._ Before the
-fixes, four replicas held less than one or two (below).
+The second run is flat: four replicas hold what one holds, as a single PgBouncer at its
+CPU limit says they should. The 200 of two replicas in the first run is no defect of the
+change of replicas: both pods were ready and took half the bets each from the first step.
+At 300 bets a second a check of the ledger ended at 04:09:55; in its seconds wallet
+waited 11 s a second for its requests pool, and k6 saw 57 bets answered 5xx. They were
+not BFF's answers: BFF counts every answer on its route, a request it sheds over its 256
+in flight as 503 too, and it counted no 5xx on `POST /bets` in that minute, while 60
+requests of its routes with a token were shed (`bff_requests_overloaded_total`). The
+answers came from in front of BFF, from web-proxy, which has no metrics and whose log
+went with the stand; no alert sees an error web-proxy makes. Before the fixes, four
+replicas held less than one or two (below).
 
 A `steady` of 30 minutes at 100 bets a second, half the limit of one replica, held every
-budget, with no alert, on 3.26 million bets (run `20261220-010411` of the series before
-this one; _the acceptance series adds its two runs_).
+budget, with no alert: run `20261220-051327` of the acceptance series, on 1.11 million
+bets, its p99 8 ms; and run `20261220-010411` of the series before, on 3.26 million.
+_The series after this one adds its two runs._
 
 ### The bottleneck: the check of the ledger
 
@@ -3644,6 +3683,13 @@ Every run of the series, in the order it ran on one stand, on 2026-12-19 and the
 | 02:45 | `steady`, 300 bets/s, 6 minutes, check on two workers | 1 | 3 662 038 | | p99 749 ms, 453 bets failed; `ConnectionPoolWaiting` |
 | 03:10 | `steady`, 100 bets/s, 10 minutes, check on one CPU | 1 | 3 767 800 | | p99 11 ms; `ConnectionPoolWaiting` once; BFF's goroutines 1.5 a minute over 10 minutes |
 | 03:22 | `steady`, 300 bets/s, 6 minutes, check on one CPU | 1 | 3 826 900 | | p99 42 ms, no bet failed; `ConnectionPoolWaiting`; BFF's goroutines 2.1 a minute |
+| | _The acceptance series, from a clean stand_ | | | | |
+| 03:43 | `limit` | 1 | 0 | 700 | 800: 86 bets failed; 131 dead letters and 8 % refused from the restart of feed-simulator that overlapped it |
+| 03:51 | `limit` | 1 | 159 199 | 500 | 600: 351 bets failed |
+| 03:58 | `scale` | 1, 2, 4 | 251 671, 410 739, 438 934 | 600, 200, 400 | 700, 300 bets failed (5xx from web-proxy during a check of the ledger), 500 on the p99 |
+| 04:18 | `scale` | 1, 2, 4 | 592 919, 704 359, 818 426 | 500, 500, 500 | 600 at each count |
+| 04:39 | `steady`, 100 bets/s | 1 | 932 912 | | failed on two alerts of growth whose windows began before the load; p99 8 ms |
+| 05:13 | `steady`, 100 bets/s | 1 | 1 110 519 | | passed every budget, no alert; p99 8 ms |
 
 The last `scale`, after the fix:
 
