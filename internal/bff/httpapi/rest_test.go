@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"go.opentelemetry.io/otel/trace/noop"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -218,6 +219,41 @@ func TestLimitInFlight(t *testing.T) {
 	got, body := b.do(t, request{method: http.MethodGet, path: "/balance", token: player(b.now).sign(t), within: 5 * time.Second})
 	if got != http.StatusServiceUnavailable || !strings.Contains(body, codeOverloaded) {
 		t.Errorf("the third request: status %d, body %s, want 503 %s", got, body, codeOverloaded)
+	}
+}
+
+// A request refused for the places in flight counts on its route with its
+// 503, as every answer does: the alert on the error budget of the bets reads
+// http_requests_total of POST /bets, and a refusal it did not see would hide
+// a stand that sheds its bets. bff_requests_overloaded_total names the cause
+// beside it.
+func TestLimitInFlight_countedOnRoute(t *testing.T) {
+	b := newBFF(t, options{setup: func(c *setup) { c.MaxInFlight = 1 }})
+	hold := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	b.wallet.answer("GetBalance", &walletv1.GetBalanceResponse{}, nil)
+	b.api.wallet = holdingWallet{fakeWallet: b.wallet, entered: entered, hold: hold}
+
+	var group sync.WaitGroup
+	defer group.Wait()
+	defer sync.OnceFunc(func() { close(hold) })()
+	group.Go(func() {
+		b.do(t, request{method: http.MethodGet, path: "/balance", token: player(b.now).sign(t), within: 10 * time.Second})
+	})
+	<-entered
+	got, body := b.do(t, request{method: http.MethodPost, path: "/bets", token: player(b.now).sign(t), body: `{}`,
+		headers: map[string]string{idempotencyKeyHeader: uuid.Must(uuid.NewV7()).String()}, within: 5 * time.Second})
+	if got != http.StatusServiceUnavailable || !strings.Contains(body, codeOverloaded) {
+		t.Fatalf("a bet while the place is taken: status %d, body %s; want 503 %s", got, body, codeOverloaded)
+	}
+
+	metrics := httptest.NewRecorder()
+	b.telemetry.MetricsHandler().ServeHTTP(metrics, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/metrics", nil))
+	if want := `http_requests_total{route="POST /bets",status="503"} 1`; !strings.Contains(metrics.Body.String(), want) {
+		t.Errorf("the metrics of the routes lack %s:\n%s", want, metrics.Body.String())
+	}
+	if refused := testutil.ToFloat64(b.api.overloaded); refused != 1 {
+		t.Errorf("bff_requests_overloaded_total = %v, want 1", refused)
 	}
 }
 

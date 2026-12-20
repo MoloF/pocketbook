@@ -257,8 +257,10 @@ type testBFF struct {
 	jwks     *jwksServer
 	keys     *realm.Keys
 	registry *prometheus.Registry
-	logs     *lockedBuffer
-	now      time.Time
+	// telemetry serves the metrics of the routes, http_requests_total.
+	telemetry *obs.Telemetry
+	logs      *lockedBuffer
+	now       time.Time
 	// limitClock is the players' limit's clock, which a test may move on.
 	limitClock atomic.Pointer[time.Time]
 }
@@ -322,6 +324,7 @@ func newBFF(t *testing.T, o options) *testBFF {
 	b.registry.MustRegister(slices.Concat(
 		b.api.Collectors(), playerLimit.Collectors(), addressLimit.Collectors(), lockout.Collectors(), b.keys.Collectors(),
 	)...)
+	b.telemetry = telemetry
 	b.Server = httptest.NewServer(b.api.Handler(telemetry))
 	t.Cleanup(b.Close)
 	return b
