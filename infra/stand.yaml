@@ -27,7 +27,7 @@ namespaces:
     container_max: {cpu: 500m, memory: 384Mi}
   data:
     quota: {requests_cpu: "1", requests_memory: 4Gi, limits_cpu: "8", limits_memory: 6Gi}
-    container_max: {cpu: "2", memory: 1536Mi}
+    container_max: {cpu: "2", memory: 2Gi}
   observability:
     quota: {requests_cpu: 750m, requests_memory: 3Gi, limits_cpu: "8", limits_memory: 5Gi}
     container_max: {cpu: 1200m, memory: 1152Mi}
@@ -56,7 +56,10 @@ workloads:
     # half a core lets them start within the 40 s the probes allow.
     topic-operator: {requests: {cpu: 25m, memory: 256Mi}, limits: {cpu: 500m, memory: 384Mi}}
     user-operator: {requests: {cpu: 25m, memory: 256Mi}, limits: {cpu: 500m, memory: 384Mi}}
-    postgres: {requests: {cpu: 300m, memory: 768Mi}, limits: {cpu: "2", memory: 1Gi}}
+    # Every minute the ledger check reads ledger_tx, ledger_entries and two indexes,
+    # 0.72 MiB a thousand bets, 806 MiB after a series on an empty database: in 1Gi
+    # the page cache lost them and each check re-read 1 GB; 2Gi holds 1.6M bets.
+    postgres: {requests: {cpu: 300m, memory: 768Mi}, limits: {cpu: "2", memory: 2Gi}}
     pgbouncer: {requests: {cpu: 25m, memory: 32Mi}, limits: {cpu: 500m, memory: 64Mi}}
     redis: {requests: {cpu: 25m, memory: 96Mi}, limits: {cpu: 250m, memory: 128Mi}}
     keycloak: {requests: {cpu: 150m, memory: 768Mi}, limits: {cpu: "1", memory: 1Gi}}

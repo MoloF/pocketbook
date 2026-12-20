@@ -701,10 +701,12 @@ make infra-down
 - The smallest machine is the CI runner, 4 CPUs and 15 GiB (`node` in `infra/stand.yaml`).
   The CPU requests of the stand and of kind's own pods come to about 3.2 of the 4 CPUs,
   with one more pod rolling; `TestStand_kindFitsTheRunner` keeps them under 85 % and the
-  memory limits 2 GiB below 15 GiB. The requests only place the pods and share the CPU
-  when it is busy; the limits are what a process may burst to.
+  memory limits 1 GiB below 15 GiB: the margin covers what no limit bounds, and the second
+  GiB of PostgreSQL is page cache, which the kernel takes back before it kills a process.
+  The requests only place the pods and share the CPU when it is busy; the limits are what
+  a process may burst to.
 - Memory: idle, the node takes about 5 GiB; with wallet-service at four replicas the
-  limits come to about 12 GiB. Give OrbStack or Docker 12 GiB at least, 14 is better, and
+  limits come to about 13 GiB. Give OrbStack or Docker 13 GiB at least, 15 is better, and
   3 GB of free disk, which `make infra-up` checks. A load run, with wallet-service at four
   replicas and the job of k6, needs more than the runner: the laptop.
 - The first run takes about 5 minutes with the images built; a second run changes
@@ -3725,6 +3727,8 @@ second.
   ledger: one check a minute crosses its second once a check takes about 20 s. At 300
   bets a second, one replica's limit and more, it fires with or without workers, and
   rightly. Its threshold stays; a check that reads only what changed would end it.
+  Under the old limit of 1 GiB for PostgreSQL the check re-read its set from the disk
+  every minute, and the steady runs saw rare slowdowns of the database of up to a second.
 - **Grafana** stood at 0.92 of its working-set limit. Its resident memory is about 230
   MiB, 0.59 of its 384 MiB; the rest of the working set is the cache of the files it
   reads, which the kernel counts as active by turns. With 448 MiB for a test the cache
@@ -3737,7 +3741,7 @@ second.
   `ContainerNearMemoryLimit` reads the RSS too: the kernel gives the cache back before it
   kills a container for memory. The report shows the working set beside the RSS. RSS
   leaves out shared memory, which is not given back: PostgreSQL's shared buffers, 128 MB
-  of its 1 GiB, fixed by its configuration.
+  of its 2 GiB, fixed by its configuration.
 - **Tempo** grew 4.6 MiB a minute in the first run at 300 bets a second. It was a saw,
   not a leak: its live store keeps flushed blocks for 20 minutes by default, and its
   memory went from 150 to 470 MiB and back with a tooth of 20 minutes or more, of which
