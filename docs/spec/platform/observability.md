@@ -1,6 +1,6 @@
 ---
 id: MEC-OBSERVABILITY
-rev: 17
+rev: 18
 class: canon
 tier: 2
 title: "Observability"
@@ -18,6 +18,7 @@ reviewed: 2026-12-09
 | Трейсы | OpenTelemetry SDK, Collector, Tempo | Один трейс от HTTP-запроса через gRPC, outbox и Kafka до проводки в ledger |
 | Метрики | Prometheus | Гистограммы длительности, счётчики по статусам, бизнес-метрики, рантайм Go |
 | Логи | `slog` в JSON, Loki | В каждой строке `trace_id`, `span_id`, `bet_id`; персональных данных нет |
+| Профили | Pyroscope | MEC-OBSERVABILITY-PROFILES |
 
 Трейс не должен рваться на асинхронных границах. В Kafka контекст едет в заголовке `traceparent`. В outbox он сохраняется в строке таблицы, и relay восстанавливает его при публикации. Из точки на графике открывается конкретный трейс (exemplar), из трейса открываются логи по `trace_id`.
 
@@ -31,7 +32,7 @@ reviewed: 2026-12-09
 
 BFF начинает трейс на входе: `traceparent` и `tracestate` запроса клиента он удаляет до middleware `pkg/obs`, и каждый запрос к API — новый трейс. Иначе клиент выбирал бы `trace_id` BFF и сервисов за ним, а с ним и трейсы, которые сохраняет Collector. Middleware `pkg/obs` входящий `traceparent` по-прежнему продолжает: так должен поступать сервис внутри стенда. Каждый вызов wallet-service и player-service из BFF — клиентский спан трейса запроса. Имя, атрибут и коды ошибки у него те же, что у серверного. Ошибку кошелька и player-service BFF пишет в лог строкой с методом и кодом: на ответы 4xx уровнем info, на 5xx — warn и ещё с текстом статуса. Текст 4xx в лог не идёт: в `INVALID_ARGUMENT` кошелёк цитирует ввод клиента. Секретов и тел запросов в логах и трейсах BFF нет (MEC-BFF).
 
-Каждая операция ledger — свой спан `ledger.<вид>` (`ledger.hold`, `ledger.deposit` и так далее), дочерний к спану вызова или обработчика, который её делает. Атрибут у спана один — `ledger.operation`, вид операции; игрока и сумм в нём нет. Отказ ledger, например «недостаточно средств» (MEC-LEDGER), — это ответ, а не сбой: спан им ошибкой не помечается. Ошибкой спан помечает любая другая ошибка операции. Своей телеметрии у ledger нет: спан создаёт провайдер трейсов родителя, и вызов без спана — так ledger зовут его тесты — спана не оставляет.
+Каждая операция ledger — свой спан `ledger.<вид>` (`ledger.hold`, `ledger.deposit`, …), дочерний к спану вызова или обработчика, который её делает. Атрибут у спана один — `ledger.operation`, вид операции; игрока и сумм в нём нет. Отказ ledger, например «недостаточно средств» (MEC-LEDGER), — это ответ, а не сбой: спан им ошибкой не помечается. Ошибкой спан помечает любая другая ошибка операции. Своей телеметрии у ledger нет: спан создаёт провайдер трейсов родителя, и вызов без спана — так ledger зовут его тесты — спана не оставляет.
 
 Что ставка проходит одним трейсом от REST до ledger, проверяет тест `e2e/trace_test.go` (stage-07-bff/AC-02). BFF и wallet-service работают в нём в одном процессе с одним провайдером трейсов. У серверного спана запроса в BFF, клиентского спана вызова, серверного спана вызова в кошельке и спана холда в ledger один `trace_id`, и цепочка родителей от ledger до запроса не рвётся.
 
@@ -42,7 +43,7 @@ realtime-service в трейс ставки не входит: Kafka он чит
 - Сервисы отправляют все спаны. Первым на них работает процессор `attributes/pii`: он удаляет из каждого спана атрибуты с именами из `pii.SensitiveKeys` — одно выражение `(?i)(^|\.)(…)$`, которое тест `pkg/pii` держит равным списку (MEC-PII). Решение, сохранять ли трейс, принимает OpenTelemetry Collector после его завершения (tail sampling). Решить это в самом сервисе нельзя: в начале запроса ещё неизвестно, будет ли ошибка.
 - Три политики: все трейсы с ошибкой, все трейсы медленнее порога, по умолчанию 500 мс, и заданная доля остальных, для начала 10%. Политики объединяются по «или»: трейс сохраняется, если за него проголосовала хотя бы одна.
 - Все спаны одного трейса должны прийти в один экземпляр Collector. В MVP он один; при масштабировании перед ним ставится слой с балансировкой по `trace_id`.
-- Хвост трейса ставки асинхронный: спаны relay и потребителей приходят после ответа клиенту. Окно ожидания решения `decision_wait` (по умолчанию 30 секунд) должно быть больше обычной задержки конвейера, иначе хвост трейса теряется.
+- Хвост трейса ставки асинхронный: спаны relay и потребителей приходят после ответа клиенту. Окно ожидания решения `decision_wait` (по умолчанию 30 с) должно быть больше обычной задержки конвейера, иначе хвост трейса теряется.
 - Метрики считаются по всем запросам до выборки, графики выборкой не искажаются.
 - Второй конвейер, `traces/canary`, берёт все спаны без выборки, через тот же `attributes/pii`, и экспортом `file/canary` пишет их в `load/reports/spans/spans.json`: JSON со сжатием zstd, не больше десяти файлов по 100 МБ. Их читает канарейка `make load` (MEC-PII, DEC-100143).
 - Логи не прореживаются. В строке уровня error, написанной при обработке запроса, есть `trace_id`, и выборка такой трейс не отбрасывает; доставка спанов гарантии не даёт.
@@ -58,7 +59,7 @@ realtime-service в трейс ставки не входит: Kafka он чит
 | Фид и линия в памяти | `feed_published_total{topic}`, `line_selections`, `line_stale_updates_total`, `line_late_updates_total`, `line_stale_descriptions_total`, `catalog_synced_timestamp_seconds` |
 | BFF | `bff_rate_limited_total`, `bff_rate_limit_failures_total`, `bff_requests_overloaded_total`, `bff_open_requests_overloaded_total`, `bff_open_wallet_overloaded_total`, `bff_requests_in_flight`, `bff_ip_rate_limited_total`, `bff_ip_rate_limit_failures_total`, `bff_signin_locked_total`, `bff_signin_lockout_failures_total`, `bff_redis_pool_in_use_connections`, `bff_redis_pool_max_connections`, `bff_redis_pool_timeouts_total`, `bff_redis_pool_waits_total`, `bff_redis_pool_wait_seconds_total`, `bff_jwks_loaded_timestamp_seconds`, `bff_jwks_refresh_failures_total`, `bff_keycloak_connection_wait_seconds` |
 | realtime-service | `realtime_connections{kind}`, `realtime_closes_total{code}`, `realtime_handshakes_refused_total{status}`, `realtime_messages_skipped_total{topic,reason}`; копия линии — `line_selections`, `projection_lag_seconds{projection="line"}` |
-| Рантайм и база | Горутины, паузы GC, heap; пул pgx: `db_pool_acquired_connections{pool}`, `db_pool_max_connections{pool}`, `db_pool_acquire_waits_total{pool}`, `db_pool_acquire_wait_seconds_total{pool}`; длительность запросов |
+| Рантайм и база | Горутины, паузы GC, heap; пул pgx: `db_pool_acquired_connections{pool}`, `db_pool_max_connections{pool}`, `db_pool_acquires_total{pool}`, `db_pool_acquire_waits_total{pool}`, `db_pool_acquire_wait_seconds_total{pool}`; длительность запросов |
 
 В метках метрик нет `player_id` и `bet_id`: высокая кардинальность положит Prometheus. Идентификаторы живут в трейсах и логах.
 
@@ -68,7 +69,7 @@ realtime-service в трейс ставки не входит: Kafka он чит
 
 `ledger_invariant_violations` — сумма трёх счётчиков сверки ledger, без меток: значение последнего прохода, дошедшего до конца. Одна эта метрика не отличает «нарушений нет» от «сверка не идёт», поэтому рядом стоит `ledger_reconcile_last_success_timestamp_seconds`: проход, который упал или не уложился в срок, не меняет ни одной из двух, и время перестаёт расти (MEC-LEDGER, DEC-100062). Занятость пула — отношение `db_pool_acquired_connections` к `db_pool_max_connections` (DEC-100081), для каждого пула отдельно: метка `pool` у wallet-service — `requests` для запросов, `worker` для фона и `settlement` для расчётов (DEC-100137), у settlement-service — `settlement`, у player-service — `player`.
 
-Голодание пула — ожидание соединения, а не доля занятых: пул, каждый цикл которого держит своё соединение, бывает полон в момент замера и никого не держит в ожидании (DEC-100139). `db_pool_acquire_waits_total{pool}` — захваты соединения, которые не нашли свободного и ждали, `db_pool_acquire_wait_seconds_total{pool}` — сколько они ждали всего; оба читаются из статистики pgxpool при каждом опросе, у wallet-service, settlement-service и player-service.
+Голодание пула — ожидание соединения, а не доля занятых: пул, каждый цикл которого держит своё соединение, бывает полон в момент замера и никого не держит в ожидании (DEC-100139). `db_pool_acquires_total{pool}` — все захваты, `db_pool_acquire_waits_total{pool}` — те из них, что ждали, `db_pool_acquire_wait_seconds_total{pool}` — сколько они ждали всего; все три читаются из статистики pgxpool при каждом опросе, у wallet-service, settlement-service и player-service.
 
 `dlq_messages_total{group,topic}`: `group` — потребитель, `topic` — топик, откуда пришло сообщение. Метрика одна, с одним именем и одной подсказкой у всех читателей, поэтому `DeadLetters` покрывает каждого. Метки `group` сейчас шесть: `line` у line-service; `wallet-line`, `wallet-player` и `wallet-settlement` у читателей wallet-service; `settlement-results` и `settlement-bets` у settlement-service. `feed.results.dlq` пишут две группы, и метка `group` их различает. Выдержка судит каждую группу отдельно, бюджетом 0, и в отчёте называет группу, которая отправила сообщение (PRA-STAB-SOAK).
 
@@ -131,7 +132,7 @@ realtime-service в трейс ставки не входит: Kafka он чит
 | Алерт | Условие | `for` | Уровень |
 | --- | --- | --- | --- |
 | `LedgerInvariantViolated` | `ledger_invariant_violations > 0` | — | critical |
-| `LedgerReconcileStale` | сверка не завершалась 3 мин (DEC-100062) | 1m | critical |
+| `LedgerReconcileStale` | сверка не завершалась 3 мин (DEC-100062) | 2m | critical |
 | `BetErrorBudgetBurn` | 5xx `POST /bets` больше 14,4 × 0,1% и за час, и за 5 мин; SLO — 99,9% за 30 дней | — | critical |
 | `SlowBetPlacement` | p99 `POST /bets` выше 200 мс | 10m | warning |
 | `OutboxNotPublishing` | `outbox_oldest_age_seconds > 30` | 2m | critical |
@@ -141,11 +142,11 @@ realtime-service в трейс ставки не входит: Kafka он чит
 | `RealtimeSkippingMessages` | прирост `realtime_messages_skipped_total` за 5 мин или новая серия | — | critical |
 | `ServiceDown` | `up == 0` или цели нет | 1m | critical у шести сервисов ядра, warning у realtime-service и сайта |
 | `WebProxyDown` | у `web-proxy` нет готовой реплики | 1m | critical |
-| `ConnectionPoolWaiting` | ожидание пула больше 1 с за 5 мин (DEC-100139) | — | warning |
+| `ConnectionPoolWaiting` | за 5 мин среднее ожидание захвата выше 0,25 мс и всё ожидание больше 1 с (DEC-100139) | — | warning |
 | `WatchdogStall` | сторож Go-сервиса или сайта поймал зависание | — | critical |
 | `MemoryGrowing` | память контейнера растёт быстрее 1 МиБ в минуту | — | warning |
 | `GoroutinesGrowing` | горутины растут быстрее одной в минуту | — | warning |
-| `ContainerNearMemoryLimit` | память выше 90% лимита | 5m | warning |
+| `ContainerNearMemoryLimit` | RSS выше 90% лимита | 5m | warning |
 | `ContainerRestarted` | перезапуск за 5 мин или OOMKilled | — | critical |
 | `SiteServerErrors` | доля 5xx страниц сайта выше 5% | 2m | warning |
 
