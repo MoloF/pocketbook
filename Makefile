@@ -1114,15 +1114,29 @@ infra-images: docker-ready $(KIND_STAMP)
 # then a pod that restarts needs its old image, and a failed layer or
 # migration must not leave it without one. Only those images: a prune of the
 # node would take the ones just loaded as well, if no container ran them yet.
-# On the node only the old names go, with ctr: an image the commit did not
-# change, the site's for one, is the same image under the new tag, and
-# crictl rmi takes an image away with every tag it has.
+# On the node, with ctr, the old names go, and with an image the commit
+# changed every other name of it too: its ID, and the name kind load gives
+# it beside its tag, import-<date>@sha256:<digest of its index>, which,
+# left behind, holds the layers. crictl lists that name among the image's
+# digests under docker.io/library/, where crictl rmi looks for it and does
+# not find it; ctr takes it by its own name. An image the commit did not
+# change, the site's for one, is the same ID under the new tag: of it only
+# the old name goes. ctr only warns of a name it does not find.
 define infra_prune_images
 old=$$(docker images --format '{{.Repository}}:{{.Tag}}' 'pocketbook/*' | grep -v ":$$tag$$" || true); \
 if [ -n "$$old" ]; then docker rmi $$old >/dev/null; fi; \
-old=$$(docker exec $(KIND_CLUSTER)-control-plane crictl images | \
-	awk -v tag="$$tag" '$$1 ~ /^docker\.io\/pocketbook\// && $$2 != tag { print $$1 ":" $$2 }'); \
-if [ -n "$$old" ]; then docker exec $(KIND_CLUSTER)-control-plane ctr --namespace k8s.io images rm $$old >/dev/null; fi
+docker exec $(KIND_CLUSTER)-control-plane crictl images --no-trunc | \
+	awk -v tag="$$tag" '$$1 !~ /^docker\.io\/pocketbook\// { next } \
+		$$2 == tag { current[$$3] = 1; next } { old[$$1 ":" $$2] = $$3 } \
+		END { for (name in old) print name, (old[name] in current ? "-" : old[name]) }' | \
+	while read -r name id; do \
+		refs=$$name; \
+		if [ "$$id" != - ]; then \
+			refs="$$refs $$id $$(docker exec $(KIND_CLUSTER)-control-plane crictl inspecti -o go-template \
+				--template '{{range .status.repoDigests}}{{println .}}{{end}}' $$id | sed 's|^docker.io/library/||')"; \
+		fi; \
+		docker exec $(KIND_CLUSTER)-control-plane ctr --namespace k8s.io images rm $$refs >/dev/null 2>&1; \
+	done
 endef
 
 # A minute of k6 through web-proxy of the kind stand (infra/smoke.js): the
