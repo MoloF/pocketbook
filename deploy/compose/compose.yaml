@@ -203,12 +203,17 @@ services:
       KC_METRICS_ENABLED: "true"
       # The memory of the JVM in sizes of its own; the kind stand gives it
       # the same. By default Keycloak takes 70% of its container's memory for
-      # the heap alone, 718 MiB of the 1 GiB of kind, and with 300 MiB of
-      # metaspace, code and stacks beside it the JVM outgrows its limit: its
-      # resident memory climbed to 0.93 of it as the heap was committed.
-      # Here the maxima come to about 780 MiB, 76% of 1 GiB, for a heap that
-      # keeps about 130 MB after a collection.
-      JAVA_OPTS_KC_HEAP: -Xms384m -Xmx384m -XX:MaxMetaspaceSize=208m -XX:ReservedCodeCacheSize=112m
+      # the heap alone, 718 MiB of the 1 GiB of kind, and with metaspace,
+      # code, stacks and native memory beside it the JVM outgrows its limit:
+      # its resident memory climbed to 0.93 of it as the heap was committed.
+      # The heap here keeps about 130 MB after a collection, and direct
+      # memory, as large as the heap unless capped, took under 3 MiB. With
+      # these caps and GC, symbols and shared classes as measured the JVM
+      # stays under about 890 MiB. kc.sh puts JAVA_OPTS_KC_HEAP in place of
+      # its own heap and adds JAVA_OPTS_APPEND last, so the caps there win
+      # over its defaults; both are ignored when JAVA_OPTS is set.
+      JAVA_OPTS_KC_HEAP: -Xms384m -Xmx384m
+      JAVA_OPTS_APPEND: -XX:MaxMetaspaceSize=208m -XX:ReservedCodeCacheSize=112m -XX:MaxDirectMemorySize=64m
       KEYCLOAK_TEST_USER_PASSWORD: ${KEYCLOAK_TEST_USER_PASSWORD:?}
       KEYCLOAK_LOAD_CLIENT_SECRET: ${KEYCLOAK_LOAD_CLIENT_SECRET:?}
       KEYCLOAK_BFF_ADMIN_CLIENT_SECRET: ${KEYCLOAK_BFF_ADMIN_CLIENT_SECRET:?}
