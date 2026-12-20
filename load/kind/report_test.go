@@ -42,6 +42,7 @@ func limitReport() report {
 				{Name: "ConnectionPoolWaiting", Severity: "warning", StartsAt: loadStart.Add(-5 * time.Minute), LastSeen: loadStart.Add(20 * time.Second), Labels: "pod=wallet-2"},
 				{Name: "ContainerNearMemoryLimit", Severity: "warning", StartsAt: loadStart.Add(-4 * time.Minute), LastSeen: loadStart.Add(3*time.Minute + 10*time.Second), Labels: "container=keycloak"},
 				{Name: "SlowBets", Severity: "warning", StartsAt: loadStart.Add(time.Minute), LastSeen: loadStart.Add(2 * time.Minute), Labels: "route=POST /bets"},
+				{Name: "MemoryGrowing", Severity: "warning", StartsAt: loadStart.Add(time.Minute), LastSeen: loadStart.Add(3 * time.Minute), Labels: "container=site"},
 			},
 			Breaches: []breach{{Budget: "restarts", Limit: 0, Value: 1, Where: "data/redis-1/redis"}},
 		}},
@@ -70,6 +71,7 @@ func TestReport_markdown(t *testing.T) {
 		"- Alert SlowBets (warning) from 2026-12-19T15:06:00Z: route=POST /bets",
 		"- Alert ConnectionPoolWaiting (warning) from 2026-12-19T15:00:00Z, before the load, last firing at 2026-12-19T15:05:20Z, not judged: pod=wallet-2",
 		"- Alert ContainerNearMemoryLimit (warning) from 2026-12-19T15:01:00Z, before the load, still firing at its end: container=keycloak",
+		"- Alert MemoryGrowing (warning) from 2026-12-19T15:06:00Z, a growth over a window that began before the load, not judged: container=site",
 		"**restarts: 1, budget 0 (data/redis-1/redis)**",
 		"- Pages of the site: p99 35 ms, 2 failed, not judged",
 	} {

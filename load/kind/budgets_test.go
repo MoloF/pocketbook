@@ -25,6 +25,8 @@ func TestLoadProfile(t *testing.T) {
 		"budgets": {"restarts": 0, "oom_kills": 0, "bet_p99_ms": 200, "bet_errors": 0, "rate_share": 0.95, "refused_share": 0.05,
 		"ledger_invariant_violations": 0, "reconcile_age_worst_s": 180, "unbalanced_operations": 0, "bets_lost": 0,
 		"bets_not_held_once": 0, "dlq_messages": 0}`
+	const scenarioBudgets = `"ledger_invariant_violations": 0, "reconcile_age_worst_s": 180, "unbalanced_operations": 0, "bets_lost": 0,
+		"bets_not_held_once": 0, "dlq_messages": 0`
 	tests := []struct {
 		name    string
 		profile string
@@ -82,6 +84,15 @@ func TestLoadProfile(t *testing.T) {
 				"budgets": {"ledger_invariant_violations": 0, "reconcile_age_worst_s": 180, "unbalanced_operations": 0, "bets_lost": 0,
 				"bets_not_held_once": 0, "dlq_messages": 0}}}`,
 			wantErr: "a warm-up needs site_rate",
+		},
+		{
+			name: "a slope of memory over a short load", profile: "scenario",
+			file:    `{"scenario": {"bet_rate": 10, "duration": "10m", "players": 5, "max_vus": 10, "budgets": {` + scenarioBudgets + `, "memory_slope_mib_per_min": 1}}}`,
+			wantErr: "a slope of memory needs a load of 15m0s at least",
+		},
+		{
+			name: "a slope of memory over a load long enough", profile: "scenario",
+			file: `{"scenario": {"bet_rate": 10, "duration": "15m", "players": 5, "max_vus": 10, "budgets": {` + scenarioBudgets + `, "stack_memory_slope_mib_per_min": 2}}}`,
 		},
 		{
 			name: "a duration that is no duration", profile: "scenario",

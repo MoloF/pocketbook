@@ -2,6 +2,7 @@ package main
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -139,6 +140,46 @@ func TestRefusedShare(t *testing.T) {
 			got := outcomeOf(standOutcome{}, tt.steps, nil, moneyOutcome{}, 0)["refused_share"]
 			if got != (measured{Value: tt.want}) {
 				t.Errorf("refused_share = %+v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// A slope no container or process had points for, a load too short, is
+// unmeasured and fails where it is budgeted; one measured container is
+// enough to judge it.
+func TestOutcomeOf_unmeasuredSlopes(t *testing.T) {
+	budgets := Budgets{MemorySlopeMiBPerMin: ptr(1), StackMemorySlopeMiBPerMin: ptr(2), GoroutinesSlopePerMin: ptr(1)}
+	wallet := containerMemory{Namespace: "pocketbook", Pod: "wallet-1", Container: "wallet", NoSlope: true}
+	tempo := containerMemory{Namespace: "observability", Pod: "tempo-1", Container: "tempo", NoSlope: true}
+	tests := []struct {
+		name           string
+		stand          standOutcome
+		wantUnmeasured []string
+	}{
+		{
+			name:           "a load too short for any slope",
+			stand:          standOutcome{Memory: []containerMemory{wallet, tempo}, Goroutines: []processGoroutines{{Pod: "wallet-1", NoSlope: true}}},
+			wantUnmeasured: []string{"goroutines_slope_per_min", "memory_slope_mib_per_min", "stack_memory_slope_mib_per_min"},
+		},
+		{
+			name: "one container measured of each",
+			stand: standOutcome{
+				Memory:     []containerMemory{wallet, tempo, {Namespace: "pocketbook", Pod: "bff-1", Container: "bff"}, {Namespace: "data", Pod: "redis-1", Container: "redis"}},
+				Goroutines: []processGoroutines{{Pod: "wallet-1", NoSlope: true}, {Pod: "bff-1"}},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var unmeasured []string
+			for _, b := range judge(budgets, outcomeOf(tt.stand, nil, nil, moneyOutcome{}, 0), nil) {
+				if b.Unmeasured {
+					unmeasured = append(unmeasured, b.Budget)
+				}
+			}
+			if !slices.Equal(unmeasured, tt.wantUnmeasured) {
+				t.Errorf("unmeasured budgets = %v, want %v", unmeasured, tt.wantUnmeasured)
 			}
 		})
 	}

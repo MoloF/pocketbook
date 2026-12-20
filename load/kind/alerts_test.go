@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -82,6 +83,7 @@ func TestFiredAlert_judged(t *testing.T) {
 	loadEnd := loadStart.Add(30 * time.Minute)
 	tests := []struct {
 		name     string
+		alert    string
 		starts   time.Time
 		lastSeen time.Time
 		want     bool
@@ -93,10 +95,16 @@ func TestFiredAlert_judged(t *testing.T) {
 		{name: "inherited, resolved before it", starts: loadStart.Add(-5 * time.Minute), lastSeen: loadStart.Add(-time.Minute)},
 		{name: "inherited, firing at the end", starts: loadStart.Add(-5 * time.Minute), lastSeen: loadEnd.Add(10 * time.Second), want: true},
 		{name: "inherited, firing just at the end", starts: loadStart.Add(-5 * time.Minute), lastSeen: loadEnd, want: true},
+		// The rules of growth look back 35 minutes: within a steady of 30
+		// they judged the run before as well.
+		{name: "a growth over the run before", alert: "MemoryGrowing", starts: loadStart.Add(time.Minute), lastSeen: loadEnd},
+		{name: "a growth late in the load", alert: "GoroutinesGrowing", starts: loadStart.Add(11 * time.Minute), lastSeen: loadEnd},
+		{name: "a growth over the load alone", alert: "GoroutinesGrowing", starts: loadStart.Add(36 * time.Minute), lastSeen: loadEnd.Add(10 * time.Minute), want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			a := firedAlert{Name: "ConnectionPoolWaiting", StartsAt: tt.starts, LastSeen: tt.lastSeen}
+			name := cmp.Or(tt.alert, "ConnectionPoolWaiting")
+			a := firedAlert{Name: name, StartsAt: tt.starts, LastSeen: tt.lastSeen}
 			if got := a.judged(loadStart, loadEnd); got != tt.want {
 				t.Errorf("judged = %v, want %v", got, tt.want)
 			}

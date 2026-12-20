@@ -82,9 +82,10 @@ type Budgets struct {
 	Alerts *float64 `json:"alerts,omitempty"`
 
 	// MemorySlopeMiBPerMin is how fast the working set of a container of
-	// Pocketbook may grow, the Theil-Sen slope of its samples over the last
-	// two thirds of the load; StackMemorySlopeMiBPerMin the same of the
-	// operators, the data and the observability.
+	// Pocketbook may grow, the Theil-Sen slope of its floor over the last
+	// two thirds of the load (memoryFloor); StackMemorySlopeMiBPerMin the
+	// same of the operators, the data and the observability. Either needs
+	// a load of minSlopeLoad at least.
 	MemorySlopeMiBPerMin      *float64 `json:"memory_slope_mib_per_min,omitempty"`
 	StackMemorySlopeMiBPerMin *float64 `json:"stack_memory_slope_mib_per_min,omitempty"`
 	// GoroutinesSlopePerMin is how fast the goroutines of a Go process may
@@ -181,6 +182,10 @@ func (p Profile) validate() error {
 	if len(problems) == 0 {
 		problems = p.validateLoad()
 	}
+	if (p.Budgets.MemorySlopeMiBPerMin != nil || p.Budgets.StackMemorySlopeMiBPerMin != nil) && p.load() < minSlopeLoad {
+		problems = append(problems, fmt.Errorf("a slope of memory needs a load of %s at least, its floor the lowest of %s: this one is %s",
+			minSlopeLoad, memoryFloorSpan, p.load()))
+	}
 	var missing []string
 	for _, name := range required {
 		if !slices.Contains(p.Budgets.set(), name) {
@@ -261,6 +266,16 @@ func (p Profile) stepDuration() time.Duration {
 		return time.Duration(p.Duration)
 	}
 	return time.Duration(p.StepDuration)
+}
+
+// minSlopeLoad is the shortest load a slope of memory is taken over: its
+// floor starts once memoryFloorSpan lies behind a sample, and a third of the
+// load at least has to lie past that.
+const minSlopeLoad = memoryFloorSpan * 3 / 2
+
+// load is how long the bets of the profile last at most.
+func (p Profile) load() time.Duration {
+	return time.Duration(len(p.steps())) * p.stepDuration()
 }
 
 func (p Profile) topRate() int {
