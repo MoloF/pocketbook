@@ -51,7 +51,9 @@ func TestCheck_publishesFindings(t *testing.T) {
 
 	var log bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&log, nil))
-	checks := newReconciler(pool, time.Minute, 30*time.Second, logger, newTestWatchdog(t, logger))
+	// An interval of 0: every check is due, as the checks of one replica
+	// an interval apart are.
+	checks := newReconciler(pool, 0, 30*time.Second, logger, newTestWatchdog(t, logger))
 	if got := gaugeValue(t, checks.lastSuccess); got != 0 {
 		t.Fatalf("last success before the first check = %v, want 0: no check has run", got)
 	}

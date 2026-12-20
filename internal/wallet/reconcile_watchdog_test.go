@@ -40,6 +40,11 @@ func (d *hungDatabase) QueryRow(context.Context, string, ...any) pgx.Row {
 	return hungRow{}
 }
 
+func (d *hungDatabase) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) {
+	<-d.letGo
+	return nil, errHung
+}
+
 type hungRow struct{}
 
 func (hungRow) Scan(...any) error { return errHung }
