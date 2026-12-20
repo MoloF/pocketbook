@@ -176,6 +176,9 @@ module "keycloak" {
     KEYCLOAK_PLAYER_ACCESS_TOKEN_LIFESPAN = var.keycloak_player_access_token_lifespan
     KEYCLOAK_PLAYER_REFRESH_IDLE          = var.keycloak_player_refresh_idle
     KEYCLOAK_PLAYER_REFRESH_MAX           = var.keycloak_player_refresh_max
+    # The memory of the JVM, as deploy/compose/compose.yaml gives it and for
+    # the reason written there: the defaults outgrow the limit of 1 GiB.
+    JAVA_OPTS_KC_HEAP = "-Xms384m -Xmx384m -XX:MaxMetaspaceSize=208m -XX:ReservedCodeCacheSize=112m"
   }
   secret_env = {
     KC_BOOTSTRAP_ADMIN_USERNAME       = var.keycloak_admin_user
