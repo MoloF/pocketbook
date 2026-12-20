@@ -49,6 +49,10 @@ type runResult struct {
 	Alerts         []firedAlert `json:"alerts"`
 	Money          moneyOutcome `json:"money"`
 	DiskGrowthGiB  float64      `json:"disk_growth_gib"`
+	// BetsAtStart are the bets the database held before the run: the
+	// reconciliation reads the whole ledger, so runs compare only on alike
+	// databases.
+	BetsAtStart int64 `json:"bets_at_start"`
 	// Failure is why the run measured nothing it could be judged by: in
 	// limit and scale, that no step held.
 	Failure string `json:"failure,omitempty"`
@@ -126,13 +130,14 @@ func (p Profile) rates() string {
 // scaleSection is the limit at each count of replicas, as a table and a
 // chart.
 func scaleSection(b *strings.Builder, runs []runResult) {
-	b.WriteString("\n## Limit by replicas of wallet-service\n\n| Replicas | Limit, bets/s | Broken at | Why |\n| --- | --- | --- | --- |\n")
+	b.WriteString("\n## Limit by replicas of wallet-service\n\n")
+	b.WriteString("| Replicas | Bets in the database | Limit, bets/s | Broken at | Why |\n| --- | --- | --- | --- | --- |\n")
 	var replicas, limits []string
 	for _, run := range runs {
 		if run.Limit == nil {
 			continue
 		}
-		fmt.Fprintf(b, "| %d | %s | %s | %s |\n", run.WalletReplicas, run.Limit.text(), rateText(run.Limit.BrokenAt), run.Limit.Why)
+		fmt.Fprintf(b, "| %d | %d | %s | %s | %s |\n", run.WalletReplicas, run.BetsAtStart, run.Limit.text(), rateText(run.Limit.BrokenAt), run.Limit.Why)
 		replicas = append(replicas, fmt.Sprint(run.WalletReplicas))
 		limits = append(limits, fmt.Sprint(run.Limit.Rate))
 	}
@@ -157,12 +162,25 @@ func rateText(rate int) string {
 	return fmt.Sprint(rate)
 }
 
+// inherited says of an alert already firing when the load began whether it
+// was still firing at its end, and so is judged; nothing of any other.
+func inherited(a firedAlert, run runResult) string {
+	switch {
+	case !a.StartsAt.Before(run.LoadStart):
+		return ""
+	case a.judged(run.LoadStart, run.LoadEnd):
+		return ", before the load, still firing at its end"
+	}
+	return fmt.Sprintf(", before the load, last firing at %s, not judged", a.LastSeen.Format(time.RFC3339))
+}
+
 // runSection is one run: its steps, the limit, the stand and the verdict.
 func runSection(b *strings.Builder, run runResult, titled bool) {
 	if titled {
 		fmt.Fprintf(b, "\n## %d replicas of wallet-service\n", run.WalletReplicas)
 	}
 	fmt.Fprintf(b, "\n- Load: %s to %s, %d replicas of wallet-service\n", run.LoadStart.Format(time.RFC3339), run.LoadEnd.Format(time.RFC3339), run.WalletReplicas)
+	fmt.Fprintf(b, "- Database: %d bets before the run\n", run.BetsAtStart)
 	if run.Limit != nil {
 		fmt.Fprintf(b, "- **Limit: %s bets a second**", run.Limit.text())
 		if run.Limit.BrokenAt > 0 {
@@ -197,7 +215,7 @@ func runSection(b *strings.Builder, run runResult, titled bool) {
 		}
 	}
 	for _, a := range run.Alerts {
-		fmt.Fprintf(b, "- Alert %s (%s) from %s: %s\n", a.Name, a.Severity, a.StartsAt.Format(time.RFC3339), a.Labels)
+		fmt.Fprintf(b, "- Alert %s (%s) from %s%s: %s\n", a.Name, a.Severity, a.StartsAt.Format(time.RFC3339), inherited(a, run), a.Labels)
 	}
 	b.WriteString("\n### Budgets\n\n")
 	if len(run.Breaches) == 0 {
@@ -307,17 +325,19 @@ func listed(values map[string]float64, names []string, from float64) string {
 }
 
 func memoryTable(b *strings.Builder, memory []containerMemory) {
-	b.WriteString("\n### Memory\n\nThe working set of each container: its peak over the load, its limit and the Theil-Sen slope " +
-		"of its raw samples over the last two thirds of the load. The reserve of a Go runtime, its free heap and its stacks, " +
-		"is not taken off, as the soak takes it off.\n\n")
-	b.WriteString("| Container | Peak, MiB | Limit, MiB | Share | Slope, MiB/min |\n| --- | --- | --- | --- | --- |\n")
+	b.WriteString("\n### Memory\n\nThe working set of each container and its RSS: their peaks over the load, its limit, " +
+		"the share of the limit its RSS reached, and the Theil-Sen slope of the raw samples of its working set over the last " +
+		"two thirds of the load. The limit judges the RSS: the working set counts the cache of files, which the kernel gives " +
+		"back before it kills a container for memory. The reserve of a Go runtime, its free heap and its stacks, is not taken " +
+		"off, as the soak takes it off.\n\n")
+	b.WriteString("| Container | Working set, MiB | RSS, MiB | Limit, MiB | Share | Slope, MiB/min |\n| --- | --- | --- | --- | --- | --- |\n")
 	for _, c := range memory {
 		share := "-"
 		if c.LimitMiB > 0 {
-			share = measure.Format(c.PeakMiB / c.LimitMiB)
+			share = measure.Format(c.RSSPeakMiB / c.LimitMiB)
 		}
-		fmt.Fprintf(b, "| %s/%s/%s | %s | %s | %s | %s |\n", c.Namespace, c.Pod, c.Container,
-			measure.Format(c.PeakMiB), measure.Format(c.LimitMiB), share, measure.Format(c.SlopeMiBPerMin))
+		fmt.Fprintf(b, "| %s/%s/%s | %s | %s | %s | %s | %s |\n", c.Namespace, c.Pod, c.Container,
+			measure.Format(c.PeakMiB), measure.Format(c.RSSPeakMiB), measure.Format(c.LimitMiB), share, measure.Format(c.SlopeMiBPerMin))
 	}
 }
 

@@ -90,8 +90,10 @@ type Budgets struct {
 	// GoroutinesSlopePerMin is how fast the goroutines of a Go process may
 	// grow: the slope of their floor, as the soak takes it.
 	GoroutinesSlopePerMin *float64 `json:"goroutines_slope_per_min,omitempty"`
-	// WorkingSetShare is the share of its memory limit a container's working
-	// set may reach.
+	// WorkingSetShare is the share of its memory limit a container's RSS may
+	// reach. The name is older than the measure: the working set counts the
+	// cache of files, which the kernel gives back before it kills a
+	// container for memory.
 	WorkingSetShare *float64 `json:"working_set_share,omitempty"`
 
 	// BetP99Ms is the 99th percentile of the time of an accepted POST /bets

@@ -32,12 +32,16 @@ func (w window) load() time.Duration {
 	return w.loadEnd.Sub(w.loadStart)
 }
 
-// containerMemory is a container's working set over the load.
+// containerMemory is a container's memory over the load: its working set,
+// and its RSS, which its limit judges. The kernel gives the cache of files
+// in the working set back before it kills a container for memory.
 type containerMemory struct {
 	Namespace string  `json:"namespace"`
 	Pod       string  `json:"pod"`
 	Container string  `json:"container"`
 	PeakMiB   float64 `json:"peak_mib"`
+	// RSSPeakMiB is the peak of its anonymous memory, container_memory_rss.
+	RSSPeakMiB float64 `json:"rss_peak_mib"`
 	// LimitMiB is its memory limit, 0 when it has none.
 	LimitMiB float64 `json:"limit_mib,omitempty"`
 	// SlopeMiBPerMin is the Theil-Sen slope of its raw samples over the last
@@ -173,6 +177,14 @@ func readMemory(ctx context.Context, p prometheus, w window) ([]containerMemory,
 	for _, l := range limits {
 		limitOf[containerName(l.labels)] = l.points[0].Value / mib
 	}
+	rss, err := p.queryRange(ctx, `max by (namespace, pod, container) (container_memory_rss{`+judged+`})`, w.loadStart, w.loadEnd, w.loadStart)
+	if err != nil {
+		return nil, err
+	}
+	rssPeakOf := map[string]float64{}
+	for _, s := range rss {
+		rssPeakOf[containerName(s.labels)] = highest([]series{s}) / mib
+	}
 	memory := make([]containerMemory, 0, len(sets))
 	for _, s := range sets {
 		inMiB := make([]measure.Point, len(s.points))
@@ -183,6 +195,7 @@ func readMemory(ctx context.Context, p prometheus, w window) ([]containerMemory,
 		memory = append(memory, containerMemory{
 			Namespace: s.labels["namespace"], Pod: s.labels["pod"], Container: s.labels["container"],
 			PeakMiB:        highest([]series{{points: inMiB}}),
+			RSSPeakMiB:     rssPeakOf[containerName(s.labels)],
 			LimitMiB:       limitOf[containerName(s.labels)],
 			SlopeMiBPerMin: slope,
 		})

@@ -22,8 +22,30 @@ type firedAlert struct {
 	Name     string    `json:"name"`
 	Severity string    `json:"severity"`
 	StartsAt time.Time `json:"starts_at"`
+	// LastSeen is the last read of the watch that found it firing.
+	LastSeen time.Time `json:"last_seen"`
 	// Labels tell the alerts of one name apart: the pod, the group.
 	Labels string `json:"labels"`
+}
+
+// judged tells whether the alert counts against a run whose load ran from
+// loadStart to loadEnd. One that began to fire once the load began is the
+// run's, the few seconds after its end included: a rule looks back over
+// minutes. One already firing when the load began is the last run's, unless
+// it was still firing when the load ended.
+func (a firedAlert) judged(loadStart, loadEnd time.Time) bool {
+	return !a.StartsAt.Before(loadStart) || !a.LastSeen.Before(loadEnd)
+}
+
+// judgedAlerts are the alerts a run is judged by, in their order.
+func judgedAlerts(alerts []firedAlert, loadStart, loadEnd time.Time) []firedAlert {
+	var judged []firedAlert
+	for _, a := range alerts {
+		if a.judged(loadStart, loadEnd) {
+			judged = append(judged, a)
+		}
+	}
+	return judged
 }
 
 // alertWatch reads the alerts of Alertmanager until its context ends and
@@ -32,6 +54,7 @@ type firedAlert struct {
 type alertWatch struct {
 	url    string
 	client *http.Client
+	now    func() time.Time
 
 	mu    sync.Mutex
 	fired map[string]firedAlert
@@ -42,7 +65,7 @@ type alertWatch struct {
 }
 
 func newAlertWatch(address string) *alertWatch {
-	return &alertWatch{url: address, client: &http.Client{Timeout: 10 * time.Second}, fired: map[string]firedAlert{}}
+	return &alertWatch{url: address, client: &http.Client{Timeout: 10 * time.Second}, now: time.Now, fired: map[string]firedAlert{}}
 }
 
 // run reads the alerts every alertPoll until ctx ends.
@@ -94,6 +117,7 @@ func (w *alertWatch) read(ctx context.Context) error {
 	if err := json.NewDecoder(response.Body).Decode(&alerts); err != nil {
 		return fmt.Errorf("read the alerts of Alertmanager: %w", err)
 	}
+	now := w.now().UTC()
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, a := range alerts {
@@ -101,9 +125,15 @@ func (w *alertWatch) read(ctx context.Context) error {
 		if severity == "" {
 			continue
 		}
-		if _, seen := w.fired[a.Fingerprint]; !seen {
-			w.fired[a.Fingerprint] = firedAlert{Name: a.Labels["alertname"], Severity: severity, StartsAt: a.StartsAt, Labels: labelText(a.Labels)}
+		// An alert that resolves and fires again starts anew: each firing
+		// is an alert of its own.
+		key := a.Fingerprint + "@" + a.StartsAt.String()
+		fired, seen := w.fired[key]
+		if !seen {
+			fired = firedAlert{Name: a.Labels["alertname"], Severity: severity, StartsAt: a.StartsAt, Labels: labelText(a.Labels)}
 		}
+		fired.LastSeen = now
+		w.fired[key] = fired
 	}
 	return nil
 }

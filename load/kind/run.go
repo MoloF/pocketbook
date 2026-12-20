@@ -157,6 +157,9 @@ func (r runner) load(ctx context.Context, replicas int, name string) (runResult,
 	if err != nil {
 		return result, err
 	}
+	if result.BetsAtStart, err = betsInDatabase(ctx, r.cfg.postgresDSN); err != nil {
+		return result, err
+	}
 	watch := r.startWatches(ctx)
 	defer watch.stop()
 
@@ -215,7 +218,8 @@ func (r runner) load(ctx context.Context, replicas int, name string) (runResult,
 	if result.Limit != nil {
 		skipped = stepBudgets
 	}
-	outcome := outcomeOf(result.Stand, result.Steps, result.Alerts, result.Money, result.DiskGrowthGiB)
+	alerts := judgedAlerts(result.Alerts, result.LoadStart, result.LoadEnd)
+	outcome := outcomeOf(result.Stand, result.Steps, alerts, result.Money, result.DiskGrowthGiB)
 	result.Breaches = judge(r.profile.Budgets, outcome, skipped)
 	return result, nil
 }

@@ -122,7 +122,7 @@ func outcomeOf(stand standOutcome, steps []step, alerts []firedAlert, money mone
 
 // worstMemory is the steepest slope of the memory of a container of
 // Pocketbook and of one of the stack, and the highest share of its limit a
-// container's working set reached.
+// container's RSS reached.
 func worstMemory(memory []containerMemory) (app, stack, share measured) {
 	for _, c := range memory {
 		where := c.Namespace + "/" + c.Pod + "/" + c.Container
@@ -133,8 +133,8 @@ func worstMemory(memory []containerMemory) (app, stack, share measured) {
 		if c.SlopeMiBPerMin > worst.Value || worst.Where == "" {
 			*worst = measured{Value: c.SlopeMiBPerMin, Where: where}
 		}
-		if c.LimitMiB > 0 && c.PeakMiB/c.LimitMiB > share.Value {
-			share = measured{Value: c.PeakMiB / c.LimitMiB, Where: where}
+		if c.LimitMiB > 0 && c.RSSPeakMiB/c.LimitMiB > share.Value {
+			share = measured{Value: c.RSSPeakMiB / c.LimitMiB, Where: where}
 		}
 	}
 	return app, stack, share

@@ -58,9 +58,9 @@ func TestJudge(t *testing.T) {
 func TestOutcomeOf(t *testing.T) {
 	stand := standOutcome{
 		Memory: []containerMemory{
-			{Namespace: "pocketbook", Pod: "wallet-1", Container: "wallet", PeakMiB: 100, LimitMiB: 320, SlopeMiBPerMin: 0.4},
-			{Namespace: "pocketbook", Pod: "site-1", Container: "site", PeakMiB: 700, LimitMiB: 768, SlopeMiBPerMin: 0.9},
-			{Namespace: "data", Pod: "postgres-1", Container: "postgres", PeakMiB: 500, LimitMiB: 1024, SlopeMiBPerMin: 1.5},
+			{Namespace: "pocketbook", Pod: "wallet-1", Container: "wallet", PeakMiB: 100, RSSPeakMiB: 90, LimitMiB: 320, SlopeMiBPerMin: 0.4},
+			{Namespace: "pocketbook", Pod: "site-1", Container: "site", PeakMiB: 700, RSSPeakMiB: 600, LimitMiB: 768, SlopeMiBPerMin: 0.9},
+			{Namespace: "data", Pod: "postgres-1", Container: "postgres", PeakMiB: 500, RSSPeakMiB: 100, LimitMiB: 1024, SlopeMiBPerMin: 1.5},
 			{Namespace: "observability", Pod: "loki-1", Container: "loki", PeakMiB: 200, SlopeMiBPerMin: -2},
 		},
 		Goroutines: []processGoroutines{{Pod: "bff-1", SlopePerMin: 0.2}, {Pod: "wallet-1", SlopePerMin: 1.4}},
@@ -73,7 +73,7 @@ func TestOutcomeOf(t *testing.T) {
 	want := map[string]measured{
 		"memory_slope_mib_per_min":       {Value: 0.9, Where: "pocketbook/site-1/site"},
 		"stack_memory_slope_mib_per_min": {Value: 1.5, Where: "data/postgres-1/postgres"},
-		"working_set_share":              {Value: 700.0 / 768, Where: "pocketbook/site-1/site"},
+		"working_set_share":              {Value: 600.0 / 768, Where: "pocketbook/site-1/site"},
 		"goroutines_slope_per_min":       {Value: 1.4, Where: "wallet-1"},
 		"restarts":                       {Value: 3, Where: "data/redis-1/redis"},
 		"oom_kills":                      {Value: 1, Where: "data/redis-1/redis"},
@@ -93,6 +93,30 @@ func TestOutcomeOf(t *testing.T) {
 	stepped := outcomeOf(stand, []step{steps[0], steps[0]}, nil, moneyOutcome{}, 0)
 	if _, found := stepped["bet_p99_ms"]; found {
 		t.Error("a run of steps has its p99 in the outcome, want it judged step by step")
+	}
+}
+
+// The share of its limit a container reached is that of its RSS: a working
+// set full of the cache of files is no nearer to a kill for memory.
+func TestWorstMemory_shareOfRSS(t *testing.T) {
+	grafana := containerMemory{Namespace: "observability", Pod: "grafana-1", Container: "grafana", PeakMiB: 355, RSSPeakMiB: 227, LimitMiB: 384}
+	keycloak := containerMemory{Namespace: "data", Pod: "keycloak-1", Container: "keycloak", PeakMiB: 947, RSSPeakMiB: 935, LimitMiB: 1024}
+	unlimited := containerMemory{Namespace: "observability", Pod: "loki-1", Container: "loki", PeakMiB: 500, RSSPeakMiB: 450}
+	tests := []struct {
+		name   string
+		memory []containerMemory
+		want   measured
+	}{
+		{name: "cache in the working set", memory: []containerMemory{grafana}, want: measured{Value: 227.0 / 384, Where: "observability/grafana-1/grafana"}},
+		{name: "the highest RSS share", memory: []containerMemory{grafana, keycloak}, want: measured{Value: 935.0 / 1024, Where: "data/keycloak-1/keycloak"}},
+		{name: "no limit, no share", memory: []containerMemory{unlimited}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, _, got := worstMemory(tt.memory); got != tt.want {
+				t.Errorf("share = %+v, want %+v", got, tt.want)
+			}
+		})
 	}
 }
 
