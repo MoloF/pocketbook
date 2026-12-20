@@ -1114,12 +1114,15 @@ infra-images: docker-ready $(KIND_STAMP)
 # then a pod that restarts needs its old image, and a failed layer or
 # migration must not leave it without one. Only those images: a prune of the
 # node would take the ones just loaded as well, if no container ran them yet.
+# On the node only the old names go, with ctr: an image the commit did not
+# change, the site's for one, is the same image under the new tag, and
+# crictl rmi takes an image away with every tag it has.
 define infra_prune_images
 old=$$(docker images --format '{{.Repository}}:{{.Tag}}' 'pocketbook/*' | grep -v ":$$tag$$" || true); \
 if [ -n "$$old" ]; then docker rmi $$old >/dev/null; fi; \
 old=$$(docker exec $(KIND_CLUSTER)-control-plane crictl images | \
 	awk -v tag="$$tag" '$$1 ~ /^docker\.io\/pocketbook\// && $$2 != tag { print $$1 ":" $$2 }'); \
-if [ -n "$$old" ]; then docker exec $(KIND_CLUSTER)-control-plane crictl rmi $$old >/dev/null; fi
+if [ -n "$$old" ]; then docker exec $(KIND_CLUSTER)-control-plane ctr --namespace k8s.io images rm $$old >/dev/null; fi
 endef
 
 # A minute of k6 through web-proxy of the kind stand (infra/smoke.js): the
