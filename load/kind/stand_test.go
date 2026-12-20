@@ -60,7 +60,8 @@ func instantSeries(labels map[string]string, value float64) map[string]any {
 // was born at 1 during the run.
 func TestReadStand(t *testing.T) {
 	start := time.Unix(1_800_000_000, 0)
-	w := window{runStart: start.Add(-time.Minute), loadStart: start, loadEnd: start.Add(9 * time.Minute)}
+	// Longer than the span of the floor of the memory, which its slope is of.
+	w := window{runStart: start.Add(-time.Minute), loadStart: start, loadEnd: start.Add(21 * time.Minute)}
 	samples := int(w.load()/scrapeStep) + 1
 	growing := make([]float64, samples)
 	flatGoroutines, inFlight := make([]float64, samples), make([]float64, samples)
@@ -187,4 +188,41 @@ func deref(v *float64) any {
 		return nil
 	}
 	return *v
+}
+
+// The slope of a container's memory is that of its floor: a saw of 60 MiB
+// either way with a tooth of five minutes, Tempo's, whose raw slope breaks
+// the budget of 2 MiB a minute, moves it not; a leak under the same saw
+// shows at its rate and breaks it.
+func TestMemoryFloor(t *testing.T) {
+	const budget = 2.0
+	load := 30 * time.Minute
+	tests := []struct {
+		name      string
+		leak      float64 // MiB a minute
+		saw       float64 // MiB either way
+		wantBreak bool
+	}{
+		{name: "a saw alone", saw: 60},
+		{name: "a leak under the saw", leak: 2.5, saw: 60, wantBreak: true},
+		{name: "a leak alone", leak: 2.5, wantBreak: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var points []measure.Point
+			for at := time.Duration(0); at <= load; at += scrapeStep {
+				// Up by 2*saw over five minutes, then back at once.
+				tooth := float64(at%(5*time.Minute)) / float64(5*time.Minute)
+				value := 200 + tt.leak*at.Minutes() + tt.saw*(2*tooth-1)
+				points = append(points, measure.Point{At: at, Value: value})
+			}
+			slope, _ := measure.TheilSen(memoryFloor(points, load))
+			if got := slope > budget; got != tt.wantBreak {
+				t.Errorf("slope %.2f MiB/min breaks the budget of %v: %v, want %v", slope, budget, got, tt.wantBreak)
+			}
+			if raw, _ := measure.TheilSen(measure.LastTwoThirds(points, load)); tt.leak == 0 && tt.saw > 0 && raw <= budget {
+				t.Errorf("the raw slope of the saw is %.2f MiB/min, within the budget: the case shows nothing", raw)
+			}
+		})
+	}
 }

@@ -41,12 +41,56 @@ type containerMemory struct {
 	Container string  `json:"container"`
 	PeakMiB   float64 `json:"peak_mib"`
 	// RSSPeakMiB is the peak of its anonymous memory, container_memory_rss.
+	// NoRSS is a container Prometheus had no RSS of: its working set, the
+	// higher measure, stands for it.
 	RSSPeakMiB float64 `json:"rss_peak_mib"`
+	NoRSS      bool    `json:"no_rss,omitempty"`
 	// LimitMiB is its memory limit, 0 when it has none.
 	LimitMiB float64 `json:"limit_mib,omitempty"`
-	// SlopeMiBPerMin is the Theil-Sen slope of its raw samples over the last
-	// two thirds of the load.
+	// SlopeMiBPerMin is the Theil-Sen slope of the floor of its working set
+	// over the last two thirds of the load (memoryFloor).
 	SlopeMiBPerMin float64 `json:"slope_mib_per_min"`
+}
+
+// judgedMiB is the peak its limit judges: its RSS, or its working set when
+// it has none.
+func (c containerMemory) judgedMiB() float64 {
+	if c.NoRSS {
+		return c.PeakMiB
+	}
+	return c.RSSPeakMiB
+}
+
+// memoryFloorSpan is how far back the floor of a container's memory takes
+// its lowest sample. Memory saws with its collections, Tempo's by 60 MiB
+// either way within minutes, and falls when Tempo lets its blocks go, every
+// five minutes (complete_block_timeout in deploy/compose/tempo.yaml). Over
+// five minutes a floor sometimes held no trough: in a steady run of 30
+// minutes with no trend Tempo's floor rose 1.35 MiB a minute; over ten, two
+// of those cycles, it stayed flat in both runs measured. A leak lifts the
+// floor as fast as the samples, whatever the span.
+const memoryFloorSpan = 10 * time.Minute
+
+// memoryFloor lowers every sample of the last two thirds of the load to the
+// lowest of the memoryFloorSpan up to it, so that the slope is that of what
+// stays, not of where a collection happened to fall. It starts once a whole
+// span lies behind a sample: before, the floor would hold the first sample
+// and flatten a leak.
+func memoryFloor(points []measure.Point, load time.Duration) []measure.Point {
+	var floor []measure.Point
+	for _, p := range points {
+		if p.At < max(load/3, memoryFloorSpan) || p.At > load {
+			continue
+		}
+		lowest := p.Value
+		for _, q := range points {
+			if q.At > p.At-memoryFloorSpan && q.At < p.At {
+				lowest = min(lowest, q.Value)
+			}
+		}
+		floor = append(floor, measure.Point{At: p.At, Value: lowest})
+	}
+	return floor
 }
 
 // processGoroutines is a Go process's goroutines over the load, less the
@@ -191,11 +235,13 @@ func readMemory(ctx context.Context, p prometheus, w window) ([]containerMemory,
 		for i, point := range s.points {
 			inMiB[i] = measure.Point{At: point.At, Value: point.Value / mib}
 		}
-		slope, _ := measure.TheilSen(measure.LastTwoThirds(inMiB, w.load()))
+		slope, _ := measure.TheilSen(memoryFloor(inMiB, w.load()))
+		rssPeak, found := rssPeakOf[containerName(s.labels)]
 		memory = append(memory, containerMemory{
 			Namespace: s.labels["namespace"], Pod: s.labels["pod"], Container: s.labels["container"],
 			PeakMiB:        highest([]series{{points: inMiB}}),
-			RSSPeakMiB:     rssPeakOf[containerName(s.labels)],
+			RSSPeakMiB:     rssPeak,
+			NoRSS:          !found,
 			LimitMiB:       limitOf[containerName(s.labels)],
 			SlopeMiBPerMin: slope,
 		})

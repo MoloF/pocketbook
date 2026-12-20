@@ -30,7 +30,10 @@ func limitReport() report {
 			WalletReplicas: 1, BetsAtStart: 18254, Steps: steps, Limit: &limit{Rate: 100, BrokenAt: 200, Why: "p99 260 ms, at most 200"},
 			Pages: &pageStats{P99Ms: 35, Failed: 2},
 			Stand: standOutcome{
-				Memory:     []containerMemory{{Namespace: "pocketbook", Pod: "wallet-1", Container: "wallet", PeakMiB: 150, RSSPeakMiB: 120, LimitMiB: 320, SlopeMiBPerMin: 0.2}},
+				Memory: []containerMemory{
+					{Namespace: "pocketbook", Pod: "wallet-1", Container: "wallet", PeakMiB: 150, RSSPeakMiB: 120, LimitMiB: 320, SlopeMiBPerMin: 0.2},
+					{Namespace: "data", Pod: "redis-1", Container: "redis", PeakMiB: 64, NoRSS: true, LimitMiB: 128},
+				},
 				Goroutines: []processGoroutines{{Pod: "wallet-1", FloorStart: 60, FloorEnd: 61, SlopePerMin: 0.1}},
 				Restarts:   []restart{{Container: "data/redis-1/redis", Restarts: 1, OOMKilled: true}},
 			},
@@ -61,6 +64,7 @@ func TestReport_markdown(t *testing.T) {
 		"| 100 | 100 | wallet-1 60, wallet-2 40 | - | 0 | pocketbook/wallet 0.4 | - | - | wallet 0.2 | 0 | 0 | 0 | 1.5 | 0 |",
 		"| 200 | 199 | - | - | 0 | pocketbook/wallet 1 | pocketbook/wallet 0.6 |",
 		"| pocketbook/wallet-1/wallet | 150 | 120 | 320 | 0.375 | 0.2 |",
+		"| data/redis-1/redis | 64 | - | 128 | 0.5 | 0 |",
 		"| wallet-1 | 60 | 61 | 0.1 |",
 		"data/redis-1/redis restarted 1 times, killed for memory",
 		"- Alert SlowBets (warning) from 2026-12-19T15:06:00Z: route=POST /bets",

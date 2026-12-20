@@ -64,11 +64,12 @@ func TestFindLimit(t *testing.T) {
 			wantWhy:  "0.9 of the rate",
 		},
 		{
-			name:     "too many bets refused for their market",
+			// Markets close in bursts, and a correct refusal says nothing of
+			// capacity: the run judges refusals over all its steps.
+			name:     "a burst of refusals breaks no step",
 			steps:    []step{held(100), held(200), refused},
-			want:     limit{Rate: 200, BrokenAt: 300},
-			wantHeld: []bool{true, true, false},
-			wantWhy:  "0.1 of the bets refused",
+			want:     limit{Rate: 300, AtLeast: true},
+			wantHeld: []bool{true, true, true},
 		},
 		{
 			name:     "the first step broken",

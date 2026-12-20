@@ -21,7 +21,8 @@ type step struct {
 	Errors   float64            `json:"errors"`
 	Failures map[string]float64 `json:"failures,omitempty"`
 	// Interrupted are the bets sent and never answered because the step or
-	// the run ended under them; they judge nothing.
+	// the run ended under them. In limit and scale they judge nothing; a run
+	// of one step counts them among its Errors as well.
 	Interrupted float64 `json:"interrupted,omitempty"`
 	// The time of an accepted POST /bets through web-proxy, as k6 saw it.
 	P50Ms float64 `json:"p50_ms"`
@@ -54,10 +55,12 @@ func (s step) refusedShare() float64 {
 }
 
 // judgeStep judges a step by the rule of a step: at most BetErrors failed,
-// the 99th percentile of the accepted bets at most BetP99Ms, at least
-// RateShare of the target rate sent, and at most RefusedShare of the bets
-// refused for their market: a step whose bets are refused holds no load.
-// It returns the step with Held and Broken set.
+// the 99th percentile of the accepted bets at most BetP99Ms, and at least
+// RateShare of the target rate sent. The bets refused for their market are
+// not its business: the feed closes markets in bursts, a step of a minute
+// has few bets, and a correct refusal says nothing of capacity. The run
+// judges them over all its steps. It returns the step with Held and Broken
+// set.
 func judgeStep(s step, b Budgets) step {
 	s.Held, s.Broken = false, ""
 	switch {
@@ -69,8 +72,6 @@ func judgeStep(s step, b Budgets) step {
 		s.Broken = fmt.Sprintf("p99 %s ms, at most %v", measure.Format(s.P99Ms), *b.BetP99Ms)
 	case s.RateShare < *b.RateShare:
 		s.Broken = fmt.Sprintf("%s of the rate, at least %v", measure.Format(s.RateShare), *b.RateShare)
-	case s.refusedShare() > *b.RefusedShare:
-		s.Broken = fmt.Sprintf("%s of the bets refused for their market, at most %v", measure.Format(s.refusedShare()), *b.RefusedShare)
 	default:
 		s.Held = true
 	}

@@ -326,18 +326,23 @@ func listed(values map[string]float64, names []string, from float64) string {
 
 func memoryTable(b *strings.Builder, memory []containerMemory) {
 	b.WriteString("\n### Memory\n\nThe working set of each container and its RSS: their peaks over the load, its limit, " +
-		"the share of the limit its RSS reached, and the Theil-Sen slope of the raw samples of its working set over the last " +
-		"two thirds of the load. The limit judges the RSS: the working set counts the cache of files, which the kernel gives " +
-		"back before it kills a container for memory. The reserve of a Go runtime, its free heap and its stacks, is not taken " +
-		"off, as the soak takes it off.\n\n")
+		"the share of the limit its RSS reached, and the Theil-Sen slope of the floor of its working set over the last two " +
+		"thirds of the load, every sample lowered to the lowest of the five minutes up to it. The limit judges the RSS: the " +
+		"working set counts the cache of files, which the kernel gives back before it kills a container for memory; RSS " +
+		"leaves out shared memory, tmpfs and the kernel's, which the kill of a container shows instead. A container without " +
+		"an RSS, shown -, is judged by its working set. The reserve of a Go runtime, its free heap and its stacks, is not " +
+		"taken off, as the soak takes it off.\n\n")
 	b.WriteString("| Container | Working set, MiB | RSS, MiB | Limit, MiB | Share | Slope, MiB/min |\n| --- | --- | --- | --- | --- | --- |\n")
 	for _, c := range memory {
-		share := "-"
+		share, rss := "-", "-"
 		if c.LimitMiB > 0 {
-			share = measure.Format(c.RSSPeakMiB / c.LimitMiB)
+			share = measure.Format(c.judgedMiB() / c.LimitMiB)
+		}
+		if !c.NoRSS {
+			rss = measure.Format(c.RSSPeakMiB)
 		}
 		fmt.Fprintf(b, "| %s/%s/%s | %s | %s | %s | %s | %s |\n", c.Namespace, c.Pod, c.Container,
-			measure.Format(c.PeakMiB), measure.Format(c.RSSPeakMiB), measure.Format(c.LimitMiB), share, measure.Format(c.SlopeMiBPerMin))
+			measure.Format(c.PeakMiB), rss, measure.Format(c.LimitMiB), share, measure.Format(c.SlopeMiBPerMin))
 	}
 }
 

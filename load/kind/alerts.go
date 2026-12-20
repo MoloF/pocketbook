@@ -56,6 +56,9 @@ type alertWatch struct {
 	client *http.Client
 	now    func() time.Time
 
+	// done is closed when run returns.
+	done chan struct{}
+
 	mu    sync.Mutex
 	fired map[string]firedAlert
 	// misses counts the reads that failed in a row; failed is the error of
@@ -65,11 +68,12 @@ type alertWatch struct {
 }
 
 func newAlertWatch(address string) *alertWatch {
-	return &alertWatch{url: address, client: &http.Client{Timeout: 10 * time.Second}, now: time.Now, fired: map[string]firedAlert{}}
+	return &alertWatch{url: address, client: &http.Client{Timeout: 10 * time.Second}, now: time.Now, done: make(chan struct{}), fired: map[string]firedAlert{}}
 }
 
 // run reads the alerts every alertPoll until ctx ends.
 func (w *alertWatch) run(ctx context.Context) {
+	defer close(w.done)
 	ticker := time.NewTicker(alertPoll)
 	defer ticker.Stop()
 	for {
@@ -90,6 +94,19 @@ func (w *alertWatch) run(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
+	}
+}
+
+// last reads the alerts once more, once run has returned, so that an alert
+// still firing when the load ended is seen after its end: run's last read
+// may have come before it, or been cut off by the stop. A read that fails
+// leaves the alerts unjudged, as run's failures do.
+func (w *alertWatch) last(ctx context.Context) {
+	<-w.done
+	if err := w.read(ctx); err != nil {
+		w.mu.Lock()
+		w.failed = err
+		w.mu.Unlock()
 	}
 }
 
