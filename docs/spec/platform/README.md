@@ -1,6 +1,6 @@
 ---
 id: DOM-PLATFORM
-rev: 5
+rev: 6
 class: canon
 tier: 1
 title: "Платформа"
@@ -18,6 +18,7 @@ reviewed: 2026-12-09
 | MEC-REPOSITORY | Раскладка монорепозитория, библиотеки, команды `make` |
 | MEC-PACKAGES | Общие пакеты `pkg/` и как их изменение доходит до всех сервисов |
 | MEC-OBSERVABILITY | Трейсы, метрики, логи, выборка, дашборды и алерты |
+| MEC-OBSERVABILITY-PROFILES | Непрерывное профилирование сервисов Go в Pyroscope: что профилируется, как профили уходят, где они и их цена |
 | MEC-INFRA | docker-compose для разработки и Terraform с kind для полного стенда |
 | MEC-INFRA-KIND | Стенд kind: слои Terraform, порты, ресурсы и квоты, пользователи Kafka, роли PostgreSQL, сеть, подъём, снос и проверка стенда |
 | MEC-INFRA-REDIS | Общий Redis стенда: пределы, пользователи ACL и права, память словаря названий и их проверка |
