@@ -16,7 +16,7 @@ const loadJob = "k6"
 // raises it, one replica of every workload and no load job, with one more
 // of its largest pod that rolls, and those of kind's own pods fit 85 % of
 // the node: the rest is room for the probes of the check. The limits of
-// memory of the same stand and the memory kind's pods take stay 2 GiB below
+// memory of the same stand and the memory kind's pods take stay 1 GiB below
 // the machine's, which Docker, the runner and the tools of the job use.
 func TestStand_kindFitsTheRunner(t *testing.T) {
 	s := readStand(t)
@@ -44,7 +44,9 @@ func TestStand_kindFitsTheRunner(t *testing.T) {
 	if requestsMemory > nodeMemory*85/100 {
 		t.Errorf("the requests of memory of the stand and of kind come to %d MiB, more than 85 %% of the %d MiB of the node", requestsMemory, nodeMemory)
 	}
-	const reserve = 2048
+	// The margin covers what no limit bounds; the second GiB of PostgreSQL is
+	// page cache, which the kernel takes back before it kills a process.
+	const reserve = 1024
 	limitsMemory := stand[3] + mebibytes(t, system.WorkingSet)
 	if limitsMemory > nodeMemory-reserve {
 		t.Errorf("the limits of memory of the stand and the memory of kind come to %d MiB, more than the %d MiB of the node less %d MiB for the machine", limitsMemory, nodeMemory, reserve)
