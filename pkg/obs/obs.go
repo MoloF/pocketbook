@@ -30,9 +30,9 @@ type Config struct {
 	// TracesEndpoint is the URL of the Collector's OTLP/HTTP traces receiver,
 	// for example http://localhost:4318/v1/traces.
 	TracesEndpoint string
-	// ProfilesAddress is the URL of Pyroscope, where the profiles of CPU and
-	// memory are pushed, for example http://localhost:4040. Empty profiles
-	// nothing.
+	// ProfilesAddress is the URL of Pyroscope, where the profiles of CPU,
+	// memory, goroutines, mutexes and blocking are pushed, for example
+	// http://localhost:4040. Empty profiles nothing.
 	ProfilesAddress string
 }
 

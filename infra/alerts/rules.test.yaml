@@ -33,7 +33,7 @@ tests:
               dashboard: pocketbook-money
 
   # wallet-a finishes a pass every minute; wallet-b's last pass ended at
-  # 1m: three intervals later, at 4m, it is not stale yet, at 5m it is, and
+  # 1m: three minutes later, at 4m, it is not stale yet, at 5m it is, and
   # it fires two minutes after that.
   - name: the reconciliation of the ledger stalled
     interval: 1m
@@ -51,7 +51,7 @@ tests:
         exp_alerts:
           - exp_labels: {severity: critical, namespace: pocketbook, job: wallet, pod: wallet-b}
             exp_annotations: &ledger-stale
-              summary: The reconciliation of the ledger has not finished a pass for three intervals.
+              summary: The reconciliation of the ledger has not finished a pass for three minutes, three passes of its default interval.
               runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/LedgerReconcileStale.md
               dashboard: pocketbook-money
 

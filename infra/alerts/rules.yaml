@@ -31,7 +31,7 @@ groups:
         labels:
           severity: critical
         annotations:
-          summary: The reconciliation of the ledger has not finished a pass for three intervals.
+          summary: The reconciliation of the ledger has not finished a pass for three minutes, three passes of its default interval.
           runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/LedgerReconcileStale.md
           dashboard: pocketbook-money
 
