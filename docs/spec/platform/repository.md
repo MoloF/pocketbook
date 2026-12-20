@@ -1,6 +1,6 @@
 ---
 id: MEC-REPOSITORY
-rev: 19
+rev: 20
 class: canon
 tier: 2
 title: "Репозиторий"
@@ -49,8 +49,8 @@ pocketbook/
   pkg/<package>/{migrations/,sqlc.yaml}       # a shared package that owns tables: its own goose history and sqlc configuration
   proto/                 # gRPC and Kafka event contracts, buf lint + buf breaking
   gen/                   # generated Go types; not in git: generated from proto/ before a build
-  deploy/{compose,helm}/
-  infra/                 # Terraform
+  deploy/{compose,helm,kind}/   # the compose stand, the chart of the services, the files only kind adds
+  infra/                 # Terraform of the kind stand, its table stand.yaml and check.sh (MEC-INFRA-KIND)
   load/                  # k6 scenarios and the budgets file load/healthz.budgets.json
   load/soak/                                  # the soak program's main: flags, a run's steps in order, the demo
   load/soak/{chain,load,measure,verdict,report}/   # a package per step of a run: processes, load, samples and outcome, budgets, report
@@ -123,11 +123,12 @@ pnpm не ставит версию пакета моложе своего ми�
 
 ## CI
 
-Workflow один — `ci`, файл `.github/workflows/ci.yml`. В нём три задания:
+Workflow один — `ci`, файл `.github/workflows/ci.yml`. В нём четыре задания:
 
-- `checks` — линтер со стилем кода, границами импортов и проверками Terraform, тесты с `-race` и их счётом, контракты buf, линт с фикстурами и тесты `web/`. Тестам нужен Docker раннера: они сами поднимают и убирают контейнеры PostgreSQL, Kafka и Redis. pnpm — из `packageManager` в `web/package.json`, Node — из `web/.nvmrc`, хранилище pnpm кэшируется по `web/pnpm-lock.yaml`;
-- `stand` — стенд с миграциями, нагрузка и выдержка, кластер kind. С RM-100001 нагрузка собирает и запускает сервер сайта, поэтому `stand` ставит pnpm и Node так же, как `checks`; лог сайта и итог k6 его страниц уходят с отчётами;
-- `web-e2e` — с RM-100001, рядом со `stand` на своём стенде, не дольше 45 минут: `make up`, браузер Playwright с его системными библиотеками, кэш браузера по `web/pnpm-lock.yaml`, `make e2e`. Трассы упавших тестов, журнал прокси, отчёт и логи профиля e2e — `load/reports/e2e-*` — уходят артефактом `web-e2e` при любом исходе, и после отмены тоже, как отчёты `stand`.
+- `checks` — линтер со стилем кода, границами импортов и проверками Terraform и чарта, тесты с `-race` и их счётом, контракты buf, линт с фикстурами и тесты `web/`. Тестам нужен Docker раннера: они сами поднимают и убирают контейнеры PostgreSQL, Kafka и Redis. pnpm — из `packageManager` в `web/package.json`, Node — из `web/.nvmrc`, хранилище pnpm кэшируется по `web/pnpm-lock.yaml`;
+- `stand` — стенд с миграциями, нагрузка и выдержка; kind оно не поднимает. С RM-100001 нагрузка собирает и запускает сервер сайта, поэтому `stand` ставит pnpm и Node так же, как `checks`; лог сайта и итог k6 его страниц уходят с отчётами;
+- `web-e2e` — с RM-100001, рядом со `stand` на своём стенде, не дольше 45 минут: `make up`, браузер Playwright с его системными библиотеками, кэш браузера по `web/pnpm-lock.yaml`, `make e2e`. Трассы упавших тестов, журнал прокси, отчёт и логи профиля e2e — `load/reports/e2e-*` — уходят артефактом `web-e2e` при любом исходе, и после отмены тоже, как отчёты `stand`;
+- `kind` — с RM-0011, рядом со `stand` на своём раннере, не дольше 75 минут: полный стенд kind — `make infra-up` дважды с проверкой стенда, минута k6 через прокси, `make infra-down` дважды; при провале — поды и события кластера (DEC-100155, MEC-INFRA-KIND).
 
 Миграции в `stand` применяются дважды (DEC-100076). Первый проход — с нуля: `make up` поднимает стенд и применяет миграции ветки, а шаг «A second make migrate applies nothing» падает, если повторный `make migrate` что-то применил в любой из историй. Второй проход идёт только на pull request — поверх `main`: новый стенд получает миграции `main` из копии её дерева (`MIGRATIONS_ROOT`), без настроек брендов, затем обычный `make migrate` применяет то, что добавила ветка, и настройки брендов. Миграция ветки, которая работает только на пустой базе, падает здесь.
 
