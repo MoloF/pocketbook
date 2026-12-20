@@ -1305,12 +1305,24 @@ The service checks the invariants of the ledger in the background: once when it 
 then every `WALLET_RECONCILE_INTERVAL`. The replicas take the check in turn, once an
 interval in all, through the one row of `wallet.reconciliation`: a replica claims the
 check when the last one, by any replica, began nine tenths of an interval ago or more,
-and writes there what it found; a replica whose check is not due publishes that row, so
-every replica shows the same two metrics. A replica that stops in the middle of a check
-holds nothing: the next check is due an interval after its claim. A check is the most
-expensive read of the database, and one per replica multiplied it: see
-[Load on the kind stand](#load-on-the-kind-stand). A check reads the whole ledger with
-three queries and counts:
+and writes there what it found, under its claim only: a check that outlived its turn,
+with its timeout above nine tenths of the interval, finds a newer claim and records
+nothing over it. A replica whose check is not due publishes that row, so every replica
+shows the same two metrics. A replica that stops in the middle of a check holds
+nothing: the next check is due nine tenths of an interval after its claim. A check is
+the most expensive read of the database, and one per replica multiplied it: see
+[Load on the kind stand](#load-on-the-kind-stand). It runs in one read-only transaction
+whose queries take no parallel workers, so that it takes one CPU of PostgreSQL and
+leaves the others to the bets.
+
+The turn is sticky, a limitation kept: the replica that checked last ticks an interval
+after its claim and finds the check due first, so it keeps checking while it lives. If
+its checks fail for a reason of its own, no other replica takes over; the time of the
+last check stops growing on every replica and `LedgerReconcileStale` fires. On a
+database with no check yet, a replica whose turn it is not has nothing to publish until
+its next tick, which is why that alert waits two minutes.
+
+A check reads the whole ledger with three queries and counts:
 
 - the operations whose entries do not sum to zero, lie on accounts of more than one
   currency or of more than one brand, or are a single entry, and the operations without
@@ -3417,12 +3429,28 @@ What a run is, and what it is not:
   players (100 in `steady`). The feed suspends and reopens live markets, and 13 to 36 %
   of the bets on them were refused for it; on pre-match markets the refusals stay out of
   what the run measures.
-- A step holds when no bet failed, the p99 of the accepted bets is 200 ms at most, k6
-  sent 95 % of the rate at least and at most 5 % of the bets were refused. A refusal is
-  told by its code: `MARKET_SUSPENDED`, a market closed since the catalog was read, is a
-  refusal; any other code, a 5xx and a missing answer are failures, and the first one
-  ends `limit` and `scale`. The p99 is k6's, on the client side, through web-proxy and
-  BFF: what a player sees.
+- A step holds when no bet failed, the p99 of the accepted bets is 200 ms at most and k6
+  sent 95 % of the rate at least. A refusal is told by its code: `MARKET_SUSPENDED`, a
+  market closed since the catalog was read, is a refusal; any other code, a 5xx and a
+  missing answer are failures, and the first one ends `limit` and `scale`. The p99 is
+  k6's, on the client side, through web-proxy and BFF: what a player sees.
+- Refusals do not decide a step: they come in bursts, since every player holds the same
+  list of open selections for a minute and drops one only once refused on it, so a match
+  that starts refuses a few hundred bets within seconds. Per step of a minute the share
+  ran from 0 to 0.051 across the runs, 0.113 in a step that failures cut to 18 s. The
+  run judges them over all its steps against `refused_share`, 0.05, and the report shows
+  them by step.
+- `steady` stops at its end and gives the bets in flight k6's 30 s of grace; a bet still
+  unanswered then hung, and counts as a failure, `bet_cut_off`.
+- A container's memory is judged by its RSS against its limit (see the breaches below).
+  Its slope is that of its floor, every sample of the working set lowered to the lowest
+  of the ten minutes up to it, taken over the last two thirds of the load: Tempo's
+  working set saws by 60 MiB either way within minutes with no trend, which gave a raw
+  slope of 3.68 MiB a minute in one run of 30 minutes and -1.99 in the next, and 0 on the
+  floor in both. A leak lifts the floor as fast as the samples.
+- Every series of acceptance runs starts from a clean stand, `make infra-down` then
+  `make infra-up`: every run leaves its bets, the check of the ledger reads them all, and
+  on a database of 2.8 million bets a check took 25.7 of its 30 s at 300 bets a second.
 - The feed runs at about 100 updates a second, the rate of feed-simulator. The target of
   10 000 updates a second is not driven by these runs.
 - PostgreSQL of the stand runs with `fsync=off` (see
@@ -3447,7 +3475,59 @@ What a run is, and what it is not:
   runs compare only on alike databases.
 - A run counts the alerts that begin to fire once its load has begun. An alert already
   firing then, the last run's, is shown on a line of its own and counts only if it is
-  still firing when the load ends.
+  still firing when the load ends: the watch reads the alerts once more after the load,
+  so an alert that fired through it is seen past its end.
+
+### The result
+
+The target of MEC-SCALING is 1000 bets a second. The stand does not reach it:
+
+| Database before the run | Limit of one replica, bets/s | What breaks it |
+| --- | --- | --- |
+| Almost empty, 18 to 187 thousand bets (the first two runs of `limit`) | 600 to 700 | PgBouncer at its 0.5 CPU |
+| 3.4 million bets (`limit` after the fixes below, two runs) | 200 and 400; the second was 100 by the old rule of refusals | the check of the ledger once a minute, then PgBouncer |
+| Clean stand, the acceptance series | _from the series_ | _from the series_ |
+
+**The bottleneck is PgBouncer's one thread at its CPU limit, fed by the round trips of
+every bet.** At the limit, 400 bets a second held and 500 failed with 340 answers 5xx,
+on 3.46 million bets. Over the step of 500 PgBouncer used 0.45 of its 0.5 CPU and was
+throttled 0.81 of the time; PostgreSQL used 1.49 of its 2; wallet-service 0.48 of its
+CPU. The flame graphs of wallet-service in Pyroscope over that step: two thirds of its
+CPU under the driver of the database (`pgx`, `pgconn`), and 30 % of all its samples the
+system call that writes to and reads from PgBouncer. Its block profile, the time its
+goroutines wait, against the step of 400 before it: waiting for a connection of the
+requests pool (`puddle`) went from 0.1 % to 11.3 % of it, waiting for the database
+(`pgconn`) from 3.8 to 15.2 %, the rest being loops that idle. BFF's CPU is small; its
+largest frame is the check of the signatures of tokens. A transaction of the alias
+`wallet`, which places the bets, averages 24 statements, each a round trip through
+PgBouncer's one thread. wallet-service is not the limit, and its replicas cannot raise
+it: PgBouncer gives the alias 10 connections to PostgreSQL whatever their number.
+
+**On a grown database the check of the ledger comes first.** It reads the whole ledger
+once a minute, 13 to 26 s at 3 million bets, and a step of a minute contains one: where
+it falls in the step decides what the step holds. In the first `limit` on 3.4 million
+bets the step of 300 failed with 114 answers 5xx while PgBouncer used 0.26 CPU: a check
+ended in it, and wallet waited 19 s a second for its requests pool in those seconds. In
+the step of 500 of the second run no check ended at all, one ran out of time. The card
+C-0039 holds the next step: a check that reads only what changed since the last one.
+
+The same limit, by replicas of wallet-service, from two runs of `scale` after the fixes:
+
+```mermaid
+xychart-beta
+    title "Limit by replicas of wallet-service, two runs of scale"
+    x-axis "Replicas" [1, 2, 4]
+    y-axis "Bets a second"
+    line [0, 0, 0]
+    line [0, 0, 0]
+```
+
+_The two lines come from the acceptance series; until then they are zero._ Before the
+fixes, four replicas held less than one or two (below).
+
+A `steady` of 30 minutes at 100 bets a second, half the limit of one replica, held every
+budget, with no alert, on 3.26 million bets (run `20261220-010411` of the series before
+this one; _the acceptance series adds its two runs_).
 
 ### The bottleneck: the check of the ledger
 
@@ -3502,15 +3582,25 @@ The second half of the fix is the check's own weight: it runs in one read-only
 transaction with `SET LOCAL max_parallel_workers_per_gather = 0`. With two workers a check
 took a leader and two workers, every CPU of PostgreSQL; on one CPU it leaves the other
 to the bets. Idle on 12.9 million entries, the three queries take 13.8 s against 10.6.
-Under load, with one replica, short `steady` runs before and after it (the start and end
-of every check read from `wallet.reconciliation`):
+Under load, with one replica, short `steady` runs, two of each (the start and end of
+every check read from `wallet.reconciliation`):
 
 | Bets/s | Run | Bets before it | Check, s: least, median, most | Pool waits in a check, s/s: mean, most | p99 of BFF in a check, ms: mean, most | p99 of the run, ms; bets failed |
 | --- | --- | --- | --- | --- | --- | --- |
 | 100 | Two workers | 2 568 674 | 10.9, 11.4, 13.6 | 0, 0 | 20, 48 | 23; 0 |
 | 100 | No worker | 2 733 885 | 12.9, 13.0, 14.3 | 0, 0 | 11, 69 | 8; 0 |
+| 100 | Two workers | 3 602 763 | 16.1, 16.4, 17.0 | 0, 0 | 17, 69 | 25; 0 |
+| 100 | No worker | 3 767 800 | 18.4, 18.9, 21.4 | 0.22, 8.25 | 51, 1255 | 11; 0 |
 | 300 | Two workers | 2 627 946 | 14.4, 18.0, 24.5 | 7.25, 54.3 | 343, 2467 | 821; 346 |
 | 300 | No worker | 2 793 252 | 14.2, 18.2, 25.7 | 1.63, 45.9 | 98, 1989 | 423; 0 |
+| 300 | Two workers | 3 662 038 | 20.3, 21.3, 23.0 | 4.64, 54.8 | 227, 2688 | 749; 453 |
+| 300 | No worker | 3 826 900 | 20.7, 22.3, 23.0 | 0.02, 0.42 | 30, 87 | 42; 0 |
+
+At 300 bets a second a check on one CPU took the failures away in both pairs and cut the
+p99 of the run by half and by eighteen. At 100 it changes little: neither check makes the
+bets wait, but for one check of the last run without workers, on the largest database,
+which made wallet wait 8 s a second for a few seconds and fired `ConnectionPoolWaiting`
+once. Each run without workers had a database 5 to 6 % larger than the run with them.
 
 What is left is the check itself: it still reads the whole ledger, so its cost grows with
 the ledger. At 300 bets a second its longest run, 25 to 26 s, is close to
@@ -3519,7 +3609,7 @@ changed since the last one is the next step, not taken here.
 
 ### Runs
 
-Every run of the series, in the order it ran on one stand, on 2026-12-19 (UTC):
+Every run of the series, in the order it ran on one stand, on 2026-12-19 and the night after (UTC):
 
 | Start | Profile | Replicas | Bets before it | Limit, bets/s | What broke it, or the verdict |
 | --- | --- | --- | --- | --- | --- |
@@ -3545,6 +3635,15 @@ Every run of the series, in the order it ran on one stand, on 2026-12-19 (UTC):
 | 23:41 | `steady`, 100 bets/s, 10 minutes, Keycloak's default JVM | 1 | 2 899 829 | | p99 9 ms; failed on the slope of Tempo's memory, 9.5 MiB/min over 10 minutes |
 | 00:01 | `steady`, 100 bets/s, 10 minutes, Keycloak's JVM sized, not warm | 1 | 2 959 194 | | p99 9 ms; failed on the slope of Prometheus's memory, 2.1 MiB/min over 10 minutes |
 | 00:13 | `steady`, 100 bets/s, 10 minutes, Keycloak's JVM sized | 1 | 3 018 465 | | passed every budget; p99 14 ms |
+| 00:30 | `steady`, 100 bets/s | 1 | 3 077 781 | | failed on the slope of Tempo's memory, 3.77 MiB/min raw; 0 on the floor |
+| 01:04 | `steady`, 100 bets/s | 1 | 3 256 179 | | passed every budget, no alert; p99 10 ms |
+| 01:38 | `limit` | 1 | 3 434 422 | 200 | 300: 114 bets failed, a check of the ledger in the step |
+| 01:41 | `limit` | 1 | 3 460 547 | 100, 400 by the rule now | 200: refused share 0.051 over 0.05, which no longer breaks a step; 500: 340 bets failed |
+| 02:08 | `steady`, 100 bets/s, 10 minutes, Keycloak's default JVM | 1 | 3 543 328 | | passed every budget |
+| 02:33 | `steady`, 100 bets/s, 10 minutes, check on two workers | 1 | 3 602 763 | | passed every budget; p99 25 ms |
+| 02:45 | `steady`, 300 bets/s, 6 minutes, check on two workers | 1 | 3 662 038 | | p99 749 ms, 453 bets failed; `ConnectionPoolWaiting` |
+| 03:10 | `steady`, 100 bets/s, 10 minutes, check on one CPU | 1 | 3 767 800 | | p99 11 ms; `ConnectionPoolWaiting` once; BFF's goroutines 1.5 a minute over 10 minutes |
+| 03:22 | `steady`, 300 bets/s, 6 minutes, check on one CPU | 1 | 3 826 900 | | p99 42 ms, no bet failed; `ConnectionPoolWaiting`; BFF's goroutines 2.1 a minute |
 
 The last `scale`, after the fix:
 
@@ -3572,9 +3671,14 @@ second.
   wait, tens of seconds every 5 minutes. With one replica the fix changes nothing, since
   there was only one check a minute already. At 100 bets a second it fired once in 30
   minutes, on 1.37 s of waits in one window of 5 minutes, while the p99 of the bets held.
-  In the two runs of 10 minutes at 100 bets a second, with the check on two workers and
-  on none, wallet never waited for a connection, and the alert did not fire. At 300 bets
-  a second, one replica's limit and more, it fires with or without workers, and rightly.
+  In three of the four runs of 10 minutes at 100 bets a second, with the check on two
+  workers or on one CPU, wallet never waited for a connection, and the alert did not
+  fire; in the fourth, on 3.77 million bets, one check of 21 s made it wait up to 8 s a
+  second and the alert fired once. The two 30-minute runs before them, on 3.1 and 3.3
+  million bets, fired none. So at 100 bets a second the alert follows the size of the
+  ledger: one check a minute crosses its second once a check takes about 20 s. At 300
+  bets a second, one replica's limit and more, it fires with or without workers, and
+  rightly. Its threshold stays; a check that reads only what changed would end it.
 - **Grafana** stood at 0.92 of its working-set limit. Its resident memory is about 230
   MiB, 0.59 of its 384 MiB; the rest of the working set is the cache of the files it
   reads, which the kernel counts as active by turns. With 448 MiB for a test the cache
@@ -3593,7 +3697,10 @@ second.
   memory went from 150 to 470 MiB and back with a tooth of 20 minutes or more, of which
   a run of 30 minutes saw a rising half. With `complete_block_timeout: 5m` in
   `deploy/compose/tempo.yaml` it stayed between 140 and 300 MiB through the run at 100
-  bets a second and fell every 5 minutes; its slope was -4.8 MiB a minute.
+  bets a second and fell every 5 minutes. It still saws by 60 MiB either way with no
+  trend, and the raw slope of two later runs of 30 minutes was 3.68 MiB a minute, over the
+  budget, and -1.99; on the floor of ten minutes, which the slope is now taken of, 0 in
+  both.
 
 **Keycloak** is not Grafana's case. It reached 0.93 to 0.97 of its 1 GiB, against 0.72
 in the first `scale` of the series, and that is its resident memory: the cache of files
@@ -3609,23 +3716,39 @@ is the JVM: by default Keycloak gives the heap alone 70 % of its container, 718 
 metaspace up to 256 MiB, code up to 240 and thread stacks of 2 MiB come beside it, more
 than 1 GiB, which the resident memory climbed towards as the heap was committed.
 
-Both stands now size the JVM themselves, `JAVA_OPTS_KC_HEAP` in
-`deploy/compose/compose.yaml` and in the data layer of kind: a heap of 384 MiB, initial
-and most, metaspace at most 208 MiB, code at most 112 MiB. With the stacks of the 34 to
-37 threads it keeps, the maxima come to 778 MiB, 76 % of 1 GiB; at its peak of 63
-threads, counting every stack whole, 829 MiB. Keycloak's own `kc.sh` takes the variable
-in place of its default heap and puts it after its defaults, so the metaspace given here
-wins over its 256 MiB; `jcmd 1 VM.flags` in the pod shows 384, 384, 208 and 112 MiB. Two
-runs of 10 minutes at 100 bets a second, each 7 minutes after Keycloak started:
+Both stands now size the JVM themselves, in `deploy/compose/compose.yaml` and in the
+data layer of kind: `JAVA_OPTS_KC_HEAP` gives the heap, 384 MiB initial and most, and
+`JAVA_OPTS_APPEND` the caps beside it, metaspace 208 MiB, code 112 MiB and direct memory
+64 MiB, which would otherwise be as large as the heap. Keycloak's `kc.sh` puts the first
+in place of its own heap and adds the second after its defaults, so these caps win over
+its 256 MiB of metaspace; it ignores both when `JAVA_OPTS` is set. `jcmd 1 VM.flags` in
+the pod shows 384, 384, 208, 112 and 64 MiB.
 
-| JVM | Resident memory over the run, MiB | Committed heap, MiB | GC in the run | Sign-in: requests, p50, p99 | Renewal p50, p99 |
-| --- | --- | --- | --- | --- | --- |
-| Default | 547 to 584 | 194 | 0.094 s in 8 | 466, 127 ms, 982 ms | 7.6 ms, 23.5 ms |
-| Sized | 694 to 705 | 384 | 0.135 s in 4 | 455, 128 ms, 981 ms | 7.2 ms, 24.2 ms |
+What the JVM commits, from its Native Memory Tracking, after a run at 100 bets a second:
+
+| JVM | Committed in all | Heap | Metaspace and classes | Code | GC | Symbols | Shared classes | Threads | Direct |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Default | 586 MiB | 204 of 718 MiB | 166 | 90 | 41 | 51 | 13 | 4.5 | 0.9 |
+| Sized | 748 MiB | 384, the whole | 168 | 66 | 44 | 51 | 13 | 4.8 | 2.8 |
+
+Each total holds 10 MiB of the tracking itself. The default heap may still grow by 514
+MiB, past the limit. The sized one cannot grow: its caps bound heap, metaspace, code and
+direct memory at 768 MiB, and with GC, symbols and shared classes as measured and the
+stacks as used, the JVM stays under about 890 MiB, 87 % of 1 GiB. Four runs of 10
+minutes at 100 bets a second, each 7 minutes after Keycloak started:
+
+| JVM | Bets in the database | Resident memory over the run, MiB | Committed heap, MiB | GC in the run | Sign-in: requests, p50, p99 | Renewal p50, p99 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Default | 2 899 829 | 547 to 584 | 194 | 0.094 s in 8 | 466, 127 ms, 982 ms | 7.6 ms, 23.5 ms |
+| Default | 3 543 328 | 537 to 606 | 204 | 0.143 s in 10 | 475, 189 ms, 986 ms | 7.7 ms, 24.5 ms |
+| Sized | 3 018 465 | 694 to 705 | 384 | 0.135 s in 4 | 455, 128 ms, 981 ms | 7.2 ms, 24.2 ms |
+| Sized, with the cap of direct memory | 3 602 763 | 649 to 701 | 384 | 0.110 s in 6 | 450, 174 ms, 984 ms | 7.8 ms, 24.1 ms |
 
 The sized JVM starts higher, its heap committed whole, and stops there; the default one
-starts lower and climbs. The first run after the restart of the sized JVM, on a JVM not
-yet warm, signed in at a p50 of 214 ms; the second one, above, as fast as the default.
+starts lower and climbs. In the two `steady` runs of 30 minutes of the series before,
+the sized JVM held its resident memory at 707 MiB, flat. Sign-in is as fast in both:
+its p50 moves between 127 and 189 ms with the burst of sign-ins, in either JVM. The
+first run after a restart of the sized JVM, not yet warm, signed in at a p50 of 214 ms.
 
 The first run at 100 bets a second counted alerts of the run before it: the alerts of
 the three replicas the last `scale` removed, and its `SlowBetPlacement`, cleared at
