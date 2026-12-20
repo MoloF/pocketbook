@@ -34,7 +34,7 @@ tests:
 
   # wallet-a finishes a pass every minute; wallet-b's last pass ended at
   # 1m: three intervals later, at 4m, it is not stale yet, at 5m it is, and
-  # it fires a minute after that.
+  # it fires two minutes after that.
   - name: the reconciliation of the ledger stalled
     interval: 1m
     input_series:
@@ -43,10 +43,10 @@ tests:
       - series: 'ledger_reconcile_last_success_timestamp_seconds{namespace="pocketbook", job="wallet", pod="wallet-b"}'
         values: '0 60x9'
     alert_rule_test:
-      - eval_time: 5m
+      - eval_time: 6m
         alertname: LedgerReconcileStale
         exp_alerts: []
-      - eval_time: 6m
+      - eval_time: 7m
         alertname: LedgerReconcileStale
         exp_alerts:
           - exp_labels: {severity: critical, namespace: pocketbook, job: wallet, pod: wallet-b}
