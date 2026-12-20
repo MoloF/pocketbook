@@ -276,7 +276,9 @@ func TestReconcile_brokenLedger(t *testing.T) {
 
 			var log bytes.Buffer
 			logger := slog.New(slog.NewJSONHandler(&log, nil))
-			checks := newReconciler(pool, time.Minute, 30*time.Second, logger, newTestWatchdog(t, logger))
+			// An interval of 0: every check is due, as the checks of one replica
+			// an interval apart are.
+			checks := newReconciler(pool, 0, 30*time.Second, logger, newTestWatchdog(t, logger))
 			checks.check(ctx)
 			if got := gaugeValue(t, checks.violations); got != 0 || log.Len() != 0 {
 				t.Fatalf("the check of the sound ledger published %v violations and wrote %q, want 0 and nothing", got, log.String())

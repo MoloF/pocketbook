@@ -6,19 +6,33 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/MoloF/pocketbook/internal/wallet/ledger"
 	"github.com/MoloF/pocketbook/internal/wallet/ledger/ledgerdb"
+	"github.com/MoloF/pocketbook/internal/wallet/store"
 	"github.com/MoloF/pocketbook/pkg/obs"
 )
 
 // watchdogLoop names the ledger's checks to the watchdog.
 const watchdogLoop = "ledger-reconcile"
 
+// database is what a check runs on.
+type database interface {
+	ledgerdb.DBTX
+	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+}
+
 // reconciler checks the ledger's invariants in the background, again and
 // again, and publishes what it finds as two metrics.
+//
+// The replicas of the service check the ledger in turn, once an interval in
+// all (wallet.reconciliation): a check reads the whole ledger, and each
+// replica checking it on its own multiplied the load of the database by
+// their number. A replica whose check is not due publishes what the last
+// check found and when, so every replica shows the same two metrics.
 //
 // ledger_invariant_violations alone cannot tell "no violations" from "the
 // check does not run": both read zero. So a check that failed, or ran out of
@@ -28,7 +42,7 @@ const watchdogLoop = "ledger-reconcile"
 type reconciler struct {
 	// pool is what a check reads the ledger through, the service's pool. A
 	// test puts a database that fails or hangs in its place.
-	pool     ledgerdb.DBTX
+	pool     database
 	interval time.Duration
 	// timeout is the time one check has.
 	timeout time.Duration
@@ -91,14 +105,37 @@ func (r *reconciler) failed(err error) {
 	r.logger.Error("ledger check failed", "error", err.Error())
 }
 
-// reconcile checks the invariants once and publishes what it found.
+// dueAfter is how long after the start of the last check, by any replica,
+// the next one is due: an interval less a tenth. A replica ticks an interval
+// after its claim, and its next claim may reach the database a moment
+// sooner after it than the last one did; without the tenth, that replica
+// would skip a check.
+func (r *reconciler) dueAfter() time.Duration {
+	return r.interval - r.interval/10
+}
+
+// reconcile checks the invariants once when the check is due, and publishes
+// what the last check found.
 func (r *reconciler) reconcile(ctx context.Context) error {
-	found, err := ledger.Reconcile(ctx, r.pool)
+	claimed, err := store.ClaimReconciliation(ctx, r.pool, r.dueAfter())
 	if err != nil {
 		return err
 	}
-	r.violations.Set(float64(found.Total()))
-	r.lastSuccess.SetToCurrentTime()
+	if !claimed {
+		return r.publishLast(ctx)
+	}
+
+	found, err := r.readLedger(ctx)
+	if err != nil {
+		return err
+	}
+	last, err := store.RecordReconciliation(ctx, r.pool, store.Reconciliation{
+		Operations: found.Operations, Balances: found.Balances, Currencies: found.Currencies,
+	})
+	if err != nil {
+		return err
+	}
+	r.publish(last)
 	if found.Total() > 0 {
 		r.logger.Error("ledger invariants are broken",
 			"operations", found.Operations,
@@ -107,4 +144,37 @@ func (r *reconciler) reconcile(ctx context.Context) error {
 		)
 	}
 	return nil
+}
+
+// readLedger checks the invariants in a read-only transaction whose queries
+// take no parallel workers. With two, a check took a leader and two workers,
+// every CPU of the stand's PostgreSQL, for its seconds, and the bets waited
+// for their connections behind it; on one CPU it takes a little longer.
+func (r *reconciler) readLedger(ctx context.Context) (ledger.Violations, error) {
+	var found ledger.Violations
+	err := pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SET LOCAL max_parallel_workers_per_gather = 0"); err != nil {
+			return err
+		}
+		var err error
+		found, err = ledger.Reconcile(ctx, tx)
+		return err
+	})
+	return found, err
+}
+
+// publishLast publishes what the last check found, by whichever replica;
+// nothing before the first has run to its end.
+func (r *reconciler) publishLast(ctx context.Context) error {
+	last, found, err := store.LastReconciliation(ctx, r.pool)
+	if err != nil || !found {
+		return err
+	}
+	r.publish(last)
+	return nil
+}
+
+func (r *reconciler) publish(last store.Reconciliation) {
+	r.violations.Set(float64(last.Operations + last.Balances + last.Currencies))
+	r.lastSuccess.Set(float64(last.CheckedAt.UnixNano()) / float64(time.Second))
 }
