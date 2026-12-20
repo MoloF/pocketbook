@@ -111,8 +111,10 @@ type Enveloped interface {
 // result.
 //
 // The matches' stories, their names and goals, come from a stream of their
-// own: the odds and the results of a seed are the ones it gave before the
-// feed described its matches.
+// own, and so does each market's outcome, its winner, its void and whether
+// it is corrected: PCG of the seed and the low 64 bits of the market's id.
+// So the share of corrections moves nothing else in the feed, and a market
+// has one result whether it ends at the end of its life or at a stop.
 type Scenario struct {
 	params Params
 	topics Topics

@@ -211,7 +211,8 @@ services:
       # these caps and GC, symbols and shared classes as measured the JVM
       # stays under about 890 MiB. kc.sh puts JAVA_OPTS_KC_HEAP in place of
       # its own heap and adds JAVA_OPTS_APPEND last, so the caps there win
-      # over its defaults; both are ignored when JAVA_OPTS is set.
+      # over its defaults. A JAVA_OPTS set takes the place of the defaults and
+      # of JAVA_OPTS_KC_HEAP; JAVA_OPTS_APPEND is added after it all the same.
       JAVA_OPTS_KC_HEAP: -Xms384m -Xmx384m
       JAVA_OPTS_APPEND: -XX:MaxMetaspaceSize=208m -XX:ReservedCodeCacheSize=112m -XX:MaxDirectMemorySize=64m
       KEYCLOAK_TEST_USER_PASSWORD: ${KEYCLOAK_TEST_USER_PASSWORD:?}

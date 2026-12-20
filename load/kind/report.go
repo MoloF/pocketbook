@@ -47,8 +47,11 @@ type runResult struct {
 	Limit          *limit       `json:"limit,omitempty"`
 	Stand          standOutcome `json:"stand"`
 	Alerts         []firedAlert `json:"alerts"`
-	Money          moneyOutcome `json:"money"`
-	DiskGrowthGiB  float64      `json:"disk_growth_gib"`
+	// AlertsUnread is why Alertmanager could not be read, if it could not:
+	// the alerts above are then only those seen before.
+	AlertsUnread  string       `json:"alerts_unread,omitempty"`
+	Money         moneyOutcome `json:"money"`
+	DiskGrowthGiB float64      `json:"disk_growth_gib"`
 	// BetsAtStart are the bets the database held before the run: the
 	// reconciliation reads the whole ledger, so runs compare only on alike
 	// databases.
@@ -203,9 +206,25 @@ func runSection(b *strings.Builder, run runResult, titled bool) {
 	goroutinesTable(b, run.Stand.Goroutines)
 	moneySection(b, run)
 	fmt.Fprintf(b, "- Disk of the Docker VM filled by %s GiB\n", measure.Format(run.DiskGrowthGiB))
+	restartsSection(b, run)
+	b.WriteString("\n### Budgets\n\n")
+	if len(run.Breaches) == 0 {
+		b.WriteString("Every budget held.\n")
+	}
+	for _, breach := range run.Breaches {
+		fmt.Fprintf(b, "- **%s**\n", breach)
+	}
+}
+
+// restartsSection is what restarted during the run and the alerts it saw,
+// or that it could not read them.
+func restartsSection(b *strings.Builder, run runResult) {
 	b.WriteString("\n### Restarts and alerts\n\n")
-	if len(run.Stand.Restarts) == 0 && len(run.Alerts) == 0 {
+	if len(run.Stand.Restarts) == 0 && len(run.Alerts) == 0 && run.AlertsUnread == "" {
 		b.WriteString("No container restarted, no alert fired.\n")
+	}
+	if run.AlertsUnread != "" {
+		fmt.Fprintf(b, "- The alerts could not be read, so the budget alerts is not measured: %s\n", run.AlertsUnread)
 	}
 	for _, r := range run.Stand.Restarts {
 		switch {
@@ -219,13 +238,6 @@ func runSection(b *strings.Builder, run runResult, titled bool) {
 	}
 	for _, a := range run.Alerts {
 		fmt.Fprintf(b, "- Alert %s (%s) from %s%s: %s\n", a.Name, a.Severity, a.StartsAt.Format(time.RFC3339), inherited(a, run), a.Labels)
-	}
-	b.WriteString("\n### Budgets\n\n")
-	if len(run.Breaches) == 0 {
-		b.WriteString("Every budget held.\n")
-	}
-	for _, breach := range run.Breaches {
-		fmt.Fprintf(b, "- **%s**\n", breach)
 	}
 }
 
