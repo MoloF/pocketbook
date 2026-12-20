@@ -82,6 +82,24 @@ func TestSummary_steps(t *testing.T) {
 	}
 }
 
+// A run of one step gives the bets in flight k6's grace when it ends: one
+// still unanswered then hung, and fails the run, while the money still
+// counts it as one that may have been placed.
+func TestSummary_cutOffInOneStep(t *testing.T) {
+	var s k6Summary
+	data := `{"metrics": {
+		"bets_sent{step:0}": {"values": {"count": 6000}},
+		"bet_answers{step:0,answer:accepted}": {"values": {"count": 5998}}
+	}, "setup_data": {"setupEnd": 1}}`
+	if err := json.Unmarshal([]byte(data), &s); err != nil {
+		t.Fatal(err)
+	}
+	got := s.steps([]int{100}, time.Minute)[0]
+	if got.Errors != 2 || got.Interrupted != 2 || got.Failures[answerCutOff] != 2 {
+		t.Errorf("step = %+v, want 2 bets cut off, failed and interrupted", got)
+	}
+}
+
 // The Job runs k6 under the label the NetworkPolicies let reach web-proxy,
 // with the resources of the table, as an unprivileged user that reads its
 // script, and is never run again.

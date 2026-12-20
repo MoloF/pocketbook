@@ -102,6 +102,7 @@ func TestWorstMemory_shareOfRSS(t *testing.T) {
 	grafana := containerMemory{Namespace: "observability", Pod: "grafana-1", Container: "grafana", PeakMiB: 355, RSSPeakMiB: 227, LimitMiB: 384}
 	keycloak := containerMemory{Namespace: "data", Pod: "keycloak-1", Container: "keycloak", PeakMiB: 947, RSSPeakMiB: 935, LimitMiB: 1024}
 	unlimited := containerMemory{Namespace: "observability", Pod: "loki-1", Container: "loki", PeakMiB: 500, RSSPeakMiB: 450}
+	noRSS := containerMemory{Namespace: "data", Pod: "redis-1", Container: "redis", PeakMiB: 100, NoRSS: true, LimitMiB: 128}
 	tests := []struct {
 		name   string
 		memory []containerMemory
@@ -110,11 +111,34 @@ func TestWorstMemory_shareOfRSS(t *testing.T) {
 		{name: "cache in the working set", memory: []containerMemory{grafana}, want: measured{Value: 227.0 / 384, Where: "observability/grafana-1/grafana"}},
 		{name: "the highest RSS share", memory: []containerMemory{grafana, keycloak}, want: measured{Value: 935.0 / 1024, Where: "data/keycloak-1/keycloak"}},
 		{name: "no limit, no share", memory: []containerMemory{unlimited}},
+		{name: "no RSS, the working set", memory: []containerMemory{noRSS}, want: measured{Value: 100.0 / 128, Where: "data/redis-1/redis"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if _, _, got := worstMemory(tt.memory); got != tt.want {
 				t.Errorf("share = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// The refusals of a run are judged over all its steps: a burst of closures
+// in one short step weighs what it is in the run.
+func TestRefusedShare(t *testing.T) {
+	tests := []struct {
+		name  string
+		steps []step
+		want  float64
+	}{
+		{name: "one step", steps: []step{{Sent: 6000, Refused: 60}}, want: 0.01},
+		{name: "a burst in a short step", steps: []step{{Sent: 6000, Refused: 0}, {Sent: 12000, Refused: 60}, {Sent: 2000, Refused: 340}}, want: 0.02},
+		{name: "no bet", steps: []step{{}}, want: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := outcomeOf(standOutcome{}, tt.steps, nil, moneyOutcome{}, 0)["refused_share"]
+			if got != (measured{Value: tt.want}) {
+				t.Errorf("refused_share = %+v, want %v", got, tt.want)
 			}
 		})
 	}

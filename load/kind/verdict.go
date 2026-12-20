@@ -42,7 +42,7 @@ var atLeast = map[string]bool{"rate_share": true}
 
 // stepBudgets judge each step of limit and scale, where breaking them finds
 // the limit: they do not fail the run.
-var stepBudgets = []string{"bet_p99_ms", "bet_errors", "rate_share", "refused_share"}
+var stepBudgets = []string{"bet_p99_ms", "bet_errors", "rate_share"}
 
 // judge compares what the run measured with every budget set, but those
 // skipped, and returns the breaches in the order of their names.
@@ -81,10 +81,11 @@ func outcomeOf(stand standOutcome, steps []step, alerts []firedAlert, money mone
 	}
 	outcome["alerts"] = fired
 	if age := stand.ReconcileAgeWorstS; age != nil {
-		outcome["reconcile_age_worst_s"] = measured{Value: *age}
-	}
-	if stand.ReconcileNever {
-		outcome["reconcile_age_worst_s"] = measured{Value: *stand.ReconcileAgeWorstS, Where: "no check of the ledger during the run"}
+		oldest := measured{Value: *age}
+		if stand.ReconcileNever {
+			oldest.Where = "no check of the ledger during the run"
+		}
+		outcome["reconcile_age_worst_s"] = oldest
 	}
 
 	var restarts, killed measured
@@ -115,9 +116,20 @@ func outcomeOf(stand standOutcome, steps []step, alerts []firedAlert, money mone
 		outcome["bet_p99_ms"] = measured{Value: steps[0].P99Ms}
 		outcome["bet_errors"] = measured{Value: steps[0].Errors}
 		outcome["rate_share"] = measured{Value: steps[0].RateShare}
-		outcome["refused_share"] = measured{Value: steps[0].refusedShare()}
 	}
+	outcome["refused_share"] = measured{Value: refusedShare(steps)}
 	return outcome
+}
+
+// refusedShare is the share of the bets of all the steps that were refused
+// for their market.
+func refusedShare(steps []step) float64 {
+	var all step
+	for _, s := range steps {
+		all.Sent += s.Sent
+		all.Refused += s.Refused
+	}
+	return all.refusedShare()
 }
 
 // worstMemory is the steepest slope of the memory of a container of
@@ -133,8 +145,8 @@ func worstMemory(memory []containerMemory) (app, stack, share measured) {
 		if c.SlopeMiBPerMin > worst.Value || worst.Where == "" {
 			*worst = measured{Value: c.SlopeMiBPerMin, Where: where}
 		}
-		if c.LimitMiB > 0 && c.RSSPeakMiB/c.LimitMiB > share.Value {
-			share = measured{Value: c.RSSPeakMiB / c.LimitMiB, Where: where}
+		if c.LimitMiB > 0 && c.judgedMiB()/c.LimitMiB > share.Value {
+			share = measured{Value: c.judgedMiB() / c.LimitMiB, Where: where}
 		}
 	}
 	return app, stack, share

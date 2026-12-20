@@ -107,6 +107,48 @@ func TestFiredAlert_judged(t *testing.T) {
 	}
 }
 
+// The read after the watch has stopped sees an alert still firing when the
+// load ended, though the loop's last read came before its end.
+func TestAlertWatch_lastRead(t *testing.T) {
+	starts := time.Date(2026, 12, 19, 22, 0, 0, 0, time.UTC)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]alertmanagerAlert{
+			{Fingerprint: "a", Labels: map[string]string{"alertname": "ContainerNearMemoryLimit", "severity": "warning"}, StartsAt: starts},
+		})
+	}))
+	defer server.Close()
+
+	loadStart, loadEnd := starts.Add(5*time.Minute), starts.Add(35*time.Minute)
+	read := loadEnd.Add(-time.Second)
+	watch := newAlertWatch(server.URL)
+	watch.now = func() time.Time { return read }
+	ctx, cancel := context.WithCancel(context.Background())
+	running := make(chan struct{})
+	go func() {
+		defer close(running)
+		watch.run(ctx)
+	}()
+	// The loop reads at once, a second before the end of the load.
+	for {
+		if alerts, _ := watch.alerts(); len(alerts) == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-running
+	read = loadEnd.Add(time.Second)
+	watch.last(context.Background())
+
+	alerts, err := watch.alerts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts) != 1 || !alerts[0].judged(loadStart, loadEnd) {
+		t.Errorf("alerts = %+v, want the alert of the run before, judged: it fired past the end", alerts)
+	}
+}
+
 // A run stops its watch with its context, and the watch stops at once.
 func TestAlertWatch_stops(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

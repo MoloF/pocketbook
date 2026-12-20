@@ -201,6 +201,7 @@ func (r runner) load(ctx context.Context, replicas int, name string) (runResult,
 	case <-time.After(time.Until(w.loadEnd.Add(settle))):
 	}
 	watch.stop()
+	watch.alerts.last(ctx)
 
 	if err := r.read(ctx, &result, w, summary, name, watch); err != nil {
 		return result, err

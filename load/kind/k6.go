@@ -57,6 +57,9 @@ const (
 	answerRefused  = "MARKET_SUSPENDED"
 )
 
+// answerCutOff is the failure of a bet a run of one step ended under.
+const answerCutOff = "bet_cut_off"
+
 // resources are the requests and limits of the container of k6, its row of
 // infra/stand.yaml.
 type resources struct {
@@ -281,5 +284,25 @@ func (s k6Summary) steps(rates []int, d time.Duration) []step {
 	for i, s := range steps {
 		steps[i].Interrupted = max(0, s.Sent-s.Accepted-s.Refused-s.Errors)
 	}
+	if len(steps) == 1 {
+		steps[0] = cutOff(steps[0])
+	}
 	return steps
+}
+
+// cutOff counts the bets the run of one step ended under among its
+// failures. Such a run stops at its end and gives the bets in flight k6's
+// 30 s of grace, half the time a request of k6 waits: a bet still
+// unanswered then hung. It stays among the interrupted for the money, since
+// it may have been placed.
+func cutOff(s step) step {
+	if s.Interrupted == 0 {
+		return s
+	}
+	if s.Failures == nil {
+		s.Failures = map[string]float64{}
+	}
+	s.Failures[answerCutOff] = s.Interrupted
+	s.Errors += s.Interrupted
+	return s
 }
