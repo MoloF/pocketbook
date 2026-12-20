@@ -318,6 +318,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100225](records/DEC/DEC-100225.md) 1) Limit: one k6 Job (grafana/k6:2.4.0 by digest, via the Service web-proxy, Brand A, EUR, stake 1 at odds 1.01 so only a clo… · docs · accepted
 - [DEC-100226](records/DEC/DEC-100226.md) Headless Service для gRPC wallet и round_robin в BFF · docs · accepted
 - [DEC-100227](records/DEC/DEC-100227.md) Реплики сверяют по очереди, одна сверка на WALLET_RECONCILE_INTERVAL на все репл… · docs · accepted
+- [DEC-100228](records/DEC/DEC-100228.md) Бюджет `working_set_share` прогонов kind сравнивает с лимитом RSS каждого контей… · docs · accepted
 
 ## Specs
 
