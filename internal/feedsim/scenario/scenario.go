@@ -114,8 +114,10 @@ type Enveloped interface {
 // own: the odds and the results of a seed are the ones it gave before the
 // feed described its matches.
 type Scenario struct {
-	params  Params
-	topics  Topics
+	params Params
+	topics Topics
+	// seed seeds the streams of the markets' results, one a market.
+	seed    uint64
 	rng     *rand.Rand
 	stories *rand.Rand
 	// stepNo is the number of the last step made, from 1.
@@ -179,6 +181,7 @@ func New(seed uint64, p Params, t Topics) *Scenario {
 	s := &Scenario{
 		params: p,
 		topics: t,
+		seed:   seed,
 		// PCG of math/rand/v2: its stream is fixed by the two words it is
 		// seeded with, so one FEED_SEED is one feed on every machine. The
 		// second word is a constant, because the configuration has one
@@ -329,24 +332,17 @@ func (s *Scenario) odds(event *liveEvent) Record {
 func (s *Scenario) results(event *liveEvent) []Record {
 	records := make([]Record, 0, len(event.markets))
 	for _, market := range event.markets {
-		void := s.roll(voidParts)
-		// Drawn whether the market is void or not, so that the generator's
-		// stream does not depend on the roll above.
-		winner := s.rng.IntN(len(market.selections))
-		records = append(records, s.result(event, market, 1, winner, void))
-
-		// Drawn only when the feed corrects results at all: with no share
-		// the stream is the one of the feed before corrections existed,
-		// and a seed keeps its feed.
-		if s.params.CorrectionParts == 0 || !s.roll(s.params.CorrectionParts) {
+		o := s.outcomeOf(market)
+		records = append(records, s.result(event, market, 1, o.winner, o.void))
+		if !o.corrected {
 			continue
 		}
 		// Another outcome: a void market gets the winner it would have
 		// had, and a market with a winner another one, the next selection;
 		// a market of one selection has no other winner and is void.
-		correctedWinner, correctedVoid := winner, false
-		if !void {
-			correctedWinner, correctedVoid = (winner+1)%len(market.selections), len(market.selections) == 1
+		correctedWinner, correctedVoid := o.winner, false
+		if !o.void {
+			correctedWinner, correctedVoid = (o.winner+1)%len(market.selections), len(market.selections) == 1
 		}
 		s.corrections = append(s.corrections, correction{
 			due:    s.stepNo + s.params.CorrectionDelay,
@@ -354,6 +350,29 @@ func (s *Scenario) results(event *liveEvent) []Record {
 		})
 	}
 	return records
+}
+
+// outcome is what a market's result says: its winner, or that it is void,
+// and whether a second version corrects it.
+type outcome struct {
+	winner          int
+	void, corrected bool
+}
+
+// outcomeOf draws a market's outcome from a stream of the market's own,
+// seeded with the feed's seed and its id: a function of the market alone,
+// whichever step publishes the result. EndAll publishes the results of the
+// markets live at the stop early; a simulator started again with the seed
+// makes the same markets and publishes their results at their end, and a
+// version of a result is final for settlement, so both must say the same.
+// Drawn from the feed's stream, an outcome took the place of the stop in
+// that stream: version 1 of a market came again with another winner.
+func (s *Scenario) outcomeOf(market *liveMarket) outcome {
+	id := uuid.MustParse(market.id)
+	rng := rand.New(rand.NewPCG(s.seed, binary.BigEndian.Uint64(id[8:])))
+	o := outcome{void: roll(rng, voidParts), winner: rng.IntN(len(market.selections))}
+	o.corrected = s.params.CorrectionParts > 0 && roll(rng, s.params.CorrectionParts)
+	return o
 }
 
 // result is a version of a market's result: the winner wins and the other
@@ -440,10 +459,14 @@ func (s *Scenario) silentWindow(created, end int) (from, to int) {
 	return from, from + length - 1
 }
 
-// roll takes a share of parts per shareScale: it is true that often. It
-// draws one number of the stream whatever the share is.
+// roll takes a share of parts per shareScale from the feed's stream: it is
+// true that often. It draws one number of the stream whatever the share is.
 func (s *Scenario) roll(parts int) bool {
-	return s.rng.IntN(shareScale) < parts
+	return roll(s.rng, parts)
+}
+
+func roll(rng *rand.Rand, parts int) bool {
+	return rng.IntN(shareScale) < parts
 }
 
 // rawOdds draws a message's raw odds, in hundredths, uniform between the

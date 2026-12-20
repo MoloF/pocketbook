@@ -376,12 +376,13 @@ func TestDue_everyChangeOnly(t *testing.T) {
 	}
 }
 
-// The feeds of seeds before the descriptions: the odds and the results of
-// the seed 7, with and without corrections and silent windows, are those
-// of the feed before it described its matches. The second stream of the
-// stories does not disturb the first. A scenario change that changes a
-// seed's odds or results changes these fingerprints and breaks the feed's
-// reproducibility: it is made on purpose or not at all.
+// The feeds of a seed: the odds and the results of the seed 7, with and
+// without corrections and silent windows. The streams of the stories and
+// of the markets' results do not disturb the feed's own. A scenario change
+// that changes a seed's odds or results changes these fingerprints and
+// breaks the feed's reproducibility: it is made on purpose or not at all.
+// The last was the results drawn from a stream of each market's own, so
+// that a result says the same at the stop as at its market's end.
 func TestScenario_seedFingerprint(t *testing.T) {
 	base := testParams()
 	base.Lifetime = 100
@@ -393,8 +394,8 @@ func TestScenario_seedFingerprint(t *testing.T) {
 		p    Params
 		want string
 	}{
-		{name: "the parameters of the tests", p: base, want: "97656c04560282368329f47f64338915a9a321d8da1ca497f9f6c06245aa5923"},
-		{name: "with corrections and more silence", p: corrected, want: "23392f23631eb43e3f8307fd04e7df44286ee9d1974729b6ebd69bd62e174a59"},
+		{name: "the parameters of the tests", p: base, want: "a6263868b01fb9a83248331f1021ea9abd9c732eb012e2e920dd4261e19adffe"},
+		{name: "with corrections and more silence", p: corrected, want: "1b241b9a136313ecf51ea8c9f659c605f807896dd5a7ee783f865e27ae753e7b"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
