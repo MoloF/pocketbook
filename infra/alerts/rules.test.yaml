@@ -452,16 +452,44 @@ tests:
         alertname: WebProxyDown
         exp_alerts: []
 
-  # The requests pool of wallet-service waits 0.25 s a minute: 1 s in all
-  # at 4m, 1.25 s in five minutes later on. Its worker pool waits 0.18 s a
-  # minute, 0.9 s in five.
+  # Five pools, each acquiring at its own pace:
+  # - wallet-a requests, the noise of the host at 100 a second: 6000
+  #   acquires and 0.3 s of waiting a minute, 1.5 s over 30 000 acquires in
+  #   five minutes, 0.05 ms each. No alert, though the old threshold of a
+  #   second in all fired on it.
+  # - wallet-b requests, a real stall: the same traffic and 12 s of waiting
+  #   at 5m, 0.4 ms an acquire. It fires while the stall is inside the five
+  #   minutes and stops after.
+  # - wallet-a settlement, idle: no acquire and no wait. No alert.
+  # - player, a quiet pool of 12 acquires a minute where one caller waits
+  #   2 s at 5m. It fires: on a quiet pool a second's wait means connections
+  #   were held that long.
+  # - wallet-a worker, the same quiet pool opening one connection, 50 ms at
+  #   5m: 0.8 ms an acquire, yet no alert, as opening a connection is no
+  #   starved pool.
   - name: a connection pool that waits
     interval: 1m
     input_series:
+      - series: 'db_pool_acquires_total{namespace="pocketbook", job="wallet", pod="wallet-a", pool="requests"}'
+        values: '0+6000x15'
       - series: 'db_pool_acquire_wait_seconds_total{namespace="pocketbook", job="wallet", pod="wallet-a", pool="requests"}'
-        values: '0+0.25x10'
+        values: '10+0.3x15'
+      - series: 'db_pool_acquires_total{namespace="pocketbook", job="wallet", pod="wallet-b", pool="requests"}'
+        values: '0+6000x15'
+      - series: 'db_pool_acquire_wait_seconds_total{namespace="pocketbook", job="wallet", pod="wallet-b", pool="requests"}'
+        values: '5 5 5 5 5 17 17 17 17 17 17 17 17 17 17 17'
+      - series: 'db_pool_acquires_total{namespace="pocketbook", job="wallet", pod="wallet-a", pool="settlement"}'
+        values: '5000+0x15'
+      - series: 'db_pool_acquire_wait_seconds_total{namespace="pocketbook", job="wallet", pod="wallet-a", pool="settlement"}'
+        values: '3+0x15'
+      - series: 'db_pool_acquires_total{namespace="pocketbook", job="player", pod="player-a", pool="player"}'
+        values: '100+12x15'
+      - series: 'db_pool_acquire_wait_seconds_total{namespace="pocketbook", job="player", pod="player-a", pool="player"}'
+        values: '1 1 1 1 1 3 3 3 3 3 3 3 3 3 3 3'
+      - series: 'db_pool_acquires_total{namespace="pocketbook", job="wallet", pod="wallet-a", pool="worker"}'
+        values: '100+12x15'
       - series: 'db_pool_acquire_wait_seconds_total{namespace="pocketbook", job="wallet", pod="wallet-a", pool="worker"}'
-        values: '0+0.18x10'
+        values: '1 1 1 1 1 1.05 1.05 1.05 1.05 1.05 1.05 1.05 1.05 1.05 1.05 1.05'
     alert_rule_test:
       - eval_time: 4m
         alertname: ConnectionPoolWaiting
@@ -469,11 +497,16 @@ tests:
       - eval_time: 8m
         alertname: ConnectionPoolWaiting
         exp_alerts:
-          - exp_labels: {severity: warning, namespace: pocketbook, job: wallet, pod: wallet-a, pool: requests}
+          - exp_labels: {severity: warning, namespace: pocketbook, job: wallet, pod: wallet-b, pool: requests}
             exp_annotations: &pool
-              summary: The callers of a connection pool waited more than a second in all over five minutes.
+              summary: Each acquire of a connection pool waited more than 0.25 ms on average over five minutes, a second or more in all.
               runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/ConnectionPoolWaiting.md
               dashboard: pocketbook-runtime
+          - exp_labels: {severity: warning, namespace: pocketbook, job: player, pod: player-a, pool: player}
+            exp_annotations: *pool
+      - eval_time: 12m
+        alertname: ConnectionPoolWaiting
+        exp_alerts: []
 
   # The relay of wallet-service stalls at 5m, the event loop of the site at
   # 10m.

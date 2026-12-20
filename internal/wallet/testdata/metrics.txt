@@ -8,6 +8,9 @@ Desc{fqName: "db_pool_acquire_waits_total", help: "Acquires of a connection of t
 Desc{fqName: "db_pool_acquired_connections", help: "Connections of the PostgreSQL pool that are in use at the moment.", unit: "", constLabels: {pool="requests"}, variableLabels: {}}
 Desc{fqName: "db_pool_acquired_connections", help: "Connections of the PostgreSQL pool that are in use at the moment.", unit: "", constLabels: {pool="settlement"}, variableLabels: {}}
 Desc{fqName: "db_pool_acquired_connections", help: "Connections of the PostgreSQL pool that are in use at the moment.", unit: "", constLabels: {pool="worker"}, variableLabels: {}}
+Desc{fqName: "db_pool_acquires_total", help: "Acquires of a connection of the PostgreSQL pool that got one, whether they waited or not.", unit: "", constLabels: {pool="requests"}, variableLabels: {}}
+Desc{fqName: "db_pool_acquires_total", help: "Acquires of a connection of the PostgreSQL pool that got one, whether they waited or not.", unit: "", constLabels: {pool="settlement"}, variableLabels: {}}
+Desc{fqName: "db_pool_acquires_total", help: "Acquires of a connection of the PostgreSQL pool that got one, whether they waited or not.", unit: "", constLabels: {pool="worker"}, variableLabels: {}}
 Desc{fqName: "db_pool_max_connections", help: "Size of the PostgreSQL pool: the most connections it opens.", unit: "", constLabels: {pool="requests"}, variableLabels: {}}
 Desc{fqName: "db_pool_max_connections", help: "Size of the PostgreSQL pool: the most connections it opens.", unit: "", constLabels: {pool="settlement"}, variableLabels: {}}
 Desc{fqName: "db_pool_max_connections", help: "Size of the PostgreSQL pool: the most connections it opens.", unit: "", constLabels: {pool="worker"}, variableLabels: {}}
