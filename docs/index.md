@@ -43,6 +43,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [docs/spec/platform/connection-limits.md](spec/platform/connection-limits.md) Лимиты соединений PostgreSQL ·  · tier 2
 - [docs/spec/platform/glossary.md](spec/platform/glossary.md) Словарь: термины спеки и имена в коде ·  · tier 2
 - [docs/spec/platform/infrastructure.md](spec/platform/infrastructure.md) Стенды: docker-compose и Terraform ·  · tier 2
+- [docs/spec/platform/kind.md](spec/platform/kind.md) Стенд kind ·  · tier 2
 - [docs/spec/platform/observability.md](spec/platform/observability.md) Observability ·  · tier 2
 - [docs/spec/platform/packages.md](spec/platform/packages.md) Общие пакеты ·  · tier 2
 - [docs/spec/platform/redis.md](spec/platform/redis.md) Redis стенда ·  · tier 2
