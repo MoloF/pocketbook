@@ -53,6 +53,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [docs/spec/player/pii.md](spec/player/pii.md) PII ·  · tier 2
 - [docs/spec/pocketbook.md](spec/pocketbook.md) Pocketbook ·  · tier 2
 - [docs/spec/practices/engineering/code-style.md](spec/practices/engineering/code-style.md) Разработка: стиль кода · practices · tier 2
+- [docs/spec/practices/engineering/soak-budgets-kind.md](spec/practices/engineering/soak-budgets-kind.md) Разработка: бюджеты нагрузки на стенде kind · practices · tier 2
 - [docs/spec/practices/engineering/soak-budgets.md](spec/practices/engineering/soak-budgets.md) Разработка: бюджеты выдержки · practices · tier 2
 - [docs/spec/practices/engineering/soak-numbers-goroutines.md](spec/practices/engineering/soak-numbers-goroutines.md) Разработка: откуда числа наклона горутин · practices · tier 2
 - [docs/spec/practices/engineering/soak-numbers-memory.md](spec/practices/engineering/soak-numbers-memory.md) Разработка: откуда мера наклона памяти · practices · tier 2
