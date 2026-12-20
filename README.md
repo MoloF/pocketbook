@@ -1302,8 +1302,15 @@ on.
 ### Reconciliation
 
 The service checks the invariants of the ledger in the background: once when it starts,
-then every `WALLET_RECONCILE_INTERVAL`. A check reads the whole ledger with three queries
-and counts:
+then every `WALLET_RECONCILE_INTERVAL`. The replicas take the check in turn, once an
+interval in all, through the one row of `wallet.reconciliation`: a replica claims the
+check when the last one, by any replica, began nine tenths of an interval ago or more,
+and writes there what it found; a replica whose check is not due publishes that row, so
+every replica shows the same two metrics. A replica that stops in the middle of a check
+holds nothing: the next check is due an interval after its claim. A check is the most
+expensive read of the database, and one per replica multiplied it: see
+[Load on the kind stand](#load-on-the-kind-stand). A check reads the whole ledger with
+three queries and counts:
 
 - the operations whose entries do not sum to zero, lie on accounts of more than one
   currency or of more than one brand, or are a single entry, and the operations without
@@ -1316,7 +1323,7 @@ and counts:
 | Metric | What it says |
 | --- | --- |
 | `ledger_invariant_violations` | The sum of the three counts of the last check that ran to its end. Anything above zero means money is wrong. |
-| `ledger_reconcile_last_success_timestamp_seconds` | Unix time of the last check that ran to its end; zero until the first one. |
+| `ledger_reconcile_last_success_timestamp_seconds` | Unix time of the last check that ran to its end, by any replica; zero until the first one. |
 | `db_pool_acquired_connections{pool}`, `db_pool_max_connections{pool}` | Connections of a pool in use at the moment of the scrape, and the size of the pool: `requests`, `worker` and `settlement`. |
 | `db_pool_acquire_waits_total{pool}`, `db_pool_acquire_wait_seconds_total{pool}` | Acquires of a connection that found no idle one and waited for one to be released or opened, and how long they waited in all: the wait is what starves a pool. settlement-service serves both for its pool too. |
 
@@ -3385,6 +3392,245 @@ against. The stand does not show what survives a power loss or a crash of the VM
 nothing in the repository tests that. Nothing was measured on a CI runner: whether its
 disk stands still under a flush at every commit is not known. CI starts the same stand,
 so it runs with `fsync=off` as well.
+
+## Load on the kind stand
+
+`make kind-load PROFILE=<profile>` loads the kind stand through `web-proxy` with k6, which
+runs as a Job in the cluster, and judges the run against its profile in
+`load/kind.budgets.json`; `KIND_BUDGETS=<file>` names another file. The program behind
+it, `load/kind`, reads Prometheus, Alertmanager, the statistics of PgBouncer and the
+database as the account of the stand, and writes `load/reports/kind-<run>-<profile>.json`
+and `.md`. The exit code is 0 when the run held every budget. The stand must be up
+(`make infra-up`), and a run is the laptop's, never CI's: with wallet-service at four
+replicas and the Job of k6 the stand outgrows the 4-CPU runner.
+
+| Profile | What it does |
+| --- | --- |
+| `steady` | One rate of bets for 30 minutes, after 3 minutes of the site warming up, with pages of the site beside them. It judges the memory and goroutines of every process, the restarts, the alerts, the latency and the refusals of the bets, the ledger and the money. |
+| `limit` | Bets from 100 a second up by 100 every minute, with one replica of wallet-service; the limit is the last step that held. |
+| `scale` | `limit` again at 1, 2 and 4 replicas of wallet-service. |
+| `scenario` | The hook of the failure scenarios; it refuses until they are written. |
+
+What a run is, and what it is not:
+
+- Every bet is 1 EUR at odds 1.01 on a pre-match market of Brand A, placed by 300
+  players (100 in `steady`). The feed suspends and reopens live markets, and 13 to 36 %
+  of the bets on them were refused for it; on pre-match markets the refusals stay out of
+  what the run measures.
+- A step holds when no bet failed, the p99 of the accepted bets is 200 ms at most, k6
+  sent 95 % of the rate at least and at most 5 % of the bets were refused. A refusal is
+  told by its code: `MARKET_SUSPENDED`, a market closed since the catalog was read, is a
+  refusal; any other code, a 5xx and a missing answer are failures, and the first one
+  ends `limit` and `scale`. The p99 is k6's, on the client side, through web-proxy and
+  BFF: what a player sees.
+- The feed runs at about 100 updates a second, the rate of feed-simulator. The target of
+  10 000 updates a second is not driven by these runs.
+- PostgreSQL of the stand runs with `fsync=off` (see
+  [The laptop under the pipeline](#the-laptop-under-the-pipeline)): a commit never waits
+  for the disk, so the numbers leave out the cost of flushing the WAL.
+- Pyroscope is always on in kind: every Go service sends profiles of its CPU, memory,
+  goroutines, mutexes and blocking, and their cost is in the numbers.
+- A report begins with the Host line: the system, the CPUs and the model of the machine.
+  The numbers below are of `darwin/arm64, 14 CPUs, Apple M4 Max`; the containers have the
+  limits of `infra/stand.yaml`, PostgreSQL 2 CPUs and PgBouncer 0.5.
+- `scale` restarts BFF, then web-proxy, when it changes the replicas of wallet-service.
+  BFF resolves the replicas when it connects and would send nothing to one added later;
+  web-proxy keeps its connections to the BFF that is gone, and a request sent on one
+  waits a minute for nothing.
+- BFF serves at most 32 requests without a token at once (`BFF_OPEN_MAX_IN_FLIGHT`) and
+  sheds the rest with 503, the requests of the site without a token included. 300
+  players signing in together would be shed, so a run signs its players in during 30 s
+  before the first bet, repeats a 503 as a client does (8 tries, from 250 ms, twice as
+  long each time up to 4 s) and reads the catalog with the token.
+- A report states the bets the database held before each run. The check of the ledger
+  reads the whole ledger, so its cost, and with it the limit, grows with the database:
+  runs compare only on alike databases.
+- A run counts the alerts that begin to fire once its load has begun. An alert already
+  firing then, the last run's, is shown on a line of its own and counts only if it is
+  still firing when the load ends.
+
+### The bottleneck: the check of the ledger
+
+The limit of one replica fell from 700 bets a second on an almost empty database to 100
+to 300 on one of 1.4 to 1.6 million bets, and four replicas held less than one or two.
+Both came from the check of the ledger ([Reconciliation](#reconciliation)):
+
+- A check is three queries over the whole ledger. On 9.3 million entries and 3.7 million
+  operations, `EXPLAIN ANALYZE` gives 6.4 s, 1.4 s and 0.7 s, each a leader and two
+  parallel workers on the 2 CPUs of PostgreSQL. Its cost grows with the ledger: the
+  first run of the series started on a ledger of 38 thousand operations.
+- The bets slow down while it runs. In the two `steady` runs (one replica, 300 bets a
+  second for 30 minutes), 27 of the 28 windows of 5 s with a p99 above 200 ms fell within
+  20 s before a check ended, where chance gives about two in five. In the 15 s before
+  the end of a check, wallet waited 0.67 to 0.73 s a second for a connection of its
+  requests pool, against 0.16 to 0.18 outside, and the p99 of BFF was 83 to 100 ms
+  against 30 to 32. Sampled every second in PostgreSQL (after the fix below, four
+  replicas, 300 bets a second), the active sessions of wallet were about twice as many
+  during a check, 0.64 against 0.33, the added ones on the CPU.
+- Every replica ran a check of its own every minute. Idle, with four replicas,
+  PostgreSQL used 0.65 CPU against 0.19 with one, and a query of a check was running 0.9
+  of the time against 0.11 (`pg_stat_activity` every 5 s). Under load the checks
+  overlapped and slowed one another: at 300 bets a second PostgreSQL was throttled 0.54 to
+  0.89 of the time with four replicas, while with one it used 0.94 of its 2 CPUs.
+- The order of the runs mattered only through the database: every run left its bets,
+  from 18 thousand before the first run of the series to 1.8 million before the fix.
+
+Below the check, the first limit is PgBouncer: at 600 to 700 bets a second on the empty
+database it used its 0.5 CPU (throttled 0.95 to 1 of the time) and wallet waited 1.5 to
+10 s a second for a connection of its requests pool. A transaction of the alias `wallet`,
+which places the bets, averaged 24 statements, and one of `wallet_settlement` 17: each a
+round trip through the one thread of PgBouncer. More replicas of wallet-service do not
+raise that limit: PgBouncer gives the alias `wallet` 10 connections to PostgreSQL
+whatever the number of replicas, and wallet-service itself used 0.1 to 0.3 CPU.
+
+**The fix:** the replicas take the check in turn, once a minute in all. Before and
+after it, the same profile, `scale` at 4 replicas from 100 to 800 bets a second, two runs
+each:
+
+| Run | Bets before it | Limit, bets/s | p99 at 100, 200, 300 bets/s, ms | At 300 bets/s: PostgreSQL CPU, throttled share | Pool waits at 300 bets/s, s/s |
+| --- | --- | --- | --- | --- | --- |
+| Before, 1 | 1 784 352 | 200 | 36, 49, 414 | 1.64, 0.75 | 4.33 |
+| Before, 2 | 1 827 688 | 100 | 129, 572, 1014 | 1.64, 0.83 | 6.48 |
+| After, 1 | 1 945 815 | 300 | 20, 28, 47 | 1.11, 0.13 | 0.06 |
+| After, 2 | 2 028 048 | 300 | 19, 62, 41 | 0.65, 0 | 0 |
+
+The runs after the fix started on a database 6 to 14 % larger. Both broke at 400 bets a
+second on PgBouncer (0.45 to 0.47 CPU, throttled 0.25 to 0.33), the limit below the
+check. A check now runs 9 to 14 s of each minute.
+
+The second half of the fix is the check's own weight: it runs in one read-only
+transaction with `SET LOCAL max_parallel_workers_per_gather = 0`. With two workers a check
+took a leader and two workers, every CPU of PostgreSQL; on one CPU it leaves the other
+to the bets. Idle on 12.9 million entries, the three queries take 13.8 s against 10.6.
+Under load, with one replica, short `steady` runs before and after it (the start and end
+of every check read from `wallet.reconciliation`):
+
+| Bets/s | Run | Bets before it | Check, s: least, median, most | Pool waits in a check, s/s: mean, most | p99 of BFF in a check, ms: mean, most | p99 of the run, ms; bets failed |
+| --- | --- | --- | --- | --- | --- | --- |
+| 100 | Two workers | 2 568 674 | 10.9, 11.4, 13.6 | 0, 0 | 20, 48 | 23; 0 |
+| 100 | No worker | 2 733 885 | 12.9, 13.0, 14.3 | 0, 0 | 11, 69 | 8; 0 |
+| 300 | Two workers | 2 627 946 | 14.4, 18.0, 24.5 | 7.25, 54.3 | 343, 2467 | 821; 346 |
+| 300 | No worker | 2 793 252 | 14.2, 18.2, 25.7 | 1.63, 45.9 | 98, 1989 | 423; 0 |
+
+What is left is the check itself: it still reads the whole ledger, so its cost grows with
+the ledger. At 300 bets a second its longest run, 25 to 26 s, is close to
+`WALLET_RECONCILE_TIMEOUT`, 30 s, with workers or without. A check that reads only what
+changed since the last one is the next step, not taken here.
+
+### Runs
+
+Every run of the series, in the order it ran on one stand, on 2026-12-19 (UTC):
+
+| Start | Profile | Replicas | Bets before it | Limit, bets/s | What broke it, or the verdict |
+| --- | --- | --- | --- | --- | --- |
+| 18:34 | `limit` | 1 | 18 254 | 700 | 800: 225 bets failed; PgBouncer at its 0.5 CPU |
+| 18:42 | `limit` | 1 | 186 634 | 600 | 700: 18 bets failed |
+| 18:51 | `steady`, 300 bets/s | 1 | 345 409 | | failed: `ConnectionPoolWaiting` and `MemoryGrowing` of the site; Tempo 4.6 MiB/min; Grafana at 0.92 of its limit |
+| 19:25 | `steady`, 300 bets/s | 1 | 879 376 | | failed: `ConnectionPoolWaiting`; Grafana at 0.92 of its limit |
+| 19:59 | `scale` | 1, 2, 4 | 1 411 096, 1 462 336, 1 561 415 | 300, 500, 200 | bets failed at 400 and 600; p99 321 ms at 300 |
+| 20:15 | `scale` | 1, 2, 4 | 1 603 171, 1 680 756, 1 757 011 | 100, 400, 200 | p99 613 ms at 200; bets failed at 500 and 300 |
+| 20:40 | `scale` at 4, before the fix | 4 | 1 784 352 | 200 | p99 414 ms at 300 |
+| 20:45 | `scale` at 4, before the fix | 4 | 1 827 688 | 100 | p99 572 ms at 200 |
+| 21:12 | `scale` at 4, after the fix | 4 | 1 945 815 | 300 | p99 550 ms at 400 |
+| 21:19 | `scale` at 4, after the fix | 4 | 2 028 048 | 300 | p99 423 ms at 400 |
+| 21:25 | `limit` | 1 | 2 090 362 | 100 | 200: 6 % of the bets refused for their market, against 1 to 2 % in the other steps; 300 held at p99 195 ms |
+| 21:30 | `limit` | 1 | 2 145 284 | 200 | 300: p99 301 ms |
+| 21:45 | `scale` | 1, 2, 4 | 2 231 336, 2 313 434, 2 365 128 | 200, 300, 200 | p99 733 ms at 300; bets failed at 400 and 300 |
+| 22:00 | `steady`, 100 bets/s | 1 | 2 391 539 | | failed: alerts, among them `ConnectionPoolWaiting` once; Keycloak at 0.925 of its limit; Grafana at 0.92 of its limit |
+| 22:43 | `steady`, 100 bets/s, 10 minutes, two workers | 1 | 2 568 674 | | p99 23 ms; no alert; Grafana at 0.92 |
+| 22:56 | `steady`, 300 bets/s, 6 minutes, two workers | 1 | 2 627 946 | | p99 821 ms, 346 bets failed; `ConnectionPoolWaiting` |
+| 23:08 | `steady`, 100 bets/s, 10 minutes, no worker | 1 | 2 733 885 | | p99 8 ms; Keycloak at 0.97 of its limit |
+| 23:20 | `steady`, 300 bets/s, 6 minutes, no worker | 1 | 2 793 252 | | p99 423 ms, no bet failed; `ConnectionPoolWaiting` |
+| 23:35 | `steady`, 100 bets/s, 10 minutes, Keycloak just restarted | 1 | 2 899 829 | | not judged: BFF refused the tokens of the new Keycloak's keys until its keys were renewed, every 5 minutes |
+| 23:41 | `steady`, 100 bets/s, 10 minutes, Keycloak's default JVM | 1 | 2 899 829 | | p99 9 ms; failed on the slope of Tempo's memory, 9.5 MiB/min over 10 minutes |
+| 00:01 | `steady`, 100 bets/s, 10 minutes, Keycloak's JVM sized, not warm | 1 | 2 959 194 | | p99 9 ms; failed on the slope of Prometheus's memory, 2.1 MiB/min over 10 minutes |
+| 00:13 | `steady`, 100 bets/s, 10 minutes, Keycloak's JVM sized | 1 | 3 018 465 | | passed every budget; p99 14 ms |
+
+The last `scale`, after the fix:
+
+```mermaid
+xychart-beta
+    title "Limit by replicas of wallet-service"
+    x-axis "Replicas" [1, 2, 4]
+    y-axis "Bets a second"
+    line [200, 300, 200]
+```
+
+The line is flat, as it should be on this stand: wallet-service is not what limits the
+bets, so its replicas cannot raise the limit. Before the fix the two runs of `scale` drew
+300, 500, 200 and 100, 400, 200: four replicas fell below two, with four checks a
+minute. On a database of two million bets one check a minute still decides the limit,
+at 200 to 300 bets a second whatever the replicas; the limit of the empty database, 600
+to 700, is PgBouncer's. `steady` runs at half the limit of one replica, 100 bets a
+second.
+
+### What the steady runs breached
+
+- **`ConnectionPoolWaiting`** fires when wallet's callers waited more than 1 s in all over
+  5 minutes for a connection. In both runs at 300 bets a second it fired from the limit
+  run before them and never cleared: every check of the ledger made the requests pool
+  wait, tens of seconds every 5 minutes. With one replica the fix changes nothing, since
+  there was only one check a minute already. At 100 bets a second it fired once in 30
+  minutes, on 1.37 s of waits in one window of 5 minutes, while the p99 of the bets held.
+  In the two runs of 10 minutes at 100 bets a second, with the check on two workers and
+  on none, wallet never waited for a connection, and the alert did not fire. At 300 bets
+  a second, one replica's limit and more, it fires with or without workers, and rightly.
+- **Grafana** stood at 0.92 of its working-set limit. Its resident memory is about 230
+  MiB, 0.59 of its 384 MiB; the rest of the working set is the cache of the files it
+  reads, which the kernel counts as active by turns. With 448 MiB for a test the cache
+  grew from 157 to 219 MiB, the resident memory stayed at 227 and the share stayed at
+  0.92: a larger limit is filled, so the limit stays. The stand no longer installs the
+  Grafana apps at the start nor runs Grafana's own alerting, which the stand has in
+  Prometheus and Alertmanager: 16 plugins instead of 22, and a tenth less heap, but the
+  share is the cache's. So the budget `working_set_share` now judges each container's
+  RSS (`container_memory_rss`) against its limit, and the alert
+  `ContainerNearMemoryLimit` reads the RSS too: the kernel gives the cache back before it
+  kills a container for memory. The report shows the working set beside the RSS. RSS
+  leaves out shared memory, which is not given back: PostgreSQL's shared buffers, 128 MB
+  of its 1 GiB, fixed by its configuration.
+- **Tempo** grew 4.6 MiB a minute in the first run at 300 bets a second. It was a saw,
+  not a leak: its live store keeps flushed blocks for 20 minutes by default, and its
+  memory went from 150 to 470 MiB and back with a tooth of 20 minutes or more, of which
+  a run of 30 minutes saw a rising half. With `complete_block_timeout: 5m` in
+  `deploy/compose/tempo.yaml` it stayed between 140 and 300 MiB through the run at 100
+  bets a second and fell every 5 minutes; its slope was -4.8 MiB a minute.
+
+**Keycloak** is not Grafana's case. It reached 0.93 to 0.97 of its 1 GiB, against 0.72
+in the first `scale` of the series, and that is its resident memory: the cache of files
+is 15 to 60 MiB of it. Its resident memory went from 616 MiB at the start of the stand
+to 935 five hours later. The heap it keeps after a collection stayed at 120 to 128 MB
+through the last runs, of at most 718 MiB, so the heap holds nothing that grows; the rest
+is the heap the JVM has committed, 500 MB, its metaspace, 170 MB, its code and its
+threads. Its user sessions do grow: 14 837, then 16 511 an hour later, because the
+realm keeps a session idle for 7 days (`KEYCLOAK_PLAYER_REFRESH_IDLE`) and every run signs
+its players in anew. Keycloak keeps them in its database and a bounded cache of them in
+memory, which has evicted 7 234 so far, so they do not grow its heap. What does not fit
+is the JVM: by default Keycloak gives the heap alone 70 % of its container, 718 MiB, and
+metaspace up to 256 MiB, code up to 240 and thread stacks of 2 MiB come beside it, more
+than 1 GiB, which the resident memory climbed towards as the heap was committed.
+
+Both stands now size the JVM themselves, `JAVA_OPTS_KC_HEAP` in
+`deploy/compose/compose.yaml` and in the data layer of kind: a heap of 384 MiB, initial
+and most, metaspace at most 208 MiB, code at most 112 MiB. With the stacks of the 34 to
+37 threads it keeps, the maxima come to 778 MiB, 76 % of 1 GiB; at its peak of 63
+threads, counting every stack whole, 829 MiB. Keycloak's own `kc.sh` takes the variable
+in place of its default heap and puts it after its defaults, so the metaspace given here
+wins over its 256 MiB; `jcmd 1 VM.flags` in the pod shows 384, 384, 208 and 112 MiB. Two
+runs of 10 minutes at 100 bets a second, each 7 minutes after Keycloak started:
+
+| JVM | Resident memory over the run, MiB | Committed heap, MiB | GC in the run | Sign-in: requests, p50, p99 | Renewal p50, p99 |
+| --- | --- | --- | --- | --- | --- |
+| Default | 547 to 584 | 194 | 0.094 s in 8 | 466, 127 ms, 982 ms | 7.6 ms, 23.5 ms |
+| Sized | 694 to 705 | 384 | 0.135 s in 4 | 455, 128 ms, 981 ms | 7.2 ms, 24.2 ms |
+
+The sized JVM starts higher, its heap committed whole, and stops there; the default one
+starts lower and climbs. The first run after the restart of the sized JVM, on a JVM not
+yet warm, signed in at a p50 of 214 ms; the second one, above, as fast as the default.
+
+The first run at 100 bets a second counted alerts of the run before it: the alerts of
+the three replicas the last `scale` removed, and its `SlowBetPlacement`, cleared at
+22:04, the minute the load began. A run now counts only the alerts that begin to fire
+in its load, and one already firing only if it still fires at the end.
 
 ## CI
 
