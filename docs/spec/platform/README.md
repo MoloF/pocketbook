@@ -1,6 +1,6 @@
 ---
 id: DOM-PLATFORM
-rev: 4
+rev: 5
 class: canon
 tier: 1
 title: "Платформа"
@@ -19,6 +19,7 @@ reviewed: 2026-12-09
 | MEC-PACKAGES | Общие пакеты `pkg/` и как их изменение доходит до всех сервисов |
 | MEC-OBSERVABILITY | Трейсы, метрики, логи, выборка, дашборды и алерты |
 | MEC-INFRA | docker-compose для разработки и Terraform с kind для полного стенда |
+| MEC-INFRA-KIND | Стенд kind: слои Terraform, порты, ресурсы и квоты, пользователи Kafka, роли PostgreSQL, сеть, подъём, снос и проверка стенда |
 | MEC-INFRA-REDIS | Общий Redis стенда: пределы, пользователи ACL и права, память словаря названий и их проверка |
 | MEC-CONNECTION-LIMITS | Лимиты соединений PostgreSQL каждой роли на каждом слое и их проверка |
 | MEC-GLOSSARY | Словарь: термин спеки, имя в коде, его каталог и документ канона |
