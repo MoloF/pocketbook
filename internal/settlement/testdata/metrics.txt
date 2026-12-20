@@ -1,6 +1,7 @@
 Desc{fqName: "db_pool_acquire_wait_seconds_total", help: "Time the acquires of db_pool_acquire_waits_total waited, in all.", unit: "", constLabels: {pool="settlement"}, variableLabels: {}}
 Desc{fqName: "db_pool_acquire_waits_total", help: "Acquires of a connection of the PostgreSQL pool that found no idle one and waited for one to be released or opened.", unit: "", constLabels: {pool="settlement"}, variableLabels: {}}
 Desc{fqName: "db_pool_acquired_connections", help: "Connections of the PostgreSQL pool that are in use at the moment.", unit: "", constLabels: {pool="settlement"}, variableLabels: {}}
+Desc{fqName: "db_pool_acquires_total", help: "Acquires of a connection of the PostgreSQL pool that got one, whether they waited or not.", unit: "", constLabels: {pool="settlement"}, variableLabels: {}}
 Desc{fqName: "db_pool_max_connections", help: "Size of the PostgreSQL pool: the most connections it opens.", unit: "", constLabels: {pool="settlement"}, variableLabels: {}}
 Desc{fqName: "dlq_messages_total", help: "Messages sent to a dead-letter topic, by the topic they came from.", unit: "", constLabels: {group="settlement-bets"}, variableLabels: {topic}}
 Desc{fqName: "dlq_messages_total", help: "Messages sent to a dead-letter topic, by the topic they came from.", unit: "", constLabels: {group="settlement-results"}, variableLabels: {topic}}

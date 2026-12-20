@@ -102,7 +102,7 @@ func Close(pool *pgxpool.Pool) bool {
 // Collectors returns the metrics of the pool, read from it at every scrape,
 // with name in the label pool. The share of the pool in use is the first
 // gauge divided by the second; the counters are the acquires that waited
-// for a connection and how long they waited in all.
+// for a connection, how long they waited in all, and all the acquires.
 func Collectors(pool *pgxpool.Pool, name string) []prometheus.Collector {
 	labels := prometheus.Labels{"pool": name}
 	return []prometheus.Collector{
@@ -129,5 +129,12 @@ func Collectors(pool *pgxpool.Pool, name string) []prometheus.Collector {
 			Help:        "Time the acquires of db_pool_acquire_waits_total waited, in all.",
 			ConstLabels: labels,
 		}, func() float64 { return pool.Stat().EmptyAcquireWaitTime().Seconds() }),
+		// The wait over all the acquires is what each caller waits on
+		// average, which more traffic alone does not raise.
+		prometheus.NewCounterFunc(prometheus.CounterOpts{
+			Name:        "db_pool_acquires_total",
+			Help:        "Acquires of a connection of the PostgreSQL pool that got one, whether they waited or not.",
+			ConstLabels: labels,
+		}, func() float64 { return float64(pool.Stat().AcquireCount()) }),
 	}
 }

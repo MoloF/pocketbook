@@ -194,13 +194,19 @@ groups:
           runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/WebProxyDown.md
           dashboard: pocketbook-runtime
 
-      # A pool is starved when its callers wait, not when it is full.
+      # A pool is starved when each of its callers waits, not when it is
+      # full, and a threshold on the wait in all would tighten as traffic
+      # grows. A quiet pool waits a second in all as well, so that opening a
+      # connection among a few acquires is not a starved pool. An idle pool
+      # divides nothing by nothing, which is no alert.
       - alert: ConnectionPoolWaiting
-        expr: increase(db_pool_acquire_wait_seconds_total[5m]) > 1
+        expr: |
+          increase(db_pool_acquire_wait_seconds_total[5m]) / increase(db_pool_acquires_total[5m]) > 0.00025
+          and increase(db_pool_acquire_wait_seconds_total[5m]) > 1
         labels:
           severity: warning
         annotations:
-          summary: The callers of a connection pool waited more than a second in all over five minutes.
+          summary: Each acquire of a connection pool waited more than 0.25 ms on average over five minutes, a second or more in all.
           runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/ConnectionPoolWaiting.md
           dashboard: pocketbook-runtime
 

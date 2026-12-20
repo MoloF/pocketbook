@@ -501,7 +501,7 @@
       "title": "Pool in use",
       "gridPos": {
         "h": 8,
-        "w": 12,
+        "w": 8,
         "x": 0,
         "y": 35
       },
@@ -554,15 +554,15 @@
       "title": "Waiting for a connection",
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 12,
+        "w": 8,
+        "x": 8,
         "y": 35
       },
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Seconds of waiting a second; ConnectionPoolWaiting fires past one second in five minutes.",
+      "description": "Seconds of waiting a second, of the PostgreSQL pools and of BFF's Redis pool.",
       "targets": [
         {
           "refId": "A",
@@ -581,6 +581,50 @@
           },
           "expr": "sum by (job) (rate(bff_redis_pool_wait_seconds_total[5m]))",
           "legendFormat": "{{job}} Redis"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Mean wait of an acquire",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 35
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "The wait of each acquire of a PostgreSQL pool on average, the worst pod: ConnectionPoolWaiting fires above 0.25 ms over five minutes, with a second of waiting in all.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (job, pool) (rate(db_pool_acquire_wait_seconds_total[5m]) / rate(db_pool_acquires_total[5m]))",
+          "legendFormat": "{{job}} {{pool}}"
         }
       ],
       "fieldConfig": {

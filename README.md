@@ -747,7 +747,7 @@ sidecar of Grafana reads.
 | `RealtimeSkippingMessages` | realtime-service skips a message it cannot use | critical | line |
 | `ServiceDown` | a process has `up` 0 or no target at all, for a minute: critical for the six of the core, warning for realtime-service and the site | critical, warning | runtime |
 | `WebProxyDown` | web-proxy has no ready pod, or no Deployment, for a minute: it has no `/metrics`, so kube-state-metrics tells | critical | runtime |
-| `ConnectionPoolWaiting` | the callers of a pool waited more than 1 s in all over 5 minutes | warning | runtime |
+| `ConnectionPoolWaiting` | each acquire of a pool waited more than 0.25 ms on average over 5 minutes, 1 s or more in all | warning | runtime |
 | `WatchdogStall` | a watchdog of a Go service or of the site caught a stall | critical | runtime |
 | `MemoryGrowing` | the working set of a container of `pocketbook` grows by more than 1 MiB a minute over half an hour, once it has run 40 minutes | warning | runtime |
 | `GoroutinesGrowing` | the goroutines grow by more than one a minute over half an hour, counted as the soak counts them | warning | runtime |
@@ -1340,7 +1340,7 @@ A check reads the whole ledger with three queries and counts:
 | `ledger_invariant_violations` | The sum of the three counts of the last check that ran to its end. Anything above zero means money is wrong. |
 | `ledger_reconcile_last_success_timestamp_seconds` | Unix time of the last check that ran to its end, by any replica; zero until the first one. |
 | `db_pool_acquired_connections{pool}`, `db_pool_max_connections{pool}` | Connections of a pool in use at the moment of the scrape, and the size of the pool: `requests`, `worker` and `settlement`. |
-| `db_pool_acquire_waits_total{pool}`, `db_pool_acquire_wait_seconds_total{pool}` | Acquires of a connection that found no idle one and waited for one to be released or opened, and how long they waited in all: the wait is what starves a pool. settlement-service serves both for its pool too. |
+| `db_pool_acquire_waits_total{pool}`, `db_pool_acquire_wait_seconds_total{pool}`, `db_pool_acquires_total{pool}` | Acquires of a connection that found no idle one and waited for one to be released or opened, how long they waited in all, and every acquire that got a connection: the wait over the acquires is what each caller waits, which starves a pool. settlement-service serves the three for its pool too. |
 
 A check that fails, because the database is down or because it ran out of
 `WALLET_RECONCILE_TIMEOUT`, does not stop the service and is not taken for "no
@@ -2214,7 +2214,7 @@ player-service never quotes what the request carried.
 
 | Metric | What it says |
 | --- | --- |
-| `db_pool_acquired_connections{pool="player"}`, `db_pool_max_connections{pool="player"}`, `db_pool_acquire_waits_total{pool="player"}`, `db_pool_acquire_wait_seconds_total{pool="player"}` | Its pool and the acquires that waited. |
+| `db_pool_acquired_connections{pool="player"}`, `db_pool_max_connections{pool="player"}`, `db_pool_acquire_waits_total{pool="player"}`, `db_pool_acquire_wait_seconds_total{pool="player"}`, `db_pool_acquires_total{pool="player"}` | Its pool, the acquires that waited and all its acquires. |
 | `outbox_pending_rows`, `outbox_oldest_age_seconds` | Its outbox. |
 | `watchdog_stalls_total{loop}` | `outbox-relay` and `outbox-cleanup`. |
 
@@ -3713,7 +3713,7 @@ second.
 
 ### What the steady runs breached
 
-- **`ConnectionPoolWaiting`** fires when wallet's callers waited more than 1 s in all over
+- **`ConnectionPoolWaiting`** fired when wallet's callers waited more than 1 s in all over
   5 minutes for a connection. In both runs at 300 bets a second it fired from the limit
   run before them and never cleared: every check of the ledger made the requests pool
   wait, tens of seconds every 5 minutes. With one replica the fix changes nothing, since
@@ -3726,9 +3726,14 @@ second.
   million bets, fired none. So at 100 bets a second the alert follows the size of the
   ledger: one check a minute crosses its second once a check takes about 20 s. At 300
   bets a second, one replica's limit and more, it fires with or without workers, and
-  rightly. Its threshold stays; a check that reads only what changed would end it.
+  rightly. Its threshold stayed then; a check that reads only what changed would end it.
   Under the old limit of 1 GiB for PostgreSQL the check re-read its set from the disk
   every minute, and the steady runs saw rare slowdowns of the database of up to a second.
+  With 2 GiB those stopped, the slowest bets of two steady runs at 172 and 125 ms, and the
+  first still failed on two short hiccups of the host, about 40 s of slower CPU and a
+  spike of disk writes, which the total threshold summed to 1.5 s in one window. That was
+  0.05 ms an acquire against 0.39 to 2.5 ms for the real stalls, so the rule now judges
+  the mean wait of an acquire: above 0.25 ms over 5 minutes, with 1 s or more in all.
 - **Grafana** stood at 0.92 of its working-set limit. Its resident memory is about 230
   MiB, 0.59 of its 384 MiB; the rest of the working set is the cache of the files it
   reads, which the kernel counts as active by turns. With 448 MiB for a test the cache

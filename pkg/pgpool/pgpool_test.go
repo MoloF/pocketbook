@@ -146,6 +146,7 @@ func TestCollectors(t *testing.T) {
 		"db_pool_max_connections":            "Size of the PostgreSQL pool: the most connections it opens.",
 		"db_pool_acquire_waits_total":        "Acquires of a connection of the PostgreSQL pool that found no idle one and waited for one to be released or opened.",
 		"db_pool_acquire_wait_seconds_total": "Time the acquires of db_pool_acquire_waits_total waited, in all.",
+		"db_pool_acquires_total":             "Acquires of a connection of the PostgreSQL pool that got one, whether they waited or not.",
 	}
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(Collectors(pool, "requests")...)
@@ -156,7 +157,7 @@ func TestCollectors(t *testing.T) {
 	for _, family := range families {
 		help, known := want[family.GetName()]
 		if !known || family.GetHelp() != help {
-			t.Errorf("%s with the help %q, want one of the four metrics of the pool with its help", family.GetName(), family.GetHelp())
+			t.Errorf("%s with the help %q, want one of the five metrics of the pool with its help", family.GetName(), family.GetHelp())
 		}
 		delete(want, family.GetName())
 		labels := family.GetMetric()[0].GetLabel()
@@ -175,13 +176,14 @@ func TestCollectors(t *testing.T) {
 // An acquire that finds no idle connection and waits for one is counted by
 // db_pool_acquire_waits_total, and its wait by
 // db_pool_acquire_wait_seconds_total; one that finds an idle connection is
-// not.
+// not. Both are counted by db_pool_acquires_total.
 func TestCollectors_waits(t *testing.T) {
 	ctx := testContext(t)
 	pool := theStand.NewPool(ctx, t, 1)
 	collectors := Collectors(pool, "test")
 	waits := func() float64 { return testutil.ToFloat64(collectors[2]) }
 	seconds := func() float64 { return testutil.ToFloat64(collectors[3]) }
+	acquires := func() float64 { return testutil.ToFloat64(collectors[4]) }
 
 	// The one connection is opened first: opening it is a wait of its own.
 	opened, err := pool.Acquire(ctx)
@@ -189,7 +191,7 @@ func TestCollectors_waits(t *testing.T) {
 		t.Fatal(err)
 	}
 	opened.Release()
-	waitsBefore, secondsBefore := waits(), seconds()
+	waitsBefore, secondsBefore, acquiresBefore := waits(), seconds(), acquires()
 
 	held, err := pool.Acquire(ctx)
 	if err != nil {
@@ -197,6 +199,9 @@ func TestCollectors_waits(t *testing.T) {
 	}
 	if waits() != waitsBefore || seconds() != secondsBefore {
 		t.Errorf("an acquire that found an idle connection counted as a wait: %v waits, %v s", waits(), seconds())
+	}
+	if got := acquires(); got != acquiresBefore+1 {
+		t.Errorf("db_pool_acquires_total = %v after an acquire that found an idle connection, want %v", got, acquiresBefore+1)
 	}
 
 	// The pool is full: the next acquire waits until the connection is
@@ -216,6 +221,9 @@ func TestCollectors_waits(t *testing.T) {
 	}
 	if got := waits(); got != waitsBefore+1 {
 		t.Errorf("db_pool_acquire_waits_total = %v after an acquire that waited, want %v", got, waitsBefore+1)
+	}
+	if got := acquires(); got != acquiresBefore+2 {
+		t.Errorf("db_pool_acquires_total = %v after an acquire that waited, want %v", got, acquiresBefore+2)
 	}
 	// A loaded runner may start the acquire late: the test asks only that
 	// the time grew.
