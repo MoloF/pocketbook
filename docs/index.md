@@ -314,6 +314,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100221](records/DEC/DEC-100221.md) 1) Учётная запись стенда в PostgreSQL kind — роль POSTGRES_USER из .env (pocketbook), а не р… · docs · accepted
 - [DEC-100222](records/DEC/DEC-100222.md) Production build everywhere, in one change · docs · accepted
 - [DEC-100223](records/DEC/DEC-100223.md) Дописать режим в сценарий выдержки · docs · accepted
+- [DEC-100224](records/DEC/DEC-100224.md) 1) Имена и тексты алертов — английские (RULE-ENGLISH-IN-CODE): ServiceDown, OutboxNotPublishin… · docs · accepted
 
 ## Specs
 
