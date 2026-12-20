@@ -1,6 +1,6 @@
 ---
 id: PRA-ENG-SOAK-SCENARIO
-rev: 8
+rev: 9
 class: canon
 tier: 2
 title: "Разработка: сценарий выдержки"
@@ -46,7 +46,7 @@ disciplines: [engineering]
 
 ## Сервер сайта
 
-С RM-100001 в прогоне со ставками работает сервер сайта (MEC-WEB), если не задано `SITE=off` (ниже). `make load` собирает его, `pnpm --dir web/site run build`, а программа запускает после BFF и realtime-service: Node с `--max-old-space-size=256` и `web/site/server/main.ts`, страницы и `/metrics` — на всех интерфейсах, 8090 и 8091, для прокси и Prometheus. Из окружения сайт получает только свои адреса, адрес BFF прогона, срок остановки и `SITE_DEMO_DEPOSITS=true`: секретов у него нет. Программа ждёт его `/healthz` — первый каталог — до 30 с, затем прогревает его перед нагрузкой (`site_warmup`, MEC-WEB-SOAK).
+С RM-100001 в прогоне со ставками работает сервер сайта (MEC-WEB), если не задано `SITE=off`. `make load` собирает его, `pnpm --dir web/site run build`, а программа запускает после BFF и realtime-service: Node с `--max-old-space-size=256` и `web/site/server/main.ts`, страницы и `/metrics` — на всех интерфейсах, 8090 и 8091, для прокси и Prometheus. Из окружения сайт получает только свои адреса, адрес BFF прогона, срок остановки, `SITE_DEMO_DEPOSITS=true` и `NODE_ENV=production` (DEC-100222): секретов у него нет. Программа ждёт его `/healthz` — первый каталог — до 30 с и перед нагрузкой прогревает (`site_warmup`, MEC-WEB-SOAK).
 
 С частотой `site_rate` профиля k6 (`load/site.js`) спрашивает страницы через прокси стенда, как браузер: `Host` — `brand-a.localhost` и `brand-b.localhost` по очереди, пути — `/`, `/live`, `/rules` и страницы первых 50 событий каталога, который сценарий прочёл через прокси на старте. Время до первого байта — `waiting` k6; ответ 5xx или его отсутствие — ошибка страницы. Каждая проба читает `/metrics` сайта, его footprint и память контейнера `web-proxy` по `docker stats`.
 
