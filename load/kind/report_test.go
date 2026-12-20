@@ -9,6 +9,7 @@ import (
 )
 
 func limitReport() report {
+	loadStart := time.Date(2026, 12, 19, 15, 5, 0, 0, time.UTC)
 	p := Profile{Name: profileLimit, StartRate: 100, RateStep: 100, MaxRate: 300, StepDuration: durationOf(time.Minute), Players: 30, MaxVUs: 60}
 	steps := []step{
 		{Rate: 100, Sent: 6000, Accepted: 5990, Refused: 10, P99Ms: 40, RateShare: 1, Held: true, Signals: map[string]float64{
@@ -26,14 +27,19 @@ func limitReport() report {
 	return report{
 		Profile: profileLimit, Run: "20261219-150405", Started: time.Date(2026, 12, 19, 15, 4, 5, 0, time.UTC), Asked: p,
 		Runs: []runResult{{
-			WalletReplicas: 1, Steps: steps, Limit: &limit{Rate: 100, BrokenAt: 200, Why: "p99 260 ms, at most 200"},
+			WalletReplicas: 1, BetsAtStart: 18254, Steps: steps, Limit: &limit{Rate: 100, BrokenAt: 200, Why: "p99 260 ms, at most 200"},
 			Pages: &pageStats{P99Ms: 35, Failed: 2},
 			Stand: standOutcome{
-				Memory:     []containerMemory{{Namespace: "pocketbook", Pod: "wallet-1", Container: "wallet", PeakMiB: 150, LimitMiB: 320, SlopeMiBPerMin: 0.2}},
+				Memory:     []containerMemory{{Namespace: "pocketbook", Pod: "wallet-1", Container: "wallet", PeakMiB: 150, RSSPeakMiB: 120, LimitMiB: 320, SlopeMiBPerMin: 0.2}},
 				Goroutines: []processGoroutines{{Pod: "wallet-1", FloorStart: 60, FloorEnd: 61, SlopePerMin: 0.1}},
 				Restarts:   []restart{{Container: "data/redis-1/redis", Restarts: 1, OOMKilled: true}},
 			},
-			Alerts:   []firedAlert{{Name: "SlowBets", Severity: "warning", Labels: "route=POST /bets"}},
+			LoadStart: loadStart, LoadEnd: loadStart.Add(3 * time.Minute),
+			Alerts: []firedAlert{
+				{Name: "ConnectionPoolWaiting", Severity: "warning", StartsAt: loadStart.Add(-5 * time.Minute), LastSeen: loadStart.Add(20 * time.Second), Labels: "pod=wallet-2"},
+				{Name: "ContainerNearMemoryLimit", Severity: "warning", StartsAt: loadStart.Add(-4 * time.Minute), LastSeen: loadStart.Add(3*time.Minute + 10*time.Second), Labels: "container=keycloak"},
+				{Name: "SlowBets", Severity: "warning", StartsAt: loadStart.Add(time.Minute), LastSeen: loadStart.Add(2 * time.Minute), Labels: "route=POST /bets"},
+			},
 			Breaches: []breach{{Budget: "restarts", Limit: 0, Value: 1, Where: "data/redis-1/redis"}},
 		}},
 	}
@@ -48,15 +54,18 @@ func TestReport_markdown(t *testing.T) {
 		"# Load of the kind stand: limit, failed",
 		"from 100 to 300 a second by 100, 1m0s a step",
 		"**Limit: 100 bets a second**; 200 broke it: p99 260 ms, at most 200",
+		"- Database: 18254 bets before the run",
 		"| 100 | 6000 | 1 | 5990 | 10 | 0 | - | 0 | 0 | 40 | 0 | yes |",
 		"| 200 | 12000 | 1 | 11980 | 0 | 20 | LINE_STALE 15, bet_5xx 5 | 0 | 0 | 260 | 0 | no: 20 bets failed, at most 0 |",
 		"| 300 | 0 | 0 | 0 | 0 | 0 | - | 0 | 0 | 0 | 0 | not reached |",
 		"| 100 | 100 | wallet-1 60, wallet-2 40 | - | 0 | pocketbook/wallet 0.4 | - | - | wallet 0.2 | 0 | 0 | 0 | 1.5 | 0 |",
 		"| 200 | 199 | - | - | 0 | pocketbook/wallet 1 | pocketbook/wallet 0.6 |",
-		"| pocketbook/wallet-1/wallet | 150 | 320 | 0.469 | 0.2 |",
+		"| pocketbook/wallet-1/wallet | 150 | 120 | 320 | 0.375 | 0.2 |",
 		"| wallet-1 | 60 | 61 | 0.1 |",
 		"data/redis-1/redis restarted 1 times, killed for memory",
-		"Alert SlowBets (warning)",
+		"- Alert SlowBets (warning) from 2026-12-19T15:06:00Z: route=POST /bets",
+		"- Alert ConnectionPoolWaiting (warning) from 2026-12-19T15:00:00Z, before the load, last firing at 2026-12-19T15:05:20Z, not judged: pod=wallet-2",
+		"- Alert ContainerNearMemoryLimit (warning) from 2026-12-19T15:01:00Z, before the load, still firing at its end: container=keycloak",
 		"**restarts: 1, budget 0 (data/redis-1/redis)**",
 		"- Pages of the site: p99 35 ms, 2 failed, not judged",
 	} {
@@ -74,16 +83,16 @@ func TestReport_markdownScale(t *testing.T) {
 	r := limitReport()
 	r.Profile = profileScale
 	second := r.Runs[0]
-	second.WalletReplicas, second.Limit = 2, &limit{Rate: 300, AtLeast: true}
+	second.WalletReplicas, second.BetsAtStart, second.Limit = 2, 1462336, &limit{Rate: 300, AtLeast: true}
 	third := r.Runs[0]
 	third.WalletReplicas, third.Limit = 3, &limit{BrokenAt: 100, Why: "p99 300 ms, at most 200"}
 	third.Failure = third.Limit.failure()
 	r.Runs = append(r.Runs, second, third)
 	text := r.markdown()
 	for _, want := range []string{
-		"| 1 | 100 | 200 | p99 260 ms, at most 200 |",
-		"| 2 | 300 or more | - |  |",
-		"| 3 | below 100 | 100 | p99 300 ms, at most 200 |",
+		"| 1 | 18254 | 100 | 200 | p99 260 ms, at most 200 |",
+		"| 2 | 1462336 | 300 or more | - |  |",
+		"| 3 | 18254 | below 100 | 100 | p99 300 ms, at most 200 |",
 		`x-axis "Replicas" [1, 2, 3]`,
 		"line [100, 300, 0]",
 		"## 2 replicas of wallet-service",

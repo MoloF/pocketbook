@@ -73,6 +73,7 @@ func TestReadStand(t *testing.T) {
 	wallet := map[string]string{"namespace": "pocketbook", "pod": "wallet-1", "container": "wallet"}
 	p := fakePrometheus(t, map[string][]map[string]any{
 		"container_memory_working_set_bytes":        {rangeSeries(wallet, start, growing...)},
+		"container_memory_rss":                      {rangeSeries(wallet, start, 80*mib, 90*mib, 85*mib)},
 		"kube_pod_container_resource_limits":        {instantSeries(wallet, 320*mib)},
 		"go_goroutines":                             {rangeSeries(map[string]string{"pod": "bff-1"}, start, flatGoroutines...)},
 		"bff_requests_in_flight":                    {rangeSeries(map[string]string{"pod": "bff-1"}, start, inFlight...)},
@@ -95,6 +96,9 @@ func TestReadStand(t *testing.T) {
 	}
 	if len(o.Memory) != 1 || o.Memory[0].LimitMiB != 320 || measure.Round(o.Memory[0].SlopeMiBPerMin) != 2 || o.Memory[0].PeakMiB < 118 {
 		t.Errorf("memory = %+v, want wallet with a limit of 320 MiB, a peak of 118 and a slope of 2 MiB/min", o.Memory)
+	}
+	if len(o.Memory) == 1 && o.Memory[0].RSSPeakMiB != 90 {
+		t.Errorf("RSS peak = %v MiB, want 90", o.Memory[0].RSSPeakMiB)
 	}
 	if len(o.Goroutines) != 1 || o.Goroutines[0].SlopePerMin != 0 || o.Goroutines[0].FloorEnd != 40 {
 		t.Errorf("goroutines = %+v, want BFF flat at 40 once its requests are taken away", o.Goroutines)

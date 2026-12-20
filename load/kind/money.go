@@ -31,6 +31,21 @@ type moneyOutcome struct {
 	UnbalancedOperations int64 `json:"unbalanced_operations"`
 }
 
+// betsInDatabase counts the bets of every run and player the database of
+// the stand holds.
+func betsInDatabase(ctx context.Context, dsn string) (int64, error) {
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		return 0, fmt.Errorf("connect to PostgreSQL as the account of the stand: %w", err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	var n int64
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM bet.bets`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("count the bets in the database: %w", err)
+	}
+	return n, nil
+}
+
 // betCounts are what k6 counted of the bets of a run: those it saw
 // accepted, and those cut off in flight, which it never saw answered.
 type betCounts struct {

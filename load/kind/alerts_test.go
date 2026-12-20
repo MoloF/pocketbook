@@ -27,7 +27,41 @@ func TestAlertWatch(t *testing.T) {
 	defer server.Close()
 
 	watch := newAlertWatch(server.URL)
+	read := first.Add(2 * time.Minute)
+	watch.now = func() time.Time { return read }
 	for range 2 {
+		if err := watch.read(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		read = read.Add(alertPoll)
+	}
+	alerts, err := watch.alerts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts) != 2 || alerts[0].Name != "SlowBets" || alerts[1].Name != "OutboxStuck" || alerts[1].Labels != "service=wallet" {
+		t.Fatalf("alerts = %+v, want SlowBets, then OutboxStuck of wallet", alerts)
+	}
+	if want := first.Add(2*time.Minute + alertPoll); !alerts[0].LastSeen.Equal(want) {
+		t.Errorf("SlowBets last seen at %s, want %s: the second read", alerts[0].LastSeen, want)
+	}
+}
+
+// An alert that resolves and fires again is a second alert, with its own
+// start: the second may be the run's though the first was not.
+func TestAlertWatch_firesAgain(t *testing.T) {
+	first := time.Date(2026, 12, 19, 15, 0, 0, 0, time.UTC)
+	starts := first
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]alertmanagerAlert{
+			{Fingerprint: "a", Labels: map[string]string{"alertname": "ConnectionPoolWaiting", "severity": "warning"}, StartsAt: starts},
+		})
+	}))
+	defer server.Close()
+
+	watch := newAlertWatch(server.URL)
+	for _, at := range []time.Time{first, first.Add(10 * time.Minute)} {
+		starts = at
 		if err := watch.read(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -36,8 +70,40 @@ func TestAlertWatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(alerts) != 2 || alerts[0].Name != "SlowBets" || alerts[1].Name != "OutboxStuck" || alerts[1].Labels != "service=wallet" {
-		t.Errorf("alerts = %+v, want SlowBets, then OutboxStuck of wallet", alerts)
+	if len(alerts) != 2 || !alerts[0].StartsAt.Equal(first) || !alerts[1].StartsAt.Equal(first.Add(10*time.Minute)) {
+		t.Errorf("alerts = %+v, want two firings, 10 minutes apart", alerts)
+	}
+}
+
+// A run counts an alert that began to fire in its load, and an alert of the
+// run before only while it outlives the load.
+func TestFiredAlert_judged(t *testing.T) {
+	loadStart := time.Date(2026, 12, 19, 22, 4, 0, 0, time.UTC)
+	loadEnd := loadStart.Add(30 * time.Minute)
+	tests := []struct {
+		name     string
+		starts   time.Time
+		lastSeen time.Time
+		want     bool
+	}{
+		{name: "fires in the load", starts: loadStart.Add(time.Minute), lastSeen: loadStart.Add(5 * time.Minute), want: true},
+		{name: "fires as the load starts", starts: loadStart, lastSeen: loadStart, want: true},
+		{name: "fires just after the load", starts: loadEnd.Add(5 * time.Second), lastSeen: loadEnd.Add(10 * time.Second), want: true},
+		{name: "inherited, resolved in the load", starts: loadStart.Add(-5 * time.Minute), lastSeen: loadStart.Add(10 * time.Second)},
+		{name: "inherited, resolved before it", starts: loadStart.Add(-5 * time.Minute), lastSeen: loadStart.Add(-time.Minute)},
+		{name: "inherited, firing at the end", starts: loadStart.Add(-5 * time.Minute), lastSeen: loadEnd.Add(10 * time.Second), want: true},
+		{name: "inherited, firing just at the end", starts: loadStart.Add(-5 * time.Minute), lastSeen: loadEnd, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := firedAlert{Name: "ConnectionPoolWaiting", StartsAt: tt.starts, LastSeen: tt.lastSeen}
+			if got := a.judged(loadStart, loadEnd); got != tt.want {
+				t.Errorf("judged = %v, want %v", got, tt.want)
+			}
+			if got := len(judgedAlerts([]firedAlert{a}, loadStart, loadEnd)) == 1; got != tt.want {
+				t.Errorf("judgedAlerts kept it: %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
