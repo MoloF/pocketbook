@@ -317,6 +317,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100224](records/DEC/DEC-100224.md) 1) Имена и тексты алертов — английские (RULE-ENGLISH-IN-CODE): ServiceDown, OutboxNotPublishin… · docs · accepted
 - [DEC-100225](records/DEC/DEC-100225.md) 1) Limit: one k6 Job (grafana/k6:2.4.0 by digest, via the Service web-proxy, Brand A, EUR, stake 1 at odds 1.01 so only a clo… · docs · accepted
 - [DEC-100226](records/DEC/DEC-100226.md) Headless Service для gRPC wallet и round_robin в BFF · docs · accepted
+- [DEC-100227](records/DEC/DEC-100227.md) Реплики сверяют по очереди, одна сверка на WALLET_RECONCILE_INTERVAL на все репл… · docs · accepted
 
 ## Specs
 
