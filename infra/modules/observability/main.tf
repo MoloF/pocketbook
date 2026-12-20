@@ -161,12 +161,19 @@ resource "helm_release" "kube_prometheus_stack" {
       }
 
       # No usage statistics and no update checks are sent to the vendor.
+      # Neither the apps Grafana installs at its start nor its own alerting:
+      # the stand alerts through Prometheus and Alertmanager, and the data
+      # sources show the flame graphs and the traces in Explore without the
+      # apps. Without them Grafana loads 16 plugins instead of 22, and its
+      # heap is about a tenth smaller.
       "grafana.ini" = {
         analytics = {
           reporting_enabled        = false
           check_for_updates        = false
           check_for_plugin_updates = false
         }
+        plugins          = { preinstall_disabled = true }
+        unified_alerting = { enabled = false }
       }
     }
   })]

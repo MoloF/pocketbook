@@ -201,6 +201,14 @@ services:
       # management port 9000.
       KC_HEALTH_ENABLED: "true"
       KC_METRICS_ENABLED: "true"
+      # The memory of the JVM in sizes of its own; the kind stand gives it
+      # the same. By default Keycloak takes 70% of its container's memory for
+      # the heap alone, 718 MiB of the 1 GiB of kind, and with 300 MiB of
+      # metaspace, code and stacks beside it the JVM outgrows its limit: its
+      # resident memory climbed to 0.93 of it as the heap was committed.
+      # Here the maxima come to about 780 MiB, 76% of 1 GiB, for a heap that
+      # keeps about 130 MB after a collection.
+      JAVA_OPTS_KC_HEAP: -Xms384m -Xmx384m -XX:MaxMetaspaceSize=208m -XX:ReservedCodeCacheSize=112m
       KEYCLOAK_TEST_USER_PASSWORD: ${KEYCLOAK_TEST_USER_PASSWORD:?}
       KEYCLOAK_LOAD_CLIENT_SECRET: ${KEYCLOAK_LOAD_CLIENT_SECRET:?}
       KEYCLOAK_BFF_ADMIN_CLIENT_SECRET: ${KEYCLOAK_BFF_ADMIN_CLIENT_SECRET:?}
@@ -279,6 +287,10 @@ services:
       GF_ANALYTICS_REPORTING_ENABLED: "false"
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      # As in kind: neither the apps Grafana installs at its start nor its
+      # own alerting, which the stand has in Prometheus and Alertmanager.
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_UNIFIED_ALERTING_ENABLED: "false"
     volumes:
       - ./grafana/datasources.yaml:/etc/grafana/provisioning/datasources/datasources.yaml:ro
     ports:

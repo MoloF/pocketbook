@@ -24,3 +24,11 @@ storage:
 # No usage statistics are sent to the vendor.
 usage_report:
   reporting_enabled: false
+
+# The live store keeps the blocks it has flushed for this long, 20 minutes
+# by default, and its memory rises and falls with them: a saw of 150 to 470
+# MiB with a tooth of 20 minutes or more under the loads of kind, which half
+# an hour of load reads as growth. With five minutes it stayed between 140
+# and 300 MiB over half an hour of steady load, falling every five minutes.
+live_store:
+  complete_block_timeout: 5m
