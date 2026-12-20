@@ -82,6 +82,7 @@ make load        # сценарии k6; профиль soak пишет отчё�
 make e2e         # Playwright в Chromium через web-proxy стенда (нужен make up)
 make demo        # вся система для ручной проверки, до Ctrl+C (нужен make up)
 make infra-up    # полный стенд в kind через Terraform
+make kind-load   # нагрузка k6 на стенд kind: PROFILE=steady|limit|scale|scenario, отчёт load/reports/kind-* (нужен make infra-up)
 make infra-down
 spec check       # формат спеки
 ```
