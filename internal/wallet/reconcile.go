@@ -34,6 +34,12 @@ type database interface {
 // their number. A replica whose check is not due publishes what the last
 // check found and when, so every replica shows the same two metrics.
 //
+// The turn is sticky, a limitation kept: the replica that checked last
+// ticks an interval after its claim and finds the check due first, so it
+// keeps checking while it lives. If its checks fail for a reason of its
+// own, no other replica takes over; the time of the last check stops
+// growing on every replica, and LedgerReconcileStale fires.
+//
 // ledger_invariant_violations alone cannot tell "no violations" from "the
 // check does not run": both read zero. So a check that failed, or ran out of
 // its time, changes neither metric and writes an error line, and
@@ -117,7 +123,7 @@ func (r *reconciler) dueAfter() time.Duration {
 // reconcile checks the invariants once when the check is due, and publishes
 // what the last check found.
 func (r *reconciler) reconcile(ctx context.Context) error {
-	claimed, err := store.ClaimReconciliation(ctx, r.pool, r.dueAfter())
+	claim, claimed, err := store.ClaimReconciliation(ctx, r.pool, r.dueAfter())
 	if err != nil {
 		return err
 	}
@@ -129,13 +135,6 @@ func (r *reconciler) reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	last, err := store.RecordReconciliation(ctx, r.pool, store.Reconciliation{
-		Operations: found.Operations, Balances: found.Balances, Currencies: found.Currencies,
-	})
-	if err != nil {
-		return err
-	}
-	r.publish(last)
 	if found.Total() > 0 {
 		r.logger.Error("ledger invariants are broken",
 			"operations", found.Operations,
@@ -143,6 +142,18 @@ func (r *reconciler) reconcile(ctx context.Context) error {
 			"currencies", found.Currencies,
 		)
 	}
+	last, recorded, err := store.RecordReconciliation(ctx, r.pool, claim, store.Reconciliation{
+		Operations: found.Operations, Balances: found.Balances, Currencies: found.Currencies,
+	})
+	if err != nil {
+		return err
+	}
+	// A check that outlived its turn, its timeout above nine tenths of the
+	// interval, leaves the newer claim's check to count.
+	if !recorded {
+		return r.publishLast(ctx)
+	}
+	r.publish(last)
 	return nil
 }
 

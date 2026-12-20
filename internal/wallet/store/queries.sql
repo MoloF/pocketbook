@@ -316,17 +316,21 @@ VALUES (sqlc.arg(brand_id), sqlc.arg(currency), sqlc.arg(decimals)::smallint, sq
         sqlc.arg(enabled), sqlc.arg(is_default));
 
 -- The check of the ledger is shared by the replicas of the service: this
--- claims it when the last one began due_after_ms ago or more, and changes
--- no row when it is not due. Concurrent claims wait on the row, and the one
--- that waited finds the check claimed.
--- name: ClaimReconciliation :execrows
+-- claims it when the last one began due_after_ms ago or more, and returns
+-- the claim; no row when it is not due. Concurrent claims wait on the row,
+-- and the one that waited finds the check claimed.
+-- name: ClaimReconciliation :one
 UPDATE wallet.reconciliation
 SET started_at = now()
-WHERE started_at <= now() - sqlc.arg(due_after_ms)::bigint * interval '1 millisecond';
+WHERE started_at <= now() - sqlc.arg(due_after_ms)::bigint * interval '1 millisecond'
+RETURNING started_at;
 
+-- A check records what it found only under its own claim: a check that
+-- outlived its turn finds a newer claim and records nothing over it.
 -- name: RecordReconciliation :one
 UPDATE wallet.reconciliation
 SET checked_at = now(), operations = sqlc.arg(operations), balances = sqlc.arg(balances), currencies = sqlc.arg(currencies)
+WHERE started_at = sqlc.arg(claim)
 RETURNING checked_at;
 
 -- name: LastReconciliation :one

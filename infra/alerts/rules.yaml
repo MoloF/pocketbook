@@ -20,11 +20,14 @@ groups:
           dashboard: pocketbook-money
 
       # Three passes of WALLET_RECONCILE_INTERVAL, a minute. The gauge is 0
-      # until the first pass of a new pod ends, within its 30 s timeout:
-      # `for` keeps a start from firing.
+      # until a replica publishes a check that ran to its end. On a database
+      # that has none yet, a new one or one just migrated, a replica whose
+      # turn it is not finds nothing to publish and waits for its next tick,
+      # an interval, while the first check runs within its 30 s timeout:
+      # `for` above an interval and a timeout keeps a start from firing.
       - alert: LedgerReconcileStale
         expr: time() - ledger_reconcile_last_success_timestamp_seconds > 3 * 60
-        for: 1m
+        for: 2m
         labels:
           severity: critical
         annotations:
