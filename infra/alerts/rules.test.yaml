@@ -582,22 +582,30 @@ tests:
               runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/GoroutinesGrowing.md
               dashboard: pocketbook-runtime
 
-  # Kafka at 1000 of 1100, 91%; PostgreSQL at exactly 90%; a pod of
-  # kube-system, which is not the stand's, at 99%.
+  # Kafka's resident memory at 1000 of 1100, 91%; PostgreSQL's at exactly
+  # 90%; Grafana's working set at 95% on the cache of its files, its
+  # resident memory at 60%; a pod of kube-system, which is not the stand's,
+  # at 99%.
   - name: a container near its memory limit
     interval: 1m
     input_series:
-      - series: 'container_memory_working_set_bytes{namespace="data", pod="kafka-0", container="kafka"}'
+      - series: 'container_memory_rss{namespace="data", pod="kafka-0", container="kafka"}'
         values: '1000x10'
       - series: 'kube_pod_container_resource_limits{namespace="data", pod="kafka-0", container="kafka", resource="memory", unit="byte"}'
         values: '1100x10'
       - series: 'kube_pod_container_resource_limits{namespace="data", pod="kafka-0", container="kafka", resource="cpu", unit="core"}'
         values: '2x10'
-      - series: 'container_memory_working_set_bytes{namespace="data", pod="postgres-1", container="postgres"}'
+      - series: 'container_memory_rss{namespace="data", pod="postgres-1", container="postgres"}'
         values: '900x10'
       - series: 'kube_pod_container_resource_limits{namespace="data", pod="postgres-1", container="postgres", resource="memory", unit="byte"}'
         values: '1000x10'
-      - series: 'container_memory_working_set_bytes{namespace="kube-system", pod="coredns-a", container="coredns"}'
+      - series: 'container_memory_working_set_bytes{namespace="observability", pod="grafana-a", container="grafana"}'
+        values: '950x10'
+      - series: 'container_memory_rss{namespace="observability", pod="grafana-a", container="grafana"}'
+        values: '600x10'
+      - series: 'kube_pod_container_resource_limits{namespace="observability", pod="grafana-a", container="grafana", resource="memory", unit="byte"}'
+        values: '1000x10'
+      - series: 'container_memory_rss{namespace="kube-system", pod="coredns-a", container="coredns"}'
         values: '990x10'
       - series: 'kube_pod_container_resource_limits{namespace="kube-system", pod="coredns-a", container="coredns", resource="memory", unit="byte"}'
         values: '1000x10'
@@ -610,7 +618,7 @@ tests:
         exp_alerts:
           - exp_labels: {severity: warning, namespace: data, pod: kafka-0, container: kafka}
             exp_annotations: &near-limit
-              summary: A container has used more than 90% of its memory limit for five minutes.
+              summary: A container's resident memory has stood above 90% of its memory limit for five minutes.
               runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/ContainerNearMemoryLimit.md
               dashboard: pocketbook-runtime
 

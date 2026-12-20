@@ -251,9 +251,13 @@ groups:
           runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/GoroutinesGrowing.md
           dashboard: pocketbook-runtime
 
+      # The resident memory, not the working set: the working set counts the
+      # cache of files, which the kernel gives back before it kills a
+      # container for memory. Grafana's stood at 0.92 of its limit on cache
+      # while its resident memory was 0.59.
       - alert: ContainerNearMemoryLimit
         expr: |
-          max by (namespace, pod, container) (container_memory_working_set_bytes{namespace=~"operators|data|observability|pocketbook", container!=""})
+          max by (namespace, pod, container) (container_memory_rss{namespace=~"operators|data|observability|pocketbook", container!=""})
             / on (namespace, pod, container)
           max by (namespace, pod, container) (kube_pod_container_resource_limits{resource="memory"})
           > 0.9
@@ -261,7 +265,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: A container has used more than 90% of its memory limit for five minutes.
+          summary: A container's resident memory has stood above 90% of its memory limit for five minutes.
           runbook_url: https://github.com/MoloF/pocketbook/blob/main/runbooks/ContainerNearMemoryLimit.md
           dashboard: pocketbook-runtime
 
