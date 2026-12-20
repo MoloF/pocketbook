@@ -1,7 +1,7 @@
 # Pyroscope of the local stand: one process, profiles on the local disk of
-# the container. The Go services push their profiles of CPU and memory to
-# it when PYROSCOPE_SERVER_ADDRESS names it (pkg/obs), and Grafana reads
-# them as flame graphs.
+# the container. The Go services push their profiles of CPU, memory,
+# goroutines, mutexes and blocking to it when PYROSCOPE_SERVER_ADDRESS
+# names it (pkg/obs), and Grafana reads them as flame graphs.
 
 server:
   http_listen_port: 4040

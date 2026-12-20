@@ -7,8 +7,8 @@
 -- publishes what the last one found. So the replicas check the ledger in
 -- turn, once an interval in all: a check reads the whole ledger, and every
 -- replica checking it on its own multiplied that by their number. A replica
--- that stops in the middle of a check holds nothing: the next one is due an
--- interval after the claim.
+-- that stops in the middle of a check holds nothing: the next one is due
+-- nine tenths of an interval after the claim.
 CREATE TABLE wallet.reconciliation (
   -- The key can only be true: the table holds one row at most.
   one        boolean PRIMARY KEY DEFAULT true CHECK (one),

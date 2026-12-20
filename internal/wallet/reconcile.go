@@ -86,7 +86,9 @@ func (r *reconciler) metrics() []prometheus.Collector {
 
 // run checks the ledger at once and then every interval, until ctx is
 // cancelled. A check that takes longer than the interval delays the next
-// one: two never run at the same time.
+// one: two checks of one replica never run at the same time. Those of two
+// replicas can, when one outlives nine tenths of the interval, and then
+// only the newer claim records what it found.
 func (r *reconciler) run(ctx context.Context) {
 	r.watchdog.Every(ctx, r.loop(), r.reconcile, r.failed)
 }
