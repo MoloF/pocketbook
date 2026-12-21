@@ -3657,20 +3657,27 @@ changed since the last one is the next step, not taken here.
 
 ### Runs
 
-The laptop that runs the stand is shared. In the series before the acceptance one, on the
-same code, other programs of the host, Rust builds with clippy and Spotlight's indexing,
-took three to nine cores at times. Each run logged every 15 s the CPU the host spent
-outside the stand, and a run during which other programs held more than three cores for
-30 to 45 s was discarded and run again: four attempts of `scale` were. The two runs of
-`limit` of that series broke at 100 and 200 bets a second at the moments Spotlight jumped
-to three to six cores, so they are no results. The series before it, on earlier code, ran
-on a host as busy, its load average at 20 to 39. The acceptance series ran overnight on a
-quiet host and lost no run: other programs took a median of 1 to 68 % of one core during
-its runs. The rule lives in the scripts of the acceptance runs, not yet in `load/kind`.
+The laptop that runs the stand is shared, and other programs of the host, Rust builds
+with clippy, vitest and Spotlight's indexing, took three to nine cores at times. Three
+series on the code of the acceptance ran on such a host before it. The first was not
+sampled; a check after its last run found load averages of 30, 22 and 20. The second
+sampled the load: its runs of `scale` ran at a median of 12 and 24, and its failed
+`steady` at a spike to 31. In the third each run logged every 15 s the CPU the host spent
+outside the stand, and the scripts of the acceptance runs, kept outside the repository,
+discarded and repeated a run during which other programs held more than three cores for
+30 to 45 s: four attempts of `scale` were. Its two runs of `limit` held only 100 and 200
+bets a second and broke at 200 and 300 at the moments Spotlight jumped to three to six
+cores; the rule then needed 45 s and missed them, and they were discarded by hand. The
+acceptance series ran overnight on a quiet host and lost no run: other programs took a
+median of 1 to 68 % of one core during its runs. The rule is in neither `load/kind` nor
+the canon yet.
 
-Every run, in the order it ran (UTC): those of 2026-12-19 and the night after on one stand
-that kept its database, then a series from a clean stand on older code, then the
-acceptance series on the evening of 2026-12-20 from a clean stand of its own:
+Every run in the order it ran (UTC), each series of 2026-12-20 here from a clean stand:
+those of 2026-12-19 and the night after on one stand that kept its database; a series on
+older code; the three series on the code of the acceptance and a busy host; the
+acceptance series. The series between the second and the third block, which found the
+stalls of PostgreSQL at 1 GiB and the host's hiccups summed by the old rule of the pools,
+are told under the breaches below.
 
 | Start | Profile | Replicas | Bets before it | Limit, bets/s | What broke it, or the verdict |
 | --- | --- | --- | --- | --- | --- |
@@ -3712,6 +3719,27 @@ acceptance series on the evening of 2026-12-20 from a clean stand of its own:
 | 04:18 | `scale` | 1, 2, 4 | 592 919, 704 359, 818 426 | 500, 500, 500 | 600 at each count |
 | 04:39 | `steady`, 100 bets/s | 1 | 932 912 | | failed on two alerts of growth whose windows began before the load; p99 8 ms |
 | 05:13 | `steady`, 100 bets/s | 1 | 1 110 519 | | passed every budget, no alert; p99 8 ms |
+| | _The code of the acceptance but for a fix of how `load/kind` judges alerts; a busy host, not sampled_ | | | | |
+| 13:31 | `limit` | 1 | 0 | 200 | 300: 366 bets failed |
+| 13:36 | `limit` | 1 | 25 467 | 100 | 200: p99 1109 ms |
+| 13:42 | `scale` | 1, 2, 4 | 101 439, 111 722, 131 269 | 100, 200, 300 | bets failed at 200, 300 and 400 |
+| 13:53 | `scale` | 1, 2, 4 | 175 646, 176 821, 178 057 | none, none, 100 | bets failed at 100, 100 and 200 |
+| 14:00 | `steady`, 100 bets/s | 1 | 187 704 | | failed: `ConnectionPoolWaiting` twice in the load; p99 118 ms |
+| 14:34 | `steady`, 100 bets/s | 1 | 365 149 | | failed: `ConnectionPoolWaiting` 4 times in the load; p99 141 ms |
+| | _The code of the acceptance before its rebase on main; a busy host, sampled_ | | | | |
+| 15:36 | `limit` | 1 | 0 | 700 | 800: 69 bets failed |
+| 15:46 | `limit` | 1 | 170 930 | 400 | 500: 134 bets failed |
+| 15:54 | `scale` | 1, 2, 4 | 243 153, 282 443, 305 836 | 300, 200, 400 | bets failed at 400, 300 and 500; host load at a median of 12 |
+| 16:09 | `scale` | 1, 2, 4 | 370 602, 381 352, 388 382 | 100, 100, 100 | bets failed at 200 each; host load at a median of 24 |
+| 16:28 | `steady`, 100 bets/s | 1 | 402 511 | | failed: `ConnectionPoolWaiting` from 16:34, as the host's load reached 31; p99 67 ms |
+| 17:03 | `steady`, 100 bets/s | 1 | 580 408 | | passed every budget, no alert; p99 11 ms |
+| | _The code of the acceptance; a busy host, runs discarded by its CPU_ | | | | |
+| 17:47 | `limit` | 1 | 0 | 100 | 200: 159 bets failed; discarded by hand, Spotlight at three to six cores |
+| 17:56 | `limit` | 1 | 14 703 | 200 | 300: 282 bets failed; discarded by hand, likewise |
+| 18:05 | `scale`, four attempts to 19:34 | | 35 840 to 541 009 | | discarded by the script: other programs above three cores |
+| 20:09 | `scale` | 1, 2, 4 | 576 773, 745 276, 861 455 | 700, 500, 400 | bets failed at 800 and 600; 500 on the p99 |
+| 20:32 | `steady`, 100 bets/s | 1 | 953 515 | | passed every budget, no alert counted; p99 8 ms |
+| 21:07 | `steady`, 100 bets/s | 1 | 1 131 274 | | passed every budget, no alert; p99 10 ms |
 | | _The acceptance series, from a clean stand, on a quiet host_ | | | | |
 | 22:14 | `limit` | 1 | 0 | 700 | 800: 37 bets failed |
 | 22:24 | `limit` | 1 | 184 821 | 600 | 700: p99 225 ms |
@@ -3720,7 +3748,12 @@ acceptance series on the evening of 2026-12-20 from a clean stand of its own:
 | 23:20 | `steady`, 100 bets/s | 1 | 1 124 218 | | passed every budget, no alert counted; p99 8 ms, the slowest bet 105 ms |
 | 23:55 | `steady`, 100 bets/s | 1 | 1 301 427 | | passed every budget, no alert; p99 8 ms, the slowest bet 68 ms |
 
-The last `scale` of the night, after the fix:
+On the code of the acceptance `steady` passed 5 of 8 runs. All three failures were
+`ConnectionPoolWaiting`, under its rule of the mean wait, on a loaded host where the bets
+did wait: a p99 of 67 to 141 ms, against 8 to 11 ms in the runs that passed. The same
+code passed the two soaks of the compose stand and its end-to-end run.
+
+The last `scale` of 2026-12-19, after the fix:
 
 ```mermaid
 xychart-beta
@@ -3761,6 +3794,9 @@ second.
   spike of disk writes, which the total threshold summed to 1.5 s in one window. That was
   0.05 ms an acquire against 0.39 to 2.5 ms for the real stalls, so the rule now judges
   the mean wait of an acquire: above 0.25 ms over 5 minutes, with 1 s or more in all.
+  It tells short hiccups like those two from stalls of a second of the database, but a
+  host loaded for minutes still fires it, and rightly, since the callers then wait: the
+  three `steady` runs it failed on the code of the acceptance had a p99 of 67 to 141 ms.
 - **Grafana** stood at 0.92 of its working-set limit. Its resident memory is about 230
   MiB, 0.59 of its 384 MiB; the rest of the working set is the cache of the files it
   reads, which the kernel counts as active by turns. With 448 MiB for a test the cache
