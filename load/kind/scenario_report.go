@@ -20,7 +20,7 @@ const projectionWait = 2 * time.Minute
 // ledger, and records what failed it besides its budgets.
 func (r runner) judgeScenario(ctx context.Context, res *scenarioResult, result *runResult, summary k6Summary, w window, keyPrefix string) error {
 	res.Client = viewOf(summary.Client, res.Timeline)
-	res.BetsLogged = len(summary.Client.Bets)
+	res.BetsLogged, res.LogBytes = len(summary.Client.Bets), summary.LogBytes
 	for _, s := range result.Steps {
 		res.BetsSent += int(math.Round(s.Sent))
 	}
@@ -114,6 +114,7 @@ func scenarioSection(b *strings.Builder, res *scenarioResult) {
 	phaseTable(b, "Pages of the site", res.Client.Pages)
 	phaseTable(b, "WebSocket clients", res.Client.Sockets)
 	fmt.Fprintf(b, "- Bets begun in the fault that got their answer by a retry: %d\n", res.Client.AnsweredByRetry)
+	fmt.Fprintf(b, "- The log of k6: %d logical bets of the %d sent, %.1f MiB read\n", res.BetsLogged, res.BetsSent, float64(res.LogBytes)/(1<<20))
 	if res.Client.Tail503S > 0 {
 		fmt.Fprintf(b, "- The last 503 came %.1f s after the pods were ready again\n", res.Client.Tail503S)
 	}

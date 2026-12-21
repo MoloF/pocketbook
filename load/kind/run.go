@@ -127,9 +127,28 @@ func (r runner) run(ctx context.Context) report {
 	if err != nil {
 		rep.Failure = err.Error()
 	}
+	rep.Unreturned = unreturned(rep.Runs, err)
 	r.judgeHost(watch, &rep)
 	rep.Passed = rep.passed()
 	return rep
+}
+
+// errScaleUnreturned is a scale that could not set wallet-service back to
+// the replicas it had.
+var errScaleUnreturned = errors.New("wallet-service is not back at its replicas")
+
+// unreturned is what a run left on the stand and could not set back: the
+// replicas scale set, or a scenario's fault.
+func unreturned(runs []runResult, err error) string {
+	if errors.Is(err, errScaleUnreturned) {
+		return "wallet-service may be at the replicas scale set"
+	}
+	for _, run := range runs {
+		if run.Scenario != nil && run.Scenario.Unreturned != "" {
+			return run.Scenario.Unreturned
+		}
+	}
+	return ""
 }
 
 // quietHost waits for a quiet host and starts watching it, and tells whether
@@ -190,7 +209,9 @@ func (r runner) scale(ctx context.Context) (runs []runResult, err error) {
 		restore, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Minute)
 		defer cancel()
 		r.logger.Printf("wallet-service back to %d replicas", before)
-		err = errors.Join(err, applyWalletReplicas(restore, r.cluster, r.cfg.terraform, r.cfg.workloadsLayer, before))
+		if back := applyWalletReplicas(restore, r.cluster, r.cfg.terraform, r.cfg.workloadsLayer, before); back != nil {
+			err = errors.Join(err, fmt.Errorf("%w: %w", errScaleUnreturned, back))
+		}
 	}()
 	for _, replicas := range r.profile.Replicas {
 		if replicas != now {

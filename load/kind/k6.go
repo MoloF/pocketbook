@@ -200,6 +200,8 @@ type k6Summary struct {
 	Unanswered []string `json:"-"`
 	// Client is what the background of a failure scenario saw, bet by bet.
 	Client clientLog `json:"-"`
+	// LogBytes is the size of the log read.
+	LogBytes int `json:"-"`
 }
 
 // readSummary finds the summary, and the keys of the bets with no answer,
@@ -241,7 +243,7 @@ func readSummary(log string) (k6Summary, error) {
 	case s.SetupData.SetupEnd == 0:
 		return k6Summary{}, errors.New("the summary of k6 has no end of its setup: setup did not finish")
 	}
-	s.Unanswered, s.Client = unanswered, client
+	s.Unanswered, s.Client, s.LogBytes = unanswered, client, len(log)
 	return s, nil
 }
 

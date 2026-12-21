@@ -184,8 +184,8 @@ func TestCaughtBy_bounds(t *testing.T) {
 }
 
 // The summary keeps what the client of a scenario printed beside the keys
-// with no answer, and a broken line of the client fails the reading rather
-// than drop a bet unseen.
+// with no answer, and the size of the log; a broken line of the client
+// fails the reading rather than drop a bet unseen.
 func TestReadSummary_client(t *testing.T) {
 	summary := summaryPrefix + `{"metrics": {}, "setup_data": {"setupEnd": 1790000000000}}` + "\n"
 	log := "KIND_LOAD_BET run-bet-1-1:1000:12000:no_answer,run-bet-1-1:13250:20:accepted\n" +
@@ -196,6 +196,9 @@ func TestReadSummary_client(t *testing.T) {
 	}
 	if len(s.Client.Bets) != 1 || len(s.Client.Pages) != 1 || len(s.Client.Sockets) != 1 || len(s.Unanswered) != 1 {
 		t.Errorf("read %d bets, %d pages, %d events, %d keys with no answer; want one each", len(s.Client.Bets), len(s.Client.Pages), len(s.Client.Sockets), len(s.Unanswered))
+	}
+	if s.LogBytes != len(log) {
+		t.Errorf("the log read is %d bytes, want %d", s.LogBytes, len(log))
 	}
 	if _, err := readSummary("KIND_LOAD_BET run-bet-1-1:1000:accepted\n" + summary); err == nil || !strings.Contains(err.Error(), "an attempt of a bet") {
 		t.Errorf("a broken bet read with %v, want an error that names it", err)

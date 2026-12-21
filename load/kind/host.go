@@ -80,7 +80,7 @@ func newHostProbe() (hostProbe, string) {
 }
 
 func darwinProbe(ctx context.Context) (hostSample, error) {
-	loadavg, err := exec.CommandContext(ctx, "sysctl", "-n", "vm.loadavg").Output()
+	loadavg, err := cLocale(exec.CommandContext(ctx, "sysctl", "-n", "vm.loadavg")).Output()
 	if err != nil {
 		return hostSample{}, fmt.Errorf("read the load average: %w", err)
 	}
@@ -88,12 +88,22 @@ func darwinProbe(ctx context.Context) (hostSample, error) {
 	if err != nil {
 		return hostSample{}, err
 	}
-	ps, err := exec.CommandContext(ctx, "ps", "-A", "-o", "pid=,ppid=,%cpu=,comm=").Output()
+	ps, err := cLocale(exec.CommandContext(ctx, "ps", "-A", "-o", "pid=,ppid=,%cpu=,comm=")).Output()
 	if err != nil {
 		return hostSample{}, fmt.Errorf("read the CPU of the programs: %w", err)
 	}
-	others, top := othersCPU(string(ps), os.Getpid())
+	others, top, err := othersCPU(string(ps), os.Getpid())
+	if err != nil {
+		return hostSample{}, err
+	}
 	return hostSample{At: time.Now().UTC(), Load: load, OthersPct: others, Top: top}, nil
+}
+
+// cLocale runs cmd in the C locale: under a locale with a decimal comma ps
+// prints 0,0, which no float reads.
+func cLocale(cmd *exec.Cmd) *exec.Cmd {
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	return cmd
 }
 
 // parseLoadAvg reads the load average over a minute from sysctl's
@@ -180,9 +190,13 @@ func ownProcesses(procs []psProcess, self int) map[int]bool {
 // of them by program. The run's own processes are self and its descendants,
 // not those of a name: make kind-load has built the program before it
 // starts and k6 runs in the cluster, so a go, compile or k6 on the host is
-// another program's.
-func othersCPU(ps string, self int) (float64, string) {
+// another program's. An output with no line it reads is an error.
+func othersCPU(ps string, self int) (float64, string, error) {
 	procs := parsePS(ps)
+	if len(procs) == 0 {
+		// No program would read as a quiet host, and no run would be void.
+		return 0, "", fmt.Errorf("no line of ps reads as a program: %q", tail(ps, 3))
+	}
 	own := ownProcesses(procs, self)
 	byName := map[string]float64{}
 	var others float64
@@ -210,7 +224,7 @@ func othersCPU(ps string, self int) (float64, string) {
 	for _, name := range names[:min(4, len(names))] {
 		top = append(top, fmt.Sprintf("%s %.0f %%", name, byName[name]))
 	}
-	return others, strings.Join(top, ", ")
+	return others, strings.Join(top, ", "), nil
 }
 
 // errHostNotQuiet is a host that stayed busy past the rule's wait.

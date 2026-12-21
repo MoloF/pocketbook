@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -71,7 +72,10 @@ func TestOthersCPU(t *testing.T) {
 		"garbage",
 		"  902     1",
 	}, "\n")
-	others, top := othersCPU(ps, self)
+	others, top, err := othersCPU(ps, self)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if others < 531.4 || others > 531.6 {
 		t.Errorf("others = %v %%, want 531.5: make, go, compile, two clippy-drivers, mds_stores and the editor's helper", others)
 	}
@@ -80,15 +84,37 @@ func TestOthersCPU(t *testing.T) {
 	}
 }
 
+// The probe's programs run in the C locale, whatever the user's is.
+func TestCLocale(t *testing.T) {
+	if env := cLocale(exec.CommandContext(t.Context(), "ps")).Env; len(env) == 0 || env[len(env)-1] != "LC_ALL=C" {
+		t.Errorf("ps runs with %v at the end of its environment, want LC_ALL=C", env[max(0, len(env)-1):])
+	}
+}
+
+// Lines ps prints in a locale with a decimal comma read as no program:
+// one such line is left out, and an output of nothing but such lines is an
+// error of the probe, never a quiet host.
+func TestOthersCPU_decimalComma(t *testing.T) {
+	ps := "  700     1  45,9 /usr/bin/clippy-driver\n  800     1 160.9 /usr/libexec/mds_stores\n"
+	if others, _, err := othersCPU(ps, 500); err != nil || others < 160.8 || others > 161 {
+		t.Errorf("othersCPU = %v %%, %v; want 160.9, the line it reads", others, err)
+	}
+	ps = "  700     1  45,9 /usr/bin/clippy-driver\n  800     1 160,9 /usr/libexec/mds_stores\n"
+	if others, _, err := othersCPU(ps, 500); err == nil {
+		t.Errorf("othersCPU of commas = %v %%, nil; want an error", others)
+	}
+}
+
 // The run's own processes are the program and every descendant of it,
-// however deep, and nothing else; a loop of parents does not hang the walk.
+// however deep, and nothing else. A loop of parents through the program
+// itself, as a reused pid may show one, does not hang the walk.
 func TestOwnProcesses(t *testing.T) {
 	procs := []psProcess{
-		{pid: 400, ppid: 1}, {pid: 500, ppid: 400}, {pid: 501, ppid: 500}, {pid: 502, ppid: 501},
+		{pid: 400, ppid: 1}, {pid: 500, ppid: 503}, {pid: 501, ppid: 500}, {pid: 502, ppid: 501}, {pid: 503, ppid: 500},
 		{pid: 600, ppid: 1}, {pid: 601, ppid: 600}, {pid: 700, ppid: 701}, {pid: 701, ppid: 700},
 	}
 	own := ownProcesses(procs, 500)
-	for _, pid := range []int{500, 501, 502} {
+	for _, pid := range []int{500, 501, 502, 503} {
 		if !own[pid] {
 			t.Errorf("process %d is not the run's", pid)
 		}

@@ -40,6 +40,9 @@ type report struct {
 	// Void a run they took the cores in, whatever its budgets say.
 	HostLoad hostLoad `json:"host_load"`
 	Void     bool     `json:"void,omitempty"`
+	// Unreturned is what the run could not set back on the stand, which
+	// the next run would find so.
+	Unreturned string `json:"unreturned,omitempty"`
 }
 
 // runResult is one run of bets.js and what the stand did under it.
@@ -98,7 +101,7 @@ func (r runResult) passed() bool {
 // runs passed, and the host left it its cores. A void run passed nothing,
 // in its JSON too.
 func (r report) passed() bool {
-	if r.Failure != "" || r.Void {
+	if r.Failure != "" || r.Void || r.Unreturned != "" {
 		return false
 	}
 	for _, run := range r.Runs {
@@ -109,8 +112,12 @@ func (r report) passed() bool {
 	return true
 }
 
+// verdict names the run: one that left the stand unreturned failed, void
+// or not.
 func (r report) verdict() string {
 	switch {
+	case r.Unreturned != "":
+		return "failed"
 	case r.Void:
 		return "void"
 	case r.Passed:
@@ -135,6 +142,9 @@ func (r report) markdown() string {
 	}
 	fmt.Fprintf(&b, "- Targets: %d bets a second and %d updates of the feed a second\n", targetBetsPerSecond, targetFeedUpdatesPerSecond)
 	hostSection(&b, r.HostLoad)
+	if r.Unreturned != "" {
+		fmt.Fprintf(&b, "\n**The stand is not returned:** %s; make infra-down and make infra-up make it anew\n", r.Unreturned)
+	}
 	if r.Failure != "" {
 		fmt.Fprintf(&b, "\n**The run could not be judged:** %s\n", r.Failure)
 	}

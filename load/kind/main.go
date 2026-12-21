@@ -21,7 +21,8 @@
 // every schema and writes none. It writes the report to load/reports/kind-*,
 // as JSON and as Markdown. The exit code is 0 when the run passed, 1 when it
 // failed or could not be made, and 3 when it is void: other programs of the
-// host took the cores during it.
+// host took the cores during it. A run that could not set the stand back
+// exits 1, void or not.
 //
 // The run's rules: PRA-ENG-SOAK-BUDGETS, MEC-SCALING.
 package main
@@ -113,6 +114,10 @@ const exitVoid = 3
 // that signal on the signals have their default effect again, so a second
 // one ends the program at once, and the stand is left as left says.
 func interruptible(logger *log.Logger, left string) (context.Context, context.CancelFunc) {
+	// A Ctrl+C under make kind-load | tee ends tee too, and the next line to
+	// the dead pipe would kill the program with SIGPIPE before it returns
+	// the stand: ignored, the line is lost and the run goes on.
+	signal.Ignore(syscall.SIGPIPE)
 	ctx, cancel := context.WithCancel(context.Background())
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
@@ -132,10 +137,11 @@ func interruptible(logger *log.Logger, left string) (context.Context, context.Ca
 }
 
 // leftOnInterrupt is what a run ended by a second interrupt may leave on
-// the stand.
+// the stand: its Job of k6, which the run deletes only as it ends, and what
+// its scenario's fault or scale changed.
 func leftOnInterrupt(cfg config) string {
 	if def, err := scenarioNamed(cfg.scenario); cfg.profile == profileScenario && err == nil {
-		return def.Left
+		return def.Left + ", and the Job of k6 may be left"
 	}
 	return "the Job of k6 may be left, and in scale the replicas of wallet-service as the run set them"
 }
@@ -166,7 +172,17 @@ func realMain() int {
 		return 1
 	}
 	logger.Printf("%s: the report is %s", rep.verdict(), path)
+	return exitCode(rep)
+}
+
+// exitCode is the code a run ends with. A stand left unreturned fails the
+// run before anything else: a chain that runs a void run again must not
+// start it on a broken stand, whose state the next run would take for the
+// stand's own.
+func exitCode(rep report) int {
 	switch {
+	case rep.Unreturned != "":
+		return 1
 	case rep.Void:
 		return exitVoid
 	case !rep.Passed:

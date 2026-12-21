@@ -674,7 +674,7 @@ PostgreSQL.
 
 | Layer | What it creates |
 | --- | --- |
-| `infra/envs/local/01-platform/` | The kind cluster with the ports of the host on 127.0.0.1; the namespaces `operators`, `data`, `observability` and `pocketbook`, each with a quota and a limit range; the operators Strimzi and CloudNativePG. |
+| `infra/envs/local/01-platform/` | The kind cluster with the ports of the host on 127.0.0.1, its kubelet rotating a container's log at 50 MiB, not 10, for the failure scenarios read the whole log of k6; the namespaces `operators`, `data`, `observability` and `pocketbook`, each with a quota and a limit range; the operators Strimzi and CloudNativePG. |
 | `infra/envs/local/02-data/` | Kafka in KRaft with SCRAM-SHA-512; PostgreSQL 19 with `fsync=off` and the roles of the services; PgBouncer, Redis and Keycloak with the files of `deploy/compose`; Prometheus, Alertmanager and Grafana (kube-prometheus-stack), Loki, Tempo and the Collector. |
 | `infra/envs/local/03-workloads/` | The topics, a Kafka user per service with ACLs and quotas, and the seven services, the server of the site and `web-proxy`, a release each of `deploy/helm/service`, behind NetworkPolicies. |
 
@@ -3914,9 +3914,12 @@ fails. Then the run makes the fault and holds it, undoes it, which the report ca
 return, and waits up to 5 minutes for the pods to be ready and the outboxes empty again.
 A run cut short by Ctrl+C, an error or the end of the background returns the stand
 first. What ended the run does not cut the undo short, and the run tries the undo three
-times in all, 5 s apart, each try within 15 minutes. After the first Ctrl+C the program
-logs that it is returning the stand and what a second one would leave; a second Ctrl+C
-ends it at once.
+times in all, 5 s apart, each try within 15 minutes; a Terraform the limit interrupts
+gets 5 more to write its state, so a try that applies it may take 20. After the first
+Ctrl+C the program logs that it is returning the stand and what a second one would
+leave; a second Ctrl+C ends it at once. Under `make kind-load | tee` the first Ctrl+C
+ends `tee` too: the program goes on returning the stand, and its lines after that are
+lost.
 
 The background bets as a client of BFF does: a bet that got no answer, 502, 503, 504 or
 409 `IN_PROGRESS` is sent again with the same `Idempotency-Key`, five tries at most, the
@@ -3945,7 +3948,9 @@ A scenario fails when:
   after the return;
 - the log of k6 holds fewer logical bets, or more, than k6 counted as sent: the run reads
   the log through `kubectl logs`, which serves only the file the kubelet writes now, and
-  a log rotated would judge the client on a part of the run;
+  a log rotated would judge the client on a part of the run. The report gives the size
+  of the log read, and the node of the kind stand rotates a log at 50 MiB, not at the
+  kubelet's default of 10;
 - the stand could not be returned: the report then says what is left, and
   `make infra-down` and `make infra-up` make the stand anew;
 - a budget of the profile in `load/kind.budgets.json` broke, each of them of the money
@@ -3960,8 +3965,9 @@ A scenario fails when:
 
 `load/kind` exits 0 when the scenario passed, 1 when it failed and 3 when the run is
 void: other programs of the host held more than 300 % of one core for two samples in a
-row, 15 s apart, so the run measured them and not the stand. `make` names the code,
-`Error 1` or `Error 3`, and exits 2 itself.
+row, 15 s apart, so the run measured them and not the stand. A run that could not return
+the stand exits 1, void or not: a chain that runs a void run again would start it on a
+broken stand. `make` names the code, `Error 1` or `Error 3`, and exits 2 itself.
 
 Each scenario below ran twice in the acceptance series ([The series](#the-series)), and
 its table puts the two runs side by side; three numbers in a cell are the three phases.
@@ -4214,15 +4220,15 @@ last, on a stand made anew, and passed. The first run of `wallet` had the busies
 those that counted, a median of 126 % of one core outside the stand, and is not void: its
 highest sample was 272 %.
 
-The series ran before five later changes of `load/kind`. Four would not change its
-verdicts: the required alerts came at the severities now judged; the log of k6 held as
-many logical bets as k6 sent in every run; an undo is now tried again and not cut short
-by the end of the run, and none failed in the series; and the fault of `kafka`, now
-marked before the Strimzi operator stops rather than after, would begin at most a second
-earlier, its alert still at least 22 s within its deadline. The fifth may: the runs then
-told their own processes from other programs by name, so a `go`, `compile`, `link`,
-`asm`, `k6`, `make`, `docker` or `terraform` of another program counted as the run's,
-and its CPU is not in the numbers of the host above.
+Five of the changes made to `load/kind` after the series could bear on its verdicts on
+this laptop. Four would not change them: the required alerts came at the severities now
+judged; the log of k6 held as many logical bets as k6 sent in every run; an undo is now
+tried again and not cut short by the end of the run, and none failed in the series; and
+the fault of `kafka`, now marked before the Strimzi operator stops rather than after,
+would begin at most a second earlier, its alert still at least 22 s within its deadline.
+The fifth may: the runs then told their own processes from other programs by name, so a
+`go`, `compile`, `link`, `asm`, `k6`, `make`, `docker` or `terraform` of another program
+counted as the run's, and its CPU is not in the numbers of the host above.
 
 ## CI
 

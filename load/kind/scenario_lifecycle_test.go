@@ -11,16 +11,21 @@ import (
 
 // fakeStand is a stand a fault breaks and an undo returns. The undo fails
 // its first fails tries, and on a context already cancelled, as kubectl and
-// Terraform do.
+// Terraform do; with marks it marks the return first, as the undos that
+// wait for pods do before the wait.
 type fakeStand struct {
 	broken       bool
+	marks        bool
 	tries, fails int
 }
 
-func (f *fakeStand) undo(ctx context.Context, _ *scenarioRun) error {
+func (f *fakeStand) undo(ctx context.Context, s *scenarioRun) error {
 	f.tries++
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if f.marks {
+		s.markReturned()
 	}
 	if f.tries <= f.fails {
 		return errors.New("kubectl: connection refused")
@@ -75,6 +80,7 @@ func TestScenarioRun_returnStand(t *testing.T) {
 		name       string
 		fault      faultStart
 		fails      int
+		marks      bool
 		wantMade   bool
 		wantTries  int
 		wantBroken bool
@@ -90,14 +96,26 @@ func TestScenarioRun_returnStand(t *testing.T) {
 		{name: "undo never passed", fault: faultStart{breaks: true}, fails: 2 * undoTries, wantTries: undoTries, wantBroken: true,
 			wantFail: []string{"not returned in 3 tries, the last: kubectl: connection refused; the fake stand may be broken; " +
 				"make infra-down and make infra-up make it anew"}},
+		{name: "return marked, then failed", fault: faultStart{breaks: true}, fails: undoTries, marks: true, wantTries: undoTries, wantBroken: true,
+			wantFail: []string{"not returned in 3 tries"}},
+		{name: "return marked, then passed", fault: faultStart{breaks: true}, fails: 1, marks: true, wantMade: true, wantTries: 2},
 		{name: "no fault made", fault: faultStart{err: errors.New("no pod")}, wantFail: []string{"the fault: no pod"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			stand := &fakeStand{fails: tt.fails}
+			stand := &fakeStand{fails: tt.fails, marks: tt.marks}
 			s, made := tt.fault.lifecycle(stand)
 			if made != tt.wantMade || stand.tries != tt.wantTries || stand.broken != tt.wantBroken {
 				t.Errorf("made %v, tries %d, broken %v; want %v, %d, %v", made, stand.tries, stand.broken, tt.wantMade, tt.wantTries, tt.wantBroken)
+			}
+			// A stand never returned has no time of return, and the report
+			// says what it left; a returned one has its time.
+			returned, left := !s.result.Timeline.Returned.IsZero(), s.result.Unreturned
+			if wantReturned := tt.fault.breaks && !tt.wantBroken; returned != wantReturned || (left != "") != tt.wantBroken {
+				t.Errorf("return marked %v, left %q; want marked %v, left only when broken", returned, left, wantReturned)
+			}
+			if taken := strings.Contains(strings.Join(s.result.Events, "\n"), "does not count"); taken != (tt.marks && tt.wantBroken) {
+				t.Errorf("events:\n%s\nsay the marked return does not count: %v, want %v", strings.Join(s.result.Events, "\n"), taken, tt.marks && tt.wantBroken)
 			}
 			failed := strings.Join(s.result.Failures, "\n")
 			if len(s.result.Failures) != len(tt.wantFail) {

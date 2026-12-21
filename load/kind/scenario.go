@@ -153,9 +153,13 @@ type scenarioResult struct {
 	// return.
 	CheckedAfterReturn bool `json:"checked_after_return"`
 	// BetsLogged are the logical bets the log of k6 holds, BetsSent those
-	// k6 counted as sent.
+	// k6 counted as sent, and LogBytes the size of the log read.
 	BetsLogged int `json:"bets_logged"`
 	BetsSent   int `json:"bets_sent"`
+	LogBytes   int `json:"log_bytes"`
+	// Unreturned is what the fault left when the stand could not be
+	// returned.
+	Unreturned string `json:"unreturned,omitempty"`
 }
 
 // scenarioRun is a scenario under way beside the Job of the background.
@@ -266,8 +270,25 @@ func (s *scenarioRun) makeFault(ctx context.Context) bool {
 // to make it anew.
 func (s *scenarioRun) returnLast(ctx context.Context) {
 	if err := s.returnStand(ctx); err != nil {
+		s.unmarkReturned()
 		s.fail("the stand is not returned in %d tries, the last: %v; %s; make infra-down and make infra-up make it anew",
 			s.undoTried, err, s.def.Left)
+		s.mu.Lock()
+		s.result.Unreturned = s.def.Left
+		s.mu.Unlock()
+	}
+}
+
+// unmarkReturned takes back a return an undo marked before a wait that then
+// failed: a stand never returned has no time of return for the drain of
+// the outboxes and the check of the ledger to count from.
+func (s *scenarioRun) unmarkReturned() {
+	s.mu.Lock()
+	at := s.result.Timeline.Returned
+	s.result.Timeline.Returned = time.Time{}
+	s.mu.Unlock()
+	if !at.IsZero() {
+		s.event("the return marked at %s does not count: the stand is not returned", at.Format(time.TimeOnly))
 	}
 }
 

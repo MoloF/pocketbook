@@ -1327,8 +1327,9 @@ infra-down: docker-ready $(TERRAFORM_STAMP) $(KIND_STAMP)
 # connection string reaches it in the environment, never on a command line. The report goes to
 # load/reports/kind-*; the exit code is 0 when the run passed, 1 when it
 # failed or could not be made, and 3 when it is void: other programs of
-# the host took the cores during it. KIND_BUDGETS runs a profile of another
-# file, a short one to try the plumbing.
+# the host took the cores during it. A run that could not set the stand
+# back exits 1, void or not. KIND_BUDGETS runs a profile of another file, a
+# short one to try the plumbing.
 KIND_BUDGETS ?= load/kind.budgets.json
 NAME ?=
 

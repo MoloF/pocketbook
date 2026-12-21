@@ -19,6 +19,20 @@ resource "kind_cluster" "this" {
     node {
       role = "control-plane"
 
+      # The kubelet rotates a container's log at containerLogMaxSize, 10 MiB
+      # by default, and kubectl logs serves only the file it writes now. A
+      # failure scenario judges the client by the whole log of its k6 Job, a
+      # line for every bet, page and WebSocket event of 15 minutes, which may
+      # come near that size: rotated, the log would judge a part of the run.
+      # Like the ports below, it changes only through make infra-down and
+      # make infra-up.
+      kubeadm_config_patches = [
+        <<-EOT
+        kind: KubeletConfiguration
+        containerLogMaxSize: 50Mi
+        EOT
+      ]
+
       # Docker publishes a port of the node container on the host, and a
       # NodePort Service of the same number takes it inside the cluster. A
       # node gets its ports only when it is created: a change here replaces

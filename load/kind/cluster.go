@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -159,6 +160,15 @@ func applyWalletReplicas(ctx context.Context, c cluster, terraform, layer string
 	return nil
 }
 
+// lossyWriter passes writes on to w and drops what w fails to take, so a
+// child whose output it carries never sees the error.
+type lossyWriter struct{ w io.Writer }
+
+func (l lossyWriter) Write(p []byte) (int, error) {
+	_, _ = l.w.Write(p)
+	return len(p), nil
+}
+
 // terraformWait is how long Terraform has, once interrupted, to finish what
 // it applies and write its state.
 const terraformWait = 5 * time.Minute
@@ -173,7 +183,11 @@ const terraformWait = 5 * time.Minute
 func terraformApply(ctx context.Context, terraform, layer, tag string, replicas int) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, terraform, "-chdir="+layer, "apply", "-input=false", "-auto-approve", "-var", "wallet_replicas="+strconv.Itoa(replicas))
 	cmd.Env = append(os.Environ(), "TF_VAR_image_tag="+tag)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	// Terraform writes to a pipe of this program, which passes its output
+	// on: given the terminal or the pipe of make kind-load | tee itself, it
+	// would die on its first line once tee ended at a Ctrl+C, and so would
+	// every undo that applies it.
+	cmd.Stdout, cmd.Stderr = lossyWriter{os.Stdout}, lossyWriter{os.Stderr}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = terraformWait
