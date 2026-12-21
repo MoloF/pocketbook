@@ -58,6 +58,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [docs/spec/practices/engineering/soak-numbers-goroutines.md](spec/practices/engineering/soak-numbers-goroutines.md) Разработка: откуда числа наклона горутин · practices · tier 2
 - [docs/spec/practices/engineering/soak-numbers-memory.md](spec/practices/engineering/soak-numbers-memory.md) Разработка: откуда мера наклона памяти · practices · tier 2
 - [docs/spec/practices/engineering/soak-numbers.md](spec/practices/engineering/soak-numbers.md) Разработка: откуда числа выдержки · practices · tier 2
+- [docs/spec/practices/engineering/soak-scenario-kind.md](spec/practices/engineering/soak-scenario-kind.md) Разработка: сценарии отказа на стенде kind · practices · tier 2
 - [docs/spec/practices/engineering/soak-scenario.md](spec/practices/engineering/soak-scenario.md) Разработка: сценарий выдержки · practices · tier 2
 - [docs/spec/practices/engineering/stability.md](spec/practices/engineering/stability.md) Разработка: стабильность и выдержка · practices · tier 2
 - [docs/spec/practices/engineering/workflow.md](spec/practices/engineering/workflow.md) Разработка: правила работы · practices · tier 2
