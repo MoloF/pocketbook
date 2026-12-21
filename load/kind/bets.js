@@ -509,8 +509,8 @@ export function socket() {
   const end = exec.scenario.startTime + loadSeconds * 1000;
   let pause = socketRetryMs;
   while (Date.now() < end - pause) {
-    // A refusal is stamped when the attempt began: the proxy may hold a
-    // handshake for a minute before it gives up on a service with no pod.
+    // A refusal is stamped when the attempt began: the sign-in, the ticket,
+    // the proxy's connect timeout and a probe all come before it is known.
     const attemptAt = Date.now();
     const player = signedIn();
     let refusal = player.failed || null;
@@ -526,7 +526,8 @@ export function socket() {
         refusal = response && response.status === 101 ? null : `handshake_${response ? response.status : 0}`;
         // k6 gives some refused handshakes no status. A plain request with the
         // same ticket shows who refused it: the proxy with no realtime-service
-        // behind it 502, a realtime-service not ready 503, a ready one 400.
+        // behind it 502, or 504 once its 2 s connect times out, a
+        // realtime-service not ready 503, a ready one 400.
         if (refusal === 'handshake_0') {
           const probe = http.get(`${proxy}${path}`, { headers: { Host: brandHost }, timeout: '10s', tags: { name: 'GET /ws probe' } });
           refusal = `handshake_probe_${probe.status}`;

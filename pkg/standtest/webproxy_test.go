@@ -32,8 +32,9 @@ type proxyLimits struct {
 // nil: X-Forwarded-For is set to the connection's address wherever a header
 // is set, never appended to; the log names no query string, cookie,
 // Authorization or forwarded address; the error log, whose lines quote the
-// whole request line, is kept to critical ones; and a request to BFF ends
-// soon after BFF's own deadline and is never sent twice once it was sent.
+// whole request line, is kept to critical ones; a request to BFF ends soon
+// after BFF's own deadline and is never sent twice once it was sent; and a
+// WebSocket to a realtime-service with no pod fails as soon.
 func checkProxyConfig(conf string, limits proxyLimits) error {
 	var problems []error
 	problem := func(format string, args ...any) {
@@ -94,6 +95,10 @@ func checkProxyConfig(conf string, limits proxyLimits) error {
 		}
 	}
 	checkBFFLocations(code, limits.bffWrite, problem)
+	socket := regexp.MustCompile(`(?s)location = /ws \{\n(.*?)\}`).FindStringSubmatch(code)
+	if socket == nil || !strings.Contains(socket[1], "proxy_connect_timeout ") {
+		problem("/ws has no proxy_connect_timeout: a reconnect to realtime-service with no pod takes 60 s to fail")
+	}
 	return errors.Join(problems...)
 }
 
@@ -152,6 +157,7 @@ func TestStand_webProxy(t *testing.T) {
 		{name: "a BFF location at the default", old: "            proxy_read_timeout 12s;\n            proxy_next_upstream error timeout;\n        }\n        # The build", new: "            proxy_next_upstream error timeout;\n        }\n        # The build", want: "has no proxy_read_timeout"},
 		{name: "a wait as short as BFF's", old: "proxy_read_timeout 12s;\n            proxy_next_upstream error timeout;\n        }\n        location = /ws", new: "proxy_read_timeout 10s;\n            proxy_next_upstream error timeout;\n        }\n        location = /ws", want: "waits 10s for an answer"},
 		{name: "a connection without a bound", old: "            proxy_connect_timeout 2s;\n            proxy_read_timeout 12s;\n            proxy_next_upstream error timeout;\n        }\n        location = /ws", new: "            proxy_read_timeout 12s;\n            proxy_next_upstream error timeout;\n        }\n        location = /ws", want: "has no proxy_connect_timeout"},
+		{name: "a WebSocket without a connect bound", old: "proxy_pass http://realtime;\n            # Only the connect, as above: a read bound would cut an open socket.\n            proxy_connect_timeout 2s;\n", new: "proxy_pass http://realtime;\n", want: "/ws has no proxy_connect_timeout"},
 		{name: "a bet sent twice", old: "proxy_next_upstream error timeout;\n        }\n        location = /ws", new: "proxy_next_upstream error timeout non_idempotent;\n        }\n        location = /ws", want: "non_idempotent"},
 	}
 	for _, tt := range tests {
