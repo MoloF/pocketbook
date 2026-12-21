@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"os/exec"
 	"runtime"
 	"slices"
@@ -87,11 +88,11 @@ func darwinProbe(ctx context.Context) (hostSample, error) {
 	if err != nil {
 		return hostSample{}, err
 	}
-	ps, err := exec.CommandContext(ctx, "ps", "-A", "-o", "%cpu=,comm=").Output()
+	ps, err := exec.CommandContext(ctx, "ps", "-A", "-o", "pid=,ppid=,%cpu=,comm=").Output()
 	if err != nil {
 		return hostSample{}, fmt.Errorf("read the CPU of the programs: %w", err)
 	}
-	others, top := othersCPU(string(ps))
+	others, top := othersCPU(string(ps), os.Getpid())
 	return hostSample{At: time.Now().UTC(), Load: load, OthersPct: others, Top: top}, nil
 }
 
@@ -109,38 +110,88 @@ func parseLoadAvg(out string) (float64, error) {
 	return load, nil
 }
 
-// The programs that are the stand or the run: the virtual machine of
-// OrbStack or Docker, which every container of the stand runs in, and what
-// make kind-load runs on the host.
-var (
-	standNameParts = []string{"OrbStack", "Virtualization", "com.docker"}
-	standNames     = []string{"docker", "kind-load", "k6", "go", "compile", "link", "asm", "terraform", "make"}
-)
+// standNameParts name the programs of the virtual machine of OrbStack or
+// Docker, which every container of the stand runs in.
+var standNameParts = []string{"OrbStack", "Virtualization", "com.docker"}
 
-// standProcess tells whether the program of a path is the stand's or the
-// run's.
+// standProcess tells whether the program of a path is the stand's.
 func standProcess(path string) bool {
 	name := path[strings.LastIndex(path, "/")+1:]
-	return slices.Contains(standNames, name) || slices.ContainsFunc(standNameParts, func(part string) bool { return strings.Contains(name, part) })
+	return slices.ContainsFunc(standNameParts, func(part string) bool { return strings.Contains(name, part) })
 }
 
-// othersCPU sums the CPU of the programs outside the stand in the lines of
-// ps -A -o %cpu=,comm=, and names the four busiest of them by program.
-func othersCPU(ps string) (float64, string) {
+// psProcess is one line of ps -A -o pid=,ppid=,%cpu=,comm=.
+type psProcess struct {
+	pid, ppid int
+	cpu       float64
+	path      string
+}
+
+// parsePS reads the lines of ps -A -o pid=,ppid=,%cpu=,comm= and leaves out
+// those it cannot read. The path of a program comes last and may hold
+// spaces.
+func parsePS(ps string) []psProcess {
+	var procs []psProcess
+	for _, line := range strings.Split(ps, "\n") {
+		pidText, rest := cutField(line)
+		ppidText, rest := cutField(rest)
+		cpuText, rest := cutField(rest)
+		pid, errPID := strconv.Atoi(pidText)
+		ppid, errPPID := strconv.Atoi(ppidText)
+		cpu, errCPU := strconv.ParseFloat(cpuText, 64)
+		path := strings.TrimSpace(rest)
+		if errors.Join(errPID, errPPID, errCPU) != nil || path == "" {
+			continue
+		}
+		procs = append(procs, psProcess{pid: pid, ppid: ppid, cpu: cpu, path: path})
+	}
+	return procs
+}
+
+// cutField cuts the first field off a line of ps.
+func cutField(line string) (string, string) {
+	field, rest, _ := strings.Cut(strings.TrimLeft(line, " "), " ")
+	return field, rest
+}
+
+// ownProcesses are the process self and its descendants: the program and
+// what it runs on the host, kubectl, Terraform, docker and ps.
+func ownProcesses(procs []psProcess, self int) map[int]bool {
+	children := map[int][]int{}
+	for _, p := range procs {
+		children[p.ppid] = append(children[p.ppid], p.pid)
+	}
+	own := map[int]bool{}
+	queue := []int{self}
+	for len(queue) > 0 {
+		pid := queue[0]
+		queue = queue[1:]
+		if own[pid] {
+			continue
+		}
+		own[pid] = true
+		queue = append(queue, children[pid]...)
+	}
+	return own
+}
+
+// othersCPU sums the CPU of the programs outside the stand and the run in
+// the lines of ps -A -o pid=,ppid=,%cpu=,comm=, and names the four busiest
+// of them by program. The run's own processes are self and its descendants,
+// not those of a name: make kind-load has built the program before it
+// starts and k6 runs in the cluster, so a go, compile or k6 on the host is
+// another program's.
+func othersCPU(ps string, self int) (float64, string) {
+	procs := parsePS(ps)
+	own := ownProcesses(procs, self)
 	byName := map[string]float64{}
 	var others float64
-	for _, line := range strings.Split(ps, "\n") {
-		cpu, path, found := strings.Cut(strings.TrimSpace(line), " ")
-		if !found {
+	for _, p := range procs {
+		if p.cpu == 0 || own[p.pid] || standProcess(p.path) {
 			continue
 		}
-		share, err := strconv.ParseFloat(cpu, 64)
-		path = strings.TrimSpace(path)
-		if err != nil || share == 0 || standProcess(path) {
-			continue
-		}
-		others += share
-		byName[path[strings.LastIndex(path, "/")+1:]] += share
+		others += p.cpu
+		byName[p.path[strings.LastIndex(p.path, "/")+1:]] += p.cpu
 	}
 	names := make([]string, 0, len(byName))
 	for name := range byName {

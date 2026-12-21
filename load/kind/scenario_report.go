@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +20,10 @@ const projectionWait = 2 * time.Minute
 // ledger, and records what failed it besides its budgets.
 func (r runner) judgeScenario(ctx context.Context, res *scenarioResult, result *runResult, summary k6Summary, w window, keyPrefix string) error {
 	res.Client = viewOf(summary.Client, res.Timeline)
+	res.BetsLogged = len(summary.Client.Bets)
+	for _, s := range result.Steps {
+		res.BetsSent += int(math.Round(s.Sent))
+	}
 	conn, err := pgx.Connect(ctx, r.cfg.postgresDSN)
 	if err != nil {
 		return fmt.Errorf("connect to PostgreSQL as the account of the stand: %w", err)
@@ -62,18 +67,24 @@ func (res *scenarioResult) judgeFault(def scenarioDef, run runResult, end time.T
 // scenarioFailures are what fails a scenario that made its fault, besides
 // its budgets: its alerts, a restart of what it does not break, nothing
 // provoked, a bet placed on a refusal, no check of the ledger after the
-// return.
+// return, and a log of k6 that lacks bets it sent.
 func scenarioFailures(def scenarioDef, res scenarioResult, restarts []restart) []string {
 	failed := res.Alerts.failures()
 	failed = append(failed, restartFailures(restarts, def.Breaks)...)
 	if def.Provokes != "" && !res.Provoked {
-		failed = append(failed, fmt.Sprintf("%d kills provoked no %s: the run proved nothing", maxKills, def.Provokes))
+		failed = append(failed, fmt.Sprintf("%d kills did not provoke %s: the run proved nothing", maxKills, def.Provokes))
 	}
 	if res.Bets.PlacedOn503 > 0 {
 		failed = append(failed, fmt.Sprintf("%d bets that got only 503 were placed", res.Bets.PlacedOn503))
 	}
 	if !res.CheckedAfterReturn {
 		failed = append(failed, "no check of the ledger ended after the return")
+	}
+	// kubectl logs serves only the current file of the log, which the
+	// kubelet rotates: the bets judged must be all the bets sent.
+	if res.BetsLogged != res.BetsSent {
+		failed = append(failed, fmt.Sprintf("the log of k6 holds %d logical bets of the %d it sent, so the client is judged on a part of the run",
+			res.BetsLogged, res.BetsSent))
 	}
 	return failed
 }
@@ -145,10 +156,10 @@ func alertsSection(b *strings.Builder, v alertVerdict) {
 	}
 	for _, r := range v.Required {
 		if r.DelayS == nil {
-			fmt.Fprintf(b, "- Required %s of %s within %.0f s: did not fire\n", r.Name, r.Job, r.WithinS)
+			fmt.Fprintf(b, "- Required %s of %s, %s, within %.0f s: did not fire\n", r.Name, r.Job, r.WantSeverity, r.WithinS)
 			continue
 		}
-		fmt.Fprintf(b, "- Required %s of %s within %.0f s: %s, %.0f s after the fault began\n", r.Name, r.Job, r.WithinS, r.Severity, *r.DelayS)
+		fmt.Fprintf(b, "- Required %s of %s, %s, within %.0f s: %s, %.0f s after the fault began\n", r.Name, r.Job, r.WantSeverity, r.WithinS, r.Severity, *r.DelayS)
 	}
 	for _, group := range []struct {
 		what   string

@@ -44,7 +44,9 @@ func sayAll(t *testing.T, got, want []string) {
 
 // A required alert counts at its first firing from the fault's start: at
 // its deadline it passes, a second past it fails, and one that never came,
-// came for another job or only before the fault did not fire.
+// came for another job or only before the fault did not fire. It must come
+// with the canon's severity, and one of that severity counts before an
+// earlier one of another.
 func TestScenarioAlerts_deadline(t *testing.T) {
 	const s = time.Second
 	outbox := func(after time.Duration) firedAlert {
@@ -70,6 +72,10 @@ func TestScenarioAlerts_deadline(t *testing.T) {
 		{name: "realtime at 90 s", scenario: "realtime", alerts: []firedAlert{down("warning", "realtime", 90*s)}},
 		{name: "realtime at 91 s", scenario: "realtime", alerts: []firedAlert{down("warning", "realtime", 91*s)}, want: []string{"later than 90 s"}},
 		{name: "the earliest firing counts", scenario: "relay", alerts: []firedAlert{outbox(250 * s), outbox(100 * s)}},
+		{name: "wallet as a warning", scenario: "wallet", alerts: []firedAlert{down("warning", "wallet", 60*s)}, want: []string{"ServiceDown of wallet fired as warning, not critical"}},
+		{name: "realtime as critical", scenario: "realtime", alerts: []firedAlert{down("critical", "realtime", 60*s)}, want: []string{"ServiceDown of realtime fired as critical, not warning"}},
+		{name: "relay as a warning", scenario: "relay", alerts: []firedAlert{firing("OutboxNotPublishing", "warning", "wallet", 60*s)}, want: []string{"fired as warning, not critical"}},
+		{name: "wanted severity counts first", scenario: "wallet", alerts: []firedAlert{down("warning", "wallet", 30*s), down("critical", "wallet", 80*s)}},
 		{name: "the outbox rule off", scenario: "relay", want: []string{"OutboxNotPublishing of wallet did not fire"}},
 		{name: "ServiceDown rule off", scenario: "wallet", want: []string{"ServiceDown of wallet did not fire"}},
 		{
@@ -166,7 +172,7 @@ func TestScenarioDefs_canon(t *testing.T) {
 		allowed  []alertMatch
 		provokes bool
 	}
-	outbox := []alertRule{{Name: "OutboxNotPublishing", Job: "wallet", Within: 180 * time.Second}}
+	outbox := []alertRule{{Name: "OutboxNotPublishing", Job: "wallet", Severity: "critical", Within: 180 * time.Second}}
 	tests := map[string]want{
 		"consumer": {provokes: true},
 		"relay":    {hold: 4 * time.Minute, required: outbox},
@@ -174,10 +180,10 @@ func TestScenarioDefs_canon(t *testing.T) {
 			{Name: "ConsumerLagGrowing"}, {Name: "LineProjectionLagging"}, {Name: "OutboxNotPublishing", NotJob: "wallet"},
 		}},
 		"wallet": {
-			hold: 2 * time.Minute, required: []alertRule{{Name: "ServiceDown", Job: "wallet", Within: 90 * time.Second}},
+			hold: 2 * time.Minute, required: []alertRule{{Name: "ServiceDown", Job: "wallet", Severity: "critical", Within: 90 * time.Second}},
 			allowed: []alertMatch{{Name: "BetErrorBudgetBurn"}},
 		},
-		"realtime": {hold: 2 * time.Minute, required: []alertRule{{Name: "ServiceDown", Job: "realtime", Within: 90 * time.Second}}},
+		"realtime": {hold: 2 * time.Minute, required: []alertRule{{Name: "ServiceDown", Job: "realtime", Severity: "warning", Within: 90 * time.Second}}},
 		"bff":      {allowed: []alertMatch{{Name: "ServiceDown", Job: "bff"}}, provokes: true},
 	}
 	if len(scenarios) != len(tests) {
@@ -247,9 +253,10 @@ func TestRestartFailures(t *testing.T) {
 
 // Each rule fails a scenario that made its fault on its own: its alerts, a
 // restart, a kill loop that provoked nothing, a bet placed though only
-// refused with 503, no check of the ledger after the return.
+// refused with 503, no check of the ledger after the return, and a log of
+// k6 that holds fewer or more bets than k6 sent.
 func TestScenarioFailures_eachRule(t *testing.T) {
-	clean := scenarioResult{Provoked: true, CheckedAfterReturn: true}
+	clean := scenarioResult{Provoked: true, CheckedAfterReturn: true, BetsLogged: 44999, BetsSent: 44999}
 	with := func(change func(*scenarioResult)) scenarioResult {
 		res := clean
 		change(&res)
@@ -264,10 +271,12 @@ func TestScenarioFailures_eachRule(t *testing.T) {
 	}{
 		{name: "clean bff", scenario: "bff", res: clean},
 		{name: "relay provokes nothing", scenario: "relay", res: with(func(r *scenarioResult) { r.Provoked = false })},
-		{name: "bff caught no bet", scenario: "bff", res: with(func(r *scenarioResult) { r.Provoked = false }), want: []string{"5 kills provoked no a bet in flight answered by a retry"}},
-		{name: "consumer saw no copy", scenario: "consumer", res: with(func(r *scenarioResult) { r.Provoked = false }), want: []string{"provoked no a copy dropped by the inbox"}},
+		{name: "bff caught no bet", scenario: "bff", res: with(func(r *scenarioResult) { r.Provoked = false }), want: []string{"5 kills did not provoke a bet in flight answered by a retry"}},
+		{name: "consumer saw no copy", scenario: "consumer", res: with(func(r *scenarioResult) { r.Provoked = false }), want: []string{"did not provoke a copy dropped by the inbox"}},
 		{name: "a bet placed on 503", scenario: "wallet", res: with(func(r *scenarioResult) { r.Bets.PlacedOn503 = 1 }), want: []string{"1 bets that got only 503 were placed"}},
 		{name: "no check after the return", scenario: "wallet", res: with(func(r *scenarioResult) { r.CheckedAfterReturn = false }), want: []string{"no check of the ledger ended after the return"}},
+		{name: "a log rotated", scenario: "kafka", res: with(func(r *scenarioResult) { r.BetsLogged = 31000 }), want: []string{"the log of k6 holds 31000 logical bets of the 44999 it sent"}},
+		{name: "a log with more", scenario: "bff", res: with(func(r *scenarioResult) { r.BetsLogged = 45000 }), want: []string{"holds 45000 logical bets of the 44999"}},
 		{name: "a restart", scenario: "realtime", res: clean, restarts: []restart{{Container: "pocketbook/line-1/line", Restarts: 1}}, want: []string{"line restarted 1 times"}},
 		{
 			name: "a critical alert", scenario: "bff",

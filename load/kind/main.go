@@ -108,6 +108,38 @@ func parseConfig() (config, error) {
 // code in its error.
 const exitVoid = 3
 
+// interruptible is the context of a run, which the first SIGINT, SIGTERM
+// or SIGHUP cancels: the run then returns the stand before it ends. From
+// that signal on the signals have their default effect again, so a second
+// one ends the program at once, and the stand is left as left says.
+func interruptible(logger *log.Logger, left string) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	go func() {
+		select {
+		case sig := <-signals:
+			signal.Stop(signals)
+			logger.Printf("%v: the stand is being returned before the program ends; a second interrupt ends it now, and %s", sig, left)
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, func() {
+		signal.Stop(signals)
+		cancel()
+	}
+}
+
+// leftOnInterrupt is what a run ended by a second interrupt may leave on
+// the stand.
+func leftOnInterrupt(cfg config) string {
+	if def, err := scenarioNamed(cfg.scenario); cfg.profile == profileScenario && err == nil {
+		return def.Left
+	}
+	return "the Job of k6 may be left, and in scale the replicas of wallet-service as the run set them"
+}
+
 func realMain() int {
 	logger := log.New(os.Stdout, "kind-load: ", 0)
 	cfg, err := parseConfig()
@@ -120,7 +152,7 @@ func realMain() int {
 		logger.Print(err)
 		return 1
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	ctx, stop := interruptible(logger, leftOnInterrupt(cfg))
 	defer stop()
 	r, err := newRunner(cfg, p, logger)
 	if err != nil {

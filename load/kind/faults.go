@@ -306,11 +306,13 @@ func undoRelay(ctx context.Context, s *scenarioRun) error {
 // faultKafka stops the Strimzi operator, which would make the broker anew,
 // and deletes the broker's pod.
 func faultKafka(ctx context.Context, s *scenarioRun) error {
+	// Marked first: a scale that failed or was cut short may still have
+	// stopped the operator, and only a marked fault is undone.
+	s.markFault()
 	s.event("the Strimzi operator to 0 replicas")
 	if err := s.r.cluster.scale(ctx, operatorsNamespace, strimziOperator, 0); err != nil {
 		return err
 	}
-	s.markFault()
 	s.event("the broker's pod deleted")
 	if _, err := s.r.cluster.kubectlIn(ctx, dataNamespace, nil, "delete", "pod", brokerPod, "--wait=true", "--timeout=3m"); err != nil {
 		return err

@@ -315,7 +315,7 @@ func (r runner) windowOf(summary k6Summary, runStart time.Time, before time.Dura
 	if s := result.Scenario; s != nil && !s.Timeline.FaultStart.IsZero() {
 		w.notJudgedFrom, w.notJudgedTo = s.Timeline.FaultStart, w.loadEnd
 		if !s.Timeline.Returned.IsZero() {
-			w.notJudgedTo = s.Timeline.Returned.Add(reconcileInterval + reconcileCheckTime)
+			w.notJudgedTo = s.Timeline.Returned.Add(reconcileEvery + reconcileCheckTime)
 		}
 	}
 	return w, nil

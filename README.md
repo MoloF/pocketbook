@@ -3471,8 +3471,12 @@ What a run is, and what it is not:
   the stand under 150 % of one core, three checks 20 s apart. It samples the host every
   15 s, and a run in which those programs held more than 300 % for two samples in a row
   is void: the report says so with the samples. The numbers are flags of `load/kind`
-  (`-host-*`). On Linux the stand's containers are processes of the host, which no name
-  tells from other programs, so there the host is not sampled and the report says so.
+  (`-host-*`). The stand is the virtual machine of OrbStack or Docker, told by its name,
+  and the run is `load/kind` and every process it starts; any other program counts, a Go
+  build or a k6 of another project too: `make kind-load` builds the program before it
+  starts, and k6 runs in the cluster. On Linux the stand's containers are processes of
+  the host, which no name tells from other programs, so there the host is not sampled
+  and the report says so.
 - The dead letters of a run are what the `*.dlq` topics grew by from before its load to
   its end, read from the broker's offsets as the user `stand`: the counter of a consumer
   goes with its pod, and a run that killed one would lose its letters.
@@ -3908,7 +3912,11 @@ settlement-service and player-service empty, which under load means that the old
 waiting in each is at most 5 s old. A stand that is not ready gets no fault, and the run
 fails. Then the run makes the fault and holds it, undoes it, which the report calls the
 return, and waits up to 5 minutes for the pods to be ready and the outboxes empty again.
-A run cut short by Ctrl+C or an error returns the stand first.
+A run cut short by Ctrl+C, an error or the end of the background returns the stand
+first. What ended the run does not cut the undo short, and the run tries the undo three
+times in all, 5 s apart, each try within 15 minutes. After the first Ctrl+C the program
+logs that it is returning the stand and what a second one would leave; a second Ctrl+C
+ends it at once.
 
 The background bets as a client of BFF does: a bet that got no answer, 502, 503, 504 or
 409 `IN_PROGRESS` is sent again with the same `Idempotency-Key`, five tries at most, the
@@ -3923,8 +3931,10 @@ A scenario fails when:
 
 - it provoked nothing: `consumer` and `bff` kill a pod up to five times until a kill
   catches what they test, and a run in which none did proved nothing;
-- a required alert did not fire, or fired late: from the start of the fault to its
-  `startsAt` in Alertmanager, `OutboxNotPublishing` has 180 s and `ServiceDown` 90 s;
+- a required alert did not fire, fired late or at another severity than its own: from
+  the start of the fault to its `startsAt` in Alertmanager, `OutboxNotPublishing` has
+  180 s, critical, and `ServiceDown` 90 s, critical for wallet-service and a warning for
+  realtime-service;
 - any other critical alert fired from the start of the fault to the end of the run,
   those the scenario allows aside; a warning is only shown. Alerts that could not be
   read fail the run as well: neither a required alert nor the absence of a critical one
@@ -3933,6 +3943,11 @@ A scenario fails when:
   breaks itself;
 - a bet whose every try got 503 is in the database, or no check of the ledger passed
   after the return;
+- the log of k6 holds fewer logical bets, or more, than k6 counted as sent: the run reads
+  the log through `kubectl logs`, which serves only the file the kubelet writes now, and
+  a log rotated would judge the client on a part of the run;
+- the stand could not be returned: the report then says what is left, and
+  `make infra-down` and `make infra-up` make the stand anew;
 - a budget of the profile in `load/kind.budgets.json` broke, each of them of the money
   and the events: a logical bet with more than one bet (`idempotency_violations`), an
   accepted one with none (`bets_lost`), a bet without exactly one hold, an operation of
@@ -3986,7 +4001,7 @@ allows.
 | Tries answered 504 | none | 0, 49, 0 |
 | Logical bets begun once the fault began, answered by a retry | 29 | 64 |
 | Alerts | none required, none fired | none required, none fired |
-| Pods ready, outboxes empty after the return | 7 s, 7 s | 6 s, 7 s |
+| Pods ready, outboxes empty after the return | 7 s, 7 s | 7 s, 7 s |
 | Duplicates, accepted with none, placed on 503 alone | 0, 0, 0 | 0, 0, 0 |
 | The ledger and the events | 0, 0, 0, 0, 0 | 0, 0, 0, 0, 0 |
 | A check of the ledger after the return | passed | passed |
@@ -4099,8 +4114,9 @@ ready a second after the return, and BFF went on answering 503 for 55.1 and 54.3
 had no pod, the gRPC client of BFF resolved its name to no address, and it resolves the
 name again with a backoff that grows between attempts, so it finds the new pod only at
 its next attempt. A development run the same night, `20261221-031052`, had a tail of
-17.3 s. Shortening the tail is a follow-up, not made here. It costs answers and not
-money: a bet answered only 503 is never placed.
+17.3 s; the code of then measured it from the return, which its report puts in the same
+second as the readiness of the pods. Shortening the tail is a follow-up, not made here.
+It costs answers and not money: a bet answered only 503 is never placed.
 
 ### `realtime`: realtime-service down
 
@@ -4197,6 +4213,16 @@ In the second run of `kafka` they took 356 % at 10:50:58, node most, and 881 % a
 last, on a stand made anew, and passed. The first run of `wallet` had the busiest host of
 those that counted, a median of 126 % of one core outside the stand, and is not void: its
 highest sample was 272 %.
+
+The series ran before five later changes of `load/kind`. Four would not change its
+verdicts: the required alerts came at the severities now judged; the log of k6 held as
+many logical bets as k6 sent in every run; an undo is now tried again and not cut short
+by the end of the run, and none failed in the series; and the fault of `kafka`, now
+marked before the Strimzi operator stops rather than after, would begin at most a second
+earlier, its alert still at least 22 s within its deadline. The fifth may: the runs then
+told their own processes from other programs by name, so a `go`, `compile`, `link`,
+`asm`, `k6`, `make`, `docker` or `terraform` of another program counted as the run's,
+and its CPU is not in the numbers of the host above.
 
 ## CI
 

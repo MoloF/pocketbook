@@ -148,7 +148,7 @@ func TestScenarioFailures(t *testing.T) {
 	}
 	broken := scenarioResult{Bets: betChecks{PlacedOn503: 2}}
 	got := scenarioFailures(consumer, broken, []restart{{Container: "operators/strimzi/strimzi-cluster-operator", Restarts: 1}})
-	for _, want := range []string{"restarted 1 times", "provoked no a copy dropped", "2 bets that got only 503", "no check of the ledger"} {
+	for _, want := range []string{"restarted 1 times", "did not provoke a copy dropped", "2 bets that got only 503", "no check of the ledger"} {
 		if !strings.Contains(strings.Join(got, "; "), want) {
 			t.Errorf("failures %v, want one that says %q", got, want)
 		}

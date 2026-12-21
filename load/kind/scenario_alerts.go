@@ -9,11 +9,13 @@ import (
 )
 
 // alertRule is an alert a scenario requires: its name, the job it is of,
-// and how soon after the fault began it must start firing.
+// the severity it must have, and how soon after the fault began it must
+// start firing.
 type alertRule struct {
-	Name   string
-	Job    string
-	Within time.Duration
+	Name     string
+	Job      string
+	Severity string
+	Within   time.Duration
 }
 
 // alertMatch is an alert a scenario allows: by name, and by job when Job is
@@ -40,13 +42,15 @@ func labelValue(labels, name string) string {
 }
 
 // requiredAlert is how a required alert came: its delay from the fault's
-// start, nil when it did not come.
+// start, nil when it did not come, and the severity it came with against
+// the one it must have.
 type requiredAlert struct {
-	Name     string   `json:"name"`
-	Job      string   `json:"job"`
-	WithinS  float64  `json:"within_s"`
-	DelayS   *float64 `json:"delay_s,omitempty"`
-	Severity string   `json:"severity,omitempty"`
+	Name         string   `json:"name"`
+	Job          string   `json:"job"`
+	WantSeverity string   `json:"want_severity"`
+	WithinS      float64  `json:"within_s"`
+	DelayS       *float64 `json:"delay_s,omitempty"`
+	Severity     string   `json:"severity,omitempty"`
 }
 
 // alertVerdict is how a scenario's alerts are judged: the required ones,
@@ -75,6 +79,9 @@ func (v alertVerdict) failures() []string {
 		case *r.DelayS > r.WithinS:
 			failed = append(failed, fmt.Sprintf("%s of %s fired %.0f s after the fault, later than %.0f s", r.Name, r.Job, *r.DelayS, r.WithinS))
 		}
+		if r.DelayS != nil && r.Severity != r.WantSeverity {
+			failed = append(failed, fmt.Sprintf("%s of %s fired as %s, not %s", r.Name, r.Job, r.Severity, r.WantSeverity))
+		}
 	}
 	for _, a := range v.Failing {
 		failed = append(failed, fmt.Sprintf("the critical alert %s fired (%s)", a.Name, a.Labels))
@@ -90,18 +97,7 @@ func judgeScenarioAlerts(s scenarioDef, alerts []firedAlert, faultStart, end tim
 	var v alertVerdict
 	required := map[int]bool{}
 	for _, rule := range s.Required {
-		r := requiredAlert{Name: rule.Name, Job: rule.Job, WithinS: rule.Within.Seconds()}
-		for i, a := range alerts {
-			if a.Name != rule.Name || labelValue(a.Labels, "job") != rule.Job || a.StartsAt.Before(faultStart) {
-				continue
-			}
-			delay := a.StartsAt.Sub(faultStart).Seconds()
-			if r.DelayS == nil || delay < *r.DelayS {
-				r.DelayS, r.Severity = &delay, a.Severity
-			}
-			required[i] = true
-		}
-		v.Required = append(v.Required, r)
+		v.Required = append(v.Required, rule.judge(alerts, faultStart, required))
 	}
 	for i, a := range alerts {
 		if required[i] || a.LastSeen.Before(faultStart) || a.StartsAt.After(end) {
@@ -117,6 +113,25 @@ func judgeScenarioAlerts(s scenarioDef, alerts []firedAlert, faultStart, end tim
 		}
 	}
 	return v
+}
+
+// judge finds the required alert among those that fired from the fault's
+// start and marks them in counted: one of the wanted severity counts before
+// any other, then the earliest.
+func (rule alertRule) judge(alerts []firedAlert, faultStart time.Time, counted map[int]bool) requiredAlert {
+	r := requiredAlert{Name: rule.Name, Job: rule.Job, WantSeverity: rule.Severity, WithinS: rule.Within.Seconds()}
+	for i, a := range alerts {
+		if a.Name != rule.Name || labelValue(a.Labels, "job") != rule.Job || a.StartsAt.Before(faultStart) {
+			continue
+		}
+		delay := a.StartsAt.Sub(faultStart).Seconds()
+		wanted, had := a.Severity == rule.Severity, r.DelayS != nil && r.Severity == rule.Severity
+		if r.DelayS == nil || wanted && !had || wanted == had && delay < *r.DelayS {
+			r.DelayS, r.Severity = &delay, a.Severity
+		}
+		counted[i] = true
+	}
+	return r
 }
 
 func allowedBy(allowed []alertMatch, a firedAlert) bool {

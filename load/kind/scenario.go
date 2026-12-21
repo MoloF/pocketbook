@@ -25,21 +25,30 @@ const (
 
 // The times of the run around the fault: the background bets before it, the
 // attempts a kill loop makes at most, how long the run waits for the stand
-// to recover, and the ledger check that must follow the return: an interval
-// of the reconciler and the time one check may take.
+// to recover, and the time one check of the ledger may take, which must end
+// after the return.
 const (
 	scenarioBefore     = time.Minute
 	maxKills           = 5
 	recoveryLimit      = 5 * time.Minute
-	reconcileInterval  = time.Minute
 	reconcileCheckTime = 30 * time.Second
+)
+
+// An undo is tried undoTries times, undoPause apart, each within undoLimit:
+// a kubectl or a Terraform that failed once may pass the next time, and a
+// stand left broken spoils every run after it.
+const (
+	undoTries = 3
+	undoPause = 5 * time.Second
+	undoLimit = 15 * time.Minute
 )
 
 // scenarioDef is one failure scenario: its fault, how long it holds, the
 // alerts it requires and those it allows, what a kill loop has to provoke
-// before it counts, and the workloads, as namespace/name, whose pods the
-// fault takes away or replaces. start makes the fault and holds it; undo
-// returns the stand, and runs on an interrupt too.
+// before it counts, the workloads, as namespace/name, whose pods the fault
+// takes away or replaces, and what the fault leaves when the stand cannot
+// be returned. start makes the fault and holds it; undo returns the stand,
+// runs on an interrupt too, and may run again after it failed.
 type scenarioDef struct {
 	Name     string
 	Fault    string
@@ -48,6 +57,7 @@ type scenarioDef struct {
 	Allowed  []alertMatch
 	Provokes string
 	Breaks   []string
+	Left     string
 	start    func(ctx context.Context, s *scenarioRun) error
 	undo     func(ctx context.Context, s *scenarioRun) error
 }
@@ -60,39 +70,44 @@ var scenarios = []scenarioDef{
 		Provokes: "a copy dropped by the inbox of wallet-settlement",
 		// BFF is restarted whenever wallet-service's replicas change.
 		Breaks: []string{appNamespace + "/wallet", appNamespace + "/bff"},
+		Left:   "wallet-service may be at two replicas",
 		start:  faultConsumer, undo: undoConsumer,
 	},
 	{
 		Name:     "relay",
 		Fault:    "the lease of wallet-service's relay held by another holder for 4 minutes",
 		Hold:     4 * time.Minute,
-		Required: []alertRule{{Name: "OutboxNotPublishing", Job: "wallet", Within: outboxAlertWithin}},
+		Required: []alertRule{{Name: "OutboxNotPublishing", Job: "wallet", Severity: "critical", Within: outboxAlertWithin}},
+		Left:     "the relay of wallet-service may wait for the run's lease until it expires, an hour after the fault began",
 		start:    faultRelay, undo: undoRelay,
 	},
 	{
 		Name:     "kafka",
 		Fault:    "the Strimzi operator at 0 replicas and the broker's pod deleted for 4 minutes, then the operator back",
 		Hold:     4 * time.Minute,
-		Required: []alertRule{{Name: "OutboxNotPublishing", Job: "wallet", Within: outboxAlertWithin}},
+		Required: []alertRule{{Name: "OutboxNotPublishing", Job: "wallet", Severity: "critical", Within: outboxAlertWithin}},
 		Allowed:  []alertMatch{{Name: "ConsumerLagGrowing"}, {Name: "LineProjectionLagging"}, {Name: "OutboxNotPublishing", NotJob: "wallet"}},
 		Breaks:   []string{dataNamespace + "/kafka-dual-role", operatorsNamespace + "/strimzi-cluster-operator"},
+		Left:     "the Strimzi operator may be at 0 replicas and the broker without its pod",
 		start:    faultKafka, undo: undoKafka,
 	},
 	{
 		Name:     "wallet",
 		Fault:    "wallet-service at 0 replicas for 2 minutes",
 		Hold:     2 * time.Minute,
-		Required: []alertRule{{Name: "ServiceDown", Job: "wallet", Within: serviceAlertWithin}},
+		Required: []alertRule{{Name: "ServiceDown", Job: "wallet", Severity: "critical", Within: serviceAlertWithin}},
 		Allowed:  []alertMatch{{Name: "BetErrorBudgetBurn"}},
 		Breaks:   []string{appNamespace + "/wallet"},
+		Left:     "wallet-service may be at 0 replicas",
 		start:    faultReplicas("wallet"), undo: undoReplicas("wallet"),
 	},
 	{
 		Name:     "realtime",
 		Fault:    "realtime-service at 0 replicas for 2 minutes",
 		Hold:     2 * time.Minute,
-		Required: []alertRule{{Name: "ServiceDown", Job: "realtime", Within: serviceAlertWithin}},
+		Required: []alertRule{{Name: "ServiceDown", Job: "realtime", Severity: "warning", Within: serviceAlertWithin}},
 		Breaks:   []string{appNamespace + "/realtime"},
+		Left:     "realtime-service may be at 0 replicas",
 		start:    faultReplicas("realtime"), undo: undoReplicas("realtime"),
 	},
 	{
@@ -101,6 +116,7 @@ var scenarios = []scenarioDef{
 		Allowed:  []alertMatch{{Name: "ServiceDown", Job: "bff"}},
 		Provokes: "a bet in flight answered by a retry",
 		Breaks:   []string{appNamespace + "/bff"},
+		Left:     "the new pod of BFF may not be ready",
 		start:    faultBFF, undo: undoBFF,
 	},
 }
@@ -136,6 +152,10 @@ type scenarioResult struct {
 	// CheckedAfterReturn is a check of the ledger that ended after the
 	// return.
 	CheckedAfterReturn bool `json:"checked_after_return"`
+	// BetsLogged are the logical bets the log of k6 holds, BetsSent those
+	// k6 counted as sent.
+	BetsLogged int `json:"bets_logged"`
+	BetsSent   int `json:"bets_sent"`
 }
 
 // scenarioRun is a scenario under way beside the Job of the background.
@@ -153,6 +173,12 @@ type scenarioRun struct {
 	cancel    context.CancelFunc
 	done      chan struct{}
 	completed bool
+	// undoPause is the pause between tries of the undo; undoTried counts
+	// the tries of the whole run and undoErr is the last one's error. Only
+	// the goroutine of run touches them.
+	undoPause time.Duration
+	undoTried int
+	undoErr   error
 }
 
 // startScenario runs the scenario beside the Job, which bets under keys of
@@ -161,7 +187,7 @@ type scenarioRun struct {
 func (r runner) startScenario(ctx context.Context, def scenarioDef, job, keyPrefix string) *scenarioRun {
 	ctx, cancel := context.WithCancel(ctx)
 	s := &scenarioRun{r: r, def: def, job: job, keyPrefix: keyPrefix, cancel: cancel, done: make(chan struct{}),
-		result: scenarioResult{Name: def.Name, Fault: def.Fault}}
+		result: scenarioResult{Name: def.Name, Fault: def.Fault}, undoPause: undoPause}
 	go s.run(ctx)
 	return s
 }
@@ -199,7 +225,7 @@ func (s *scenarioRun) provoked() {
 
 func (s *scenarioRun) run(ctx context.Context) {
 	defer close(s.done)
-	defer s.returnStand(context.WithoutCancel(ctx))
+	defer s.returnLast(ctx)
 	conn, err := pgx.Connect(ctx, s.r.cfg.postgresDSN)
 	if err != nil {
 		s.fail("connect to PostgreSQL: %v", err)
@@ -218,30 +244,66 @@ func (s *scenarioRun) run(ctx context.Context) {
 		s.fail("the stand was not ready for the fault: %v", problems)
 		return
 	}
-	if err := s.def.start(ctx, s); err != nil {
-		s.fail("the fault: %v", err)
-		return
+	if s.makeFault(ctx) {
+		s.recover(ctx, conn)
 	}
-	s.returnStand(ctx)
-	s.recover(ctx, conn)
 }
 
-// returnStand undoes the fault once; it runs again, with no effect, when
-// the run ends.
-func (s *scenarioRun) returnStand(ctx context.Context) {
+// makeFault makes the fault, holds it and returns the stand, and tells
+// whether the stand is back. A fault that failed or was cut short, and an
+// undo that failed, leave the stand to returnLast.
+func (s *scenarioRun) makeFault(ctx context.Context) bool {
+	if err := s.def.start(ctx, s); err != nil {
+		s.fail("the fault: %v", err)
+		return false
+	}
+	return s.returnStand(ctx) == nil
+}
+
+// returnLast returns the stand as the run ends, whatever ended it: a fault
+// cut short, or an interrupt before the undo. It tries only what makeFault
+// left of the undo's tries. A stand it cannot return it describes, and how
+// to make it anew.
+func (s *scenarioRun) returnLast(ctx context.Context) {
+	if err := s.returnStand(ctx); err != nil {
+		s.fail("the stand is not returned in %d tries, the last: %v; %s; make infra-down and make infra-up make it anew",
+			s.undoTried, err, s.def.Left)
+	}
+}
+
+// returnStand undoes the fault on a context no cancel reaches: a run
+// interrupted, or whose background ended, still returns the stand. The run
+// tries the undo undoTries times at most in all, so an interrupt waits for
+// a bounded return. The stand counts as returned only once an undo
+// succeeded; with no fault made, or the stand already back, it does
+// nothing.
+func (s *scenarioRun) returnStand(ctx context.Context) error {
 	s.mu.Lock()
-	if !s.faulted || s.returned {
-		s.mu.Unlock()
-		return
-	}
-	s.returned = true
+	pending := s.faulted && !s.returned
 	s.mu.Unlock()
-	undo, cancel := context.WithTimeout(ctx, 15*time.Minute)
-	defer cancel()
-	if err := s.def.undo(undo, s); err != nil {
-		s.fail("return the stand: %v", err)
+	if !pending {
+		return nil
 	}
-	s.markReturned()
+	ctx = context.WithoutCancel(ctx)
+	for s.undoTried < undoTries {
+		if s.undoTried > 0 {
+			time.Sleep(s.undoPause)
+		}
+		s.undoTried++
+		undo, cancel := context.WithTimeout(ctx, undoLimit)
+		err := s.def.undo(undo, s)
+		cancel()
+		if err == nil {
+			s.mu.Lock()
+			s.returned = true
+			s.mu.Unlock()
+			s.markReturned()
+			return nil
+		}
+		s.undoErr = err
+		s.event("the undo failed, try %d of %d: %v", s.undoTried, undoTries, err)
+	}
+	return s.undoErr
 }
 
 // markReturned records the return once: an undo that waits for its pods

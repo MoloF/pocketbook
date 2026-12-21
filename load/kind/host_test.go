@@ -46,27 +46,57 @@ func TestParseLoadAvg(t *testing.T) {
 	}
 }
 
-// The programs of the stand and of the run are left out by their names;
-// everything else is another program, its CPU summed and the busiest named.
+// The stand's virtual machine is left out by its name and the run by its
+// process tree, the program and its descendants; everything else is another
+// program, a go or compile of another build too, its CPU summed and the
+// busiest named.
 func TestOthersCPU(t *testing.T) {
+	const self = 500
 	ps := strings.Join([]string{
-		"  98.8 /Applications/OrbStack.app/Contents/Frameworks/OrbStack Helper.app/Contents/MacOS/OrbStack Helper",
-		" 120.0 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine",
-		"  15.0 /Users/me/pocketbook/bin/kind-load",
-		"  40.0 /usr/local/go/pkg/tool/darwin_arm64/compile",
-		"  45.9 /Users/me/.rustup/toolchains/stable/bin/clippy-driver",
-		"  44.6 /Users/me/.rustup/toolchains/stable/bin/clippy-driver",
-		" 160.9 /System/Library/Frameworks/CoreServices.framework/mds_stores",
-		"   0.0 /usr/sbin/cfprefsd",
-		"   3.1 /usr/bin/linkd",
+		"    1     0   0.0 /sbin/launchd",
+		"  300     1  98.8 /Applications/OrbStack.app/Contents/Frameworks/OrbStack Helper.app/Contents/MacOS/OrbStack Helper",
+		"  301     1 120.0 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine",
+		"  400     1   0.1 /usr/bin/make",
+		"  500   400  15.0 /Users/me/pocketbook/bin/kind-load",
+		"  501   500  30.0 /opt/homebrew/bin/kubectl",
+		"  502   500   2.0 /opt/homebrew/bin/terraform",
+		"  503   502  20.0 /Users/me/pocketbook/infra/.terraform/providers/terraform-provider-helm",
+		"  600     1  10.0 /usr/local/go/bin/go",
+		"  601   600 240.0 /usr/local/go/pkg/tool/darwin_arm64/compile",
+		"  700     1  45.9 /Users/me/.rustup/toolchains/stable/bin/clippy-driver",
+		"  701     1  44.6 /Users/me/.rustup/toolchains/stable/bin/clippy-driver",
+		"  800     1 160.9 /System/Library/Frameworks/CoreServices.framework/mds_stores",
+		"  900     1   0.0 /usr/sbin/cfprefsd",
+		"  901     1  30.0 /Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Plugin).app/Contents/MacOS/Code Helper (Plugin)",
 		"garbage",
+		"  902     1",
 	}, "\n")
-	others, top := othersCPU(ps)
-	if others < 254.4 || others > 254.6 {
-		t.Errorf("others = %v %%, want 254.5: mds_stores, two clippy-drivers and linkd", others)
+	others, top := othersCPU(ps, self)
+	if others < 531.4 || others > 531.6 {
+		t.Errorf("others = %v %%, want 531.5: make, go, compile, two clippy-drivers, mds_stores and the editor's helper", others)
 	}
-	if want := "mds_stores 161 %, clippy-driver 90 %, linkd 3 %"; top != want {
+	if want := "compile 240 %, mds_stores 161 %, clippy-driver 90 %, Code Helper (Plugin) 30 %"; top != want {
 		t.Errorf("top = %q, want %q", top, want)
+	}
+}
+
+// The run's own processes are the program and every descendant of it,
+// however deep, and nothing else; a loop of parents does not hang the walk.
+func TestOwnProcesses(t *testing.T) {
+	procs := []psProcess{
+		{pid: 400, ppid: 1}, {pid: 500, ppid: 400}, {pid: 501, ppid: 500}, {pid: 502, ppid: 501},
+		{pid: 600, ppid: 1}, {pid: 601, ppid: 600}, {pid: 700, ppid: 701}, {pid: 701, ppid: 700},
+	}
+	own := ownProcesses(procs, 500)
+	for _, pid := range []int{500, 501, 502} {
+		if !own[pid] {
+			t.Errorf("process %d is not the run's", pid)
+		}
+	}
+	for _, pid := range []int{1, 400, 600, 601, 700, 701} {
+		if own[pid] {
+			t.Errorf("process %d counts as the run's", pid)
+		}
 	}
 }
 

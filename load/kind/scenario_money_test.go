@@ -141,7 +141,7 @@ func TestRunResult_passedScenario(t *testing.T) {
 	if !run.passed() {
 		t.Fatalf("a clean scenario fails: %v", run.Breaches)
 	}
-	run.Scenario.Failures = []string{"5 kills provoked no a bet in flight answered by a retry: the run proved nothing"}
+	run.Scenario.Failures = []string{"5 kills did not provoke a bet in flight answered by a retry: the run proved nothing"}
 	if run.passed() {
 		t.Error("a run whose scenario failed passes")
 	}
