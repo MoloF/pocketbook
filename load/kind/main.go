@@ -121,17 +121,21 @@ var errInterrupted = errors.New("interrupted")
 func interruptible(logger *log.Logger, tty io.Writer, left string) (context.Context, context.CancelFunc) {
 	// A Ctrl+C under make kind-load | tee ends tee too, and the next line to
 	// the dead pipe would kill the program with SIGPIPE before it returns
-	// the stand: ignored, the line is lost and the run goes on.
-	signal.Ignore(syscall.SIGPIPE)
+	// the stand: ignored, the line is lost and the run goes on. A run sent
+	// to the background, with stty tostop, would likewise be stopped by
+	// SIGTTOU at its line to the terminal.
+	signal.Ignore(syscall.SIGPIPE, syscall.SIGTTOU)
 	ctx, cancel := context.WithCancelCause(context.Background())
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	go func() {
 		select {
 		case sig := <-signals:
+			// Cancelled first: an output that blocks, as a pager held,
+			// must not keep the run from returning the stand.
 			signal.Stop(signals)
-			say(logger, tty, fmt.Sprintf("%v: the stand is being returned before the program ends; a second interrupt ends it now, and %s", sig, left))
 			cancel(errInterrupted)
+			say(logger, tty, fmt.Sprintf("%v: the stand is being returned before the program ends; a second interrupt ends it now, and %s", sig, left))
 		case <-ctx.Done():
 		}
 	}()
@@ -145,8 +149,8 @@ func interruptible(logger *log.Logger, tty io.Writer, left string) (context.Cont
 // Ctrl+C under make kind-load | tee ends tee with the program's output,
 // and a user who saw nothing more would press Ctrl+C again and leave the
 // fault. It is nil when the output is the terminal itself, and with no
-// terminal, in CI or a script.
-func terminal() io.Writer {
+// controlling terminal, as in CI.
+func terminal() io.WriteCloser {
 	if info, err := os.Stdout.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
 		return nil
 	}
@@ -196,6 +200,9 @@ func realMain() int {
 		return 1
 	}
 	tty := terminal()
+	if tty != nil {
+		defer func() { _ = tty.Close() }()
+	}
 	ctx, stop := interruptible(logger, tty, leftOnInterrupt(cfg))
 	defer stop()
 	r, err := newRunner(cfg, p, logger)

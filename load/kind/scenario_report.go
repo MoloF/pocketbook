@@ -112,7 +112,10 @@ func scenarioSection(b *strings.Builder, res *scenarioResult) {
 	phaseTable(b, "WebSocket clients", res.Client.Sockets)
 	fmt.Fprintf(b, "- Bets begun in the fault that got their answer by a retry: %d\n", res.Client.AnsweredByRetry)
 	fmt.Fprintf(b, "- The log of k6: %d logical bets of the %d sent, %.1f MiB read\n", res.BetsLogged, res.BetsSent, float64(res.LogBytes)/(1<<20))
-	if res.Client.Tail503S > 0 {
+	switch {
+	case res.Client.Tail503S > 0 && res.Client.Tail503FromReturn:
+		fmt.Fprintf(b, "- The last 503 came %.1f s after the return\n", res.Client.Tail503S)
+	case res.Client.Tail503S > 0:
 		fmt.Fprintf(b, "- The last 503 came %.1f s after the pods were ready again\n", res.Client.Tail503S)
 	}
 	alertsSection(b, res.Alerts)

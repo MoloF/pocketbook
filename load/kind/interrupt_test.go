@@ -10,16 +10,37 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 )
 
+// syncBuffer is a buffer the goroutine of the signal writes while a test
+// reads it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // The first signal cancels the run as interrupted, which then returns the
-// stand, and says what a second one, which ends the program, would leave,
-// on the terminal too.
+// stand, and only then says what a second one, which ends the program,
+// would leave, on the terminal too: an output that blocks must not hold
+// the cancel back.
 func TestInterruptible_firstSignal(t *testing.T) {
-	var out, tty bytes.Buffer
+	var out, tty syncBuffer
 	ctx, stop := interruptible(log.New(&out, "kind-load: ", 0), &tty, "the fake stand may be broken")
 	defer stop()
 	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
@@ -31,6 +52,9 @@ func TestInterruptible_firstSignal(t *testing.T) {
 		t.Fatal("the signal did not cancel the run")
 	}
 	want := "a second interrupt ends it now, and the fake stand may be broken"
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(tty.String(), want) && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
 	if !strings.Contains(out.String(), want) || !strings.HasPrefix(tty.String(), "kind-load: ") || !strings.Contains(tty.String(), want) {
 		t.Errorf("the log reads %q and the terminal %q, want both to say %q", out.String(), tty.String(), want)
 	}
@@ -39,14 +63,17 @@ func TestInterruptible_firstSignal(t *testing.T) {
 	}
 }
 
-// A run's program ignores SIGPIPE: under make kind-load | tee a Ctrl+C ends
-// tee, and a line to the dead pipe must not end the program before it
-// returns the stand.
+// A run's program ignores SIGPIPE and SIGTTOU: under make kind-load | tee
+// a Ctrl+C ends tee, and a line to the dead pipe must not end the program
+// before it returns the stand, nor a line to the terminal stop it in the
+// background.
 func TestInterruptible_ignoresSIGPIPE(t *testing.T) {
 	_, stop := interruptible(log.New(io.Discard, "", 0), nil, "the fake stand may be broken")
 	defer stop()
-	if !signal.Ignored(syscall.SIGPIPE) {
-		t.Error("SIGPIPE is not ignored")
+	for _, sig := range []syscall.Signal{syscall.SIGPIPE, syscall.SIGTTOU} {
+		if !signal.Ignored(sig) {
+			t.Errorf("%v is not ignored", sig)
+		}
 	}
 }
 
@@ -129,13 +156,18 @@ func TestUnreturned(t *testing.T) {
 }
 
 // A run a signal cut short fails as interrupted, whatever the wait it cut
-// short said; any other run fails by its error.
+// short said, and keeps an error of its own; any other run fails by its
+// error.
 func TestFailureOf(t *testing.T) {
-	cut := errors.New("the Job kind-load-1 did not end within 32m30s: context canceled")
+	cut := fmt.Errorf("the Job kind-load-1 did not end within 32m30s: %w", context.Canceled)
 	interrupted, cancel := context.WithCancelCause(context.Background())
 	cancel(errInterrupted)
-	if got := failureOf(interrupted, cut); got != "the run was interrupted before its load ended" {
+	if got := failureOf(interrupted, cut); got != "the run was interrupted" {
 		t.Errorf("an interrupted run fails as %q", got)
+	}
+	own := errors.New("read the stand: Prometheus answered 503")
+	if got := failureOf(interrupted, own); got != "the run was interrupted; read the stand: Prometheus answered 503" {
+		t.Errorf("an interrupted run with an error of its own fails as %q", got)
 	}
 	if got := failureOf(context.Background(), cut); got != cut.Error() {
 		t.Errorf("a run fails as %q, want its error", got)

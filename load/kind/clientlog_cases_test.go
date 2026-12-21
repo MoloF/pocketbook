@@ -89,22 +89,66 @@ func TestLogicalBet_attempts(t *testing.T) {
 
 // The phase of a moment: before the fault's start, during it up to the
 // return, after the return; each boundary belongs to the phase it opens.
+// With the stand never returned all from the fault on is during it, and
+// with no fault made all is before it.
 func TestTimeline_phaseOf(t *testing.T) {
 	start := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
 	tl := timeline{FaultStart: start.Add(time.Minute), Returned: start.Add(3 * time.Minute)}
+	unreturned := timeline{FaultStart: tl.FaultStart}
 	tests := []struct {
+		tl   timeline
 		at   time.Time
 		want string
 	}{
-		{at: tl.FaultStart.Add(-time.Millisecond), want: phaseBefore},
-		{at: tl.FaultStart, want: phaseDuring},
-		{at: tl.Returned.Add(-time.Millisecond), want: phaseDuring},
-		{at: tl.Returned, want: phaseAfter},
+		{tl: tl, at: tl.FaultStart.Add(-time.Millisecond), want: phaseBefore},
+		{tl: tl, at: tl.FaultStart, want: phaseDuring},
+		{tl: tl, at: tl.Returned.Add(-time.Millisecond), want: phaseDuring},
+		{tl: tl, at: tl.Returned, want: phaseAfter},
+		{tl: unreturned, at: tl.FaultStart.Add(-time.Millisecond), want: phaseBefore},
+		{tl: unreturned, at: start.Add(time.Hour), want: phaseDuring},
+		{tl: timeline{}, at: start.Add(time.Hour), want: phaseBefore},
 	}
 	for _, tt := range tests {
-		if got := tl.phaseOf(tt.at); got != tt.want {
-			t.Errorf("phase at %s = %s, want %s", tt.at.Sub(start), got, tt.want)
+		if got := tt.tl.phaseOf(tt.at); got != tt.want {
+			t.Errorf("phase at %s of %+v = %s, want %s", tt.at.Sub(start), tt.tl, got, tt.want)
 		}
+	}
+}
+
+// The tail of 503 counts from the pods' readiness; with none seen, from the
+// return, and it says so; a stand never returned has no tail at all, not
+// one counted from the year 1.
+func TestViewOf_tailWithoutReady(t *testing.T) {
+	start := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
+	refused := clientLog{Bets: []logicalBet{{Attempts: []attempt{{Key: "a", At: start.Add(200 * time.Second), Answer: "status_503"}}}}}
+	tests := []struct {
+		name       string
+		tl         timeline
+		wantS      float64
+		fromReturn bool
+	}{
+		{name: "ready", tl: timeline{FaultStart: start, Returned: start.Add(180 * time.Second), Ready: start.Add(190 * time.Second)}, wantS: 10},
+		{name: "returned, never ready", tl: timeline{FaultStart: start, Returned: start.Add(180 * time.Second)}, wantS: 20, fromReturn: true},
+		{name: "never returned", tl: timeline{FaultStart: start}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := viewOf(refused, tt.tl)
+			if v.Tail503S != tt.wantS || v.Tail503FromReturn != tt.fromReturn {
+				t.Errorf("tail %v s, from the return %v; want %v s, %v", v.Tail503S, v.Tail503FromReturn, tt.wantS, tt.fromReturn)
+			}
+			var b strings.Builder
+			scenarioSection(&b, &scenarioResult{Timeline: tt.tl, Client: v})
+			if line := "after the return\n"; tt.fromReturn != strings.Contains(b.String(), "The last 503 came 20.0 s "+line) {
+				t.Errorf("the report reads:\n%s", b.String())
+			}
+			if tt.wantS == 0 && strings.Contains(b.String(), "The last 503") {
+				t.Errorf("a stand never returned has a tail:\n%s", b.String())
+			}
+			if tt.wantS > 0 && !tt.fromReturn && !strings.Contains(b.String(), "The last 503 came 10.0 s after the pods were ready again") {
+				t.Errorf("the report reads:\n%s", b.String())
+			}
+		})
 	}
 }
 

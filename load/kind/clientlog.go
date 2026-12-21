@@ -182,11 +182,13 @@ type timeline struct {
 	Ready      time.Time `json:"ready,omitzero"`
 }
 
+// phaseOf is the phase of a moment: with no fault made all is before it,
+// and with the stand never returned all from the fault on is during it.
 func (t timeline) phaseOf(at time.Time) string {
 	switch {
-	case at.Before(t.FaultStart):
+	case t.FaultStart.IsZero() || at.Before(t.FaultStart):
 		return phaseBefore
-	case at.Before(t.Returned):
+	case t.Returned.IsZero() || at.Before(t.Returned):
 		return phaseDuring
 	}
 	return phaseAfter
@@ -205,7 +207,10 @@ type clientView struct {
 	AnsweredByRetry int `json:"answered_by_retry"`
 	// Tail503S is how long after the pods were ready again the client still
 	// got 503, the tail while BFF finds a pod that came back; 0 without one.
-	Tail503S float64 `json:"tail_503_s"`
+	// With no ready pods seen it counts from the return, and Tail503FromReturn
+	// says so; a stand never returned has no tail.
+	Tail503S          float64 `json:"tail_503_s"`
+	Tail503FromReturn bool    `json:"tail_503_from_return,omitempty"`
 }
 
 func count(by map[string]map[string]int, phase, what string) {
@@ -217,19 +222,19 @@ func count(by map[string]map[string]int, phase, what string) {
 
 // viewOf splits what the client saw by the phases of the timeline.
 func viewOf(c clientLog, t timeline) clientView {
-	ready := t.Ready
-	if ready.IsZero() {
-		ready = t.Returned
-	}
 	v := clientView{
 		Bets: map[string]map[string]int{}, Attempts: map[string]map[string]int{},
 		Pages: map[string]map[string]int{}, Sockets: map[string]map[string]int{},
+	}
+	ready := t.Ready
+	if ready.IsZero() {
+		ready, v.Tail503FromReturn = t.Returned, !t.Returned.IsZero()
 	}
 	for _, bet := range c.Bets {
 		count(v.Bets, t.phaseOf(bet.start()), bet.answer())
 		for _, a := range bet.Attempts {
 			count(v.Attempts, t.phaseOf(a.At), a.Answer)
-			if a.Answer == "status_503" && !a.At.Before(ready) {
+			if a.Answer == "status_503" && !ready.IsZero() && !a.At.Before(ready) {
 				v.Tail503S = max(v.Tail503S, a.At.Sub(ready).Seconds())
 			}
 		}

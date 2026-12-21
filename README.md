@@ -3920,8 +3920,8 @@ Ctrl+C the program logs that it is returning the stand and what a second one wou
 leave; a second Ctrl+C ends it at once. Under `make kind-load | tee` the first Ctrl+C
 ends `tee` too, and the program's output with it, but the program goes on returning the
 stand: it writes the line of the interrupt, and then whether the stand is returned,
-straight to the terminal, and its other lines are lost. With no terminal, in CI or a
-script, those two lines go to the output alone.
+straight to the terminal, and its other lines are lost. With no controlling terminal,
+as in CI, those two lines go to the output alone.
 
 The background bets as a client of BFF does: a bet that got no answer, 502, 503, 504 or
 409 `IN_PROGRESS` is sent again with the same `Idempotency-Key`, five tries at most, the

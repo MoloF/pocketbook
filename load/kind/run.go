@@ -131,17 +131,19 @@ func (r runner) run(ctx context.Context) report {
 	return rep
 }
 
-// failureOf is why a run could not be made or judged: an interrupt, when a
-// signal cut it short, for what a cancelled kubectl or wait then says is
-// not what failed.
+// failureOf is why a run could not be made or judged. A run a signal cut
+// short was interrupted: what a cancelled kubectl or wait then says is not
+// what failed, but an error of its own is kept.
 func failureOf(ctx context.Context, err error) string {
 	switch {
 	case err == nil:
 		return ""
-	case errors.Is(context.Cause(ctx), errInterrupted):
-		return "the run was interrupted before its load ended"
+	case !errors.Is(context.Cause(ctx), errInterrupted):
+		return err.Error()
+	case errors.Is(err, context.Canceled):
+		return "the run was interrupted"
 	}
-	return err.Error()
+	return "the run was interrupted; " + err.Error()
 }
 
 // errScaleUnreturned is a scale that could not set wallet-service back to
