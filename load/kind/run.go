@@ -387,11 +387,12 @@ func (r runner) read(ctx context.Context, result *runResult, w window, summary k
 	if result.Stand, err = readStand(ctx, r.prom, w); err != nil {
 		return err
 	}
-	// Alerts that could not be read leave their budget unmeasured and the
-	// run goes on: in scale, so do the runs of more replicas after it.
+	// Alerts that could not be read leave a budget of them unmeasured and
+	// fail a scenario, and the run goes on: in scale, so do the runs of more
+	// replicas after it.
 	var unread error
 	if result.Alerts, unread = watch.alerts.alerts(); unread != nil {
-		r.logger.Printf("the alerts were not read, so their budget is not measured: %v", unread)
+		r.logger.Printf("the alerts could not be read: %v", unread)
 		result.AlertsUnread = unread.Error()
 	}
 	result.Money, err = readMoney(ctx, r.cfg.postgresDSN, name+"-bet-", w, counted, summary.Unanswered)

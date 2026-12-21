@@ -251,11 +251,16 @@ func restartsSection(b *strings.Builder, run runResult) {
 	if len(run.Stand.Restarts) == 0 && len(run.Alerts) == 0 && run.AlertsUnread == "" {
 		b.WriteString("No container restarted, no alert fired.\n")
 	}
+	// Only a profile with a budget of alerts has it unmeasured among its
+	// breaches: limit and scale judge no alert at all.
+	budgeted := slices.ContainsFunc(run.Breaches, func(br breach) bool { return br.Budget == "alerts" && br.Unmeasured })
 	switch {
 	case run.AlertsUnread != "" && run.Scenario != nil:
 		fmt.Fprintf(b, "- The alerts could not be read, which fails the scenario: %s\n", run.AlertsUnread)
+	case run.AlertsUnread != "" && budgeted:
+		fmt.Fprintf(b, "- The alerts could not be read, so the alerts budget is not measured: %s\n", run.AlertsUnread)
 	case run.AlertsUnread != "":
-		fmt.Fprintf(b, "- The alerts could not be read, so the budget alerts is not measured: %s\n", run.AlertsUnread)
+		fmt.Fprintf(b, "- The alerts could not be read, and this profile does not judge them: %s\n", run.AlertsUnread)
 	}
 	for _, r := range run.Stand.Restarts {
 		switch {

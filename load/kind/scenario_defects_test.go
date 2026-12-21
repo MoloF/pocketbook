@@ -25,8 +25,9 @@ func TestScenarioRun_alertsUnread(t *testing.T) {
 			}
 			var b strings.Builder
 			runSection(&b, run, false)
-			if text := b.String(); strings.Contains(text, "budget alerts") || !strings.Contains(text, "- Could not be read, so none is judged") {
-				t.Errorf("the report speaks of a budget alerts or not of the alerts unread:\n%s", text)
+			if text := b.String(); strings.Contains(text, "alerts budget") || strings.Contains(text, "does not judge them") ||
+				!strings.Contains(text, "- Could not be read, so none is judged") {
+				t.Errorf("the report speaks of an alerts budget or not of the alerts unread:\n%s", text)
 			}
 		})
 	}

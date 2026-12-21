@@ -7,7 +7,9 @@
 // alerts and the money. limit raises the rate of bets step by step and finds
 // the last step the stand keeps; scale finds it again at each count of
 // wallet-service's replicas. scenario breaks a part of the stand under a
-// load; the failure scenarios are written with the stand's own part.
+// load, one of six failure scenarios named by -name, and judges what the
+// client saw, the alerts the fault must and may raise, the restarts and the
+// money.
 //
 // A load run is the laptop's, never CI's: the Job of k6 asks for the core
 // of its row of infra/stand.yaml, and scale runs wallet-service at up to
@@ -17,8 +19,9 @@
 // The program reads Prometheus at a step of its scrape, Alertmanager while
 // the run goes on, and the database as the account of the stand, which reads
 // every schema and writes none. It writes the report to load/reports/kind-*,
-// as JSON and as Markdown. The exit code is 0 when the run held every budget
-// and 1 otherwise, or when it could not be made.
+// as JSON and as Markdown. The exit code is 0 when the run passed, 1 when it
+// failed or could not be made, and 3 when it is void: other programs of the
+// host took the cores during it.
 //
 // The run's rules: PRA-ENG-SOAK-BUDGETS, MEC-SCALING.
 package main
