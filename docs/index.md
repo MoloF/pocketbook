@@ -323,6 +323,7 @@ Reading protocol (§9): this index, then at most three documents. Needing a thir
 - [DEC-100228](records/DEC/DEC-100228.md) Бюджет `working_set_share` прогонов kind сравнивает с лимитом RSS каждого контей… · docs · accepted
 - [DEC-100229](records/DEC/DEC-100229.md) 1) Доля отказов за закрытый рынок больше не решает, держит ли шаг limit/sc… · docs · accepted
 - [DEC-100230](records/DEC/DEC-100230.md) Возобновление вместо повтора · docs · accepted
+- [DEC-100231](records/DEC/DEC-100231.md) В 13c прогоны принимали так. Каждые 15 с скрипт приёмки записывал загру… · docs · accepted
 
 ## Specs
 
