@@ -3457,8 +3457,8 @@ What a run is, and what it is not:
   database of 2.8 million bets a check took 25.7 of its 30 s at 300 bets a second. And a
   second `make infra-up` restarts feed-simulator, which starts its scenario again from
   its first step: for a few minutes it sends odds for markets whose results it sent
-  before its restart, and the line and the bets disagree about them. In the run of
-  `limit` of the acceptance series that a restart overlapped, 54 % and 33 % of the bets
+  before its restart, and the line and the bets disagree about them. In a run of
+  `limit` that a restart overlapped, 54 % and 33 % of the bets
   of two steps were refused for their market, against 0 to 5 % in the run after.
 - The feed runs at about 100 updates a second, the rate of feed-simulator. The target of
   10 000 updates a second is not driven by these runs.
@@ -3490,13 +3490,13 @@ What a run is, and what it is not:
   an hour of five-minute minima: one that fires looks back 35 minutes. One whose window
   begins before the load is shown but not counted; the run's own slopes of floors judge
   a growth during the load. In the first `steady` of the acceptance series both fired,
-  `MemoryGrowing` of the site 2 minutes into the load and `GoroutinesGrowing` of a wallet
-  12 minutes into it: the site had served no page through the runs of `limit` and
+  `GoroutinesGrowing` of a wallet a minute into the load and `MemoryGrowing` of the site
+  11 minutes into it: the site had served no page through the runs of `limit` and
   `scale` before, and the wallet had taken a quarter of the bets in the part of `scale`
-  with four replicas, then all of them. Over the load alone the site's floor had a slope
-  of 0 and the wallet's goroutines stayed at 156. Pods younger than 40 minutes are not
-  judged by these rules at all, so on a fresh stand a `steady` of 30 minutes never sees
-  them.
+  with four replicas, then all of them. Over the load alone the site's floor rose 0.34
+  MiB a minute, within its budget, and the wallet's goroutines held at 156. Pods younger
+  than 40 minutes are not judged by these rules at all, so on a fresh stand a `steady`
+  of 30 minutes never sees them.
 
 ### The result
 
@@ -3506,11 +3506,11 @@ its CPU limit puts it.
 
 | Database before the run | Limit of one replica, bets/s | What breaks it |
 | --- | --- | --- |
-| Clean stand, 0 bets (the acceptance series) | 700 | 800: answers 5xx; at 700 PgBouncer used 0.45 of its 0.5 CPU, throttled 0.98 of the time |
-| 159 thousand bets (the same series, the next run) | 500 | 600: answers 5xx; at 500 PgBouncer used 0.45 CPU, throttled 0.66 |
-| Almost empty, 18 to 187 thousand bets (the first two runs of `limit`) | 600 to 700 | PgBouncer at its 0.5 CPU |
+| Clean stand, 0 bets (the acceptance series) | 700 | 800: 37 bets answered 5xx; at 700 PgBouncer used 0.50 of its 0.5 CPU, throttled 0.89 of the time |
+| 185 thousand bets (the same series, the next run) | 600 | 700: p99 225 ms; at 600 PgBouncer used 0.47 CPU, throttled 1.00 |
+| Clean stand, 0 and 159 thousand bets (an earlier series, older code, PostgreSQL at 1 GiB) | 700 and 500 | answers 5xx; PgBouncer at 0.45 CPU, throttled 0.98 and 0.66 |
+| Almost empty, 18 to 187 thousand bets (the first two runs of `limit`, older code) | 600 to 700 | PgBouncer at its 0.5 CPU |
 | 3.4 million bets (`limit` after the fixes below, two runs) | 200 and 400; the second was 100 by the old rule of refusals | the check of the ledger once a minute, then PgBouncer |
-| Clean stand, the series after this one | _from that series_ | _from that series_ |
 
 **The bottleneck is PgBouncer's one thread at its CPU limit, fed by the round trips of
 every bet.** At the limit, 400 bets a second held and 500 failed with 340 answers 5xx,
@@ -3536,26 +3536,32 @@ the step of 500 of the second run no check ended at all, one ran out of time. Th
 C-0039 holds the next step: a check that reads only what changed since the last one.
 
 The same limit, by replicas of wallet-service, from the two runs of `scale` of the
-acceptance series, on 252 to 818 thousand bets:
+acceptance series, on 361 to 977 thousand bets, and of the earlier series on older code,
+on 252 to 818 thousand:
 
 | Run | 1 replica | 2 replicas | 4 replicas |
 | --- | --- | --- | --- |
-| `scale`, the first | 600 | 200 | 400, on the p99 |
-| `scale`, the second | 500 | 500 | 500 |
-| _The series after this one_ | _from it_ | _from it_ | _from it_ |
+| `scale`, the first of the acceptance series | 600 | 300 | 600 |
+| `scale`, its second | 600 | 500 | 500, on the p99 |
+| `scale`, the first of the earlier series | 600 | 200 | 400, on the p99 |
+| `scale`, its second | 500 | 500 | 500 |
 
 ```mermaid
 xychart-beta
-    title "Limit by replicas of wallet-service, two runs of scale"
+    title "Limit by replicas of wallet-service, the acceptance series"
     x-axis "Replicas" [1, 2, 4]
     y-axis "Bets a second"
-    line [600, 200, 400]
-    line [500, 500, 500]
+    line [600, 300, 600]
+    line [600, 500, 500]
 ```
 
-The second run is flat: four replicas hold what one holds, as a single PgBouncer at its
-CPU limit says they should. The 200 of two replicas in the first run is no defect of the
-change of replicas: both pods were ready and took half the bets each from the first step.
+The second run stays within a step of 600: four replicas hold what one holds, as a single
+PgBouncer at its CPU limit says they should. The 300 of two replicas in the first run was
+one step: at 400 PgBouncer kept the clients of wallet's alias waiting 0.87 s a second, the
+requests pool waited 2 s a second, the p99 rose to 721 ms and 57 bets failed; the second
+run held 500 with two. In the earlier series the first run held 200 with two replicas, no
+defect of the change of replicas either: both pods were ready and took half the bets each
+from the first step.
 At 300 bets a second a check of the ledger ended at 04:09:55; in its seconds wallet
 waited 11 s a second for its requests pool, and k6 saw 57 bets answered 5xx. They were
 not BFF's answers: BFF counts every answer on its route, a request it sheds over its 256
@@ -3565,10 +3571,11 @@ answers came from in front of BFF, from web-proxy, which has no metrics and whos
 went with the stand; no alert sees an error web-proxy makes. Before the fixes, four
 replicas held less than one or two (below).
 
-A `steady` of 30 minutes at 100 bets a second, half the limit of one replica, held every
-budget, with no alert: run `20261220-051327` of the acceptance series, on 1.11 million
-bets, its p99 8 ms; and run `20261220-010411` of the series before, on 3.26 million.
-_The series after this one adds its two runs._
+A `steady` of 30 minutes at 100 bets a second held every budget in both runs of the
+acceptance series: run `20261220-232010` on 1.12 million bets, p99 8.0 ms, the slowest
+bet 105 ms, no alert counted; and run `20261220-235502` on 1.30 million, p99 8.1 ms, the
+slowest 68 ms, no alert at all. Earlier series on older code held it too, run
+`20261220-051327` on 1.11 million bets and `20261220-010411` on 3.26 million.
 
 ### The bottleneck: the check of the ledger
 
@@ -3650,9 +3657,20 @@ changed since the last one is the next step, not taken here.
 
 ### Runs
 
-Every run, in the order it ran, on 2026-12-19 and the night after (UTC): those before the
-acceptance series on one stand that kept its database, the acceptance series on a clean
-stand of its own:
+The laptop that runs the stand is shared. In the series before the acceptance one, on the
+same code, other programs of the host, Rust builds with clippy and Spotlight's indexing,
+took three to nine cores at times. Each run logged every 15 s the CPU the host spent
+outside the stand, and a run during which other programs held more than three cores for
+30 to 45 s was discarded and run again: four attempts of `scale` were. The two runs of
+`limit` of that series broke at 100 and 200 bets a second at the moments Spotlight jumped
+to three to six cores, so they are no results. The series before it, on earlier code, ran
+on a host as busy, its load average at 20 to 39. The acceptance series ran overnight on a
+quiet host and lost no run: other programs took a median of 1 to 68 % of one core during
+its runs. The rule lives in the scripts of the acceptance runs, not yet in `load/kind`.
+
+Every run, in the order it ran (UTC): those of 2026-12-19 and the night after on one stand
+that kept its database, then a series from a clean stand on older code, then the
+acceptance series on the evening of 2026-12-20 from a clean stand of its own:
 
 | Start | Profile | Replicas | Bets before it | Limit, bets/s | What broke it, or the verdict |
 | --- | --- | --- | --- | --- | --- |
@@ -3687,15 +3705,22 @@ stand of its own:
 | 02:45 | `steady`, 300 bets/s, 6 minutes, check on two workers | 1 | 3 662 038 | | p99 749 ms, 453 bets failed; `ConnectionPoolWaiting` |
 | 03:10 | `steady`, 100 bets/s, 10 minutes, check on one CPU | 1 | 3 767 800 | | p99 11 ms; `ConnectionPoolWaiting` once; BFF's goroutines 1.5 a minute over 10 minutes |
 | 03:22 | `steady`, 300 bets/s, 6 minutes, check on one CPU | 1 | 3 826 900 | | p99 42 ms, no bet failed; `ConnectionPoolWaiting`; BFF's goroutines 2.1 a minute |
-| | _The acceptance series, from a clean stand_ | | | | |
+| | _A series from a clean stand, on older code, PostgreSQL at 1 GiB_ | | | | |
 | 03:43 | `limit` | 1 | 0 | 700 | 800: 86 bets failed; 131 dead letters and 8 % refused from the restart of feed-simulator that overlapped it |
 | 03:51 | `limit` | 1 | 159 199 | 500 | 600: 351 bets failed |
 | 03:58 | `scale` | 1, 2, 4 | 251 671, 410 739, 438 934 | 600, 200, 400 | 700, 300 bets failed (5xx from web-proxy during a check of the ledger), 500 on the p99 |
 | 04:18 | `scale` | 1, 2, 4 | 592 919, 704 359, 818 426 | 500, 500, 500 | 600 at each count |
 | 04:39 | `steady`, 100 bets/s | 1 | 932 912 | | failed on two alerts of growth whose windows began before the load; p99 8 ms |
 | 05:13 | `steady`, 100 bets/s | 1 | 1 110 519 | | passed every budget, no alert; p99 8 ms |
+| | _The acceptance series, from a clean stand, on a quiet host_ | | | | |
+| 22:14 | `limit` | 1 | 0 | 700 | 800: 37 bets failed |
+| 22:24 | `limit` | 1 | 184 821 | 600 | 700: p99 225 ms |
+| 22:34 | `scale` | 1, 2, 4 | 360 787, 502 248, 552 265 | 600, 300, 600 | 700, 400 and 700: bets failed |
+| 22:56 | `scale` | 1, 2, 4 | 706 253, 860 253, 976 824 | 600, 500, 500 | 700 and 600: bets failed; 600 at 4 on the p99 |
+| 23:20 | `steady`, 100 bets/s | 1 | 1 124 218 | | passed every budget, no alert counted; p99 8 ms, the slowest bet 105 ms |
+| 23:55 | `steady`, 100 bets/s | 1 | 1 301 427 | | passed every budget, no alert; p99 8 ms, the slowest bet 68 ms |
 
-The last `scale`, after the fix:
+The last `scale` of the night, after the fix:
 
 ```mermaid
 xychart-beta
