@@ -39,9 +39,19 @@ func (c cluster) kubectlIn(ctx context.Context, namespace string, stdin []byte, 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		return stdout.String(), fmt.Errorf("kubectl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		return stdout.String(), kubectlError(args, err, stderr.String())
 	}
 	return stdout.String(), nil
+}
+
+// kubectlError is a kubectl that failed: its arguments, the error and what
+// it said, when it said anything.
+func kubectlError(args []string, err error, stderr string) error {
+	err = fmt.Errorf("kubectl %s: %w", strings.Join(args, " "), err)
+	if said := strings.TrimSpace(stderr); said != "" {
+		err = fmt.Errorf("%w: %s", err, said)
+	}
+	return err
 }
 
 // ready checks that the stand is up: the Deployment of web-proxy, which the

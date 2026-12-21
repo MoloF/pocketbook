@@ -127,3 +127,20 @@ func TestUnreturned(t *testing.T) {
 		t.Errorf("an unreturned stand passed %v, verdict %q, report:\n%s", rep.passed(), rep.verdict(), rep.markdown())
 	}
 }
+
+// A run a signal cut short fails as interrupted, whatever the wait it cut
+// short said; any other run fails by its error.
+func TestFailureOf(t *testing.T) {
+	cut := errors.New("the Job kind-load-1 did not end within 32m30s: context canceled")
+	interrupted, cancel := context.WithCancelCause(context.Background())
+	cancel(errInterrupted)
+	if got := failureOf(interrupted, cut); got != "the run was interrupted before its load ended" {
+		t.Errorf("an interrupted run fails as %q", got)
+	}
+	if got := failureOf(context.Background(), cut); got != cut.Error() {
+		t.Errorf("a run fails as %q, want its error", got)
+	}
+	if got := failureOf(interrupted, nil); got != "" {
+		t.Errorf("an interrupted run with no error fails as %q", got)
+	}
+}

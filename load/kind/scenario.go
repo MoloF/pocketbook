@@ -148,7 +148,7 @@ type scenarioResult struct {
 	Alerts       alertVerdict `json:"alerts"`
 	Bets         betChecks    `json:"bets"`
 	NotProjected int64        `json:"bets_not_projected"`
-	OutboxDrainS float64      `json:"outbox_drain_s"`
+	OutboxDrainS *float64     `json:"outbox_drain_s,omitempty"`
 	// CheckedAfterReturn is a check of the ledger that ended after the
 	// return.
 	CheckedAfterReturn bool `json:"checked_after_return"`
@@ -160,6 +160,11 @@ type scenarioResult struct {
 	// Unreturned is what the fault left when the stand could not be
 	// returned.
 	Unreturned string `json:"unreturned,omitempty"`
+	// Interrupted is the phase a signal cut the run short in.
+	Interrupted string `json:"interrupted,omitempty"`
+	// OutboxesWaiting are the outboxes still waiting when the run stopped
+	// watching them, OutboxDrainS then being how long it watched.
+	OutboxesWaiting []string `json:"outboxes_waiting,omitempty"`
 }
 
 // scenarioRun is a scenario under way beside the Job of the background.
@@ -237,15 +242,20 @@ func (s *scenarioRun) run(ctx context.Context) {
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
 	if err := s.waitForBets(ctx, conn); err != nil {
-		s.fail("%v", err)
+		if !s.interrupted(ctx, phaseBefore) {
+			s.fail("%v", err)
+		}
 		return
 	}
 	s.event("the background bets; the fault in %s", scenarioBefore)
 	if !sleepCtx(ctx, scenarioBefore) {
+		s.interrupted(ctx, phaseBefore)
 		return
 	}
 	if problems := s.r.preFaultProblems(ctx, conn); len(problems) > 0 {
-		s.fail("the stand was not ready for the fault: %v", problems)
+		if !s.interrupted(ctx, phaseBefore) {
+			s.fail("the stand was not ready for the fault: %v", problems)
+		}
 		return
 	}
 	if s.makeFault(ctx) {
@@ -253,12 +263,33 @@ func (s *scenarioRun) run(ctx context.Context) {
 	}
 }
 
+// interrupted tells whether a signal cut the run short, and records so with
+// the phase it came in: a kubectl it cut short says context canceled, which
+// is not what failed.
+func (s *scenarioRun) interrupted(ctx context.Context, phase string) bool {
+	if !errors.Is(context.Cause(ctx), errInterrupted) {
+		return false
+	}
+	s.fail("the run was interrupted %s", phaseWords[phase])
+	s.mu.Lock()
+	s.result.Interrupted = phaseWords[phase]
+	s.mu.Unlock()
+	return true
+}
+
+// phaseWords say where in the run a phase is.
+var phaseWords = map[string]string{
+	phaseBefore: "before the fault", phaseDuring: "during the fault and its hold", phaseAfter: "while the stand recovered",
+}
+
 // makeFault makes the fault, holds it and returns the stand, and tells
 // whether the stand is back. A fault that failed or was cut short, and an
 // undo that failed, leave the stand to returnLast.
 func (s *scenarioRun) makeFault(ctx context.Context) bool {
 	if err := s.def.start(ctx, s); err != nil {
-		s.fail("the fault: %v", err)
+		if !s.interrupted(ctx, phaseDuring) {
+			s.fail("the fault: %v", err)
+		}
 		return false
 	}
 	return s.returnStand(ctx) == nil
@@ -347,27 +378,36 @@ func (s *scenarioRun) recover(ctx context.Context, conn *pgx.Conn) {
 	for {
 		notReady, err := s.r.cluster.podsNotReady(ctx)
 		if err == nil && len(notReady) == 0 {
+			s.mu.Lock()
+			s.result.Timeline.Ready = time.Now().UTC()
+			s.mu.Unlock()
 			break
+		}
+		if s.interrupted(ctx, phaseAfter) {
+			return
 		}
 		if time.Now().After(deadline) {
 			s.fail("pods not ready %s after the return: %v %v", recoveryLimit, notReady, err)
 			break
 		}
 		if !sleepCtx(ctx, 2*time.Second) {
+			s.interrupted(ctx, phaseAfter)
 			return
 		}
 	}
 	s.mu.Lock()
-	s.result.Timeline.Ready = time.Now().UTC()
 	returned := s.result.Timeline.Returned
 	s.mu.Unlock()
 	drained, waiting, err := waitDrained(ctx, conn, returned, recoveryLimit)
 	if err != nil {
-		s.fail("watch the outboxes: %v", err)
+		if !s.interrupted(ctx, phaseAfter) {
+			s.fail("watch the outboxes: %v", err)
+		}
 		return
 	}
+	drainS := drained.Seconds()
 	s.mu.Lock()
-	s.result.OutboxDrainS = drained.Seconds()
+	s.result.OutboxDrainS, s.result.OutboxesWaiting = &drainS, waiting
 	s.completed = true
 	s.mu.Unlock()
 	if len(waiting) > 0 {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,6 +37,22 @@ func TestTerraformApply(t *testing.T) {
 		if _, isFile := cmd.Stdout.(*os.File); isFile || cmd.Stdout == nil || cmd.Stderr == nil {
 			t.Errorf("%d replicas: Terraform writes to %T and %T, want a pipe of this program", tt.replicas, cmd.Stdout, cmd.Stderr)
 		}
+	}
+}
+
+// A kubectl that failed is named with its arguments and what it said, and
+// one that said nothing, as one a cancel cut short, ends with its error.
+func TestKubectlError(t *testing.T) {
+	args := []string{"rollout", "status", "deployment/wallet"}
+	if got := kubectlError(args, context.Canceled, "\n").Error(); got != "kubectl rollout status deployment/wallet: context canceled" {
+		t.Errorf("a silent kubectl reads %q", got)
+	}
+	err := kubectlError(args, errors.New("exit status 1"), "error: deployment \"wallet\" not found\n")
+	if got := err.Error(); got != `kubectl rollout status deployment/wallet: exit status 1: error: deployment "wallet" not found` {
+		t.Errorf("a kubectl that said why reads %q", got)
+	}
+	if !errors.Is(kubectlError(args, context.Canceled, "said"), context.Canceled) {
+		t.Error("the error of the kubectl is lost")
 	}
 }
 

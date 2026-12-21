@@ -48,8 +48,8 @@ type report struct {
 // runResult is one run of bets.js and what the stand did under it.
 type runResult struct {
 	WalletReplicas int          `json:"wallet_replicas"`
-	LoadStart      time.Time    `json:"load_start"`
-	LoadEnd        time.Time    `json:"load_end"`
+	LoadStart      time.Time    `json:"load_start,omitzero"`
+	LoadEnd        time.Time    `json:"load_end,omitzero"`
 	Steps          []step       `json:"steps"`
 	Limit          *limit       `json:"limit,omitempty"`
 	Stand          standOutcome `json:"stand"`
@@ -220,7 +220,13 @@ func runSection(b *strings.Builder, run runResult, titled bool) {
 	if titled {
 		fmt.Fprintf(b, "\n## %d replicas of wallet-service\n", run.WalletReplicas)
 	}
-	fmt.Fprintf(b, "\n- Load: %s to %s, %d replicas of wallet-service\n", run.LoadStart.Format(time.RFC3339), run.LoadEnd.Format(time.RFC3339), run.WalletReplicas)
+	// A run cut short before k6 ended has no window of its load to show.
+	if run.LoadStart.IsZero() {
+		fmt.Fprintf(b, "\n- Load: not measured, %d replicas of wallet-service\n", run.WalletReplicas)
+	} else {
+		fmt.Fprintf(b, "\n- Load: %s to %s, %d replicas of wallet-service\n",
+			run.LoadStart.Format(time.RFC3339), run.LoadEnd.Format(time.RFC3339), run.WalletReplicas)
+	}
 	fmt.Fprintf(b, "- Database: %d bets before the run\n", run.BetsAtStart)
 	if run.Limit != nil {
 		fmt.Fprintf(b, "- **Limit: %s bets a second**", run.Limit.text())

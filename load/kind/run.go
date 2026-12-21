@@ -124,13 +124,24 @@ func (r runner) run(ctx context.Context) report {
 			rep.Runs = []runResult{result}
 		}
 	}
-	if err != nil {
-		rep.Failure = err.Error()
-	}
+	rep.Failure = failureOf(ctx, err)
 	rep.Unreturned = unreturned(rep.Runs, err)
 	r.judgeHost(watch, &rep)
 	rep.Passed = rep.passed()
 	return rep
+}
+
+// failureOf is why a run could not be made or judged: an interrupt, when a
+// signal cut it short, for what a cancelled kubectl or wait then says is
+// not what failed.
+func failureOf(ctx context.Context, err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(context.Cause(ctx), errInterrupted):
+		return "the run was interrupted before its load ended"
+	}
+	return err.Error()
 }
 
 // errScaleUnreturned is a scale that could not set wallet-service back to

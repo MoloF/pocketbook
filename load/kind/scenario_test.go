@@ -25,7 +25,7 @@ func cleanScenarioRun() runResult {
 		Stand: standOutcome{ReconcileAgeWorstS: &age},
 		Scenario: &scenarioResult{
 			Name: "bff", Timeline: timeline{FaultStart: at.Add(time.Minute), Returned: at.Add(2 * time.Minute)},
-			OutboxDrainS: 3, CheckedAfterReturn: true,
+			OutboxDrainS: ptr(3), CheckedAfterReturn: true,
 		},
 	}
 }
@@ -60,10 +60,12 @@ func TestJudgeRun_scenarioMoney(t *testing.T) {
 		t.Errorf("an extra posting breaches %v, want unbalanced_operations", got)
 	}
 
+	// A run that never returned the stand, or was interrupted before its
+	// outboxes were watched, measured no drain: it is not taken for 0 s.
 	never := cleanScenarioRun()
-	never.Scenario.Timeline.Returned = time.Time{}
+	never.Scenario.Timeline.Returned, never.Scenario.OutboxDrainS = time.Time{}, nil
 	if got := judgeRun(scenarioBudgetsOf(), never, nil); len(got) != 1 || got[0].Budget != "outbox_drain_s" || !got[0].Unmeasured {
-		t.Errorf("a scenario that never returned the stand breaches %+v, want outbox_drain_s unmeasured", got)
+		t.Errorf("a scenario that never watched the outboxes breaches %+v, want outbox_drain_s unmeasured", got)
 	}
 }
 

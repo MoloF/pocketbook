@@ -177,9 +177,9 @@ var phaseOrder = []string{phaseBefore, phaseDuring, phaseAfter}
 // timeline is when the fault began, when the program undid it, and when
 // the pods were ready again.
 type timeline struct {
-	FaultStart time.Time `json:"fault_start"`
-	Returned   time.Time `json:"returned"`
-	Ready      time.Time `json:"ready"`
+	FaultStart time.Time `json:"fault_start,omitzero"`
+	Returned   time.Time `json:"returned,omitzero"`
+	Ready      time.Time `json:"ready,omitzero"`
 }
 
 func (t timeline) phaseOf(at time.Time) string {

@@ -76,9 +76,9 @@ func judgeRun(b Budgets, result runResult, skipped []string) []breach {
 	if s := result.Scenario; s != nil {
 		outcome["idempotency_violations"] = measured{Value: float64(s.Bets.IdempotencyViolations)}
 		outcome["bets_not_projected"] = measured{Value: float64(s.NotProjected)}
-		// A scenario that never returned the stand measured no drain.
-		if !s.Timeline.Returned.IsZero() {
-			outcome["outbox_drain_s"] = measured{Value: s.OutboxDrainS}
+		// A scenario that never watched the outboxes measured no drain.
+		if s.OutboxDrainS != nil {
+			outcome["outbox_drain_s"] = measured{Value: *s.OutboxDrainS}
 		}
 	}
 	return judge(b, outcome, skipped)

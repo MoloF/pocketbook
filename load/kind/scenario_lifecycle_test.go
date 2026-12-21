@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeStand is a stand a fault breaks and an undo returns. The undo fails
@@ -125,6 +128,92 @@ func TestScenarioRun_returnStand(t *testing.T) {
 				if !strings.Contains(failed, want) {
 					t.Errorf("failures:\n%s\nwant one with %q", failed, want)
 				}
+			}
+		})
+	}
+}
+
+// A run a signal cut short in its fault says it was interrupted, and where,
+// not what the kubectl it cut short said; its report names the times it
+// never reached, the window of the load too, as such, never as a zero time
+// or 0 s, in its JSON too. A run whose background ended is no interrupted
+// one.
+func TestScenarioRun_interrupted(t *testing.T) {
+	for _, signalled := range []bool{true, false} {
+		root, cancelRoot := context.WithCancelCause(context.Background())
+		ctx, cancel := context.WithCancel(root)
+		stand := &fakeStand{marks: true}
+		def := scenarioDef{Name: "fake", Fault: "the fake fault", Left: "the fake stand may be broken", undo: stand.undo}
+		def.start = func(ctx context.Context, s *scenarioRun) error {
+			s.markFault()
+			stand.broken = true
+			if signalled {
+				cancelRoot(errInterrupted)
+			} else {
+				cancel()
+			}
+			return fmt.Errorf("kubectl rollout status deployment/wallet --timeout=5m: %w", ctx.Err())
+		}
+		s := &scenarioRun{r: runner{logger: log.New(io.Discard, "", 0)}, def: def, cancel: cancel, done: make(chan struct{})}
+		s.makeFault(ctx)
+		s.returnLast(ctx)
+		cancel()
+		cancelRoot(nil)
+
+		failed := strings.Join(s.result.Failures, "\n")
+		wantFail := "the fault: kubectl rollout status deployment/wallet --timeout=5m: context canceled"
+		if signalled {
+			wantFail = "the run was interrupted during the fault and its hold"
+		}
+		if failed != wantFail || (s.result.Interrupted != "") != signalled {
+			t.Errorf("signalled %v: failures %q, interrupted %q; want %q", signalled, failed, s.result.Interrupted, wantFail)
+		}
+		var b strings.Builder
+		runSection(&b, runResult{WalletReplicas: 1, Scenario: &s.result}, false)
+		report := b.String()
+		if !strings.Contains(report, "pods not seen ready, outboxes not seen empty") || !strings.Contains(report, "- Load: not measured") ||
+			strings.Contains(report, "00:00:00") || strings.Contains(report, "0001-01-01") || strings.Contains(report, "0 s after") {
+			t.Errorf("signalled %v: the report gives times it never reached:\n%s", signalled, report)
+		}
+		if signalled && !strings.Contains(report, "; the run was interrupted during the fault and its hold") {
+			t.Errorf("the report does not say where the run was interrupted:\n%s", report)
+		}
+		data, err := json.Marshal(s.result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text := string(data); strings.Contains(text, `"ready"`) || strings.Contains(text, `"outbox_drain_s"`) || !strings.Contains(text, `"returned"`) {
+			t.Errorf("signalled %v: the JSON reads %s, want a return and no readiness or drain", signalled, text)
+		}
+	}
+}
+
+// The line of the fault's times says only what the run saw: pods it waited
+// for in vain are not seen ready, outboxes still waiting at the limit are
+// named, and only a measured drain is a number of seconds.
+func TestTimelineLine(t *testing.T) {
+	at := time.Date(2026, 12, 21, 14, 10, 22, 0, time.UTC)
+	back := timeline{FaultStart: at, Returned: at.Add(2 * time.Minute)}
+	ready := back
+	ready.Ready = back.Returned.Add(time.Second)
+	tests := []struct {
+		name string
+		res  scenarioResult
+		want string
+	}{
+		{name: "recovered", res: scenarioResult{Timeline: ready, OutboxDrainS: ptr(1)},
+			want: "Fault from 14:10:22, undone 14:12:22 (2m0s), pods ready 14:12:23, outboxes empty 1 s after the return"},
+		{name: "pods never ready", res: scenarioResult{Timeline: back, OutboxDrainS: ptr(7)},
+			want: "Fault from 14:10:22, undone 14:12:22 (2m0s), pods not seen ready, outboxes empty 7 s after the return"},
+		{name: "outboxes still waiting", res: scenarioResult{Timeline: ready, OutboxDrainS: ptr(300), OutboxesWaiting: []string{"wallet"}},
+			want: "pods ready 14:12:23, outboxes still waiting 300 s after the return: wallet"},
+		{name: "never undone", res: scenarioResult{Timeline: timeline{FaultStart: at}},
+			want: "Fault from 14:10:22, not undone, pods not seen ready, outboxes not seen empty"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := timelineLine(&tt.res); !strings.Contains(got, tt.want) {
+				t.Errorf("timelineLine = %q, want it to say %q", got, tt.want)
 			}
 		})
 	}

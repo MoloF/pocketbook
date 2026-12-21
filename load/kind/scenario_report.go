@@ -92,12 +92,9 @@ func scenarioFailures(def scenarioDef, res scenarioResult, restarts []restart) [
 // scenarioSection is a scenario's part of the report: its timeline, what the
 // client saw by phase, the alerts with their delays, and the money.
 func scenarioSection(b *strings.Builder, res *scenarioResult) {
-	t := res.Timeline
 	fmt.Fprintf(b, "\n### Scenario %s\n\n- Fault: %s\n", res.Name, res.Fault)
-	if !t.FaultStart.IsZero() {
-		fmt.Fprintf(b, "- Fault from %s, undone %s (%s), pods ready %s, outboxes empty %.0f s after the return\n",
-			t.FaultStart.Format(time.TimeOnly), t.Returned.Format(time.TimeOnly), t.Returned.Sub(t.FaultStart).Round(time.Second),
-			t.Ready.Format(time.TimeOnly), res.OutboxDrainS)
+	if !res.Timeline.FaultStart.IsZero() {
+		fmt.Fprintf(b, "- %s\n", timelineLine(res))
 	}
 	for _, e := range res.Events {
 		fmt.Fprintf(b, "  - %s\n", e)
@@ -124,6 +121,35 @@ func scenarioSection(b *strings.Builder, res *scenarioResult) {
 		res.Bets.IdempotencyViolations, res.Bets.Lost, res.Bets.PlacedOn503)
 	fmt.Fprintf(b, "- Bets settlement-service has not projected: %d\n", res.NotProjected)
 	fmt.Fprintf(b, "- A check of the ledger ended after the return: %v\n", res.CheckedAfterReturn)
+}
+
+// timelineLine is the times of the fault as far as the run saw them: what
+// it never saw, ready pods or empty outboxes, is named so, never shown as a
+// zero time or 0 s; the failures and the interrupt say why.
+func timelineLine(res *scenarioResult) string {
+	t := res.Timeline
+	parts := []string{"Fault from " + t.FaultStart.Format(time.TimeOnly), "not undone"}
+	if !t.Returned.IsZero() {
+		parts[1] = fmt.Sprintf("undone %s (%s)", t.Returned.Format(time.TimeOnly), t.Returned.Sub(t.FaultStart).Round(time.Second))
+	}
+	if t.Ready.IsZero() {
+		parts = append(parts, "pods not seen ready")
+	} else {
+		parts = append(parts, "pods ready "+t.Ready.Format(time.TimeOnly))
+	}
+	switch {
+	case res.OutboxDrainS == nil:
+		parts = append(parts, "outboxes not seen empty")
+	case len(res.OutboxesWaiting) > 0:
+		parts = append(parts, fmt.Sprintf("outboxes still waiting %.0f s after the return: %s", *res.OutboxDrainS, strings.Join(res.OutboxesWaiting, ", ")))
+	default:
+		parts = append(parts, fmt.Sprintf("outboxes empty %.0f s after the return", *res.OutboxDrainS))
+	}
+	line := strings.Join(parts, ", ")
+	if res.Interrupted != "" {
+		line += "; the run was interrupted " + res.Interrupted
+	}
+	return line
 }
 
 // phaseTable is one count of what the client saw, a row per answer and a
