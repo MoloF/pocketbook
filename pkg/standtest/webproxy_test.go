@@ -20,6 +20,11 @@ const (
 	kindUpstreamsFile    = "../../deploy/kind/web-proxy/upstreams.conf"
 )
 
+// connectTimeout is how long the proxy may take to open a connection to BFF
+// or realtime-service: a Service with no pod in kind answers no RST, and
+// nginx's own 60 s would hold a client, or a reconnect, that long.
+const connectTimeout = 2 * time.Second
+
 // proxyLimits are the numbers of the services the proxy's settings answer
 // to, from .env.example: the WebSockets of realtime-service, and how long
 // BFF may take to answer.
@@ -95,25 +100,38 @@ func checkProxyConfig(conf string, limits proxyLimits) error {
 		}
 	}
 	checkBFFLocations(code, limits.bffWrite, problem)
-	socket := regexp.MustCompile(`(?s)location = /ws \{\n(.*?)\}`).FindStringSubmatch(code)
-	if socket == nil || !strings.Contains(socket[1], "proxy_connect_timeout ") {
-		problem("/ws has no proxy_connect_timeout: a reconnect to realtime-service with no pod takes 60 s to fail")
+	if socket := regexp.MustCompile(`(?s)location = /ws \{\n(.*?)\}`).FindStringSubmatch(code); socket != nil {
+		checkConnect(socket[1], "/ws", problem)
 	}
 	return errors.Join(problems...)
+}
+
+// checkConnect holds a location's connect to connectTimeout. where names the
+// location in a problem.
+func checkConnect(location, where string, problem func(string, ...any)) {
+	set := regexp.MustCompile(`proxy_connect_timeout (\S+);`).FindStringSubmatch(location)
+	if set == nil {
+		problem("%s has no proxy_connect_timeout: a connection to a Service with no pod takes 60 s to fail", where)
+		return
+	}
+	if timeout, err := time.ParseDuration(set[1]); err != nil || timeout != connectTimeout {
+		problem("%s bounds its connect at %s, want %s", where, set[1], connectTimeout)
+	}
 }
 
 // checkBFFLocations holds every location that proxies to BFF to its
 // deadline: a connection kept to a BFF pod that died answers nothing, and a
 // request sent on one waits for proxy_read_timeout, so that is just past
-// BFF's own deadline, and opening a connection is bounded too. A POST is
-// never passed on once sent: non_idempotent would send a bet, or a refresh
-// token that only works once, a second time.
+// BFF's own deadline, and opening a connection is held to connectTimeout. A
+// POST is never passed on once sent: non_idempotent would send a bet, or a
+// refresh token that only works once, a second time.
 func checkBFFLocations(code string, bffWrite time.Duration, problem func(string, ...any)) {
 	locations := regexp.MustCompile(`(?s)location [^{]*\{\nproxy_pass http://bff/;(.*?)\}`).FindAllStringSubmatch(code, -1)
 	if len(locations) == 0 || len(locations) != strings.Count(code, "proxy_pass http://bff/") {
 		problem("%d locations to BFF read as blocks, of %d", len(locations), strings.Count(code, "proxy_pass http://bff/"))
 	}
 	for _, location := range locations {
+		checkConnect(location[1], "a location to BFF", problem)
 		read := regexp.MustCompile(`proxy_read_timeout (\S+);`).FindStringSubmatch(location[1])
 		if read == nil {
 			problem("a location to BFF has no proxy_read_timeout: a request on a dead connection waits 60 s")
@@ -122,9 +140,6 @@ func checkBFFLocations(code string, bffWrite time.Duration, problem func(string,
 		timeout, err := time.ParseDuration(read[1])
 		if err != nil || timeout <= bffWrite || timeout > bffWrite+5*time.Second {
 			problem("a location to BFF waits %s for an answer, want a little past BFF_WRITE_TIMEOUT, %s", read[1], bffWrite)
-		}
-		if !strings.Contains(location[1], "proxy_connect_timeout ") {
-			problem("a location to BFF has no proxy_connect_timeout: a connection to a pod that is gone takes 60 s to fail")
 		}
 	}
 	if strings.Contains(code, "non_idempotent") {
@@ -158,6 +173,8 @@ func TestStand_webProxy(t *testing.T) {
 		{name: "a wait as short as BFF's", old: "proxy_read_timeout 12s;\n            proxy_next_upstream error timeout;\n        }\n        location = /ws", new: "proxy_read_timeout 10s;\n            proxy_next_upstream error timeout;\n        }\n        location = /ws", want: "waits 10s for an answer"},
 		{name: "a connection without a bound", old: "            proxy_connect_timeout 2s;\n            proxy_read_timeout 12s;\n            proxy_next_upstream error timeout;\n        }\n        location = /ws", new: "            proxy_read_timeout 12s;\n            proxy_next_upstream error timeout;\n        }\n        location = /ws", want: "has no proxy_connect_timeout"},
 		{name: "a WebSocket without a connect bound", old: "proxy_pass http://realtime;\n            # Only the connect, as above: a read bound would cut an open socket.\n            proxy_connect_timeout 2s;\n", new: "proxy_pass http://realtime;\n", want: "/ws has no proxy_connect_timeout"},
+		{name: "a WebSocket at nginx's connect", old: "an open socket.\n            proxy_connect_timeout 2s;", new: "an open socket.\n            proxy_connect_timeout 60s;", want: "/ws bounds its connect at 60s, want 2s"},
+		{name: "a connection bound too long", old: "proxy_connect_timeout 2s;\n            proxy_read_timeout 12s;\n            proxy_next_upstream error timeout;\n        }\n        location = /ws", new: "proxy_connect_timeout 5s;\n            proxy_read_timeout 12s;\n            proxy_next_upstream error timeout;\n        }\n        location = /ws", want: "a location to BFF bounds its connect at 5s, want 2s"},
 		{name: "a bet sent twice", old: "proxy_next_upstream error timeout;\n        }\n        location = /ws", new: "proxy_next_upstream error timeout non_idempotent;\n        }\n        location = /ws", want: "non_idempotent"},
 	}
 	for _, tt := range tests {
@@ -292,6 +309,44 @@ func TestStand_webProxyKeptConnections(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if err := checkKeptConnections(upstream{settings: tt.settings}, time.Minute); (err != nil) != tt.wantErr {
 				t.Errorf("checkKeptConnections = %v, want an error: %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// A location to BFF waits for an answer a little past BFF's own deadline,
+// more than it and at most 5 s more, bounds its connect, and never passes
+// a request on once it was sent; a location to BFF the check cannot read
+// is a problem, not a pass.
+func TestStand_webProxyDeadlines(t *testing.T) {
+	location := func(settings ...string) string {
+		return "location /api/ {\nproxy_pass http://bff/;\n" + strings.Join(settings, "\n") + "\n}"
+	}
+	held := location("proxy_connect_timeout 2s;", "proxy_read_timeout 12s;", "proxy_next_upstream error timeout;")
+	tests := []struct {
+		name string
+		code string
+		want string
+	}{
+		{name: "just past the deadline", code: location("proxy_connect_timeout 2s;", "proxy_read_timeout 11s;")},
+		{name: "5 s past the deadline", code: location("proxy_connect_timeout 2s;", "proxy_read_timeout 15s;")},
+		{name: "6 s past the deadline", code: location("proxy_connect_timeout 2s;", "proxy_read_timeout 16s;"), want: "waits 16s for an answer"},
+		{name: "at the deadline", code: location("proxy_connect_timeout 2s;", "proxy_read_timeout 10s;"), want: "waits 10s for an answer"},
+		{name: "the back-office unbounded", code: held + "\n" + location("proxy_read_timeout 12s;"), want: "has no proxy_connect_timeout"},
+		{name: "the back-office at nginx's connect", code: held + "\n" + location("proxy_connect_timeout 60s;", "proxy_read_timeout 12s;"), want: "bounds its connect at 60s, want 2s"},
+		{name: "a connect without its unit", code: location("proxy_connect_timeout 2;", "proxy_read_timeout 12s;"), want: "bounds its connect at 2, want 2s"},
+		{name: "the back-office sends twice", code: held + "\n" + location("proxy_connect_timeout 2s;", "proxy_read_timeout 12s;", "proxy_next_upstream error timeout non_idempotent;"), want: "non_idempotent"},
+		{name: "a location it cannot read", code: held + "\nlocation /api/v2/ {\nproxy_set_header Host $host;\nproxy_pass http://bff/;\n}", want: "read as blocks, of 2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var problems []string
+			checkBFFLocations(tt.code, 10*time.Second, func(format string, args ...any) {
+				problems = append(problems, fmt.Sprintf(format, args...))
+			})
+			got := strings.Join(problems, "; ")
+			if tt.want == "" && got != "" || tt.want != "" && !strings.Contains(got, tt.want) {
+				t.Errorf("problems %q, want %q", got, tt.want)
 			}
 		})
 	}

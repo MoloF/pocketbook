@@ -92,16 +92,26 @@ func (c cluster) scale(ctx context.Context, namespace, deployment string, replic
 	return err
 }
 
-// podOf names a running pod of a release of the stand's processes.
-func (c cluster) podOf(ctx context.Context, release string) (string, error) {
+// runningPods names the running pods of a release of the stand's processes;
+// a release with none is an error.
+func (c cluster) runningPods(ctx context.Context, release string) ([]string, error) {
 	out, err := c.kubectl(ctx, nil, "get", "pods", "--selector=app.kubernetes.io/name="+release,
 		"--field-selector=status.phase=Running", "--output=jsonpath={.items[*].metadata.name}")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	pods := strings.Fields(out)
 	if len(pods) == 0 {
-		return "", fmt.Errorf("%s has no running pod", release)
+		return nil, fmt.Errorf("%s has no running pod", release)
+	}
+	return pods, nil
+}
+
+// podOf names a running pod of a release of the stand's processes.
+func (c cluster) podOf(ctx context.Context, release string) (string, error) {
+	pods, err := c.runningPods(ctx, release)
+	if err != nil {
+		return "", err
 	}
 	return pods[0], nil
 }
@@ -177,12 +187,12 @@ func undoConsumer(ctx context.Context, s *scenarioRun) error {
 }
 
 // waveOfSettlements waits, up to a minute and a half, until wallet-service
-// is in the middle of a wave of settlements, and names a pod of it: the
-// results of a minute come together and wallet settles them in seconds,
-// and it commits its offsets every second, so a kill then cuts a batch
-// between its processing and its commit. The operations of the ledger are
-// read past the last one seen every quarter of a second: their ids grow
-// with time, and the read is a range of the primary key.
+// is in the middle of a wave of settlements, and names the pod of it that
+// settles most: the results of a minute come together and wallet settles
+// them in seconds, and it commits its offsets every second, so a kill then
+// cuts a batch between its processing and its commit. The operations of the
+// ledger are read past the last one seen every quarter of a second: their
+// ids grow with time, and the read is a range of the primary key.
 func (r runner) waveOfSettlements(ctx context.Context, conn *pgx.Conn) (string, error) {
 	var last string
 	if err := conn.QueryRow(ctx, `SELECT coalesce((SELECT id::text FROM wallet.ledger_tx ORDER BY id DESC LIMIT 1), '')`).Scan(&last); err != nil {
@@ -196,17 +206,44 @@ func (r runner) waveOfSettlements(ctx context.Context, conn *pgx.Conn) (string, 
 		var settled int
 		var newest string
 		err := conn.QueryRow(ctx, `
-			SELECT count(*) FILTER (WHERE kind IN ('win', 'loss', 'void', 'release', 'resettlement')), coalesce(max(id::text), $1::text)
-			FROM (SELECT id, kind FROM wallet.ledger_tx WHERE id > $1::text::uuid ORDER BY id LIMIT 5000) recent`, last).Scan(&settled, &newest)
+			SELECT count(*) FILTER (WHERE kind = ANY($2)), coalesce(max(id::text), $1::text)
+			FROM (SELECT id, kind FROM wallet.ledger_tx WHERE id > $1::text::uuid ORDER BY id LIMIT 5000) recent`, last, settlementKinds).Scan(&settled, &newest)
 		if err != nil {
 			return "", fmt.Errorf("read the operations of the ledger: %w", err)
 		}
 		last = newest
 		if settled >= 10 {
-			return r.cluster.podOf(ctx, "wallet")
+			pods, err := r.cluster.runningPods(ctx, "wallet")
+			if err != nil {
+				return "", err
+			}
+			return busiestSettler(ctx, r.prom, pods)
 		}
 	}
 	return "", fmt.Errorf("wallet-service settled no wave of bets in %s", 90*time.Second)
+}
+
+// settlementKinds are the operations of the ledger wallet-service writes as
+// it consumes the results of settlement-service.
+var settlementKinds = []string{"win", "loss", "void", "release", "resettlement"}
+
+// busiestSettler names the pod of pods with the highest rate of settlement
+// operations over the last minute: it holds the most partitions in flight,
+// so a kill of it cuts the most. With no rate above zero for any of them,
+// as before a new pod's second scrape, it is the first of pods.
+func busiestSettler(ctx context.Context, p prometheus, pods []string) (string, error) {
+	query := `sum by (pod) (rate(ledger_tx_total{namespace="` + appNamespace + `", kind=~"` + strings.Join(settlementKinds, "|") + `"}[1m]))`
+	rates, err := p.query(ctx, query, time.Now())
+	if err != nil {
+		return "", err
+	}
+	busiest, top := pods[0], 0.0
+	for _, s := range rates {
+		if pod := s.labels["pod"]; slices.Contains(pods, pod) && s.points[0].Value > top {
+			busiest, top = pod, s.points[0].Value
+		}
+	}
+	return busiest, nil
 }
 
 // inboxCopies are the copies the inbox of wallet-settlement dropped, by pod.

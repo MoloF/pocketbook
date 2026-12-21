@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -49,16 +51,22 @@ type requiredAlert struct {
 
 // alertVerdict is how a scenario's alerts are judged: the required ones,
 // those allowed, the critical ones that fail it, and the warnings it only
-// shows.
+// shows; or why Alertmanager could not be read.
 type alertVerdict struct {
 	Required []requiredAlert `json:"required"`
 	Allowed  []firedAlert    `json:"allowed,omitempty"`
 	Failing  []firedAlert    `json:"failing,omitempty"`
 	Warnings []firedAlert    `json:"warnings,omitempty"`
+	Unread   string          `json:"unread,omitempty"`
 }
 
-// failures says what of the verdict fails the scenario.
+// failures says what of the verdict fails the scenario. Alerts that were
+// not read fail it on their own: an alert that did not come is confirmed
+// only by reading them.
 func (v alertVerdict) failures() []string {
+	if v.Unread != "" {
+		return []string{"the alerts could not be read, so neither a required alert nor the absence of a critical one is confirmed: " + v.Unread}
+	}
 	var failed []string
 	for _, r := range v.Required {
 		switch {
@@ -120,15 +128,35 @@ func allowedBy(allowed []alertMatch, a firedAlert) bool {
 	return false
 }
 
-// restartFailures names the containers that restarted during the run. A
-// pod the scenario took away and that was made anew is the fault itself;
-// a container that restarted, the Strimzi operator's too, is never allowed.
-func restartFailures(restarts []restart) []string {
+// restartFailures names the containers that restarted during the run and
+// the pods made anew that are not of a workload the scenario breaks, given
+// as namespace/name: a pod of one of those made anew is the fault itself. A
+// container that restarted, the Strimzi operator's too, is never allowed.
+func restartFailures(restarts []restart, breaks []string) []string {
 	var failed []string
 	for _, r := range restarts {
-		if !r.Created && r.Restarts > 0 {
+		switch {
+		case !r.Created && r.Restarts > 0:
 			failed = append(failed, fmt.Sprintf("%s restarted %d times", r.Container, r.Restarts))
+		case r.Created && !slices.ContainsFunc(breaks, func(workload string) bool { return podOfWorkload(r.Container, workload) }):
+			failed = append(failed, r.Container+" was made anew, though the scenario does not break it")
 		}
 	}
 	return failed
+}
+
+// podOfWorkload tells whether a pod, as namespace/name, is one of the
+// workload's: a Deployment names its pods with two hashes after its own
+// name, a StatefulSet or a Strimzi pod set with an ordinal.
+func podOfWorkload(pod, workload string) bool {
+	rest, found := strings.CutPrefix(pod, workload+"-")
+	if !found {
+		return false
+	}
+	parts := strings.Split(rest, "-")
+	if len(parts) == 1 {
+		_, err := strconv.Atoi(parts[0])
+		return err == nil
+	}
+	return len(parts) == 2
 }

@@ -128,10 +128,7 @@ func (r runner) run(ctx context.Context) report {
 		rep.Failure = err.Error()
 	}
 	r.judgeHost(watch, &rep)
-	rep.Passed = rep.Failure == ""
-	for _, run := range rep.Runs {
-		rep.Passed = rep.Passed && run.passed()
-	}
+	rep.Passed = rep.passed()
 	return rep
 }
 

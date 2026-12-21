@@ -36,9 +36,10 @@ const (
 )
 
 // scenarioDef is one failure scenario: its fault, how long it holds, the
-// alerts it requires and those it allows, and what a kill loop has to
-// provoke before it counts. start makes the fault and holds it; undo returns
-// the stand, and runs on an interrupt too.
+// alerts it requires and those it allows, what a kill loop has to provoke
+// before it counts, and the workloads, as namespace/name, whose pods the
+// fault takes away or replaces. start makes the fault and holds it; undo
+// returns the stand, and runs on an interrupt too.
 type scenarioDef struct {
 	Name     string
 	Fault    string
@@ -46,6 +47,7 @@ type scenarioDef struct {
 	Required []alertRule
 	Allowed  []alertMatch
 	Provokes string
+	Breaks   []string
 	start    func(ctx context.Context, s *scenarioRun) error
 	undo     func(ctx context.Context, s *scenarioRun) error
 }
@@ -56,7 +58,9 @@ var scenarios = []scenarioDef{
 		Name:     "consumer",
 		Fault:    "wallet-service in two replicas; the pod busiest settling is killed with --force, up to five times, until inbox drops a copy",
 		Provokes: "a copy dropped by the inbox of wallet-settlement",
-		start:    faultConsumer, undo: undoConsumer,
+		// BFF is restarted whenever wallet-service's replicas change.
+		Breaks: []string{appNamespace + "/wallet", appNamespace + "/bff"},
+		start:  faultConsumer, undo: undoConsumer,
 	},
 	{
 		Name:     "relay",
@@ -71,6 +75,7 @@ var scenarios = []scenarioDef{
 		Hold:     4 * time.Minute,
 		Required: []alertRule{{Name: "OutboxNotPublishing", Job: "wallet", Within: outboxAlertWithin}},
 		Allowed:  []alertMatch{{Name: "ConsumerLagGrowing"}, {Name: "LineProjectionLagging"}, {Name: "OutboxNotPublishing", NotJob: "wallet"}},
+		Breaks:   []string{dataNamespace + "/kafka-dual-role", operatorsNamespace + "/strimzi-cluster-operator"},
 		start:    faultKafka, undo: undoKafka,
 	},
 	{
@@ -79,6 +84,7 @@ var scenarios = []scenarioDef{
 		Hold:     2 * time.Minute,
 		Required: []alertRule{{Name: "ServiceDown", Job: "wallet", Within: serviceAlertWithin}},
 		Allowed:  []alertMatch{{Name: "BetErrorBudgetBurn"}},
+		Breaks:   []string{appNamespace + "/wallet"},
 		start:    faultReplicas("wallet"), undo: undoReplicas("wallet"),
 	},
 	{
@@ -86,6 +92,7 @@ var scenarios = []scenarioDef{
 		Fault:    "realtime-service at 0 replicas for 2 minutes",
 		Hold:     2 * time.Minute,
 		Required: []alertRule{{Name: "ServiceDown", Job: "realtime", Within: serviceAlertWithin}},
+		Breaks:   []string{appNamespace + "/realtime"},
 		start:    faultReplicas("realtime"), undo: undoReplicas("realtime"),
 	},
 	{
@@ -93,6 +100,7 @@ var scenarios = []scenarioDef{
 		Fault:    "BFF's pod killed with --force in the flow of bets, up to five times, until a bet in flight gets its answer by a retry",
 		Allowed:  []alertMatch{{Name: "ServiceDown", Job: "bff"}},
 		Provokes: "a bet in flight answered by a retry",
+		Breaks:   []string{appNamespace + "/bff"},
 		start:    faultBFF, undo: undoBFF,
 	},
 }

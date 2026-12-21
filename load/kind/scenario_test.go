@@ -181,3 +181,32 @@ func TestScenarioNamed(t *testing.T) {
 		t.Errorf("an unknown scenario: %v", err)
 	}
 }
+
+// The consumer kills the running wallet pod that settled most over the last
+// minute; a pod gone since, or rates of none, leave the first running pod.
+func TestBusiestSettler(t *testing.T) {
+	pods := []string{"wallet-a", "wallet-b"}
+	rate := func(pod string, value float64) map[string]any {
+		return instantSeries(map[string]string{"pod": pod}, value)
+	}
+	tests := []struct {
+		name  string
+		rates []map[string]any
+		want  string
+	}{
+		{name: "the second settles most", rates: []map[string]any{rate("wallet-a", 3), rate("wallet-b", 9)}, want: "wallet-b"},
+		{name: "the first settles most", rates: []map[string]any{rate("wallet-a", 9), rate("wallet-b", 3)}, want: "wallet-a"},
+		{name: "the busiest is gone", rates: []map[string]any{rate("wallet-killed", 20), rate("wallet-b", 3)}, want: "wallet-b"},
+		{name: "no rates", want: "wallet-a"},
+		{name: "rates of zero", rates: []map[string]any{rate("wallet-a", 0), rate("wallet-b", 0)}, want: "wallet-a"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := fakePrometheus(t, map[string][]map[string]any{`rate(ledger_tx_total{namespace="pocketbook", kind=~"win|loss|void|release|resettlement"}[1m])`: tt.rates})
+			got, err := busiestSettler(t.Context(), p, pods)
+			if err != nil || got != tt.want {
+				t.Errorf("busiestSettler = %q, %v; want %q", got, err, tt.want)
+			}
+		})
+	}
+}

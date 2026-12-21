@@ -94,6 +94,21 @@ func (r runResult) passed() bool {
 	return r.Failure == "" && len(r.Breaches) == 0 && (r.Scenario == nil || len(r.Scenario.Failures) == 0)
 }
 
+// passed tells whether the whole run passed: it failed nothing, each of its
+// runs passed, and the host left it its cores. A void run passed nothing,
+// in its JSON too.
+func (r report) passed() bool {
+	if r.Failure != "" || r.Void {
+		return false
+	}
+	for _, run := range r.Runs {
+		if !run.passed() {
+			return false
+		}
+	}
+	return true
+}
+
 func (r report) verdict() string {
 	switch {
 	case r.Void:
@@ -236,7 +251,10 @@ func restartsSection(b *strings.Builder, run runResult) {
 	if len(run.Stand.Restarts) == 0 && len(run.Alerts) == 0 && run.AlertsUnread == "" {
 		b.WriteString("No container restarted, no alert fired.\n")
 	}
-	if run.AlertsUnread != "" {
+	switch {
+	case run.AlertsUnread != "" && run.Scenario != nil:
+		fmt.Fprintf(b, "- The alerts could not be read, which fails the scenario: %s\n", run.AlertsUnread)
+	case run.AlertsUnread != "":
 		fmt.Fprintf(b, "- The alerts could not be read, so the budget alerts is not measured: %s\n", run.AlertsUnread)
 	}
 	for _, r := range run.Stand.Restarts {

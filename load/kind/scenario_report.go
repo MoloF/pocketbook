@@ -46,17 +46,26 @@ func (r runner) judgeScenario(ctx context.Context, res *scenarioResult, result *
 	if err != nil {
 		return err
 	}
-	res.Alerts = judgeScenarioAlerts(def, result.Alerts, res.Timeline.FaultStart, w.loadEnd.Add(settle))
-	res.Failures = append(res.Failures, scenarioFailures(def, *res, result.Stand.Restarts)...)
+	res.judgeFault(def, *result, w.loadEnd.Add(settle))
 	return nil
 }
 
+// judgeFault judges a scenario that made its fault by what its run read up
+// to end: its alerts against its sets, or that they could not be read, and
+// what fails it besides its budgets.
+func (res *scenarioResult) judgeFault(def scenarioDef, run runResult, end time.Time) {
+	res.Alerts = judgeScenarioAlerts(def, run.Alerts, res.Timeline.FaultStart, end)
+	res.Alerts.Unread = run.AlertsUnread
+	res.Failures = append(res.Failures, scenarioFailures(def, *res, run.Stand.Restarts)...)
+}
+
 // scenarioFailures are what fails a scenario that made its fault, besides
-// its budgets: its alerts, a restart, nothing provoked, a bet placed on a
-// refusal, no check of the ledger after the return.
+// its budgets: its alerts, a restart of what it does not break, nothing
+// provoked, a bet placed on a refusal, no check of the ledger after the
+// return.
 func scenarioFailures(def scenarioDef, res scenarioResult, restarts []restart) []string {
 	failed := res.Alerts.failures()
-	failed = append(failed, restartFailures(restarts)...)
+	failed = append(failed, restartFailures(restarts, def.Breaks)...)
 	if def.Provokes != "" && !res.Provoked {
 		failed = append(failed, fmt.Sprintf("%d kills provoked no %s: the run proved nothing", maxKills, def.Provokes))
 	}
@@ -127,6 +136,10 @@ func phaseTable(b *strings.Builder, title string, by map[string]map[string]int) 
 // alertsSection is how the alerts of a scenario were judged.
 func alertsSection(b *strings.Builder, v alertVerdict) {
 	b.WriteString("\n#### Alerts\n\n")
+	if v.Unread != "" {
+		fmt.Fprintf(b, "- Could not be read, so none is judged: %s\n", v.Unread)
+		return
+	}
 	if len(v.Required) == 0 {
 		b.WriteString("- Required: none\n")
 	}

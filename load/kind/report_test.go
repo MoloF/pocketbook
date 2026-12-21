@@ -145,3 +145,26 @@ func TestReport_alertsUnread(t *testing.T) {
 		t.Errorf("the report claims no alert fired though it read none:\n%s", text)
 	}
 }
+
+// A void run passes nothing, in its JSON too, whatever its runs held.
+func TestReport_passed(t *testing.T) {
+	held := []runResult{{}}
+	tests := []struct {
+		name string
+		rep  report
+		want bool
+	}{
+		{name: "held", rep: report{Runs: held}, want: true},
+		{name: "void", rep: report{Runs: held, Void: true}},
+		{name: "a failure", rep: report{Runs: held, Failure: "the stand is not ready"}},
+		{name: "a run broke a budget", rep: report{Runs: []runResult{{}, {Breaches: []breach{{Budget: "bets_lost"}}}}}},
+		{name: "a scenario failed", rep: report{Runs: []runResult{{Scenario: &scenarioResult{Failures: []string{"no check"}}}}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.rep.passed(); got != tt.want {
+				t.Errorf("passed = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
