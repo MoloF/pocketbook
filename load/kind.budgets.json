@@ -74,17 +74,20 @@
   },
   "scenario": {
     "bet_rate": 50,
-    "duration": "10m",
+    "duration": "15m",
     "site_rate": 20,
     "players": 50,
-    "max_vus": 100,
+    "max_vus": 400,
     "budgets": {
       "ledger_invariant_violations": 0,
       "reconcile_age_worst_s": 180,
       "unbalanced_operations": 0,
       "bets_lost": 0,
       "bets_not_held_once": 0,
-      "dlq_messages": 0
+      "dlq_messages": 0,
+      "idempotency_violations": 0,
+      "bets_not_projected": 0,
+      "outbox_drain_s": 60
     }
   }
 }

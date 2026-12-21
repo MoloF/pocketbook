@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -38,9 +39,19 @@ func (c cluster) kubectlIn(ctx context.Context, namespace string, stdin []byte, 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		return stdout.String(), fmt.Errorf("kubectl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		return stdout.String(), kubectlError(args, err, stderr.String())
 	}
 	return stdout.String(), nil
+}
+
+// kubectlError is a kubectl that failed: its arguments, the error and what
+// it said, when it said anything.
+func kubectlError(args []string, err error, stderr string) error {
+	err = fmt.Errorf("kubectl %s: %w", strings.Join(args, " "), err)
+	if said := strings.TrimSpace(stderr); said != "" {
+		err = fmt.Errorf("%w: %s", err, said)
+	}
+	return err
 }
 
 // ready checks that the stand is up: the Deployment of web-proxy, which the
@@ -132,8 +143,9 @@ func diskUsedGiB(ctx context.Context, image string) (float64, error) {
 //
 // BFF is restarted then: it resolves the replicas of wallet-service when it
 // connects, and a replica added while every connection holds would take no
-// call. web-proxy after it: the connections it keeps to the BFF that is
-// gone lead nowhere, and a request sent on one waits a minute for nothing.
+// call. web-proxy is not: it drops a connection it kept to the BFF that is
+// gone within 30 s, and a request on one waits 12 s at most
+// (deploy/compose/web-proxy).
 func applyWalletReplicas(ctx context.Context, c cluster, terraform, layer string, replicas int) error {
 	image, err := c.walletImage(ctx)
 	if err != nil {
@@ -150,14 +162,21 @@ func applyWalletReplicas(ctx context.Context, c cluster, terraform, layer string
 		{"rollout", "status", "deployment/wallet", "--timeout=10m"},
 		{"rollout", "restart", "deployment/bff"},
 		{"rollout", "status", "deployment/bff", "--timeout=10m"},
-		{"rollout", "restart", "deployment/web-proxy"},
-		{"rollout", "status", "deployment/web-proxy", "--timeout=10m"},
 	} {
 		if _, err := c.kubectl(ctx, nil, steps...); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// lossyWriter passes writes on to w and drops what w fails to take, so a
+// child whose output it carries never sees the error.
+type lossyWriter struct{ w io.Writer }
+
+func (l lossyWriter) Write(p []byte) (int, error) {
+	_, _ = l.w.Write(p)
+	return len(p), nil
 }
 
 // terraformWait is how long Terraform has, once interrupted, to finish what
@@ -174,7 +193,11 @@ const terraformWait = 5 * time.Minute
 func terraformApply(ctx context.Context, terraform, layer, tag string, replicas int) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, terraform, "-chdir="+layer, "apply", "-input=false", "-auto-approve", "-var", "wallet_replicas="+strconv.Itoa(replicas))
 	cmd.Env = append(os.Environ(), "TF_VAR_image_tag="+tag)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	// Terraform writes to a pipe of this program, which passes its output
+	// on: given the terminal or the pipe of make kind-load | tee itself, it
+	// would die on its first line once tee ended at a Ctrl+C, and so would
+	// every undo that applies it.
+	cmd.Stdout, cmd.Stderr = lossyWriter{os.Stdout}, lossyWriter{os.Stderr}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = terraformWait

@@ -157,3 +157,12 @@ func TestRunResult_passed(t *testing.T) {
 		})
 	}
 }
+
+// A profile without the budgets of a step, the scenario's, holds every step
+// that ran.
+func TestJudgeStep_noStepBudgets(t *testing.T) {
+	s := judgeStep(step{Rate: 50, Sent: 3000, Accepted: 2900, Errors: 100, P99Ms: 900, RateShare: 0.5}, Budgets{DeadLetters: ptr(0)})
+	if !s.Held || s.Broken != "" {
+		t.Errorf("step = %+v, want it held: no budget of a step is set", s)
+	}
+}

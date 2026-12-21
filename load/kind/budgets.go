@@ -119,6 +119,13 @@ type Budgets struct {
 	BetsNotHeldOnce           *float64 `json:"bets_not_held_once,omitempty"`
 	DeadLetters               *float64 `json:"dlq_messages,omitempty"`
 
+	// A failure scenario's own: the logical bets with more than one bet in
+	// the database, the bets settlement-service has not projected, and how
+	// many seconds after the return the outboxes took to empty.
+	IdempotencyViolations *float64 `json:"idempotency_violations,omitempty"`
+	BetsNotProjected      *float64 `json:"bets_not_projected,omitempty"`
+	OutboxDrainS          *float64 `json:"outbox_drain_s,omitempty"`
+
 	// DiskGrowthGiB is how much the disk of the Docker VM may fill during
 	// the run.
 	DiskGrowthGiB *float64 `json:"disk_growth_gib,omitempty"`
@@ -137,7 +144,7 @@ var requiredBudgets = map[string][]string{
 	}, moneyBudgets...),
 	profileLimit:    append([]string{"restarts", "oom_kills", "bet_p99_ms", "bet_errors", "rate_share", "refused_share"}, moneyBudgets...),
 	profileScale:    append([]string{"restarts", "oom_kills", "bet_p99_ms", "bet_errors", "rate_share", "refused_share"}, moneyBudgets...),
-	profileScenario: moneyBudgets,
+	profileScenario: append([]string{"idempotency_violations", "bets_not_projected", "outbox_drain_s"}, moneyBudgets...),
 }
 
 // loadProfile reads the profile of the name from the budgets file at path
@@ -314,6 +321,9 @@ func (b Budgets) byName() map[string]*float64 {
 		"bets_lost":                      b.BetsLost,
 		"bets_not_held_once":             b.BetsNotHeldOnce,
 		"dlq_messages":                   b.DeadLetters,
+		"idempotency_violations":         b.IdempotencyViolations,
+		"bets_not_projected":             b.BetsNotProjected,
+		"outbox_drain_s":                 b.OutboxDrainS,
 		"disk_growth_gib":                b.DiskGrowthGiB,
 	}
 }

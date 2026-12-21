@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -32,6 +34,60 @@ func TestTerraformApply(t *testing.T) {
 		if cmd.Cancel == nil || cmd.WaitDelay != terraformWait {
 			t.Errorf("%d replicas: no interrupt, or a wait of %s; want %s", tt.replicas, cmd.WaitDelay, terraformWait)
 		}
+		if _, isFile := cmd.Stdout.(*os.File); isFile || cmd.Stdout == nil || cmd.Stderr == nil {
+			t.Errorf("%d replicas: Terraform writes to %T and %T, want a pipe of this program", tt.replicas, cmd.Stdout, cmd.Stderr)
+		}
+	}
+}
+
+// A kubectl that failed is named with its arguments and what it said, and
+// one that said nothing, as one a cancel cut short, ends with its error.
+func TestKubectlError(t *testing.T) {
+	args := []string{"rollout", "status", "deployment/wallet"}
+	if got := kubectlError(args, context.Canceled, "\n").Error(); got != "kubectl rollout status deployment/wallet: context canceled" {
+		t.Errorf("a silent kubectl reads %q", got)
+	}
+	err := kubectlError(args, errors.New("exit status 1"), "error: deployment \"wallet\" not found\n")
+	if got := err.Error(); got != `kubectl rollout status deployment/wallet: exit status 1: error: deployment "wallet" not found` {
+		t.Errorf("a kubectl that said why reads %q", got)
+	}
+	if !errors.Is(kubectlError(args, context.Canceled, "said"), context.Canceled) {
+		t.Error("the error of the kubectl is lost")
+	}
+}
+
+// A lossy writer passes what it is given on, and takes it all even when
+// what it writes to failed or went away.
+func TestLossyWriter(t *testing.T) {
+	var passed strings.Builder
+	if n, err := (lossyWriter{&passed}).Write([]byte("applied")); n != 7 || err != nil || passed.String() != "applied" {
+		t.Errorf("Write = %d, %v, passed %q; want 7, nil, applied", n, err, passed.String())
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Close()
+	defer func() { _ = w.Close() }()
+	if n, err := (lossyWriter{w}).Write([]byte("applied")); n != 7 || err != nil {
+		t.Errorf("Write to a dead pipe = %d, %v; want 7, nil", n, err)
+	}
+}
+
+// A child writing through a lossy writer to a pipe that went away, as
+// Terraform's output to make kind-load | tee after a Ctrl+C ended tee, ends
+// by itself and not by the dead pipe.
+func TestLossyWriter_deadPipe(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = r.Close()
+	defer func() { _ = w.Close() }()
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", "i=0; while [ $i -lt 2000 ]; do echo applying; i=$((i+1)); done; echo done >&2")
+	cmd.Stdout, cmd.Stderr = lossyWriter{w}, lossyWriter{w}
+	if err := cmd.Run(); err != nil {
+		t.Errorf("the child ended with %v, want it to finish", err)
 	}
 }
 

@@ -132,16 +132,59 @@ func TestReport_write(t *testing.T) {
 	}
 }
 
-// A run whose alerts could not be read says so and does not claim that no
-// alert fired.
+// A run whose alerts could not be read says so, and what that leaves
+// unjudged in its own profile: steady has a budget of alerts, limit and
+// scale none. It never claims that no alert fired.
 func TestReport_alertsUnread(t *testing.T) {
-	var b strings.Builder
-	runSection(&b, runResult{AlertsUnread: "read the alerts of Alertmanager: status 503"}, false)
-	text := b.String()
-	if !strings.Contains(text, "- The alerts could not be read, so the budget alerts is not measured: read the alerts of Alertmanager: status 503") {
-		t.Errorf("the report does not say the alerts were not read:\n%s", text)
+	const unread = "read the alerts of Alertmanager: status 503"
+	tests := []struct {
+		profile string
+		want    string
+	}{
+		{profile: profileSteady, want: "- The alerts could not be read, so the alerts budget is not measured: " + unread},
+		{profile: profileLimit, want: "- The alerts could not be read, and this profile does not judge them: " + unread},
+		{profile: profileScale, want: "- The alerts could not be read, and this profile does not judge them: " + unread},
 	}
-	if strings.Contains(text, "no alert fired") {
-		t.Errorf("the report claims no alert fired though it read none:\n%s", text)
+	for _, tt := range tests {
+		t.Run(tt.profile, func(t *testing.T) {
+			p, err := loadProfile("../kind.budgets.json", tt.profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := runResult{AlertsUnread: unread}
+			run.Breaches = judgeRun(p.Budgets, run, nil)
+			var b strings.Builder
+			runSection(&b, run, false)
+			text := b.String()
+			if !strings.Contains(text, tt.want) {
+				t.Errorf("the report does not say %q:\n%s", tt.want, text)
+			}
+			if strings.Contains(text, "no alert fired") {
+				t.Errorf("the report claims no alert fired though it read none:\n%s", text)
+			}
+		})
+	}
+}
+
+// A void run passes nothing, in its JSON too, whatever its runs held.
+func TestReport_passed(t *testing.T) {
+	held := []runResult{{}}
+	tests := []struct {
+		name string
+		rep  report
+		want bool
+	}{
+		{name: "held", rep: report{Runs: held}, want: true},
+		{name: "void", rep: report{Runs: held, Void: true}},
+		{name: "a failure", rep: report{Runs: held, Failure: "the stand is not ready"}},
+		{name: "a run broke a budget", rep: report{Runs: []runResult{{}, {Breaches: []breach{{Budget: "bets_lost"}}}}}},
+		{name: "a scenario failed", rep: report{Runs: []runResult{{Scenario: &scenarioResult{Failures: []string{"no check"}}}}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.rep.passed(); got != tt.want {
+				t.Errorf("passed = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }

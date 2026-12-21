@@ -103,7 +103,21 @@ func jobEnv(p Profile, run, password string, abortOnError bool) map[string]strin
 		"SITE_WARMUP_SECONDS": strconv.Itoa(int(time.Duration(p.SiteWarmup).Seconds())),
 		"SIGNIN_SECONDS":      strconv.Itoa(int(signInPhase.Seconds())),
 		"ABORT_ON_ERROR":      strconv.FormatBool(abortOnError),
+		"SCENARIO":            strconv.FormatBool(p.Name == profileScenario),
+		"SOCKETS":             strconv.Itoa(socketsOf(p)),
 	}
+}
+
+// scenarioSockets are the WebSocket clients of realtime-service the
+// background of a failure scenario holds: a client sees the closes and
+// the refused handshakes of a fault, which the bets do not show.
+const scenarioSockets = 10
+
+func socketsOf(p Profile) int {
+	if p.Name == profileScenario {
+		return scenarioSockets
+	}
+	return 0
 }
 
 // manifest is the ConfigMap and the Job as one List, for kubectl apply.
@@ -184,6 +198,10 @@ type k6Summary struct {
 	// Unanswered are the keys of the bets that failed with no refusal: each
 	// may be placed all the same.
 	Unanswered []string `json:"-"`
+	// Client is what the background of a failure scenario saw, bet by bet.
+	Client clientLog `json:"-"`
+	// LogBytes is the size of the log read.
+	LogBytes int `json:"-"`
 }
 
 // readSummary finds the summary, and the keys of the bets with no answer,
@@ -193,10 +211,17 @@ func readSummary(log string) (k6Summary, error) {
 		s          k6Summary
 		found      bool
 		unanswered []string
+		client     clientLog
 	)
 	scanner := bufio.NewScanner(strings.NewReader(log))
 	scanner.Buffer(make([]byte, 0, 1<<20), 64<<20)
 	for scanner.Scan() {
+		if isClient, err := client.add(scanner.Text()); isClient {
+			if err != nil {
+				return k6Summary{}, err
+			}
+			continue
+		}
 		if key, isKey := strings.CutPrefix(scanner.Text(), unansweredPrefix); isKey {
 			unanswered = append(unanswered, strings.TrimSpace(key))
 			continue
@@ -218,7 +243,7 @@ func readSummary(log string) (k6Summary, error) {
 	case s.SetupData.SetupEnd == 0:
 		return k6Summary{}, errors.New("the summary of k6 has no end of its setup: setup did not finish")
 	}
-	s.Unanswered = unanswered
+	s.Unanswered, s.Client, s.LogBytes = unanswered, client, len(log)
 	return s, nil
 }
 

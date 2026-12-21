@@ -272,7 +272,7 @@ its acceptance criteria. Stage 13 keeps its old file name,
 | 10. Player and PII | Field encryption, blind index, crypto-shredding, a canary test | Done |
 | 11. Site and back-office | The brands' site with SSR and the back-office, through BFF only, sign-in in cookies | Done |
 | 12. Backend structure | Layers inside every service, process plumbing in `pkg/`, the code style checked in `make lint` | In progress: parts 12a–12g bring the rules, the shared blocks, the layers of every service and the soak program split by step |
-| 13. Stand and proof | Full stand in kind through Terraform, dashboards, alerts, load report, failure scenarios | Next |
+| 13. Stand and proof | Full stand in kind through Terraform, dashboards, alerts, load report, failure scenarios | Done |
 
 ## What works
 
@@ -348,6 +348,12 @@ its acceptance criteria. Stage 13 keeps its old file name,
 - the code style held by `make style`, the first step of `make lint`, and the layers of
   every service held by depguard (see [Layers inside a service](#layers-inside-a-service));
 - the full stand in kind through Terraform, three layers checked by `infra/check.sh`;
+- six failure scenarios on the kind stand, `make kind-load PROFILE=scenario
+  NAME=<name>`: a consumer killed between its work and its commit, the relay of an outbox
+  stopped, the broker gone, wallet-service and realtime-service down, and BFF killed in
+  the middle of a bet, each under bets, pages and WebSocket clients and judged by what
+  the client saw, the alert that must come in time and the money, which held in every
+  run (see [Failure scenarios](#failure-scenarios));
 - CI that runs all of the above on every pull request.
 
 ## What you need
@@ -446,7 +452,7 @@ after `make down`. The logs are in `load/reports/demo-*`.
 | `make infra-up` | Builds the full stand in kind through Terraform and returns 0 only when `infra/check.sh` passes (see [kind through Terraform](#kind-through-terraform-the-full-stand)). |
 | `make infra-smoke` | A minute of k6 through `web-proxy` of the kind stand, with no failed request allowed. |
 | `make infra-down` | Removes the cluster and clears the states of the layers. |
-| `make kind-load PROFILE=<profile>` | Loads the kind stand through `web-proxy` with k6 as a Job of the cluster, `steady`, `limit` or `scale`, and judges the run against its profile of `load/kind.budgets.json` (`KIND_BUDGETS=` names another file); a report in `load/reports/kind-*`, a non-zero exit code when a budget breaks. Needs `make infra-up`. See [Load on the kind stand](#load-on-the-kind-stand). |
+| `make kind-load PROFILE=<profile>` | Loads the kind stand through `web-proxy` with k6 as a Job of the cluster, `steady`, `limit`, `scale` or `scenario` with `NAME=<scenario>`, and judges the run against its profile of `load/kind.budgets.json` (`KIND_BUDGETS=` names another file); a report in `load/reports/kind-*`, a non-zero exit code when a budget breaks, a scenario fails or the run is void. Needs `make infra-up`. See [Load on the kind stand](#load-on-the-kind-stand) and [Failure scenarios](#failure-scenarios). |
 
 `make up`, `make infra-up` and `make infra-down` can be run again at any time: the second
 call changes nothing and returns 0. These three, `make down` and `make test` first check
@@ -668,7 +674,7 @@ PostgreSQL.
 
 | Layer | What it creates |
 | --- | --- |
-| `infra/envs/local/01-platform/` | The kind cluster with the ports of the host on 127.0.0.1; the namespaces `operators`, `data`, `observability` and `pocketbook`, each with a quota and a limit range; the operators Strimzi and CloudNativePG. |
+| `infra/envs/local/01-platform/` | The kind cluster with the ports of the host on 127.0.0.1, its kubelet rotating a container's log at 50 MiB, not 10, for the failure scenarios read the whole log of k6; the namespaces `operators`, `data`, `observability` and `pocketbook`, each with a quota and a limit range; the operators Strimzi and CloudNativePG. |
 | `infra/envs/local/02-data/` | Kafka in KRaft with SCRAM-SHA-512; PostgreSQL 19 with `fsync=off` and the roles of the services; PgBouncer, Redis and Keycloak with the files of `deploy/compose`; Prometheus, Alertmanager and Grafana (kube-prometheus-stack), Loki, Tempo and the Collector. |
 | `infra/envs/local/03-workloads/` | The topics, a Kafka user per service with ACLs and quotas, and the seven services, the server of the site and `web-proxy`, a release each of `deploy/helm/service`, behind NetworkPolicies. |
 
@@ -3415,23 +3421,24 @@ runs as a Job in the cluster, and judges the run against its profile in
 `load/kind.budgets.json`; `KIND_BUDGETS=<file>` names another file. The program behind
 it, `load/kind`, reads Prometheus, Alertmanager, the statistics of PgBouncer and the
 database as the account of the stand, and writes `load/reports/kind-<run>-<profile>.json`
-and `.md`. The exit code is 0 when the run held every budget. The stand must be up
-(`make infra-up`), and a run is the laptop's, never CI's: with wallet-service at four
-replicas and the Job of k6 the stand outgrows the 4-CPU runner.
+and `.md`. The exit code is 0 when the run held every budget, 1 when it did not, and 3
+when it is void: other programs of the host took the cores during it (below). The stand
+must be up (`make infra-up`), and a run is the laptop's, never CI's: with wallet-service
+at four replicas and the Job of k6 the stand outgrows the 4-CPU runner.
 
 | Profile | What it does |
 | --- | --- |
 | `steady` | One rate of bets for 30 minutes, after 3 minutes of the site warming up, with pages of the site beside them. It judges the memory and goroutines of every process, the restarts, the alerts, the latency and the refusals of the bets, the ledger and the money. |
 | `limit` | Bets from 100 a second up by 100 every minute, with one replica of wallet-service; the limit is the last step that held. |
 | `scale` | `limit` again at 1, 2 and 4 replicas of wallet-service. |
-| `scenario` | The hook of the failure scenarios; it refuses until they are written. |
+| `scenario` | One of six failure scenarios, named by `NAME`: 15 minutes of 50 bets a second with pages of the site and WebSocket clients, the fault a minute in. It judges what the client saw, the alerts the fault must and may raise, the restarts and the money; see [Failure scenarios](#failure-scenarios). |
 
 What a run is, and what it is not:
 
 - Every bet is 1 EUR at odds 1.01 on a pre-match market of Brand A, placed by 300
-  players (100 in `steady`). The feed suspends and reopens live markets, and 13 to 36 %
-  of the bets on them were refused for it; on pre-match markets the refusals stay out of
-  what the run measures.
+  players (100 in `steady`, 50 in `scenario`). The feed suspends and reopens live
+  markets, and 13 to 36 % of the bets on them were refused for it; on pre-match markets
+  the refusals stay out of what the run measures.
 - A step holds when no bet failed, the p99 of the accepted bets is 200 ms at most and k6
   sent 95 % of the rate at least. A refusal is told by its code: `MARKET_SUSPENDED`, a
   market closed since the catalog was read, is a refusal; any other code, a 5xx and a
@@ -3460,6 +3467,19 @@ What a run is, and what it is not:
   before its restart, and the line and the bets disagree about them. In a run of
   `limit` that a restart overlapped, 54 % and 33 % of the bets
   of two steps were refused for their market, against 0 to 5 % in the run after.
+- A run starts once the host is quiet: its load average under 8 and its programs outside
+  the stand under 150 % of one core, three checks 20 s apart. It samples the host every
+  15 s, and a run in which those programs held more than 300 % for two samples in a row
+  is void: the report says so with the samples. The numbers are flags of `load/kind`
+  (`-host-*`). The stand is the virtual machine of OrbStack or Docker, told by its name,
+  and the run is `load/kind` and every process it starts; any other program counts, a Go
+  build or a k6 of another project too: `make kind-load` builds the program before it
+  starts, and k6 runs in the cluster. On Linux the stand's containers are processes of
+  the host, which no name tells from other programs, so there the host is not sampled
+  and the report says so.
+- The dead letters of a run are what the `*.dlq` topics grew by from before its load to
+  its end, read from the broker's offsets as the user `stand`: the counter of a consumer
+  goes with its pod, and a run that killed one would lose its letters.
 - The feed runs at about 100 updates a second, the rate of feed-simulator. The target of
   10 000 updates a second is not driven by these runs.
 - PostgreSQL of the stand runs with `fsync=off` (see
@@ -3470,10 +3490,10 @@ What a run is, and what it is not:
 - A report begins with the Host line: the system, the CPUs and the model of the machine.
   The numbers below are of `darwin/arm64, 14 CPUs, Apple M4 Max`; the containers have the
   limits of `infra/stand.yaml`, PostgreSQL 2 CPUs and PgBouncer 0.5.
-- `scale` restarts BFF, then web-proxy, when it changes the replicas of wallet-service.
-  BFF resolves the replicas when it connects and would send nothing to one added later;
-  web-proxy keeps its connections to the BFF that is gone, and a request sent on one
-  waits a minute for nothing.
+- `scale` restarts BFF when it changes the replicas of wallet-service: BFF resolves the
+  replicas when it connects and would send nothing to one added later. web-proxy is not
+  restarted: it drops a connection it kept to a BFF pod that is gone within 30 s, and a
+  request sent on one gets 504 at 12 s, just past BFF's own deadline, not at 60 s.
 - BFF serves at most 32 requests without a token at once (`BFF_OPEN_MAX_IN_FLIGHT`) and
   sheds the rest with 503, the requests of the site without a token included. 300
   players signing in together would be shed, so a run signs its players in during 30 s
@@ -3669,8 +3689,8 @@ discarded and repeated a run during which other programs held more than three co
 bets a second and broke at 200 and 300 at the moments Spotlight jumped to three to six
 cores; the rule then needed 45 s and missed them, and they were discarded by hand. The
 acceptance series ran overnight on a quiet host and lost no run: other programs took a
-median of 1 to 68 % of one core during its runs. The rule is in neither `load/kind` nor
-the canon yet.
+median of 1 to 68 % of one core during its runs. `load/kind` applies the rule itself
+since (above); the canon does not hold it yet.
 
 Every run in the order it ran (UTC), each series of 2026-12-20 here from a clean stand:
 those of 2026-12-19 and the night after on one stand that kept its database; a series on
@@ -3873,6 +3893,368 @@ The first run at 100 bets a second counted alerts of the run before it: the aler
 the three replicas the last `scale` removed, and its `SlowBetPlacement`, cleared at
 22:04, the minute the load began. A run now counts only the alerts that begin to fire
 in its load, and one already firing only if it still fires at the end.
+
+## Failure scenarios
+
+`make kind-load PROFILE=scenario NAME=<name>` breaks the kind stand under load in one of
+six ways and judges what a client saw, which alert came and what became of the money.
+`NAME` is `consumer`, `relay`, `kafka`, `wallet`, `realtime` or `bff`, one scenario a
+run. The stand must be up and the host quiet, as for every run of `load/kind` (see
+[Load on the kind stand](#load-on-the-kind-stand)), and the report is
+`load/reports/kind-<run>-scenario.md` and `.json`.
+
+A run lasts 15 minutes. All through it k6 places 50 bets a second through web-proxy for
+50 players of one brand, asks for 20 pages of the site a second and keeps 10 WebSocket
+clients of realtime-service, each of which takes a new ticket and connects again whenever
+its connection closes or is refused. A minute into the bets the run checks the stand:
+its pods ready, no critical alert firing, and the outboxes of wallet-service,
+settlement-service and player-service empty, which under load means that the oldest event
+waiting in each is at most 5 s old. A stand that is not ready gets no fault, and the run
+fails. Then the run makes the fault and holds it, undoes it, which the report calls the
+return, and waits up to 5 minutes for the pods to be ready and the outboxes empty again.
+A run cut short by Ctrl+C, an error or the end of the background returns the stand
+first. What ended the run does not cut the undo short, and the run tries the undo three
+times in all, 5 s apart, each try within 15 minutes; a Terraform the limit interrupts
+gets 5 more to write its state, so a try that applies it may take 20. After the first
+Ctrl+C the program logs that it is returning the stand and what a second one would
+leave; a second Ctrl+C ends it at once. Under `make kind-load | tee` the first Ctrl+C
+ends `tee` too, and the program's output with it, but the program goes on returning the
+stand: it writes the line of the interrupt, and then whether the stand is returned,
+straight to the terminal, and its other lines are lost. With no controlling terminal,
+as in CI, those two lines go to the output alone.
+
+The background bets as a client of BFF does: a bet that got no answer, 502, 503, 504 or
+409 `IN_PROGRESS` is sent again with the same `Idempotency-Key`, five tries at most, the
+first pause 250 ms and each next twice as long, up to 4 s. A logical bet is one key with
+all its tries, and its answer is that of its last try. The report counts the answers of
+the logical bets and of the tries, the pages and the events of the WebSocket clients in
+three phases: before the fault, during it and after the return; a logical bet counts in
+the phase its first try began in. The ten closes with 1001 after the return in every run
+are the clients' own, at the end of the load.
+
+A scenario fails when:
+
+- it provoked nothing: `consumer` and `bff` kill a pod up to five times until a kill
+  catches what they test, and a run in which none did proved nothing;
+- a required alert did not fire, fired late or at another severity than its own: from
+  the start of the fault to its `startsAt` in Alertmanager, `OutboxNotPublishing` has
+  180 s, critical, and `ServiceDown` 90 s, critical for wallet-service and a warning for
+  realtime-service;
+- any other critical alert fired from the start of the fault to the end of the run,
+  those the scenario allows aside; a warning is only shown. Alerts that could not be
+  read fail the run as well: neither a required alert nor the absence of a critical one
+  is then confirmed;
+- a container restarted, or a pod was made anew outside the workloads the scenario
+  breaks itself;
+- a bet whose every try got 503 is in the database, or no check of the ledger passed
+  after the return;
+- the log of k6 holds fewer logical bets, or more, than k6 counted as sent: the run reads
+  the log through `kubectl logs`, which serves only the file the kubelet writes now, and
+  a log rotated would judge the client on a part of the run. The report gives the size
+  of the log read, and the node of the kind stand rotates a log at 50 MiB, not at the
+  kubelet's default of 10;
+- the stand could not be returned: the report then says what is left, and
+  `make infra-down` and `make infra-up` make the stand anew;
+- a budget of the profile in `load/kind.budgets.json` broke, each of them of the money
+  and the events: a logical bet with more than one bet (`idempotency_violations`), an
+  accepted one with none (`bets_lost`), a bet without exactly one hold, an operation of
+  the ledger whose postings do not sum to zero, a violation of the ledger's invariants, a
+  dead letter, an accepted bet settlement-service has not projected 2 minutes after the
+  load (`bets_not_projected`), outboxes not empty 60 s after the return
+  (`outbox_drain_s`), or a check of the ledger older than 180 s. That age is not judged
+  from the start of the fault to 90 s after the return, a reconcile interval and the
+  time a check may take: a fault that stops wallet-service stops its checks.
+
+`load/kind` exits 0 when the scenario passed, 1 when it failed and 3 when the run is
+void: other programs of the host held more than 300 % of one core for two samples in a
+row, 15 s apart, so the run measured them and not the stand. A run that could not return
+the stand exits 1, void or not: a chain that runs a void run again would start it on a
+broken stand. `make` names the code, `Error 1` or `Error 3`, and exits 2 itself.
+
+Each scenario below ran twice in the acceptance series ([The series](#the-series)), and
+its table puts the two runs side by side; three numbers in a cell are the three phases.
+The money held in all twelve runs, and every page of the site asked in any phase got
+200. Some rows of the tables read:
+
+- duplicates, accepted with none, placed on 503 alone: logical bets with more than one
+  bet in the database, accepted logical bets with none, and bets in the database whose
+  every try got 503;
+- the ledger and the events: bets without exactly one hold, operations that do not sum
+  to zero, violations of the invariants, dead letters, and accepted bets
+  settlement-service has not projected;
+- host: the median load average of the laptop over the run, and the median CPU of its
+  programs outside the stand, in % of one core.
+
+### `consumer`: a consumer killed between its work and its commit
+
+wallet-service is scaled to two replicas. The run reads `wallet.ledger_tx` every 250 ms,
+and once a read finds 10 operations of settlement or more, a wave of the results of a
+minute that wallet-service settles in seconds, it kills the pod that settles most with
+`--force`: no signal and no grace. wallet-service commits its offsets every second, so a
+kill in a wave cuts a batch between its processing and its commit, and the batch comes
+again to the other pod or to the new one. The run waits a minute for the inbox of
+`wallet-settlement` to drop a copy (`inbox_duplicates_total`), kills up to five times,
+then scales wallet-service back to one replica. BFF restarts with every change of
+wallet-service's replicas, as in `scale`, so its pod is made anew too, which the scenario
+allows.
+
+| | Run 1 | Run 2 |
+| --- | --- | --- |
+| Run | `20261221-095408` | `20261221-101140` |
+| Fault | 4 kills, 3 min 26 s | 2 kills, 1 min 21 s |
+| Logical bets accepted | 2 856, 10 104, 31 219 | 2 995, 4 009, 37 526 |
+| Logical bets refused `MARKET_SUSPENDED` | 188, 197, 435 | 65, 17, 382 |
+| Logical bets answered 429 | none | 0, 4, 0 |
+| Tries answered 502 | 0, 24, 11 | 0, 12, 17 |
+| Tries answered 504 | none | 0, 49, 0 |
+| Logical bets begun once the fault began, answered by a retry | 29 | 64 |
+| Alerts | none required, none fired | none required, none fired |
+| Pods ready, outboxes empty after the return | 7 s, 7 s | 7 s, 7 s |
+| Duplicates, accepted with none, placed on 503 alone | 0, 0, 0 | 0, 0, 0 |
+| The ledger and the events | 0, 0, 0, 0, 0 | 0, 0, 0, 0, 0 |
+| A check of the ledger after the return | passed | passed |
+| Host: load, others | 2.20, 41 % | 2.56, 45 % |
+
+The inbox dropped a copy after the fourth kill in run 1 and after the second in run 2.
+A run can also end with none: a kill provokes a copy only when it catches a batch
+processed and not yet committed, and only a pod that lives on counts the copy. Of the
+four runs of `consumer` that ran their whole fault, the two above and two later ones
+([The series](#the-series)), three provoked a copy, after 4, 2 and 3 kills, and one did
+not in its 5 kills and failed, as a run that proved nothing must.
+Bets went on through the kills: every logical bet was accepted or refused for its market,
+but for the four of run 2 that BFF refused with 429, its limit of requests a second,
+which the client does not repeat. The tries answered 502 or 504 were sent again, and 29
+and 64 logical bets got their answer by a retry. No alert is required, and the run
+confirms the absence of a critical one by reading the alerts: none fired in either run.
+
+### `relay`: the relay of the outbox stopped
+
+The run gives wallet-service's row of `outbox_relay_lease` to a holder of its own for an
+hour, with `psql` in the pod of PostgreSQL as the role `wallet`, the way `make migrate`
+writes the brands; after 4 minutes it ends that lease, and a relay of wallet-service
+takes it again. Meanwhile the relay publishes nothing: bets are accepted as before, their
+events wait in the outbox, and the personal events of realtime-service and the
+settlement of those bets wait with them.
+
+| | Run 1 | Run 2 |
+| --- | --- | --- |
+| Run | `20261221-080650` | `20261221-111140` |
+| Fault | 4 min | 4 min |
+| Logical bets accepted | 3 034, 11 841, 29 517 | 3 089, 12 011, 29 406 |
+| Logical bets refused `MARKET_SUSPENDED` | 52, 170, 386 | 0, 0, 494 |
+| Tries sent again | none | none |
+| `OutboxNotPublishing` of wallet-service, required within 180 s | critical at 158 s | critical at 155 s |
+| Outboxes empty after the return | 1 s | 1 s |
+| Duplicates, accepted with none, placed on 503 alone | 0, 0, 0 | 0, 0, 0 |
+| The ledger and the events | 0, 0, 0, 0, 0 | 0, 0, 0, 0, 0 |
+| A check of the ledger after the return | passed | passed |
+| Host: load, others | 2.58, 44 % | 2.63, 37 % |
+
+The client saw nothing: every try was answered, and no bet was sent twice. The alert
+needs an event waiting over 30 s for two minutes, then a scrape and an evaluation, and
+it came 22 and 25 s within its deadline. A second after the return the outboxes were
+empty, and every accepted bet reached settlement-service's projection.
+
+### `kafka`: the broker gone
+
+The run scales the Strimzi operator to 0, which would make the broker anew, and deletes
+the broker's pod. After 4 minutes it scales the operator back to 1, which makes the pod
+again on the broker's volume, and waits for the broker. A bet is accepted in one
+transaction of the database, so bets go on; the line stops moving, since the feed comes
+through Kafka, and every event waits in its outbox.
+
+| | Run 1 | Run 2 |
+| --- | --- | --- |
+| Run | `20261221-102915` | `20261221-112923` |
+| Fault | 4 min | 4 min |
+| Logical bets accepted | 2 959, 11 998, 29 530 | 3 076, 12 005, 29 693 |
+| Logical bets refused `MARKET_SUSPENDED` | 94, 7, 411 | 0, 0, 224 |
+| Logical bets refused `LINE_STALE` | 0, 0, 1 | 0, 0, 1 |
+| Tries sent again | none | none |
+| WebSocket connections closed with 1013 after the return | 1 | 3 |
+| `OutboxNotPublishing` of wallet-service, required within 180 s | critical at 155 s | critical at 156 s |
+| Broker ready, outboxes empty after the return | 31 s, 31 s | 31 s, 31 s |
+| Duplicates, accepted with none, placed on 503 alone | 0, 0, 0 | 0, 0, 0 |
+| The ledger and the events | 0, 0, 0, 0, 0 | 0, 0, 0, 0, 0 |
+| A check of the ledger after the return | passed | passed |
+| Host: load, others | 2.51, 36 % | 2.56, 35 % |
+
+Bets were accepted through the fault without a retry. After the return one logical bet
+in each run was refused `LINE_STALE`, wallet-service's copy of the line more than 5 s
+behind `line.odds` (`WALLET_LINE_STALE_AFTER`) as it caught up, and 1 and 3 WebSocket
+connections were closed with 1013, the code of a client whose queue of 256 messages
+filled. The scenario allows `ConsumerLagGrowing`, `LineProjectionLagging` and
+`OutboxNotPublishing` of the other services, and none of them fired; `ServiceDown` is
+not allowed, and it did not fire either. No bet was lost, and every accepted one reached
+settlement-service's projection after the return.
+
+The outboxes were empty 31 s after the return in both runs, in the second the broker was
+ready again: the operator came back at the return, and the broker's pod took 31 s to be
+ready. That is half of the 60 s the budget gives the outboxes, spent before they can
+send anything.
+
+### `wallet`: wallet-service down
+
+wallet-service is scaled to 0 for 2 minutes, then back to 1.
+
+| | Run 1 | Run 2 |
+| --- | --- | --- |
+| Run | `20261221-084358` | `20261221-090132` |
+| Fault | 2 min | 2 min |
+| Logical bets accepted | 2 907, 19, 32 887 | 2 934, 4, 33 092 |
+| Logical bets refused `MARKET_SUSPENDED` | 107, 0, 488 | 86, 0, 298 |
+| Logical bets answered 503 | 0, 5 850, 2 602 | 0, 5 863, 2 582 |
+| Tries answered 503 | 0, 28 923, 13 950 | 0, 28 992, 13 846 |
+| Logical bets begun once the fault began, answered by a retry | 188 | 188 |
+| Last 503 after the pods were ready | 55.1 s | 54.3 s |
+| `ServiceDown` of wallet-service, required within 90 s | critical at 71 s | critical at 67 s |
+| `BetErrorBudgetBurn`, allowed | critical from 08:46:32 UTC | critical from 09:03:52 UTC |
+| Pods ready, outboxes empty after the return | 1 s, 1 s | 1 s, 1 s |
+| Duplicates, accepted with none, placed on 503 alone | 0, 0, 0 | 0, 0, 0 |
+| The ledger and the events | 0, 0, 0, 0, 0 | 0, 0, 0, 0, 0 |
+| A check of the ledger after the return | passed | passed |
+| Host: load, others | 3.66, 126 % | 2.81, 39 % |
+
+During the fault BFF answered 503, and 5 850 and 5 863 logical bets ended on it after
+their five tries; none of them is in the database. `ServiceDown` of wallet-service came
+19 and 23 s within its 90 s, and `BetErrorBudgetBurn`, which the scenario allows, began
+18 and 4 s into the fault. The ledger's checks stopped with wallet-service, and one
+passed after the return in both runs.
+
+The tail of 503 after the return is the weak spot of this scenario. The new pod was
+ready a second after the return, and BFF went on answering 503 for 55.1 and 54.3 s more:
+2 602 and 2 582 logical bets begun after the return ended on 503, and in a later run,
+`20261221-132027`, 55.9 s and 2 641 ([The series](#the-series)). While wallet-service
+had no pod, the gRPC client of BFF resolved its name to no address, and it resolves the
+name again with a backoff that grows between attempts, so it finds the new pod only at
+its next attempt. A development run the same night, `20261221-031052`, had a tail of
+17.3 s; the code of then measured it from the return, which its report puts in the same
+second as the readiness of the pods. Shortening the tail is a follow-up, not made here.
+It costs answers and not money: a bet answered only 503 is never placed.
+
+### `realtime`: realtime-service down
+
+realtime-service is scaled to 0 for 2 minutes, then back to 1. Bets do not go through it.
+
+| | Run 1 | Run 2 |
+| --- | --- | --- |
+| Run | `20261221-073112` | `20261221-074856` |
+| Fault | 2 min | 2 min |
+| Logical bets accepted | 3 108, 6 008, 35 435 | 3 073, 5 980, 35 423 |
+| Logical bets refused `MARKET_SUSPENDED` | 2, 0, 446 | 3, 28, 493 |
+| Tries sent again | none | none |
+| WebSocket connections closed with 1001 during the fault | 10 | 10 |
+| WebSocket handshakes refused 504 | 0, 130, 0 | 0, 130, 10 |
+| WebSocket connections opened | 10, 0, 30 | 10, 0, 30 |
+| `ServiceDown` of realtime-service, required within 90 s | warning at 70 s | warning at 71 s |
+| Pods ready, outboxes empty after the return | 1 s, 1 s | 6 s, 6 s |
+| Duplicates, accepted with none, placed on 503 alone | 0, 0, 0 | 0, 0, 0 |
+| The ledger and the events | 0, 0, 0, 0, 0 | 0, 0, 0, 0, 0 |
+| A check of the ledger after the return | passed | passed |
+| Host: load, others | 2.74, 50 % | 3.01, 101 % |
+
+The instance closed its ten connections with 1001 as it stopped. With no pod behind its
+Service, web-proxy has nothing to connect to, and every reconnect got 504 when the
+proxy's connect of 2 s timed out, the client pausing up to 8 s between attempts. In run
+2 the pod was ready 6 s after the return, and ten more reconnects got 504 after the
+return; then every client connected again. Bets were accepted as before. `ServiceDown`
+of realtime-service is a warning, and it came 20 and 19 s within its 90 s.
+
+### `bff`: BFF killed in the middle of a bet
+
+The run deletes BFF's pod with `--force` in the flow of bets and reads the log of the
+background for a bet the kill caught: one whose first try was sent before the new pod was
+ready and got no answer before the kill. Once such a bet gets its answer by a retry, the
+fault ends; the run kills up to five times, since at 50 bets a second few bets are in
+flight at the instant of a kill.
+
+| | Run 1 | Run 2 |
+| --- | --- | --- |
+| Run | `20261221-091905` | `20261221-093637` |
+| Fault | 1 kill, 7 s | 1 kill, 7 s |
+| Logical bets accepted | 3 020, 308, 40 944 | 3 052, 311, 41 098 |
+| Logical bets refused `MARKET_SUSPENDED` | 23, 0, 673 | 1, 1, 509 |
+| Tries answered 504 | 0, 50, 0 | 0, 47, 0 |
+| Logical bets begun once the fault began, answered by a retry | 50 | 47 |
+| Pages of the site during the fault | 136, all 200 | 136, all 200 |
+| Alerts | none required, none fired | none required, none fired |
+| Pods ready, outboxes empty after the return | 0 s, 0 s | 0 s, 0 s |
+| Duplicates, accepted with none, placed on 503 alone | 0, 0, 0 | 0, 0, 0 |
+| The ledger and the events | 0, 0, 0, 0, 0 | 0, 0, 0, 0, 0 |
+| A check of the ledger after the return | passed | passed |
+| Host: load, others | 2.30, 35 % | 2.88, 36 % |
+
+The first kill caught a bet in both runs. While BFF was gone 50 and 47 tries got 504
+from web-proxy; the client sent each again with the same key, every one of those logical
+bets got its answer, and no logical bet has more than one bet in the database. The site
+answered every page asked during the fault: it renders from the catalog it read last for
+up to 30 s (`SITE_CATALOG_MAX_STALE`). No alert is required: the pod made anew was ready
+within 7 s of the kill, and `ServiceDown`, which the scenario allows, needs a minute
+without the service. It did not fire.
+
+### The series
+
+Every scenario ran twice on 2026-12-21, on the code of this stage, in the order
+`realtime`, `relay`, `wallet`, `bff`, `consumer`, `kafka`, one run after another, on a
+stand made anew by `make infra-down` and `make infra-up` at 07:24 UTC; nothing else ran on
+it. Every run that passed waited only the 40 s of its three checks for a quiet host. The
+run ids are the `<run>` of the reports, which stay on the laptop: `load/reports/` is not
+in git.
+
+| Run | Scenario | Bets before it | Verdict |
+| --- | --- | --- | --- |
+| `20261221-073112` | `realtime` | 0 | passed |
+| `20261221-074856` | `realtime` | 44 551 | passed |
+| `20261221-080650` | `relay` | 89 027 | passed |
+| `20261221-082424` | `relay` | 133 419 | void |
+| `20261221-084358` | `wallet` | 177 499 | passed |
+| `20261221-090132` | `wallet` | 213 312 | passed |
+| `20261221-091905` | `bff` | 249 342 | passed |
+| `20261221-093637` | `bff` | 293 614 | passed |
+| `20261221-095408` | `consumer` | 338 075 | passed |
+| `20261221-101140` | `consumer` | 382 254 | passed |
+| `20261221-102915` | `kafka` | 426 784 | passed |
+| `20261221-104648` | `kafka` | 471 271 | void |
+| | _A stand made anew at 11:04 UTC_ | | |
+| `20261221-111140` | `relay` | 0 | passed |
+| `20261221-112923` | `kafka` | 44 506 | passed |
+
+Two runs were void, both by other programs of the laptop. In the second run of `relay`,
+which had waited 2 min 40 s for a quiet host, they took 1166 % of one core at 08:31:19
+and 491 % at 08:31:34 UTC, webpack and node most, at load averages of 10.96 and 14.61.
+In the second run of `kafka` they took 356 % at 10:50:58, node most, and 881 % at
+10:51:13, the helpers of the code editor and node most. Both scenarios were run again
+last, on a stand made anew, and passed. The first run of `wallet` had the busiest host of
+those that counted, a median of 126 % of one core outside the stand, and is not void: its
+highest sample was 272 %.
+
+Five of the changes made to `load/kind` after the series could bear on its verdicts on
+this laptop. Four would not change them: the required alerts came at the severities now
+judged; the log of k6 held as many logical bets as k6 sent in every run; an undo is now
+tried again and not cut short by the end of the run, and none failed in the series; and
+the fault of `kafka`, now marked before the Strimzi operator stops rather than after,
+would begin at most a second earlier, its alert still at least 22 s within its deadline.
+The fifth may: the runs then told their own processes from other programs by name, so a
+`go`, `compile`, `link`, `asm`, `k6`, `make`, `docker` or `terraform` of another program
+counted as the run's, and its CPU is not in the numbers of the host above.
+
+Four runs came later, on two stands made anew: two of `consumer` on the code after the
+first review, which returns the stand on every path, then one of `wallet` and one of
+`consumer` on the code after the second review, on the first node that rotates the logs
+at 50 MiB.
+
+| Run | Scenario | Bets before it | Host: load, others | Verdict |
+| --- | --- | --- | --- | --- |
+| `20261221-123933` | `consumer` | 0 | 3.26, 72 % | passed: the inbox dropped a copy after kill 3 |
+| `20261221-125938` | `consumer` | 44 209 | 2.91, 42 % | failed: cut short by SIGINT after kill 1 |
+| `20261221-132027` | `wallet` | 0 | 2.77, 62 % | passed: the log of k6 5.8 MiB for 44 859 logical bets, the last 503 55.9 s after the pods were ready |
+| `20261221-133951` | `consumer` | 35 871 | 2.71, 58 % | failed: 5 kills did not provoke a copy, so the run proved nothing; the money held |
+
+The second is the check of an interrupted run: SIGINT reached it after its first kill,
+it set wallet-service back to one replica and exited 1, and its report fails it as a run
+that could not be judged. The last ran its whole fault, and failed as a run of
+`consumer` must when none of its kills catches a batch between its processing and its
+commit.
 
 ## CI
 

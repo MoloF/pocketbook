@@ -14,6 +14,7 @@ import (
 // kube-system and the storage of kind, are the node's.
 const (
 	appNamespace    = "pocketbook"
+	dataNamespace   = "data"
 	stackNamespaces = "operators|data|observability"
 	judgedPods      = `namespace=~"` + appNamespace + "|" + stackNamespaces + `", pod!~"` + jobPrefix + `.*"`
 	judged          = judgedPods + `, container!="", container!="POD"`
@@ -26,6 +27,9 @@ const mib = 1 << 20
 // players are signed up and the site warmed up.
 type window struct {
 	runStart, loadStart, loadEnd time.Time
+	// The age of the ledger check is not judged from notJudgedFrom to
+	// notJudgedTo: a fault that stops wallet-service grows it by design.
+	notJudgedFrom, notJudgedTo time.Time
 }
 
 func (w window) load() time.Duration {
@@ -116,7 +120,8 @@ type restart struct {
 	Created   bool   `json:"created,omitempty"`
 }
 
-// standOutcome is what a run read of the stand in Prometheus.
+// standOutcome is what a run read of the stand: in Prometheus, and the dead
+// letters in the offsets of their topics.
 type standOutcome struct {
 	Memory              []containerMemory   `json:"memory"`
 	Goroutines          []processGoroutines `json:"goroutines"`
@@ -128,7 +133,9 @@ type standOutcome struct {
 	// run long enough for a check that saw none, whose age is then the run.
 	ReconcileAgeWorstS *float64 `json:"reconcile_age_worst_s"`
 	ReconcileNever     bool     `json:"reconcile_never,omitempty"`
-	DeadLetters        float64  `json:"dlq_messages"`
+	// DeadLetters are the messages written to the dead-letter topics from
+	// before the load to its end, by the broker's offsets.
+	DeadLetters float64 `json:"dlq_messages"`
 }
 
 // wallet-service checks its ledger every reconcileEvery on the stand, the
@@ -166,11 +173,25 @@ func readStand(ctx context.Context, p prometheus, w window) (standOutcome, error
 	}
 	var points []measure.Point
 	if len(checks) > 0 {
-		points = checks[0].points
+		points = judgedPoints(checks[0].points, w)
 	}
 	o.ReconcileAgeWorstS, o.ReconcileNever = reconcileAge(points, w.loadStart, w.loadEnd.Sub(w.runStart))
-	o.DeadLetters, err = readDeadLetters(ctx, p, w)
-	return o, err
+	return o, nil
+}
+
+// judgedPoints leaves out the samples of the window's time not judged.
+func judgedPoints(points []measure.Point, w window) []measure.Point {
+	if w.notJudgedFrom.IsZero() {
+		return points
+	}
+	var judged []measure.Point
+	for _, p := range points {
+		at := w.loadStart.Add(p.At)
+		if at.Before(w.notJudgedFrom) || at.After(w.notJudgedTo) {
+			judged = append(judged, p)
+		}
+	}
+	return judged
 }
 
 // reconcileAge is the oldest the last check of the ledger got in a run of
@@ -194,23 +215,6 @@ func reconcileAge(checks []measure.Point, origin time.Time, run time.Duration) (
 	}
 	whole := run.Seconds()
 	return &whole, true
-}
-
-// readDeadLetters counts the messages sent to a dead-letter topic during the
-// run: the sum of the counters at its end less that at its start. The
-// series of a consumer is born at 1 with its first message, and a rate of
-// it, as increase(), sees nothing until a second.
-func readDeadLetters(ctx context.Context, p prometheus, w window) (float64, error) {
-	const query = `sum(dlq_messages_total{namespace="` + appNamespace + `"}) or vector(0)`
-	before, err := p.query(ctx, query, w.runStart)
-	if err != nil {
-		return 0, err
-	}
-	after, err := p.query(ctx, query, w.loadEnd)
-	if err != nil {
-		return 0, err
-	}
-	return max(0, highest(after)-highest(before)), nil
 }
 
 func readMemory(ctx context.Context, p prometheus, w window) ([]containerMemory, error) {

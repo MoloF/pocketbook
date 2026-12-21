@@ -37,6 +37,12 @@ type runner struct {
 	k6       resources
 	password string
 	started  time.Time
+	// probe looks at the programs of the host; probeNote is why there is
+	// none on this system.
+	probe     hostProbe
+	probeNote string
+	// scenario is the failure scenario of the profile scenario.
+	scenario *scenarioDef
 }
 
 func newRunner(cfg config, p Profile, logger *log.Logger) (runner, error) {
@@ -54,8 +60,18 @@ func newRunner(cfg config, p Profile, logger *log.Logger) (runner, error) {
 	if _, err := rand.Read(secret); err != nil {
 		return runner{}, err
 	}
+	var scenario *scenarioDef
+	if p.Name == profileScenario {
+		def, err := scenarioNamed(cfg.scenario)
+		if err != nil {
+			return runner{}, err
+		}
+		scenario = &def
+	}
 	started := time.Now().UTC()
+	probe, probeNote := newHostProbe()
 	return runner{
+		probe: probe, probeNote: probeNote, scenario: scenario,
 		cfg: cfg, profile: p, logger: logger,
 		cluster:  newCluster(cfg.clusterName, appNamespace),
 		prom:     newPrometheus(cfg.prometheus),
@@ -93,6 +109,10 @@ func (r runner) run(ctx context.Context) report {
 		rep.Failure = err.Error()
 		return rep
 	}
+	watch, started := r.quietHost(ctx, &rep)
+	if !started {
+		return rep
+	}
 	var err error
 	if r.profile.Name == profileScale {
 		rep.Runs, err = r.scale(ctx)
@@ -104,14 +124,86 @@ func (r runner) run(ctx context.Context) report {
 			rep.Runs = []runResult{result}
 		}
 	}
-	if err != nil {
-		rep.Failure = err.Error()
-	}
-	rep.Passed = rep.Failure == ""
-	for _, run := range rep.Runs {
-		rep.Passed = rep.Passed && run.passed()
-	}
+	rep.Failure = failureOf(ctx, err)
+	rep.Unreturned = unreturned(rep.Runs, err)
+	r.judgeHost(watch, &rep)
+	rep.Passed = rep.passed()
 	return rep
+}
+
+// failureOf is why a run could not be made or judged. A run a signal cut
+// short was interrupted: what a cancelled kubectl or wait then says is not
+// what failed, but an error of its own is kept.
+func failureOf(ctx context.Context, err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case !errors.Is(context.Cause(ctx), errInterrupted):
+		return err.Error()
+	case errors.Is(err, context.Canceled):
+		return "the run was interrupted"
+	}
+	return "the run was interrupted; " + err.Error()
+}
+
+// errScaleUnreturned is a scale that could not set wallet-service back to
+// the replicas it had.
+var errScaleUnreturned = errors.New("wallet-service is not back at its replicas")
+
+// unreturned is what a run left on the stand and could not set back: the
+// replicas scale set, or a scenario's fault.
+func unreturned(runs []runResult, err error) string {
+	if errors.Is(err, errScaleUnreturned) {
+		return "wallet-service may be at the replicas scale set"
+	}
+	for _, run := range runs {
+		if run.Scenario != nil && run.Scenario.Unreturned != "" {
+			return run.Scenario.Unreturned
+		}
+	}
+	return ""
+}
+
+// quietHost waits for a quiet host and starts watching it, and tells whether
+// the run may begin. A host that stays busy past the rule's wait makes the
+// run void before it began; an interrupt or a probe that fails is the run's
+// failure. With no probe on this system the run begins unwatched, and its
+// report says why.
+func (r runner) quietHost(ctx context.Context, rep *report) (*hostWatch, bool) {
+	rule := r.cfg.host
+	rep.HostLoad = hostLoad{EveryS: rule.SampleEvery.Seconds(), VoidOthersPct: rule.VoidOthersPct, VoidSamples: rule.VoidSamples}
+	if r.probe == nil {
+		rep.HostLoad.Note = r.probeNote
+		r.logger.Print(r.probeNote)
+		return nil, true
+	}
+	waited, err := rule.waitQuiet(ctx, r.probe, r.logger)
+	rep.HostLoad.WaitedS = waited.Seconds()
+	switch {
+	case errors.Is(err, errHostNotQuiet):
+		rep.Void, rep.HostLoad.Note = true, err.Error()
+		return nil, false
+	case err != nil:
+		rep.Failure = fmt.Sprintf("watch the host: %v", err)
+		return nil, false
+	}
+	r.logger.Printf("the host is quiet after %s", waited.Round(time.Second))
+	return watchHost(ctx, r.probe, rule.SampleEvery), true
+}
+
+// judgeHost stops watching the host and makes the run void when the
+// programs outside the stand took the cores during it.
+func (r runner) judgeHost(watch *hostWatch, rep *report) {
+	if watch == nil {
+		return
+	}
+	samples, err := watch.finish()
+	rep.HostLoad.Samples = samples
+	if err != nil {
+		rep.HostLoad.Note = err.Error()
+	}
+	rep.HostLoad.Void = r.cfg.host.voidSamples(samples)
+	rep.Void = len(rep.HostLoad.Void) > 0
 }
 
 // scale searches the limit at each count of replicas of wallet-service, and
@@ -130,7 +222,9 @@ func (r runner) scale(ctx context.Context) (runs []runResult, err error) {
 		restore, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Minute)
 		defer cancel()
 		r.logger.Printf("wallet-service back to %d replicas", before)
-		err = errors.Join(err, applyWalletReplicas(restore, r.cluster, r.cfg.terraform, r.cfg.workloadsLayer, before))
+		if back := applyWalletReplicas(restore, r.cluster, r.cfg.terraform, r.cfg.workloadsLayer, before); back != nil {
+			err = errors.Join(err, fmt.Errorf("%w: %w", errScaleUnreturned, back))
+		}
 	}()
 	for _, replicas := range r.profile.Replicas {
 		if replicas != now {
@@ -160,50 +254,30 @@ func (r runner) load(ctx context.Context, replicas int, name string) (runResult,
 	if result.BetsAtStart, err = betsInDatabase(ctx, r.cfg.postgresDSN); err != nil {
 		return result, err
 	}
-	watch := r.startWatches(ctx)
-	defer watch.stop()
-
-	rates, d := r.profile.steps(), r.profile.stepDuration()
-	// The bets start once the site is warmed up and every VU has signed in.
-	before := time.Duration(r.profile.SiteWarmup) + signInPhase
-	job := k6Job{
-		name:      jobPrefix + name,
-		namespace: appNamespace,
-		script:    r.script,
-		env:       jobEnv(r.profile, name, r.password, len(rates) > 1),
-		resources: r.k6,
-		deadline:  setupDeadline + before + time.Duration(len(rates))*d + 2*time.Minute,
-	}
-	summary, runStart, err := r.runJob(ctx, job)
+	lettersBefore, err := readDLQOffsets(ctx, r.cluster)
 	if err != nil {
 		return result, err
 	}
+	watch := r.startWatches(ctx)
+	defer watch.stop()
 
+	job, before := r.jobOf(name)
+	summary, runStart, err := r.runLoadJob(ctx, job, name, &result)
+	if err != nil {
+		return result, err
+	}
 	result.Pages = summary.pages()
-	// The load ends with the last step k6 reached: the first failed bet
-	// of limit and scale ends it early.
-	steps := summary.steps(rates, d)
-	reached := 0
-	for i, s := range steps {
-		if s.ran() {
-			reached = i + 1
-		}
+	w, err := r.windowOf(summary, runStart, before, &result)
+	if err != nil {
+		return result, err
 	}
-	if reached == 0 {
-		return result, errors.New("k6 sent no bet: no step ran")
-	}
-	w := window{runStart: runStart, loadStart: time.UnixMilli(summary.SetupData.SetupEnd).Add(before)}
-	w.loadEnd = minTime(w.loadStart.Add(time.Duration(reached)*d), time.Now())
-	result.LoadStart, result.LoadEnd = w.loadStart.UTC(), w.loadEnd.UTC()
-	select {
-	case <-ctx.Done():
+	if !sleepCtx(ctx, time.Until(w.loadEnd.Add(settle))) {
 		return result, ctx.Err()
-	case <-time.After(time.Until(w.loadEnd.Add(settle))):
 	}
 	watch.stop()
 	watch.alerts.last(ctx)
 
-	if err := r.read(ctx, &result, w, summary, name, watch); err != nil {
+	if err := r.readAfter(ctx, &result, w, summary, name, watch, lettersBefore); err != nil {
 		return result, err
 	}
 	if result.Failure != "" {
@@ -221,6 +295,81 @@ func (r runner) load(ctx context.Context, replicas int, name string) (runResult,
 	}
 	result.Breaches = judgeRun(r.profile.Budgets, result, skipped)
 	return result, nil
+}
+
+// jobOf is the Job of k6 that runs the profile's load as name, and how long
+// after its setup the bets start: once the site is warmed up and every VU
+// has signed in.
+func (r runner) jobOf(name string) (k6Job, time.Duration) {
+	rates, d := r.profile.steps(), r.profile.stepDuration()
+	before := time.Duration(r.profile.SiteWarmup) + signInPhase
+	return k6Job{
+		name:      jobPrefix + name,
+		namespace: appNamespace,
+		script:    r.script,
+		env:       jobEnv(r.profile, name, r.password, len(rates) > 1),
+		resources: r.k6,
+		deadline:  setupDeadline + before + time.Duration(len(rates))*d + 2*time.Minute,
+	}, before
+}
+
+// runLoadJob runs the Job, and the failure scenario of the profile scenario
+// beside it, whose result it keeps in result.
+func (r runner) runLoadJob(ctx context.Context, job k6Job, name string, result *runResult) (k6Summary, time.Time, error) {
+	var fault *scenarioRun
+	if r.scenario != nil {
+		fault = r.startScenario(ctx, *r.scenario, job.name, name+"-bet-")
+	}
+	summary, runStart, err := r.runJob(ctx, job)
+	if fault != nil {
+		scenario := fault.finish()
+		result.Scenario = &scenario
+	}
+	return summary, runStart, err
+}
+
+// windowOf is the window of the load the Job ran. The load ends with the
+// last step k6 reached: the first failed bet of limit and scale ends it
+// early. A scenario leaves out of the judged age of the ledger check its
+// fault and a check after the return.
+func (r runner) windowOf(summary k6Summary, runStart time.Time, before time.Duration, result *runResult) (window, error) {
+	rates, d := r.profile.steps(), r.profile.stepDuration()
+	reached := 0
+	for i, s := range summary.steps(rates, d) {
+		if s.ran() {
+			reached = i + 1
+		}
+	}
+	if reached == 0 {
+		return window{}, errors.New("k6 sent no bet: no step ran")
+	}
+	w := window{runStart: runStart, loadStart: time.UnixMilli(summary.SetupData.SetupEnd).Add(before)}
+	w.loadEnd = minTime(w.loadStart.Add(time.Duration(reached)*d), time.Now())
+	result.LoadStart, result.LoadEnd = w.loadStart.UTC(), w.loadEnd.UTC()
+	if s := result.Scenario; s != nil && !s.Timeline.FaultStart.IsZero() {
+		w.notJudgedFrom, w.notJudgedTo = s.Timeline.FaultStart, w.loadEnd
+		if !s.Timeline.Returned.IsZero() {
+			w.notJudgedTo = s.Timeline.Returned.Add(reconcileEvery + reconcileCheckTime)
+		}
+	}
+	return w, nil
+}
+
+// readAfter reads the stand once the load is over: its signals, money and
+// alerts, the dead letters since lettersBefore, and what the scenario left.
+func (r runner) readAfter(ctx context.Context, result *runResult, w window, summary k6Summary, name string, watch watches, lettersBefore dlqOffsets) error {
+	if err := r.read(ctx, result, w, summary, name, watch); err != nil {
+		return err
+	}
+	lettersAfter, err := readDLQOffsets(ctx, r.cluster)
+	if err != nil {
+		return err
+	}
+	result.Stand.DeadLetters = float64(deadLetters(lettersBefore, lettersAfter))
+	if result.Scenario == nil {
+		return nil
+	}
+	return r.judgeScenario(ctx, result.Scenario, result, summary, w, name+"-bet-")
 }
 
 // watches read the stand while a run goes on: the alerts of Alertmanager
@@ -272,11 +421,12 @@ func (r runner) read(ctx context.Context, result *runResult, w window, summary k
 	if result.Stand, err = readStand(ctx, r.prom, w); err != nil {
 		return err
 	}
-	// Alerts that could not be read leave their budget unmeasured and the
-	// run goes on: in scale, so do the runs of more replicas after it.
+	// Alerts that could not be read leave a budget of them unmeasured and
+	// fail a scenario, and the run goes on: in scale, so do the runs of more
+	// replicas after it.
 	var unread error
 	if result.Alerts, unread = watch.alerts.alerts(); unread != nil {
-		r.logger.Printf("the alerts were not read, so their budget is not measured: %v", unread)
+		r.logger.Printf("the alerts could not be read: %v", unread)
 		result.AlertsUnread = unread.Error()
 	}
 	result.Money, err = readMoney(ctx, r.cfg.postgresDSN, name+"-bet-", w, counted, summary.Unanswered)

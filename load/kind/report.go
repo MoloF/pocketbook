@@ -36,13 +36,20 @@ type report struct {
 	Passed bool        `json:"passed"`
 	// Failure is why a run could not be made or judged at all.
 	Failure string `json:"failure,omitempty"`
+	// HostLoad is what the programs of the host outside the stand did, and
+	// Void a run they took the cores in, whatever its budgets say.
+	HostLoad hostLoad `json:"host_load"`
+	Void     bool     `json:"void,omitempty"`
+	// Unreturned is what the run could not set back on the stand, which
+	// the next run would find so.
+	Unreturned string `json:"unreturned,omitempty"`
 }
 
 // runResult is one run of bets.js and what the stand did under it.
 type runResult struct {
 	WalletReplicas int          `json:"wallet_replicas"`
-	LoadStart      time.Time    `json:"load_start"`
-	LoadEnd        time.Time    `json:"load_end"`
+	LoadStart      time.Time    `json:"load_start,omitzero"`
+	LoadEnd        time.Time    `json:"load_end,omitzero"`
 	Steps          []step       `json:"steps"`
 	Limit          *limit       `json:"limit,omitempty"`
 	Stand          standOutcome `json:"stand"`
@@ -63,6 +70,8 @@ type runResult struct {
 	// judged.
 	Pages    *pageStats `json:"pages,omitempty"`
 	Breaches []breach   `json:"breaches"`
+	// Scenario is the failure scenario of a run of the profile scenario.
+	Scenario *scenarioResult `json:"scenario,omitempty"`
 }
 
 // write writes the report as JSON and as Markdown, side by side under dir,
@@ -85,11 +94,33 @@ func (r report) write(dir string) (string, error) {
 // passed tells whether the run measured what it was asked to and held
 // every budget.
 func (r runResult) passed() bool {
-	return r.Failure == "" && len(r.Breaches) == 0
+	return r.Failure == "" && len(r.Breaches) == 0 && (r.Scenario == nil || len(r.Scenario.Failures) == 0)
 }
 
+// passed tells whether the whole run passed: it failed nothing, each of its
+// runs passed, and the host left it its cores. A void run passed nothing,
+// in its JSON too.
+func (r report) passed() bool {
+	if r.Failure != "" || r.Void || r.Unreturned != "" {
+		return false
+	}
+	for _, run := range r.Runs {
+		if !run.passed() {
+			return false
+		}
+	}
+	return true
+}
+
+// verdict names the run: one that left the stand unreturned failed, void
+// or not.
 func (r report) verdict() string {
-	if r.Passed {
+	switch {
+	case r.Unreturned != "":
+		return "failed"
+	case r.Void:
+		return "void"
+	case r.Passed:
 		return "passed"
 	}
 	return "failed"
@@ -110,6 +141,10 @@ func (r report) markdown() string {
 		b.WriteString("\n")
 	}
 	fmt.Fprintf(&b, "- Targets: %d bets a second and %d updates of the feed a second\n", targetBetsPerSecond, targetFeedUpdatesPerSecond)
+	hostSection(&b, r.HostLoad)
+	if r.Unreturned != "" {
+		fmt.Fprintf(&b, "\n**The stand is not returned:** %s; make infra-down and make infra-up make it anew\n", r.Unreturned)
+	}
 	if r.Failure != "" {
 		fmt.Fprintf(&b, "\n**The run could not be judged:** %s\n", r.Failure)
 	}
@@ -185,7 +220,13 @@ func runSection(b *strings.Builder, run runResult, titled bool) {
 	if titled {
 		fmt.Fprintf(b, "\n## %d replicas of wallet-service\n", run.WalletReplicas)
 	}
-	fmt.Fprintf(b, "\n- Load: %s to %s, %d replicas of wallet-service\n", run.LoadStart.Format(time.RFC3339), run.LoadEnd.Format(time.RFC3339), run.WalletReplicas)
+	// A run cut short before k6 ended has no window of its load to show.
+	if run.LoadStart.IsZero() {
+		fmt.Fprintf(b, "\n- Load: not measured, %d replicas of wallet-service\n", run.WalletReplicas)
+	} else {
+		fmt.Fprintf(b, "\n- Load: %s to %s, %d replicas of wallet-service\n",
+			run.LoadStart.Format(time.RFC3339), run.LoadEnd.Format(time.RFC3339), run.WalletReplicas)
+	}
 	fmt.Fprintf(b, "- Database: %d bets before the run\n", run.BetsAtStart)
 	if run.Limit != nil {
 		fmt.Fprintf(b, "- **Limit: %s bets a second**", run.Limit.text())
@@ -204,6 +245,9 @@ func runSection(b *strings.Builder, run runResult, titled bool) {
 	bottleneckTable(b, run.Steps)
 	memoryTable(b, run.Stand.Memory)
 	goroutinesTable(b, run.Stand.Goroutines)
+	if run.Scenario != nil {
+		scenarioSection(b, run.Scenario)
+	}
 	moneySection(b, run)
 	fmt.Fprintf(b, "- Disk of the Docker VM filled by %s GiB\n", measure.Format(run.DiskGrowthGiB))
 	restartsSection(b, run)
@@ -223,8 +267,16 @@ func restartsSection(b *strings.Builder, run runResult) {
 	if len(run.Stand.Restarts) == 0 && len(run.Alerts) == 0 && run.AlertsUnread == "" {
 		b.WriteString("No container restarted, no alert fired.\n")
 	}
-	if run.AlertsUnread != "" {
-		fmt.Fprintf(b, "- The alerts could not be read, so the budget alerts is not measured: %s\n", run.AlertsUnread)
+	// Only a profile with a budget of alerts has it unmeasured among its
+	// breaches: limit and scale judge no alert at all.
+	budgeted := slices.ContainsFunc(run.Breaches, func(br breach) bool { return br.Budget == "alerts" && br.Unmeasured })
+	switch {
+	case run.AlertsUnread != "" && run.Scenario != nil:
+		fmt.Fprintf(b, "- The alerts could not be read, which fails the scenario: %s\n", run.AlertsUnread)
+	case run.AlertsUnread != "" && budgeted:
+		fmt.Fprintf(b, "- The alerts could not be read, so the alerts budget is not measured: %s\n", run.AlertsUnread)
+	case run.AlertsUnread != "":
+		fmt.Fprintf(b, "- The alerts could not be read, and this profile does not judge them: %s\n", run.AlertsUnread)
 	}
 	for _, r := range run.Stand.Restarts {
 		switch {

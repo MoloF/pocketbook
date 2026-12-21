@@ -27,8 +27,19 @@
 // program to tell such a bet from a lost one. handleSummary prints one line,
 // KIND_LOAD_SUMMARY and the summary as JSON, which the program reads from the
 // log of the Job.
+//
+// With SCENARIO=true the run is the background of a failure scenario, and
+// the bets go as a client goes: a bet with no answer, 502, 503, 504 or 409
+// IN_PROGRESS is sent again with the same key, retryTries times at most, the
+// first pause retryFirstMs and each after twice as long up to retryMaxMs.
+// One line per logical bet, KIND_LOAD_BET and its attempts, each with its
+// key, start, length and answer, one line per page, KIND_LOAD_PAGE, and one
+// per event of the SOCKETS WebSocket clients of realtime-service,
+// KIND_LOAD_WS, let the program split what the client saw by the phases of
+// the fault.
 
 import http from 'k6/http';
+import ws from 'k6/ws';
 import { sleep } from 'k6';
 import exec from 'k6/execution';
 import { Counter, Trend } from 'k6/metrics';
@@ -57,6 +68,8 @@ const siteRate = number('SITE_RATE');
 const warmupSeconds = number('SITE_WARMUP_SECONDS');
 const signInSeconds = number('SIGNIN_SECONDS');
 const abortOnError = __ENV.ABORT_ON_ERROR === 'true';
+const scenarioMode = __ENV.SCENARIO === 'true';
+const sockets = number('SOCKETS');
 
 // The lowest odds the line writes: a bet at them passes at any odds of an
 // open market and is fixed at them.
@@ -81,6 +94,18 @@ const openBackoffSeconds = 0.25;
 const openBackoffMax = 4;
 // What setup tops every player up with: more than any run stakes.
 const topUp = '1000000';
+// The client of a failure scenario repeats a bet that got no answer or a
+// refusal for the moment: retryTries attempts, the pauses between them from
+// retryFirstMs doubling up to retryMaxMs. An attempt waits betTimeout for its
+// answer, past what web-proxy waits for BFF.
+const retryTries = 5;
+const retryFirstMs = 250;
+const retryMaxMs = 4000;
+const betTimeout = '20s';
+// A WebSocket client that was refused or closed connects again after
+// socketRetryMs, doubled on every refusal in a row up to socketRetryMaxMs.
+const socketRetryMs = 1000;
+const socketRetryMaxMs = 8000;
 
 // The answers a bet is counted by: accepted, a refusal by its code, or, for
 // the bet, the sign-in of its player and the read of the catalog before it,
@@ -159,6 +184,16 @@ const scenarios = {
     maxVUs,
   },
 };
+if (scenarioMode && sockets > 0) {
+  scenarios.sockets = {
+    executor: 'constant-vus',
+    exec: 'socket',
+    vus: sockets,
+    startTime: `${warmupSeconds + signInSeconds}s`,
+    duration: `${loadSeconds}s`,
+    gracefulStop: '5s',
+  };
+}
 if (siteRate > 0) {
   scenarios.pages = {
     executor: 'constant-arrival-rate',
@@ -189,12 +224,12 @@ const headers = (token) => {
 
 const emailOf = (n) => `kind-${run}-${n}@example.test`;
 
-function post(path, body, token, key, name, responseType = 'text') {
+function post(path, body, token, key, name, responseType = 'text', timeout = '60s') {
   const h = headers(token);
   if (key) {
     h['Idempotency-Key'] = key;
   }
-  return http.post(`${proxy}/api${path}`, JSON.stringify(body), { headers: h, responseType, tags: { name } });
+  return http.post(`${proxy}/api${path}`, JSON.stringify(body), { headers: h, responseType, timeout, tags: { name } });
 }
 
 function mustOK(response, what) {
@@ -363,6 +398,50 @@ function answerOf(response) {
   return `bet_${statusOf(response)}`;
 }
 
+// attemptAnswer names the answer to one attempt of a bet in the line of a
+// logical bet: its outcome, a refusal by its code, or its status.
+function attemptAnswer(response) {
+  if (response.status === 201) {
+    return 'accepted';
+  }
+  if (response.status === 422 || response.status === 409) {
+    try {
+      return JSON.parse(response.body).code || `status_${response.status}`;
+    } catch (e) {
+      return `status_${response.status}`;
+    }
+  }
+  return response.status === 0 ? 'no_answer' : `status_${response.status}`;
+}
+
+// retried tells whether a client sends the bet again with its key: no answer,
+// a gateway or BFF that could not answer now, or the first request with the
+// same key still in progress.
+function retried(response, answer) {
+  return response.status === 0 || response.status === 502 || response.status === 503 || response.status === 504 || answer === 'IN_PROGRESS';
+}
+
+// placeLogical places one logical bet as the client of a scenario does, and
+// prints its line; it returns the last answer.
+function placeLogical(body, token, key) {
+  const attempts = [];
+  let response = null;
+  for (let attempt = 0; attempt < retryTries; attempt++) {
+    if (attempt > 0) {
+      sleep(Math.min(retryMaxMs, retryFirstMs * 2 ** (attempt - 1)) / 1000);
+    }
+    const startedAt = Date.now();
+    response = post('/bets', body, token, key, 'POST /bets', 'text', betTimeout);
+    const answer = attemptAnswer(response);
+    attempts.push(`${key}:${startedAt}:${Date.now() - startedAt}:${answer}`);
+    if (!retried(response, answer)) {
+      break;
+    }
+  }
+  console.log(`KIND_LOAD_BET ${attempts.join(',')}`);
+  return response;
+}
+
 export function bet() {
   const step = stepNow();
   betsSent.add(1, { step });
@@ -372,15 +451,19 @@ export function bet() {
   if (failed) {
     betAnswers.add(1, { step, answer: failed });
     betErrors.add(1);
+    if (scenarioMode) {
+      console.log(`KIND_LOAD_BET -:${Date.now()}:0:${failed}`);
+    }
     return;
   }
   const selection = open.list[Math.floor(Math.random() * open.list.length)];
   const key = `${run}-bet-${exec.vu.idInTest}-${exec.scenario.iterationInTest}`;
-  const response = post('/bets', {
+  const body = {
     selections: [{ selection_id: selection, odds: lowestOdds, odds_version: 1 }],
     stake: '1',
     currency,
-  }, player.token, key, 'POST /bets');
+  };
+  const response = scenarioMode ? placeLogical(body, player.token, key) : post('/bets', body, player.token, key, 'POST /bets');
   const answer = answerOf(response);
   betAnswers.add(1, { step, answer });
   switch (answer) {
@@ -406,10 +489,60 @@ export function bet() {
 export function page() {
   const paths = ['/', '/live', '/rules'];
   const path = paths[exec.scenario.iterationInTest % paths.length];
+  const startedAt = Date.now();
   const response = http.get(`${proxy}${path}`, { headers: { Host: brandHost }, tags: { name: `GET ${path}` } });
   pageDuration.add(response.timings.duration);
   if (response.status !== 200) {
     pageErrors.add(1);
+  }
+  if (scenarioMode) {
+    console.log(`KIND_LOAD_PAGE ${startedAt} ${response.status}`);
+  }
+}
+
+// socket holds a WebSocket of realtime-service as the site's player holds
+// one: a ticket from BFF, the connection, and a new ticket and connection
+// once it closes. Every open, close with its code and refused handshake
+// with its status is a line of its own; the client is closed at the end of
+// the load.
+export function socket() {
+  const end = exec.scenario.startTime + loadSeconds * 1000;
+  let pause = socketRetryMs;
+  while (Date.now() < end - pause) {
+    // A refusal is stamped when the attempt began: the sign-in, the ticket,
+    // the proxy's connect timeout and a probe all come before it is known.
+    const attemptAt = Date.now();
+    const player = signedIn();
+    let refusal = player.failed || null;
+    if (player.token) {
+      const answer = post('/realtime/ticket', {}, player.token, null, 'POST /realtime/ticket');
+      if (answer.status === 200) {
+        const path = `/ws?ticket=${encodeURIComponent(JSON.parse(answer.body).ticket)}`;
+        const response = ws.connect(`${proxy.replace(/^http/, 'ws')}${path}`, { headers: { Host: brandHost }, tags: { name: 'GET /ws' } }, (s) => {
+          s.on('open', () => console.log(`KIND_LOAD_WS ${Date.now()} open`));
+          s.on('close', (code) => console.log(`KIND_LOAD_WS ${Date.now()} close ${code}`));
+          s.setTimeout(() => s.close(), Math.max(1, end - Date.now()));
+        });
+        refusal = response && response.status === 101 ? null : `handshake_${response ? response.status : 0}`;
+        // k6 gives some refused handshakes no status. A plain request with the
+        // same ticket shows who refused it: the proxy with no realtime-service
+        // behind it 502, or 504 once its 2 s connect times out, a
+        // realtime-service not ready 503, a ready one 400.
+        if (refusal === 'handshake_0') {
+          const probe = http.get(`${proxy}${path}`, { headers: { Host: brandHost }, timeout: '10s', tags: { name: 'GET /ws probe' } });
+          refusal = `handshake_probe_${probe.status}`;
+        }
+      } else {
+        refusal = `ticket_${answer.status}`;
+      }
+    }
+    if (refusal === null) {
+      pause = socketRetryMs;
+    } else {
+      console.log(`KIND_LOAD_WS ${attemptAt} refused ${refusal}`);
+      pause = Math.min(socketRetryMaxMs, pause * 2);
+    }
+    sleep(pause / 1000);
   }
 }
 

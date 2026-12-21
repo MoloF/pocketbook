@@ -86,9 +86,7 @@ func TestReadStand(t *testing.T) {
 		},
 		"ledger_invariant_violations": {rangeSeries(nil, start, 0, 2, 0)},
 		// No check yet, then one 70 s old at 5 s, then one at 10 s.
-		"ledger_reconcile_last_success_timestamp_seconds":    {rangeSeries(nil, start, 0, float64(start.Unix()-70), float64(start.Unix()))},
-		"dlq_messages_total@" + fmt.Sprint(w.loadEnd.Unix()): {instantSeries(nil, 1)},
-		"dlq_messages_total": {instantSeries(nil, 0)},
+		"ledger_reconcile_last_success_timestamp_seconds": {rangeSeries(nil, start, 0, float64(start.Unix()-70), float64(start.Unix()))},
 	})
 
 	o, err := readStand(context.Background(), p, w)
@@ -110,9 +108,6 @@ func TestReadStand(t *testing.T) {
 	}
 	if o.InvariantViolations != 2 || o.ReconcileAgeWorstS == nil || *o.ReconcileAgeWorstS != 75 {
 		t.Errorf("invariants %v, the oldest check %v; want 2 and 75 s", o.InvariantViolations, o.ReconcileAgeWorstS)
-	}
-	if o.DeadLetters != 1 {
-		t.Errorf("dead letters = %v, want the 1 of the series born during the run", o.DeadLetters)
 	}
 }
 
