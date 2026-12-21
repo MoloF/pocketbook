@@ -17,8 +17,9 @@ import (
 const alertPoll = 10 * time.Second
 
 // lastTries is how many times the read after the run is tried before the
-// alerts are left unread. The tries are a third of alertPoll apart: one
-// failed read costs no more than one poll, as in the loop.
+// alerts are left unread, a third of alertPoll apart. A read may last the
+// client's timeout of 10 s, so the tries take about 37 s at worst: three
+// timeouts and two pauses.
 const lastTries = 3
 
 // firedAlert is an alert with a severity that Alertmanager held during the
