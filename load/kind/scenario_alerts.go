@@ -1,0 +1,134 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// alertRule is an alert a scenario requires: its name, the job it is of,
+// and how soon after the fault began it must start firing.
+type alertRule struct {
+	Name   string
+	Job    string
+	Within time.Duration
+}
+
+// alertMatch is an alert a scenario allows: by name, and by job when Job is
+// set, or of any job but NotJob when that is.
+type alertMatch struct {
+	Name   string
+	Job    string
+	NotJob string
+}
+
+func (m alertMatch) matches(a firedAlert) bool {
+	job := labelValue(a.Labels, "job")
+	return a.Name == m.Name && (m.Job == "" || job == m.Job) && (m.NotJob == "" || job != m.NotJob)
+}
+
+// labelValue reads one label of the labels an alert is shown with.
+func labelValue(labels, name string) string {
+	for _, pair := range strings.Split(labels, ",") {
+		if value, found := strings.CutPrefix(pair, name+"="); found {
+			return value
+		}
+	}
+	return ""
+}
+
+// requiredAlert is how a required alert came: its delay from the fault's
+// start, nil when it did not come.
+type requiredAlert struct {
+	Name     string   `json:"name"`
+	Job      string   `json:"job"`
+	WithinS  float64  `json:"within_s"`
+	DelayS   *float64 `json:"delay_s,omitempty"`
+	Severity string   `json:"severity,omitempty"`
+}
+
+// alertVerdict is how a scenario's alerts are judged: the required ones,
+// those allowed, the critical ones that fail it, and the warnings it only
+// shows.
+type alertVerdict struct {
+	Required []requiredAlert `json:"required"`
+	Allowed  []firedAlert    `json:"allowed,omitempty"`
+	Failing  []firedAlert    `json:"failing,omitempty"`
+	Warnings []firedAlert    `json:"warnings,omitempty"`
+}
+
+// failures says what of the verdict fails the scenario.
+func (v alertVerdict) failures() []string {
+	var failed []string
+	for _, r := range v.Required {
+		switch {
+		case r.DelayS == nil:
+			failed = append(failed, fmt.Sprintf("%s of %s did not fire", r.Name, r.Job))
+		case *r.DelayS > r.WithinS:
+			failed = append(failed, fmt.Sprintf("%s of %s fired %.0f s after the fault, later than %.0f s", r.Name, r.Job, *r.DelayS, r.WithinS))
+		}
+	}
+	for _, a := range v.Failing {
+		failed = append(failed, fmt.Sprintf("the critical alert %s fired (%s)", a.Name, a.Labels))
+	}
+	return failed
+}
+
+// judgeScenarioAlerts judges the alerts that fired from the fault's start to
+// the end of the run against the scenario's sets. A required alert counts
+// at its first firing from the fault's start; any other critical one fails
+// the run unless allowed; a warning is shown.
+func judgeScenarioAlerts(s scenarioDef, alerts []firedAlert, faultStart, end time.Time) alertVerdict {
+	var v alertVerdict
+	required := map[int]bool{}
+	for _, rule := range s.Required {
+		r := requiredAlert{Name: rule.Name, Job: rule.Job, WithinS: rule.Within.Seconds()}
+		for i, a := range alerts {
+			if a.Name != rule.Name || labelValue(a.Labels, "job") != rule.Job || a.StartsAt.Before(faultStart) {
+				continue
+			}
+			delay := a.StartsAt.Sub(faultStart).Seconds()
+			if r.DelayS == nil || delay < *r.DelayS {
+				r.DelayS, r.Severity = &delay, a.Severity
+			}
+			required[i] = true
+		}
+		v.Required = append(v.Required, r)
+	}
+	for i, a := range alerts {
+		if required[i] || a.LastSeen.Before(faultStart) || a.StartsAt.After(end) {
+			continue
+		}
+		switch {
+		case allowedBy(s.Allowed, a):
+			v.Allowed = append(v.Allowed, a)
+		case a.Severity == "critical":
+			v.Failing = append(v.Failing, a)
+		default:
+			v.Warnings = append(v.Warnings, a)
+		}
+	}
+	return v
+}
+
+func allowedBy(allowed []alertMatch, a firedAlert) bool {
+	for _, m := range allowed {
+		if m.matches(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// restartFailures names the containers that restarted during the run. A
+// pod the scenario took away and that was made anew is the fault itself;
+// a container that restarted, the Strimzi operator's too, is never allowed.
+func restartFailures(restarts []restart) []string {
+	var failed []string
+	for _, r := range restarts {
+		if !r.Created && r.Restarts > 0 {
+			failed = append(failed, fmt.Sprintf("%s restarted %d times", r.Container, r.Restarts))
+		}
+	}
+	return failed
+}

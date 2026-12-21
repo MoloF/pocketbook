@@ -67,6 +67,8 @@ type runResult struct {
 	// judged.
 	Pages    *pageStats `json:"pages,omitempty"`
 	Breaches []breach   `json:"breaches"`
+	// Scenario is the failure scenario of a run of the profile scenario.
+	Scenario *scenarioResult `json:"scenario,omitempty"`
 }
 
 // write writes the report as JSON and as Markdown, side by side under dir,
@@ -89,7 +91,7 @@ func (r report) write(dir string) (string, error) {
 // passed tells whether the run measured what it was asked to and held
 // every budget.
 func (r runResult) passed() bool {
-	return r.Failure == "" && len(r.Breaches) == 0
+	return r.Failure == "" && len(r.Breaches) == 0 && (r.Scenario == nil || len(r.Scenario.Failures) == 0)
 }
 
 func (r report) verdict() string {
@@ -212,6 +214,9 @@ func runSection(b *strings.Builder, run runResult, titled bool) {
 	bottleneckTable(b, run.Steps)
 	memoryTable(b, run.Stand.Memory)
 	goroutinesTable(b, run.Stand.Goroutines)
+	if run.Scenario != nil {
+		scenarioSection(b, run.Scenario)
+	}
 	moneySection(b, run)
 	fmt.Fprintf(b, "- Disk of the Docker VM filled by %s GiB\n", measure.Format(run.DiskGrowthGiB))
 	restartsSection(b, run)

@@ -27,6 +27,9 @@ const mib = 1 << 20
 // players are signed up and the site warmed up.
 type window struct {
 	runStart, loadStart, loadEnd time.Time
+	// The age of the ledger check is not judged from notJudgedFrom to
+	// notJudgedTo: a fault that stops wallet-service grows it by design.
+	notJudgedFrom, notJudgedTo time.Time
 }
 
 func (w window) load() time.Duration {
@@ -170,10 +173,25 @@ func readStand(ctx context.Context, p prometheus, w window) (standOutcome, error
 	}
 	var points []measure.Point
 	if len(checks) > 0 {
-		points = checks[0].points
+		points = judgedPoints(checks[0].points, w)
 	}
 	o.ReconcileAgeWorstS, o.ReconcileNever = reconcileAge(points, w.loadStart, w.loadEnd.Sub(w.runStart))
 	return o, nil
+}
+
+// judgedPoints leaves out the samples of the window's time not judged.
+func judgedPoints(points []measure.Point, w window) []measure.Point {
+	if w.notJudgedFrom.IsZero() {
+		return points
+	}
+	var judged []measure.Point
+	for _, p := range points {
+		at := w.loadStart.Add(p.At)
+		if at.Before(w.notJudgedFrom) || at.After(w.notJudgedTo) {
+			judged = append(judged, p)
+		}
+	}
+	return judged
 }
 
 // reconcileAge is the oldest the last check of the ledger got in a run of

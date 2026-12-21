@@ -59,18 +59,19 @@ func (s step) refusedShare() float64 {
 // RateShare of the target rate sent. The bets refused for their market are
 // not its business: the feed closes markets in bursts, a step of a minute
 // has few bets, and a correct refusal says nothing of capacity. The run
-// judges them over all its steps. It returns the step with Held and Broken
-// set.
+// judges them over all its steps. A budget the profile does not set is not
+// judged: the background of a failure scenario is no measure of capacity.
+// It returns the step with Held and Broken set.
 func judgeStep(s step, b Budgets) step {
 	s.Held, s.Broken = false, ""
 	switch {
 	case !s.ran():
 		return s
-	case s.Errors > *b.BetErrors:
+	case b.BetErrors != nil && s.Errors > *b.BetErrors:
 		s.Broken = fmt.Sprintf("%v bets failed, at most %v", s.Errors, *b.BetErrors)
-	case s.P99Ms > *b.BetP99Ms:
+	case b.BetP99Ms != nil && s.P99Ms > *b.BetP99Ms:
 		s.Broken = fmt.Sprintf("p99 %s ms, at most %v", measure.Format(s.P99Ms), *b.BetP99Ms)
-	case s.RateShare < *b.RateShare:
+	case b.RateShare != nil && s.RateShare < *b.RateShare:
 		s.Broken = fmt.Sprintf("%s of the rate, at least %v", measure.Format(s.RateShare), *b.RateShare)
 	default:
 		s.Held = true

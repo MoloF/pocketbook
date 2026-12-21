@@ -117,11 +117,6 @@ func realMain() int {
 		logger.Print(err)
 		return 1
 	}
-	if p.Name == profileScenario {
-		logger.Print(runScenario(cfg.scenario))
-		return 1
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	r, err := newRunner(cfg, p, logger)
@@ -143,11 +138,4 @@ func realMain() int {
 		return 1
 	}
 	return 0
-}
-
-// runScenario breaks the stand by the failure scenario of the name under
-// the profile's load. No failure scenario is written yet: they come with
-// the stand's part of failures.
-func runScenario(name string) error {
-	return fmt.Errorf("no failure scenario %q: the stand has none written yet", name)
 }

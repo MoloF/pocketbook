@@ -26,7 +26,7 @@ func TestLoadProfile(t *testing.T) {
 		"ledger_invariant_violations": 0, "reconcile_age_worst_s": 180, "unbalanced_operations": 0, "bets_lost": 0,
 		"bets_not_held_once": 0, "dlq_messages": 0}`
 	const scenarioBudgets = `"ledger_invariant_violations": 0, "reconcile_age_worst_s": 180, "unbalanced_operations": 0, "bets_lost": 0,
-		"bets_not_held_once": 0, "dlq_messages": 0`
+		"bets_not_held_once": 0, "dlq_messages": 0, "idempotency_violations": 0, "bets_not_projected": 0, "outbox_drain_s": 60`
 	tests := []struct {
 		name    string
 		profile string

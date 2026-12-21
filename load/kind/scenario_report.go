@@ -1,0 +1,148 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// projectionWait is how long a scenario waits, after the background, for
+// settlement-service to project the last bets it took.
+const projectionWait = 2 * time.Minute
+
+// judgeScenario reads what a scenario left of its logical bets, alerts and
+// ledger, and records what failed it besides its budgets.
+func (r runner) judgeScenario(ctx context.Context, res *scenarioResult, result *runResult, summary k6Summary, w window, keyPrefix string) error {
+	res.Client = viewOf(summary.Client, res.Timeline)
+	conn, err := pgx.Connect(ctx, r.cfg.postgresDSN)
+	if err != nil {
+		return fmt.Errorf("connect to PostgreSQL as the account of the stand: %w", err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	counts, err := betsByKey(ctx, conn, keyPrefix)
+	if err != nil {
+		return err
+	}
+	res.Bets = checkBets(summary.Client.Bets, counts)
+	result.Money.BetsLost = max(result.Money.BetsLost, res.Bets.Lost)
+	if res.NotProjected, err = waitProjected(ctx, conn, keyPrefix, projectionWait); err != nil {
+		return err
+	}
+	checks, err := r.prom.query(ctx, `max(ledger_reconcile_last_success_timestamp_seconds{namespace="`+appNamespace+`"})`, time.Now())
+	if err != nil {
+		return err
+	}
+	res.CheckedAfterReturn = !res.Timeline.Returned.IsZero() && highest(checks) >= float64(res.Timeline.Returned.Unix())
+
+	if res.Timeline.FaultStart.IsZero() {
+		return nil
+	}
+	def, err := scenarioNamed(res.Name)
+	if err != nil {
+		return err
+	}
+	res.Alerts = judgeScenarioAlerts(def, result.Alerts, res.Timeline.FaultStart, w.loadEnd.Add(settle))
+	res.Failures = append(res.Failures, scenarioFailures(def, *res, result.Stand.Restarts)...)
+	return nil
+}
+
+// scenarioFailures are what fails a scenario that made its fault, besides
+// its budgets: its alerts, a restart, nothing provoked, a bet placed on a
+// refusal, no check of the ledger after the return.
+func scenarioFailures(def scenarioDef, res scenarioResult, restarts []restart) []string {
+	failed := res.Alerts.failures()
+	failed = append(failed, restartFailures(restarts)...)
+	if def.Provokes != "" && !res.Provoked {
+		failed = append(failed, fmt.Sprintf("%d kills provoked no %s: the run proved nothing", maxKills, def.Provokes))
+	}
+	if res.Bets.PlacedOn503 > 0 {
+		failed = append(failed, fmt.Sprintf("%d bets that got only 503 were placed", res.Bets.PlacedOn503))
+	}
+	if !res.CheckedAfterReturn {
+		failed = append(failed, "no check of the ledger ended after the return")
+	}
+	return failed
+}
+
+// scenarioSection is a scenario's part of the report: its timeline, what the
+// client saw by phase, the alerts with their delays, and the money.
+func scenarioSection(b *strings.Builder, res *scenarioResult) {
+	t := res.Timeline
+	fmt.Fprintf(b, "\n### Scenario %s\n\n- Fault: %s\n", res.Name, res.Fault)
+	if !t.FaultStart.IsZero() {
+		fmt.Fprintf(b, "- Fault from %s, undone %s (%s), pods ready %s, outboxes empty %.0f s after the return\n",
+			t.FaultStart.Format(time.TimeOnly), t.Returned.Format(time.TimeOnly), t.Returned.Sub(t.FaultStart).Round(time.Second),
+			t.Ready.Format(time.TimeOnly), res.OutboxDrainS)
+	}
+	for _, e := range res.Events {
+		fmt.Fprintf(b, "  - %s\n", e)
+	}
+	if len(res.Failures) > 0 {
+		b.WriteString("\n**The scenario failed:**\n\n")
+		for _, f := range res.Failures {
+			fmt.Fprintf(b, "- %s\n", f)
+		}
+	}
+	b.WriteString("\n#### What the client saw\n\n")
+	phaseTable(b, "Logical bets", res.Client.Bets)
+	phaseTable(b, "Attempts of the bets", res.Client.Attempts)
+	phaseTable(b, "Pages of the site", res.Client.Pages)
+	phaseTable(b, "WebSocket clients", res.Client.Sockets)
+	fmt.Fprintf(b, "- Bets begun in the fault that got their answer by a retry: %d\n", res.Client.AnsweredByRetry)
+	if res.Client.Tail503S > 0 {
+		fmt.Fprintf(b, "- The last 503 came %.1f s after the pods were ready again\n", res.Client.Tail503S)
+	}
+	alertsSection(b, res.Alerts)
+	b.WriteString("\n#### Money and events\n\n")
+	fmt.Fprintf(b, "- Logical bets with more than one bet in the database: %d; accepted ones with none: %d; placed though only refused with 503: %d\n",
+		res.Bets.IdempotencyViolations, res.Bets.Lost, res.Bets.PlacedOn503)
+	fmt.Fprintf(b, "- Bets settlement-service has not projected: %d\n", res.NotProjected)
+	fmt.Fprintf(b, "- A check of the ledger ended after the return: %v\n", res.CheckedAfterReturn)
+}
+
+// phaseTable is one count of what the client saw, a row per answer and a
+// column per phase.
+func phaseTable(b *strings.Builder, title string, by map[string]map[string]int) {
+	answers := map[string]bool{}
+	for _, phase := range by {
+		for answer := range phase {
+			answers[answer] = true
+		}
+	}
+	if len(answers) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "%s:\n\n| | Before the fault | During it | After the return |\n| --- | --- | --- | --- |\n", title)
+	for _, answer := range slices.Sorted(maps.Keys(answers)) {
+		fmt.Fprintf(b, "| %s | %d | %d | %d |\n", answer, by[phaseBefore][answer], by[phaseDuring][answer], by[phaseAfter][answer])
+	}
+	b.WriteString("\n")
+}
+
+// alertsSection is how the alerts of a scenario were judged.
+func alertsSection(b *strings.Builder, v alertVerdict) {
+	b.WriteString("\n#### Alerts\n\n")
+	if len(v.Required) == 0 {
+		b.WriteString("- Required: none\n")
+	}
+	for _, r := range v.Required {
+		if r.DelayS == nil {
+			fmt.Fprintf(b, "- Required %s of %s within %.0f s: did not fire\n", r.Name, r.Job, r.WithinS)
+			continue
+		}
+		fmt.Fprintf(b, "- Required %s of %s within %.0f s: %s, %.0f s after the fault began\n", r.Name, r.Job, r.WithinS, r.Severity, *r.DelayS)
+	}
+	for _, group := range []struct {
+		what   string
+		alerts []firedAlert
+	}{{"Allowed", v.Allowed}, {"Critical, not allowed", v.Failing}, {"Warning, shown", v.Warnings}} {
+		for _, a := range group.alerts {
+			fmt.Fprintf(b, "- %s: %s (%s) from %s: %s\n", group.what, a.Name, a.Severity, a.StartsAt.Format(time.TimeOnly), a.Labels)
+		}
+	}
+}
