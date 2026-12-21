@@ -3415,9 +3415,10 @@ runs as a Job in the cluster, and judges the run against its profile in
 `load/kind.budgets.json`; `KIND_BUDGETS=<file>` names another file. The program behind
 it, `load/kind`, reads Prometheus, Alertmanager, the statistics of PgBouncer and the
 database as the account of the stand, and writes `load/reports/kind-<run>-<profile>.json`
-and `.md`. The exit code is 0 when the run held every budget. The stand must be up
-(`make infra-up`), and a run is the laptop's, never CI's: with wallet-service at four
-replicas and the Job of k6 the stand outgrows the 4-CPU runner.
+and `.md`. The exit code is 0 when the run held every budget, 1 when it did not, and 3
+when it is void: other programs of the host took the cores during it (below). The stand
+must be up (`make infra-up`), and a run is the laptop's, never CI's: with wallet-service
+at four replicas and the Job of k6 the stand outgrows the 4-CPU runner.
 
 | Profile | What it does |
 | --- | --- |
@@ -3460,6 +3461,15 @@ What a run is, and what it is not:
   before its restart, and the line and the bets disagree about them. In a run of
   `limit` that a restart overlapped, 54 % and 33 % of the bets
   of two steps were refused for their market, against 0 to 5 % in the run after.
+- A run starts once the host is quiet: its load average under 8 and its programs outside
+  the stand under 150 % of one core, three checks 20 s apart. It samples the host every
+  15 s, and a run in which those programs held more than 300 % for two samples in a row
+  is void: the report says so with the samples. The numbers are flags of `load/kind`
+  (`-host-*`). On Linux the stand's containers are processes of the host, which no name
+  tells from other programs, so there the host is not sampled and the report says so.
+- The dead letters of a run are what the `*.dlq` topics grew by from before its load to
+  its end, read from the broker's offsets as the user `stand`: the counter of a consumer
+  goes with its pod, and a run that killed one would lose its letters.
 - The feed runs at about 100 updates a second, the rate of feed-simulator. The target of
   10 000 updates a second is not driven by these runs.
 - PostgreSQL of the stand runs with `fsync=off` (see
@@ -3470,10 +3480,10 @@ What a run is, and what it is not:
 - A report begins with the Host line: the system, the CPUs and the model of the machine.
   The numbers below are of `darwin/arm64, 14 CPUs, Apple M4 Max`; the containers have the
   limits of `infra/stand.yaml`, PostgreSQL 2 CPUs and PgBouncer 0.5.
-- `scale` restarts BFF, then web-proxy, when it changes the replicas of wallet-service.
-  BFF resolves the replicas when it connects and would send nothing to one added later;
-  web-proxy keeps its connections to the BFF that is gone, and a request sent on one
-  waits a minute for nothing.
+- `scale` restarts BFF when it changes the replicas of wallet-service: BFF resolves the
+  replicas when it connects and would send nothing to one added later. web-proxy is not
+  restarted: it drops a connection it kept to a BFF pod that is gone within 30 s, and a
+  request sent on one gets 504 at 12 s, just past BFF's own deadline, not at 60 s.
 - BFF serves at most 32 requests without a token at once (`BFF_OPEN_MAX_IN_FLIGHT`) and
   sheds the rest with 503, the requests of the site without a token included. 300
   players signing in together would be shed, so a run signs its players in during 30 s
@@ -3669,8 +3679,8 @@ discarded and repeated a run during which other programs held more than three co
 bets a second and broke at 200 and 300 at the moments Spotlight jumped to three to six
 cores; the rule then needed 45 s and missed them, and they were discarded by hand. The
 acceptance series ran overnight on a quiet host and lost no run: other programs took a
-median of 1 to 68 % of one core during its runs. The rule is in neither `load/kind` nor
-the canon yet.
+median of 1 to 68 % of one core during its runs. `load/kind` applies the rule itself
+since (above); the canon does not hold it yet.
 
 Every run in the order it ran (UTC), each series of 2026-12-20 here from a clean stand:
 those of 2026-12-19 and the night after on one stand that kept its database; a series on

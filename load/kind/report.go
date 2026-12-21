@@ -36,6 +36,10 @@ type report struct {
 	Passed bool        `json:"passed"`
 	// Failure is why a run could not be made or judged at all.
 	Failure string `json:"failure,omitempty"`
+	// HostLoad is what the programs of the host outside the stand did, and
+	// Void a run they took the cores in, whatever its budgets say.
+	HostLoad hostLoad `json:"host_load"`
+	Void     bool     `json:"void,omitempty"`
 }
 
 // runResult is one run of bets.js and what the stand did under it.
@@ -89,7 +93,10 @@ func (r runResult) passed() bool {
 }
 
 func (r report) verdict() string {
-	if r.Passed {
+	switch {
+	case r.Void:
+		return "void"
+	case r.Passed:
 		return "passed"
 	}
 	return "failed"
@@ -110,6 +117,7 @@ func (r report) markdown() string {
 		b.WriteString("\n")
 	}
 	fmt.Fprintf(&b, "- Targets: %d bets a second and %d updates of the feed a second\n", targetBetsPerSecond, targetFeedUpdatesPerSecond)
+	hostSection(&b, r.HostLoad)
 	if r.Failure != "" {
 		fmt.Fprintf(&b, "\n**The run could not be judged:** %s\n", r.Failure)
 	}

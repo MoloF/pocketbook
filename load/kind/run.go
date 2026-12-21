@@ -37,6 +37,10 @@ type runner struct {
 	k6       resources
 	password string
 	started  time.Time
+	// probe looks at the programs of the host; probeNote is why there is
+	// none on this system.
+	probe     hostProbe
+	probeNote string
 }
 
 func newRunner(cfg config, p Profile, logger *log.Logger) (runner, error) {
@@ -55,7 +59,9 @@ func newRunner(cfg config, p Profile, logger *log.Logger) (runner, error) {
 		return runner{}, err
 	}
 	started := time.Now().UTC()
+	probe, probeNote := newHostProbe()
 	return runner{
+		probe: probe, probeNote: probeNote,
 		cfg: cfg, profile: p, logger: logger,
 		cluster:  newCluster(cfg.clusterName, appNamespace),
 		prom:     newPrometheus(cfg.prometheus),
@@ -93,6 +99,10 @@ func (r runner) run(ctx context.Context) report {
 		rep.Failure = err.Error()
 		return rep
 	}
+	watch, started := r.quietHost(ctx, &rep)
+	if !started {
+		return rep
+	}
 	var err error
 	if r.profile.Name == profileScale {
 		rep.Runs, err = r.scale(ctx)
@@ -107,11 +117,54 @@ func (r runner) run(ctx context.Context) report {
 	if err != nil {
 		rep.Failure = err.Error()
 	}
+	r.judgeHost(watch, &rep)
 	rep.Passed = rep.Failure == ""
 	for _, run := range rep.Runs {
 		rep.Passed = rep.Passed && run.passed()
 	}
 	return rep
+}
+
+// quietHost waits for a quiet host and starts watching it, and tells whether
+// the run may begin. A host that stays busy past the rule's wait makes the
+// run void before it began; an interrupt or a probe that fails is the run's
+// failure. With no probe on this system the run begins unwatched, and its
+// report says why.
+func (r runner) quietHost(ctx context.Context, rep *report) (*hostWatch, bool) {
+	rule := r.cfg.host
+	rep.HostLoad = hostLoad{EveryS: rule.SampleEvery.Seconds(), VoidOthersPct: rule.VoidOthersPct, VoidSamples: rule.VoidSamples}
+	if r.probe == nil {
+		rep.HostLoad.Note = r.probeNote
+		r.logger.Print(r.probeNote)
+		return nil, true
+	}
+	waited, err := rule.waitQuiet(ctx, r.probe, r.logger)
+	rep.HostLoad.WaitedS = waited.Seconds()
+	switch {
+	case errors.Is(err, errHostNotQuiet):
+		rep.Void, rep.HostLoad.Note = true, err.Error()
+		return nil, false
+	case err != nil:
+		rep.Failure = fmt.Sprintf("watch the host: %v", err)
+		return nil, false
+	}
+	r.logger.Printf("the host is quiet after %s", waited.Round(time.Second))
+	return watchHost(ctx, r.probe, rule.SampleEvery), true
+}
+
+// judgeHost stops watching the host and makes the run void when the
+// programs outside the stand took the cores during it.
+func (r runner) judgeHost(watch *hostWatch, rep *report) {
+	if watch == nil {
+		return
+	}
+	samples, err := watch.finish()
+	rep.HostLoad.Samples = samples
+	if err != nil {
+		rep.HostLoad.Note = err.Error()
+	}
+	rep.HostLoad.Void = r.cfg.host.voidSamples(samples)
+	rep.Void = len(rep.HostLoad.Void) > 0
 }
 
 // scale searches the limit at each count of replicas of wallet-service, and
@@ -160,6 +213,10 @@ func (r runner) load(ctx context.Context, replicas int, name string) (runResult,
 	if result.BetsAtStart, err = betsInDatabase(ctx, r.cfg.postgresDSN); err != nil {
 		return result, err
 	}
+	lettersBefore, err := readDLQOffsets(ctx, r.cluster)
+	if err != nil {
+		return result, err
+	}
 	watch := r.startWatches(ctx)
 	defer watch.stop()
 
@@ -206,6 +263,11 @@ func (r runner) load(ctx context.Context, replicas int, name string) (runResult,
 	if err := r.read(ctx, &result, w, summary, name, watch); err != nil {
 		return result, err
 	}
+	lettersAfter, err := readDLQOffsets(ctx, r.cluster)
+	if err != nil {
+		return result, err
+	}
+	result.Stand.DeadLetters = float64(deadLetters(lettersBefore, lettersAfter))
 	if result.Failure != "" {
 		r.logger.Printf("%d replicas of wallet-service: %s", replicas, result.Failure)
 	}

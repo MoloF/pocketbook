@@ -32,6 +32,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 )
 
 func main() {
@@ -57,6 +58,7 @@ type config struct {
 	terraform      string
 	workloadsLayer string
 	postgresDSN    string
+	host           hostRule
 }
 
 func parseConfig() (config, error) {
@@ -73,6 +75,16 @@ func parseConfig() (config, error) {
 	flag.StringVar(&c.diskProbeImage, "disk-probe-image", "", "image whose df reads the disk of the Docker VM")
 	flag.StringVar(&c.terraform, "terraform", "bin/terraform", "Terraform, which scale applies the third layer with")
 	flag.StringVar(&c.workloadsLayer, "workloads-layer", "infra/envs/local/03-workloads", "the third layer of the stand")
+	flag.Float64Var(&c.host.QuietLoad, "host-quiet-load", 8, "load average under which the host may start a run")
+	flag.Float64Var(&c.host.QuietOthersPct, "host-quiet-others", 150,
+		"CPU of the host's programs outside the stand, in percent of one core, under which it may start a run")
+	flag.IntVar(&c.host.QuietChecks, "host-quiet-checks", 3, "quiet checks in a row the host passes before a run starts")
+	flag.DurationVar(&c.host.QuietEvery, "host-quiet-every", 20*time.Second, "time between the quiet checks")
+	flag.DurationVar(&c.host.Wait, "host-wait", time.Hour, "the longest a run waits for a quiet host; past it the run is void")
+	flag.DurationVar(&c.host.SampleEvery, "host-sample-every", 15*time.Second, "time between the samples of the host during a run")
+	flag.Float64Var(&c.host.VoidOthersPct, "host-void-others", 300,
+		"CPU of the programs outside the stand, in percent of one core, that makes a run void when held")
+	flag.IntVar(&c.host.VoidSamples, "host-void-samples", 2, "samples in a row above -host-void-others that make a run void")
 	flag.Parse()
 	c.postgresDSN = os.Getenv("STAND_POSTGRES_DSN")
 	switch {
@@ -87,6 +99,11 @@ func parseConfig() (config, error) {
 	}
 	return c, nil
 }
+
+// exitVoid is the exit code of a void run, which the programs of the host
+// outside the stand made: it is no failure of the stand, and make names the
+// code in its error.
+const exitVoid = 3
 
 func realMain() int {
 	logger := log.New(os.Stdout, "kind-load: ", 0)
@@ -119,7 +136,10 @@ func realMain() int {
 		return 1
 	}
 	logger.Printf("%s: the report is %s", rep.verdict(), path)
-	if !rep.Passed {
+	switch {
+	case rep.Void:
+		return exitVoid
+	case !rep.Passed:
 		return 1
 	}
 	return 0

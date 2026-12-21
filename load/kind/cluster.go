@@ -132,8 +132,9 @@ func diskUsedGiB(ctx context.Context, image string) (float64, error) {
 //
 // BFF is restarted then: it resolves the replicas of wallet-service when it
 // connects, and a replica added while every connection holds would take no
-// call. web-proxy after it: the connections it keeps to the BFF that is
-// gone lead nowhere, and a request sent on one waits a minute for nothing.
+// call. web-proxy is not: it drops a connection it kept to the BFF that is
+// gone within 30 s, and a request on one waits 12 s at most
+// (deploy/compose/web-proxy).
 func applyWalletReplicas(ctx context.Context, c cluster, terraform, layer string, replicas int) error {
 	image, err := c.walletImage(ctx)
 	if err != nil {
@@ -150,8 +151,6 @@ func applyWalletReplicas(ctx context.Context, c cluster, terraform, layer string
 		{"rollout", "status", "deployment/wallet", "--timeout=10m"},
 		{"rollout", "restart", "deployment/bff"},
 		{"rollout", "status", "deployment/bff", "--timeout=10m"},
-		{"rollout", "restart", "deployment/web-proxy"},
-		{"rollout", "status", "deployment/web-proxy", "--timeout=10m"},
 	} {
 		if _, err := c.kubectl(ctx, nil, steps...); err != nil {
 			return err
