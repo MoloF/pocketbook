@@ -2,21 +2,25 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
+	"os/signal"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
 
-// The first signal cancels the run, which then returns the stand, and says
-// what a second one, which ends the program, would leave.
+// The first signal cancels the run as interrupted, which then returns the
+// stand, and says what a second one, which ends the program, would leave,
+// on the terminal too.
 func TestInterruptible_firstSignal(t *testing.T) {
-	var out bytes.Buffer
-	ctx, stop := interruptible(log.New(&out, "", 0), "the fake stand may be broken")
+	var out, tty bytes.Buffer
+	ctx, stop := interruptible(log.New(&out, "kind-load: ", 0), &tty, "the fake stand may be broken")
 	defer stop()
 	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
 		t.Fatal(err)
@@ -26,19 +30,46 @@ func TestInterruptible_firstSignal(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the signal did not cancel the run")
 	}
-	if want := "a second interrupt ends it now, and the fake stand may be broken"; !strings.Contains(out.String(), want) {
-		t.Errorf("the log reads %q, want it to say %q", out.String(), want)
+	want := "a second interrupt ends it now, and the fake stand may be broken"
+	if !strings.Contains(out.String(), want) || !strings.HasPrefix(tty.String(), "kind-load: ") || !strings.Contains(tty.String(), want) {
+		t.Errorf("the log reads %q and the terminal %q, want both to say %q", out.String(), tty.String(), want)
+	}
+	if !errors.Is(context.Cause(ctx), errInterrupted) {
+		t.Errorf("the run was cancelled by %v, want it interrupted", context.Cause(ctx))
 	}
 }
 
-// A run that ends with no signal says nothing of one.
+// A run's program ignores SIGPIPE: under make kind-load | tee a Ctrl+C ends
+// tee, and a line to the dead pipe must not end the program before it
+// returns the stand.
+func TestInterruptible_ignoresSIGPIPE(t *testing.T) {
+	_, stop := interruptible(log.New(io.Discard, "", 0), nil, "the fake stand may be broken")
+	defer stop()
+	if !signal.Ignored(syscall.SIGPIPE) {
+		t.Error("SIGPIPE is not ignored")
+	}
+}
+
+// The last word of an interrupted run says whether the stand is back, and
+// how to make it anew when not.
+func TestReturnedLine(t *testing.T) {
+	if got := returnedLine(""); got != "the stand is returned" {
+		t.Errorf("a returned stand reads %q", got)
+	}
+	if got := returnedLine("wallet-service may be at 0 replicas"); got != "the stand is not returned: wallet-service may be at 0 replicas; make infra-down and make infra-up make it anew" {
+		t.Errorf("a stand not returned reads %q", got)
+	}
+}
+
+// A run that ends with no signal says nothing of one and is not taken for
+// interrupted.
 func TestInterruptible_noSignal(t *testing.T) {
-	var out bytes.Buffer
-	ctx, stop := interruptible(log.New(&out, "", 0), "the fake stand may be broken")
+	var out, tty bytes.Buffer
+	ctx, stop := interruptible(log.New(&out, "", 0), &tty, "the fake stand may be broken")
 	stop()
 	<-ctx.Done()
-	if out.Len() > 0 {
-		t.Errorf("the log reads %q with no signal", out.String())
+	if out.Len() > 0 || tty.Len() > 0 || errors.Is(context.Cause(ctx), errInterrupted) {
+		t.Errorf("the log reads %q and the terminal %q with no signal, cause %v", out.String(), tty.String(), context.Cause(ctx))
 	}
 }
 

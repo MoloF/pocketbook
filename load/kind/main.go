@@ -32,6 +32,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -109,31 +110,67 @@ func parseConfig() (config, error) {
 // code in its error.
 const exitVoid = 3
 
+// errInterrupted is the cause of a run cancelled by a signal.
+var errInterrupted = errors.New("interrupted")
+
 // interruptible is the context of a run, which the first SIGINT, SIGTERM
-// or SIGHUP cancels: the run then returns the stand before it ends. From
-// that signal on the signals have their default effect again, so a second
-// one ends the program at once, and the stand is left as left says.
-func interruptible(logger *log.Logger, left string) (context.Context, context.CancelFunc) {
+// or SIGHUP cancels with errInterrupted: the run then returns the stand
+// before it ends. From that signal on the signals have their default effect
+// again, so a second one ends the program at once, and the stand is left as
+// left says; the line that says so goes to tty too.
+func interruptible(logger *log.Logger, tty io.Writer, left string) (context.Context, context.CancelFunc) {
 	// A Ctrl+C under make kind-load | tee ends tee too, and the next line to
 	// the dead pipe would kill the program with SIGPIPE before it returns
 	// the stand: ignored, the line is lost and the run goes on.
 	signal.Ignore(syscall.SIGPIPE)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancelCause(context.Background())
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	go func() {
 		select {
 		case sig := <-signals:
 			signal.Stop(signals)
-			logger.Printf("%v: the stand is being returned before the program ends; a second interrupt ends it now, and %s", sig, left)
-			cancel()
+			say(logger, tty, fmt.Sprintf("%v: the stand is being returned before the program ends; a second interrupt ends it now, and %s", sig, left))
+			cancel(errInterrupted)
 		case <-ctx.Done():
 		}
 	}()
 	return ctx, func() {
 		signal.Stop(signals)
-		cancel()
+		cancel(nil)
 	}
+}
+
+// terminal is where the lines of an interrupt go besides the output: a
+// Ctrl+C under make kind-load | tee ends tee with the program's output,
+// and a user who saw nothing more would press Ctrl+C again and leave the
+// fault. It is nil when the output is the terminal itself, and with no
+// terminal, in CI or a script.
+func terminal() io.Writer {
+	if info, err := os.Stdout.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+		return nil
+	}
+	tty, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0)
+	if err != nil {
+		return nil
+	}
+	return tty
+}
+
+// say writes a line to the log and to tty, when there is one.
+func say(logger *log.Logger, tty io.Writer, line string) {
+	logger.Print(line)
+	if tty != nil {
+		_, _ = fmt.Fprintf(tty, "%s%s\n", logger.Prefix(), line)
+	}
+}
+
+// returnedLine is the last word of an interrupted run on the stand.
+func returnedLine(unreturned string) string {
+	if unreturned != "" {
+		return "the stand is not returned: " + unreturned + "; make infra-down and make infra-up make it anew"
+	}
+	return "the stand is returned"
 }
 
 // leftOnInterrupt is what a run ended by a second interrupt may leave on
@@ -158,7 +195,8 @@ func realMain() int {
 		logger.Print(err)
 		return 1
 	}
-	ctx, stop := interruptible(logger, leftOnInterrupt(cfg))
+	tty := terminal()
+	ctx, stop := interruptible(logger, tty, leftOnInterrupt(cfg))
 	defer stop()
 	r, err := newRunner(cfg, p, logger)
 	if err != nil {
@@ -166,6 +204,9 @@ func realMain() int {
 		return 1
 	}
 	rep := r.run(ctx)
+	if errors.Is(context.Cause(ctx), errInterrupted) {
+		say(logger, tty, returnedLine(rep.Unreturned))
+	}
 	path, err := rep.write(cfg.reports)
 	if err != nil {
 		logger.Printf("write the report: %v", err)

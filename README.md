@@ -3918,8 +3918,10 @@ times in all, 5 s apart, each try within 15 minutes; a Terraform the limit inter
 gets 5 more to write its state, so a try that applies it may take 20. After the first
 Ctrl+C the program logs that it is returning the stand and what a second one would
 leave; a second Ctrl+C ends it at once. Under `make kind-load | tee` the first Ctrl+C
-ends `tee` too: the program goes on returning the stand, and its lines after that are
-lost.
+ends `tee` too, and the program's output with it, but the program goes on returning the
+stand: it writes the line of the interrupt, and then whether the stand is returned,
+straight to the terminal, and its other lines are lost. With no terminal, in CI or a
+script, those two lines go to the output alone.
 
 The background bets as a client of BFF does: a bet that got no answer, 502, 503, 504 or
 409 `IN_PROGRESS` is sent again with the same `Idempotency-Key`, five tries at most, the
@@ -4014,6 +4016,11 @@ allows.
 | Host: load, others | 2.20, 41 % | 2.56, 45 % |
 
 The inbox dropped a copy after the fourth kill in run 1 and after the second in run 2.
+A run can also end with none: a kill provokes a copy only when it catches a batch
+processed and not yet committed, and only a pod that lives on counts the copy. Of the
+four runs of `consumer` that ran their whole fault, the two above and two later ones
+([The series](#the-series)), three provoked a copy, after 4, 2 and 3 kills, and one did
+not in its 5 kills and failed, as a run that proved nothing must.
 Bets went on through the kills: every logical bet was accepted or refused for its market,
 but for the four of run 2 that BFF refused with 429, its limit of requests a second,
 which the client does not repeat. The tries answered 502 or 504 were sent again, and 29
@@ -4116,7 +4123,8 @@ passed after the return in both runs.
 
 The tail of 503 after the return is the weak spot of this scenario. The new pod was
 ready a second after the return, and BFF went on answering 503 for 55.1 and 54.3 s more:
-2 602 and 2 582 logical bets begun after the return ended on 503. While wallet-service
+2 602 and 2 582 logical bets begun after the return ended on 503, and in a later run,
+`20261221-132027`, 55.9 s and 2 641 ([The series](#the-series)). While wallet-service
 had no pod, the gRPC client of BFF resolved its name to no address, and it resolves the
 name again with a backoff that grows between attempts, so it finds the new pod only at
 its next attempt. A development run the same night, `20261221-031052`, had a tail of
@@ -4229,6 +4237,24 @@ would begin at most a second earlier, its alert still at least 22 s within its d
 The fifth may: the runs then told their own processes from other programs by name, so a
 `go`, `compile`, `link`, `asm`, `k6`, `make`, `docker` or `terraform` of another program
 counted as the run's, and its CPU is not in the numbers of the host above.
+
+Four runs came later, on two stands made anew: two of `consumer` on the code after the
+first review, which returns the stand on every path, then one of `wallet` and one of
+`consumer` on the code after the second review, on the first node that rotates the logs
+at 50 MiB.
+
+| Run | Scenario | Bets before it | Host: load, others | Verdict |
+| --- | --- | --- | --- | --- |
+| `20261221-123933` | `consumer` | 0 | 3.26, 72 % | passed: the inbox dropped a copy after kill 3 |
+| `20261221-125938` | `consumer` | 44 209 | 2.91, 42 % | failed: cut short by SIGINT after kill 1 |
+| `20261221-132027` | `wallet` | 0 | 2.77, 62 % | passed: the log of k6 5.8 MiB for 44 859 logical bets, the last 503 55.9 s after the pods were ready |
+| `20261221-133951` | `consumer` | 35 871 | 2.71, 58 % | failed: 5 kills did not provoke a copy, so the run proved nothing; the money held |
+
+The second is the check of an interrupted run: SIGINT reached it after its first kill,
+it set wallet-service back to one replica and exited 1, and its report fails it as a run
+that could not be judged. The last ran its whole fault, and failed as a run of
+`consumer` must when none of its kills catches a batch between its processing and its
+commit.
 
 ## CI
 
